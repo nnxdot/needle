@@ -155,7 +155,9 @@ impl AppView {
             }),
             Entry::Separator,
         ]);
-        if track.is_streamed() {
+        if needle_core::sources::is_stream_only(&track) {
+            // A stream-only source's song (Apple Music, some plugins): nothing to keep or save.
+        } else if track.is_streamed() {
             let id = track.id.clone();
             let kept = needle_core::sources::is_kept(&track);
             let keep_id = id.clone();
@@ -253,7 +255,11 @@ impl AppView {
                 }
                 entries.extend(playlists.into_iter().map(|playlist| {
                     let id = playlist.id.clone();
-                    Entry::item("playlist", playlist.name, None, move |this, _, _| {
+                    // A playlist on a server or a service shows its source's mark.
+                    let icon = super::marks::playlist_source(&playlist)
+                        .map(|s| super::marks::mark_icon(&s))
+                        .unwrap_or("playlist");
+                    Entry::item(icon, playlist.name, None, move |this, _, _| {
                         let selected = this.selected_tracks();
                         this.add_to_playlist(&id, selected);
                     })
@@ -273,6 +279,10 @@ impl AppView {
                     })
                 })
                 .collect(),
+            // A source's album or playlist: its songs are not in the library yet.
+            _ if matches!(self.page, Page::Catalogue { .. }) => {
+                self.catalogue_menu(index, &selected)
+            }
             _ => {
                 let favorite = selected.iter().all(|t| t.rating >= 4);
                 let mut entries = vec![
@@ -360,9 +370,11 @@ impl AppView {
                         key: "plugins",
                     });
                 }
+                // Songs a stream-only source plays (Apple Music) cannot be kept or saved: the
+                // rows are left out, not greyed.
                 let streamed: Vec<String> = selected
                     .iter()
-                    .filter(|t| t.is_streamed())
+                    .filter(|t| t.is_streamed() && !needle_core::sources::is_stream_only(t))
                     .map(|t| t.id.clone())
                     .collect();
                 if !streamed.is_empty() {
@@ -373,7 +385,7 @@ impl AppView {
                     };
                     let all_kept = selected
                         .iter()
-                        .filter(|t| t.is_streamed())
+                        .filter(|t| t.is_streamed() && !needle_core::sources::is_stream_only(t))
                         .all(needle_core::sources::is_kept);
                     let keep_ids = streamed.clone();
                     entries.extend([
@@ -405,10 +417,19 @@ impl AppView {
                         Entry::item("artists", "Go to artist", None, move |this, window, cx| {
                             this.navigate(artist.clone(), window, cx)
                         }),
-                        Entry::item("radio", "Start radio", None, {
-                            let seed = track.clone();
-                            move |this, _, _| this.start_radio(seed.clone())
-                        }),
+                        match track.source().filter(|(s, _)| self.source_has_radio(s)) {
+                            // A catalogue source's song: the source's own radio.
+                            Some((source, id)) => {
+                                let (source, name) = (source.to_string(), track.title.clone());
+                                Entry::item("radio", "Start radio", None, move |this, _, _| {
+                                    this.catalogue_radio(source.clone(), id.clone(), name.clone())
+                                })
+                            }
+                            None => Entry::item("radio", "Start radio", None, {
+                                let seed = track.clone();
+                                move |this, _, _| this.start_radio(seed.clone())
+                            }),
+                        },
                     ]);
                 } else if !many {
                     let album = super::album_page(&track);
@@ -747,7 +768,12 @@ impl AppView {
             return vec![];
         };
         let smart = playlist.query.is_some();
-        let read_only = super::playlist_saves::read_only(&playlist);
+        // Its service lets nothing but adding songs (Apple Music): as a read-only one here.
+        let locked = super::playlist_saves::refuses(
+            &playlist,
+            needle_core::catalogue::Change::RenamePlaylist,
+        );
+        let read_only = super::playlist_saves::read_only(&playlist) || locked.is_some();
         let (play, shuffle, queue, open, export, delete) = (
             playlist.clone(),
             playlist.clone(),
@@ -772,6 +798,9 @@ impl AppView {
         // Read-only on its server: it is not renamed, changed, or deleted here.
         if read_only {
             entries.push(Entry::Separator);
+            if let Some(line) = locked.clone() {
+                entries.push(Entry::Label(line.into()));
+            }
             entries.push(Entry::item(
                 "external",
                 "Export as M3U8…",

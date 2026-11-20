@@ -412,6 +412,21 @@ impl AppView {
                                 Default::default()
                             };
                             v.run_find(cx);
+                            // Scrolled down NEEDLE_SHOW_SCROLL pixels once the sources answered.
+                            if let Some(down) = std::env::var("NEEDLE_SHOW_SCROLL")
+                                .ok()
+                                .and_then(|s| s.parse::<f32>().ok())
+                            {
+                                let scroll = v.page_scroll.clone();
+                                cx.spawn(async move |view, cx| {
+                                    cx.background_executor().timer(Duration::from_secs(4)).await;
+                                    let _ = view.update(cx, |_, cx| {
+                                        scroll.set_offset(point(px(0.), px(-down)));
+                                        cx.notify();
+                                    });
+                                })
+                                .detach();
+                            }
                         }
                         cx.notify();
                     }
@@ -441,6 +456,24 @@ impl AppView {
                                 });
                             })
                             .detach();
+                        }
+                    }
+                    // "source:sample-catalogue/album/sa1/Sample Sessions": a source's page.
+                    Some(("source", what)) => {
+                        let parts: Vec<&str> = what.splitn(4, '/').collect();
+                        if let [source, kind, id, title] = parts.as_slice() {
+                            let kind = match *kind {
+                                "playlist" => super::catalogue_ui::CatKind::Playlist,
+                                "artist" => super::catalogue_ui::CatKind::Artist,
+                                _ => super::catalogue_ui::CatKind::Album,
+                            };
+                            let page = Page::Catalogue {
+                                source: source.to_string(),
+                                kind,
+                                id: id.to_string(),
+                                title: title.to_string(),
+                            };
+                            open(v, page, window, cx)
                         }
                     }
                     // "playlist:Road trip": a playlist's page, by its name.
@@ -486,6 +519,84 @@ impl AppView {
                         open(v, Page::Wrapped(chrono::Local::now().year()), window, cx)
                     }
                     _ => open(v, Page::Songs, window, cx),
+                });
+            })
+            .detach();
+        }
+        // For screenshots: a song in Up next held and moved, as a drag in progress
+        // (NEEDLE_SHOW_QUEUE_DRAG = "x,y,down": pressed at x,y in the window, moved down that
+        // far, never let go). Input made inside this window only; the system's pointer stays.
+        if let Ok(how) = std::env::var("NEEDLE_SHOW_QUEUE_DRAG") {
+            let n: Vec<f32> = how
+                .split(',')
+                .filter_map(|s| s.trim().parse().ok())
+                .collect();
+            if let [x, y, down] = n.as_slice() {
+                let (x, y, down) = (*x, *y, *down);
+                cx.spawn_in(window, async move |_, cx| {
+                    cx.background_executor().timer(Duration::from_secs(6)).await;
+                    let _ = cx.update(|window, cx| {
+                        window.dispatch_event(
+                            PlatformInput::MouseDown(MouseDownEvent {
+                                button: MouseButton::Left,
+                                position: point(px(x), px(y)),
+                                modifiers: Modifiers::default(),
+                                click_count: 1,
+                                first_mouse: false,
+                            }),
+                            cx,
+                        );
+                    });
+                    for step in 1..=12 {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(40))
+                            .await;
+                        let at = y + down * step as f32 / 12.;
+                        let _ = cx.update(|window, cx| {
+                            window.dispatch_event(
+                                PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                                    position: point(px(x - 6.), px(at)),
+                                    pressed_button: Some(MouseButton::Left),
+                                    modifiers: Modifiers::default(),
+                                }),
+                                cx,
+                            );
+                        });
+                    }
+                })
+                .detach();
+            }
+        }
+        // For screenshots: the page scrolled down this far once it has drawn
+        // (NEEDLE_SHOW_PAGE_SCROLL, in pixels; Home, Search and the pages that scroll as one).
+        if let Some(down) = std::env::var("NEEDLE_SHOW_PAGE_SCROLL")
+            .ok()
+            .and_then(|s| s.parse::<f32>().ok())
+        {
+            cx.spawn_in(window, async move |view, cx| {
+                cx.background_executor().timer(Duration::from_secs(6)).await;
+                let _ = view.update(cx, |v, cx| {
+                    v.page_scroll.set_offset(point(px(0.), px(-down)));
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        // For screenshots: Settings › Plugins › Add a plugin from a link, with this link looked at
+        // (NEEDLE_SHOW_LINK).
+        if let Ok(link) = std::env::var("NEEDLE_SHOW_LINK") {
+            cx.spawn_in(window, async move |view, cx| {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                let _ = view.update(cx, |v, cx| {
+                    v.links.open = true;
+                    cx.notify();
+                });
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let _ = view.update_in(cx, |v, window, cx| {
+                    if let Some(input) = v.links.input.clone() {
+                        input.update(cx, |s, cx| s.set_value(link.clone(), window, cx));
+                        v.look_at_link(cx);
+                    }
                 });
             })
             .detach();

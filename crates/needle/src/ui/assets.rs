@@ -71,6 +71,8 @@ fn shape(name: &str) -> Option<String> {
         "globe" => "<circle cx='12' cy='12' r='9'/><path d='M3 12h18M12 3c2.5 2.6 3.7 5.6 3.7 9s-1.2 6.4-3.7 9c-2.5-2.6-3.7-5.6-3.7-9S9.5 5.6 12 3z'/>".into(),
         // A server rack, for songs from a music server.
         "server" => "<rect x='3.5' y='4' width='17' height='7' rx='2'/><rect x='3.5' y='13' width='17' height='7' rx='2'/><path d='M7.5 7.4v.2M7.5 16.4v.2'/>".into(),
+        // One note: the placeholder mark for Apple Music songs (named in `marks::APPLE_MUSIC_MARK`).
+        "music-note" => "<path d='M13.4 16.6V4.4l5.6 1.8'/><circle cx='10.1' cy='16.6' r='3.3' fill='currentColor' stroke='none'/>".into(),
         "undo" => "<path d='M9 14 4 9l5-5'/><path d='M4 9h10.5a5.5 5.5 0 0 1 0 11H11'/>".into(),
         // A speech bubble with a note in it: words to sing, readable when small.
         "lyrics" => "<path d='M4 6a2.5 2.5 0 0 1 2.5-2.5h11A2.5 2.5 0 0 1 20 6v7.5a2.5 2.5 0 0 1-2.5 2.5H10l-4.5 4v-4A1.5 1.5 0 0 1 4 14.5z'/><path d='M11 12.2V6.8l4.5-1v5.4'/><circle cx='9.6' cy='12.2' r='1.5' fill='currentColor'/><circle cx='14.1' cy='11.2' r='1.5' fill='currentColor'/>".into(),
@@ -105,6 +107,14 @@ impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         if path == "needle/settings.svg" {
             return gpui_component_assets::Assets.load("icons/settings.svg");
+        }
+        // A plugin's own mark: its path data, filled in the ink it is drawn in.
+        if let Some(key) = path
+            .strip_prefix("needle/mark/")
+            .and_then(|p| p.strip_suffix(".svg"))
+            && let Some(mark) = super::marks::plugin_mark(key)
+        {
+            return Ok(Some(Cow::Owned(format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='{mark}' fill='currentColor'/></svg>").into_bytes())));
         }
         if let Some(name) = path
             .strip_prefix("needle/")

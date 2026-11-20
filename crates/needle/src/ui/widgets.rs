@@ -409,7 +409,7 @@ pub fn row_icon(title: &str) -> Option<&'static str> {
         "Immersive cover" => "fullscreen",
         "Moving covers" => "play",
         "Lyrics under the player" => "lyrics",
-        "Mark server songs" => "server",
+        "Mark where songs are from" => "server",
         "Reduce motion" => "pause",
         "Titles" => "tag",
         "Text" => "tag",
@@ -419,6 +419,7 @@ pub fn row_icon(title: &str) -> Option<&'static str> {
         "Show while paused" => "pause",
         "Clear when nothing plays" => "recent",
         "Navidrome / Subsonic" => "server",
+        "Apple Music" => super::marks::APPLE_MUSIC_MARK,
         _ => return None,
     })
 }

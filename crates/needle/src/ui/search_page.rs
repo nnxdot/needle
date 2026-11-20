@@ -243,6 +243,8 @@ impl AppView {
     /// Looks the search up again, on another thread; an older answer is dropped. Until the
     /// answer comes, the old one stays.
     pub(super) fn run_find(&mut self, cx: &mut Context<Self>) {
+        self.search_catalogues(cx);
+        self.refresh_source_index();
         self.find_generation += 1;
         let generation = self.find_generation;
         let text = self.search_text(cx);
@@ -453,6 +455,7 @@ impl AppView {
 
     pub(super) fn search_view(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
+        self.cat.search_width.set(width);
         let text = self.search_text(cx);
         let typing = !text.is_empty();
         let content = (width - 64.).max(200.);
@@ -481,7 +484,19 @@ impl AppView {
                 .into_any_element()
         } else if let Some(found) = &self.found {
             let words = lit_words(&text);
-            let shown = if Self::nothing(found) {
+            // What each catalogue source finds, one group for each, after the library's own.
+            let sources = (self.search_tab == SearchTab::All)
+                .then(|| self.catalogue_groups(cx))
+                .flatten();
+            let shown = if Self::nothing(found) && sources.is_some() {
+                div()
+                    .px_8()
+                    .child(meta(
+                        format!("Nothing in your library matches “{text}”."),
+                        cx,
+                    ))
+                    .into_any_element()
+            } else if Self::nothing(found) {
                 self.nothing_found(&text, content, cx)
             } else {
                 match self.search_tab {
@@ -494,7 +509,7 @@ impl AppView {
             };
             // New results fade in; the old ones stayed until now.
             motion::fade(
-                div().child(shown),
+                div().child(shown).children(sources),
                 ("search-found", self.found_shown as usize),
                 180,
                 cx,
@@ -1638,11 +1653,7 @@ impl AppView {
                     .child(lit(&group.title, words, p.accent)),
             )
             .when(!round || size >= TILE, |el| {
-                el.child(
-                    meta(group.subtitle.clone(), cx)
-                        .truncate()
-                        .when(round, |el| el.text_center()),
-                )
+                el.child(self.group_line(group, round, cx))
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.remember_search(remember.0, &remember.1);
@@ -1727,11 +1738,14 @@ impl AppView {
                                 .child(lit(&track.title, words, p.accent)),
                         )
                         .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(p.ink_2)
-                                .truncate()
-                                .child(lit(&second, words, p.accent)),
+                            self.marked(
+                                track,
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(p.ink_2)
+                                    .child(lit(&second, words, p.accent)),
+                                cx,
+                            ),
                         ),
                 )
                 .child(faint(format_duration(track.duration), cx))

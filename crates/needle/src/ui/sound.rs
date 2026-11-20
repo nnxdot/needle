@@ -257,6 +257,8 @@ impl AppView {
         let dsp = self.settings.dsp.clone();
         let exclusive = cfg!(windows) && self.settings.exclusive;
         let clip_risk = dsp.eq && dsp.preamp_db > dsp.suggested_preamp() + 0.01;
+        // The playing song cannot have the equalizer and effects (Apple Music): they rest.
+        let eq_rest = self.resting(super::resting::Tool::Eq);
         let mut preset_rows: Vec<Div> = vec![];
         for (i, (name, preamp, bands)) in PRESETS.iter().enumerate() {
             if i % 5 == 0 {
@@ -306,18 +308,23 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(meta(
-                        if exclusive {
-                            "Exclusive output is on, so these tools are bypassed and each file plays bit-for-bit. Turn it off in Settings to use them."
-                        } else {
-                            "Shape the sound on shared output. Changes apply while you listen."
-                        },
-                        cx,
-                    ).text_color(if exclusive { p.accent } else { p.ink_2 }))
+                    .child(if eq_rest {
+                        meta(super::resting::rest_line(&self.playing_from()), cx).text_color(p.ink_3)
+                    } else {
+                        meta(
+                            if exclusive {
+                                "Exclusive output is on, so these tools are bypassed and each file plays bit-for-bit. Turn it off in Settings to use them."
+                            } else {
+                                "Shape the sound on shared output. Changes apply while you listen."
+                            },
+                            cx,
+                        ).text_color(if exclusive { p.accent } else { p.ink_2 })
+                    })
                     // Equalizer
                     .child(
                         div()
                             .mt_6()
+                            .when(eq_rest, |el| el.opacity(0.5))
                             .p_5()
                             .rounded(px(7.))
                             .bg(p.raised.opacity(0.5))
@@ -374,7 +381,7 @@ impl AppView {
                                 )
                             }),
                     )
-                    .child(self.effects_card(cx))
+                    .child(self.effects_card(cx).when(eq_rest, |el| el.opacity(0.5)))
                     // Other tools
                     .child(div().mt_10().mb_1().child(heading("Listening tools")))
                     .child(setting_row(

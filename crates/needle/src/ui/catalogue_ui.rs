@@ -1,0 +1,1413 @@
+//! Catalogue sources in the app (Apple Music, and plugins that are catalogues): what each finds
+//! in Search, one group per source; their albums and playlists in Needle's own album and
+//! playlist pages, their artists in an artist page; "Add to library"; a source's home shelves;
+//! radio from a song where the source has one. Covers come as links and are kept in
+//! `artwork/catalogue`.
+use super::{
+    AppView, Event, Page, QueueItem, pal,
+    widgets::{SidewaysOnly as _, cover, display, faint, glyph, meta},
+};
+use gpui::{prelude::*, *};
+use gpui_component::{Disableable, button::ButtonVariants};
+use needle_core::{
+    catalogue::{
+        self, AlbumPage, ArtistPage, CatalogueAlbum, CatalogueArtist, CataloguePlaylist,
+        CatalogueSong, HomePage, Kind, PlaylistPage, Seed, SourceResults,
+    },
+    model::{Track, format_duration},
+};
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    sync::{Mutex, OnceLock, mpsc},
+    time::Duration,
+};
+
+/// How long typing pauses before the sources are asked.
+const WAIT: Duration = Duration::from_millis(450);
+/// What Search shows of each source.
+const SONGS: usize = 4;
+const TILES: usize = 12;
+/// Search's tile (as the library's own in Search), and Home's.
+const TILE: f32 = 150.;
+const HOME_TILE: f32 = 164.;
+/// A source's shelves on Home: its recently played and its first picks.
+const HOME_SHELVES: usize = 3;
+
+/// Which page of a source.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum CatKind {
+    Album,
+    Playlist,
+    Artist,
+}
+
+/// A source's page, as it came.
+#[derive(Clone, Debug)]
+pub enum Opened {
+    Album(AlbumPage),
+    Playlist(PlaylistPage),
+    Artist(ArtistPage),
+}
+
+impl Opened {
+    pub fn songs(&self) -> &[CatalogueSong] {
+        match self {
+            Opened::Album(a) => &a.songs,
+            Opened::Playlist(p) => &p.songs,
+            Opened::Artist(a) => &a.songs,
+        }
+    }
+}
+
+/// What a source's tile shows and does.
+struct Tile {
+    title: String,
+    subtitle: String,
+    cover: String,
+    round: bool,
+    size: f32,
+    /// Where a press goes (none: the press plays, as a song's tile does).
+    open: Option<Page>,
+    play: TilePlay,
+}
+
+/// What a tile's play button plays.
+#[derive(Clone)]
+enum TilePlay {
+    /// A source's album, playlist, or artist: asked for its songs, then played.
+    Page(Page),
+    /// These songs, from this one.
+    Songs(Vec<CatalogueSong>, usize, String),
+}
+
+pub enum Msg {
+    Search(u64, Vec<SourceResults>),
+    Opened(Page, Result<Box<Opened>, String>),
+    /// A cover came: draw again.
+    Art,
+    Home(Vec<(catalogue::CatalogueInfo, HomePage)>),
+    Added(Result<usize, String>),
+    Radio(Result<Vec<CatalogueSong>, String>, String),
+    /// The source index was read again.
+    Sources(Box<super::marks::SourceIndex>),
+    /// A tile's play button: its songs, and why they play.
+    Play(Result<Vec<CatalogueSong>, String>, String),
+}
+
+/// The app's catalogue state.
+#[derive(Default)]
+pub struct CatState {
+    pub search: Vec<SourceResults>,
+    pub search_gen: u64,
+    pub searched: String,
+    /// The open source page and what it holds.
+    pub opened: Option<(Page, Opened)>,
+    pub opened_error: Option<String>,
+    /// Each source's home shelves (for Home).
+    pub home: Vec<(catalogue::CatalogueInfo, HomePage)>,
+    pub home_asked: Option<std::time::Instant>,
+    /// Search's source groups opened with "All N": (source, "songs" | "albums" | ...).
+    pub expanded: HashSet<(String, &'static str)>,
+    /// The Search page's width when last drawn, for how many tiles fit in one row.
+    pub search_width: std::cell::Cell<f32>,
+    /// Where each library album and artist is from (for their tiles' marks).
+    pub sources: std::rc::Rc<super::marks::SourceIndex>,
+    pub sources_read: Option<std::time::Instant>,
+}
+
+// ---- Covers ---------------------------------------------------------------------------
+
+struct Covers {
+    folder: PathBuf,
+    asked: Mutex<HashSet<String>>,
+    queue: Mutex<mpsc::Sender<String>>,
+}
+
+static COVERS: OnceLock<Covers> = OnceLock::new();
+
+fn cover_file(folder: &std::path::Path, url: &str) -> PathBuf {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    url.hash(&mut h);
+    folder.join(format!("{:016x}.img", h.finish()))
+}
+
+/// Start the cover fetcher (once): covers are fetched one at a time, and each that comes
+/// redraws the window.
+pub fn start_covers(directory: &std::path::Path, sender: crossbeam_channel::Sender<Event>) {
+    let folder = directory.join("artwork").join("catalogue");
+    let _ = std::fs::create_dir_all(&folder);
+    let (tx, rx) = mpsc::channel::<String>();
+    let into = folder.clone();
+    std::thread::Builder::new()
+        .name("catalogue-covers".into())
+        .spawn(move || {
+            let Ok(client) = reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(20))
+                .build()
+            else {
+                return;
+            };
+            for url in rx {
+                let file = cover_file(&into, &url);
+                if file.is_file() {
+                    continue;
+                }
+                let Ok(response) = client.get(&url).send() else {
+                    continue;
+                };
+                if !response.status().is_success() {
+                    continue;
+                }
+                let Ok(bytes) = response.bytes() else {
+                    continue;
+                };
+                if bytes.len() > 16 * 1024 * 1024 || image::guess_format(&bytes).is_err() {
+                    continue;
+                }
+                let part = file.with_extension("part");
+                if std::fs::write(&part, &bytes).is_ok() && std::fs::rename(&part, &file).is_ok() {
+                    let _ = sender.send(Event::Catalogue(Msg::Art));
+                }
+            }
+        })
+        .ok();
+    let _ = COVERS.set(Covers {
+        folder,
+        asked: Mutex::new(HashSet::new()),
+        queue: Mutex::new(tx),
+    });
+}
+
+/// The cover on this computer for a link, or `None` while it is fetched (it is asked once).
+pub fn cover_path(url: &str) -> Option<String> {
+    let url = url.trim();
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return None;
+    }
+    let covers = COVERS.get()?;
+    let file = cover_file(&covers.folder, url);
+    if file.is_file() {
+        return Some(file.to_string_lossy().into_owned());
+    }
+    let first = covers
+        .asked
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(url.to_string());
+    if first {
+        let _ = covers
+            .queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send(url.to_string());
+    }
+    None
+}
+
+/// A library track for a source's song (not stored), with its cover when it is here.
+pub fn track_of(song: &CatalogueSong) -> Track {
+    let mut track = catalogue::song_track(song);
+    track.artwork = cover_path(&song.cover);
+    track
+}
+
+/// What a source's album or playlist page shows in its header.
+pub struct SourceHeader {
+    /// A track that stands for the cover, the artist line, and the year.
+    pub cover: Track,
+    pub songs: Vec<CatalogueSong>,
+    pub source: catalogue::ItemSource,
+    /// Where the artist line goes (none for a playlist's owner).
+    pub artist_page: Option<Page>,
+}
+
+fn seed(title: &str, by: &str) -> String {
+    format!("{title}{by}")
+}
+
+impl AppView {
+    // ---- Search ----
+
+    /// After the search text changed: ask every catalogue source once typing pauses.
+    pub(super) fn search_catalogues(&mut self, cx: &mut Context<Self>) {
+        let query = self.search_text(cx);
+        if query == self.cat.searched {
+            return;
+        }
+        self.cat.search_gen += 1;
+        self.cat.expanded.clear();
+        if query.is_empty() {
+            self.cat.search.clear();
+            self.cat.searched.clear();
+            return;
+        }
+        let generation = self.cat.search_gen;
+        let (host, sender) = (self.plugins.clone(), self.sender.clone());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(WAIT).await;
+            let still = this
+                .update(cx, |this, _| this.cat.search_gen == generation)
+                .unwrap_or(false);
+            if !still {
+                return;
+            }
+            let asked = query.clone();
+            std::thread::spawn(move || {
+                let found = catalogue::search_all(&host, &query, &Kind::ALL, 0);
+                let _ = sender.send(Event::Catalogue(Msg::Search(generation, found)));
+            });
+            let _ = this.update(cx, |this, _| this.cat.searched = asked);
+        })
+        .detach();
+    }
+
+    pub(super) fn catalogue_message(
+        &mut self,
+        msg: Msg,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match msg {
+            Msg::Search(generation, found) => {
+                if generation == self.cat.search_gen {
+                    self.cat.search = found;
+                }
+            }
+            Msg::Opened(page, result) => {
+                if page != self.page {
+                    return;
+                }
+                match result {
+                    Ok(opened) => {
+                        self.cat.opened_error = None;
+                        if !matches!(
+                            &page,
+                            Page::Catalogue {
+                                kind: CatKind::Artist,
+                                ..
+                            }
+                        ) {
+                            self.tracks = opened.songs().iter().map(track_of).collect();
+                            self.matched_total = self.tracks.len();
+                        }
+                        self.cat.opened = Some((page, *opened));
+                    }
+                    Err(error) => {
+                        self.cat.opened = None;
+                        self.cat.opened_error = Some(error.clone());
+                        self.query_error = Some(error);
+                    }
+                }
+                self.loading = false;
+            }
+            Msg::Art => {
+                // Covers that came: on the open page's songs, and the playing song.
+                if let Some((_, opened)) = &self.cat.opened {
+                    let songs = opened.songs();
+                    for (track, song) in self.tracks.iter_mut().zip(songs) {
+                        if track.artwork.is_none() {
+                            track.artwork = cover_path(&song.cover);
+                        }
+                    }
+                }
+            }
+            Msg::Home(home) => {
+                // None yet (the plugins may still be starting): ask again next time.
+                if home.is_empty() {
+                    self.cat.home_asked = None;
+                }
+                self.cat.home = home;
+            }
+            Msg::Added(result) => match result {
+                Ok(1) => self.notify("Added 1 song to your library."),
+                Ok(n) => self.notify(format!("Added {n} songs to your library.")),
+                Err(error) => self.fail(error),
+            },
+            Msg::Sources(index) => self.cat.sources = std::rc::Rc::new(*index),
+            Msg::Play(result, reason) => match result {
+                Ok(songs) if !songs.is_empty() => self.play_catalogue(&songs, 0, &reason),
+                Ok(_) => self.fail("There is nothing to play there."),
+                Err(error) => self.fail(error),
+            },
+            Msg::Radio(result, name) => match result {
+                Ok(songs) if !songs.is_empty() => {
+                    let reason = format!("Radio: {name}");
+                    self.play_catalogue(&songs, 0, &reason);
+                }
+                Ok(_) => self.fail("The source has no radio for this song."),
+                Err(error) => self.fail(error),
+            },
+        }
+        let _ = window;
+        cx.notify();
+    }
+
+    // ---- Playing and adding ----
+
+    /// Play a source's songs from `start`.
+    pub(super) fn play_catalogue(&mut self, songs: &[CatalogueSong], start: usize, reason: &str) {
+        let items: Vec<QueueItem> = songs
+            .iter()
+            .map(|song| QueueItem {
+                track: track_of(song),
+                reason: reason.to_string(),
+            })
+            .collect();
+        if items.is_empty() {
+            return;
+        }
+        let start = start.min(items.len() - 1);
+        self.player
+            .send(needle_core::audio::Command::PlayAt(items, start));
+    }
+
+    /// "Add to library": the songs become library rows, as a server's songs are.
+    pub(super) fn add_catalogue(&mut self, songs: Vec<CatalogueSong>) {
+        let (library, sender) = (self.library.clone(), self.sender.clone());
+        std::thread::spawn(move || {
+            let result = catalogue::add_to_library(&library, &songs)
+                .map(|ids| ids.len())
+                .map_err(|e| format!("{e:#}"));
+            let _ = sender.send(Event::Catalogue(Msg::Added(result)));
+            let _ = sender.send(Event::LibraryChanged);
+        });
+    }
+
+    /// The source's songs behind library-style tracks on a source page (for Add to library).
+    pub(super) fn catalogue_songs_of(&self, ids: &[String]) -> Vec<CatalogueSong> {
+        let Some((_, opened)) = &self.cat.opened else {
+            return vec![];
+        };
+        self.tracks
+            .iter()
+            .zip(opened.songs())
+            .filter(|(t, _)| ids.contains(&t.id))
+            .map(|(_, s)| s.clone())
+            .collect()
+    }
+
+    /// Radio from a source's song, where the source has one.
+    pub(super) fn catalogue_radio(&mut self, source: String, id: String, name: String) {
+        let (host, sender) = (self.plugins.clone(), self.sender.clone());
+        self.notify("Tuning in…");
+        std::thread::spawn(move || {
+            let result = match catalogue::source(&host, &source) {
+                Some(s) => s.radio(&Seed::Song(id)).map_err(|e| format!("{e:#}")),
+                None => Err("That source is turned off.".into()),
+            };
+            let _ = sender.send(Event::Catalogue(Msg::Radio(result, name)));
+        });
+    }
+
+    /// Whether a source can make a radio from a song.
+    pub(super) fn source_has_radio(&self, source: &str) -> bool {
+        catalogue::source(&self.plugins, source).is_some_and(|s| s.info().capabilities.radio)
+    }
+
+    /// The menu of a song on a source's album or playlist page: play, queue, Add to library,
+    /// and radio where the source has one. Keep and Save are absent for stream-only sources.
+    pub(super) fn catalogue_menu(
+        &self,
+        index: usize,
+        selected: &[Track],
+    ) -> Vec<super::menus::Entry> {
+        use super::menus::Entry;
+        let ids: Vec<String> = selected.iter().map(|t| t.id.clone()).collect();
+        let songs = self.catalogue_songs_of(&ids);
+        let many = songs.len() > 1;
+        let mut entries = vec![
+            Entry::item("play", "Play", Some("Enter"), move |this, _, cx| {
+                this.play_view(index, false, cx)
+            }),
+            Entry::item("next", "Play next", Some("Shift+Enter"), |this, _, _| {
+                let selected = this.selected_tracks();
+                this.play_next(selected);
+            }),
+            Entry::item("queue", "Add to queue", Some("Ctrl+Enter"), |this, _, _| {
+                let selected = this.selected_tracks();
+                this.enqueue(selected);
+            }),
+            Entry::Separator,
+            Entry::item(
+                "plus",
+                if many {
+                    format!("Add {} to library", songs.len())
+                } else {
+                    "Add to library".into()
+                },
+                None,
+                {
+                    let songs = songs.clone();
+                    move |this, _, _| this.add_catalogue(songs.clone())
+                },
+            ),
+        ];
+        if let [song] = songs.as_slice()
+            && self.source_has_radio(&song.source.id)
+        {
+            let (source, id, name) = (song.source.id.clone(), song.id.clone(), song.title.clone());
+            entries.push(Entry::item(
+                "radio",
+                "Start radio",
+                None,
+                move |this, _, _| this.catalogue_radio(source.clone(), id.clone(), name.clone()),
+            ));
+        }
+        entries
+    }
+
+    // ---- Pages ----
+
+    /// The header of the open source album or playlist page.
+    pub(super) fn catalogue_header(&self) -> Option<SourceHeader> {
+        let (page, opened) = self.cat.opened.as_ref()?;
+        if *page != self.page {
+            return None;
+        }
+        let first = opened.songs().first();
+        let mut cover = first.map(track_of).unwrap_or_default();
+        let (title, by, link, year, source, artist_page) = match opened {
+            Opened::Album(a) => (
+                &a.album.title,
+                a.album.artist.clone(),
+                &a.album.cover,
+                a.album.year,
+                a.album.source.clone(),
+                (!a.album.artist_id.is_empty()).then(|| Page::Catalogue {
+                    source: a.album.source.id.clone(),
+                    kind: CatKind::Artist,
+                    id: a.album.artist_id.clone(),
+                    title: a.album.artist.clone(),
+                }),
+            ),
+            Opened::Playlist(p) => (
+                &p.playlist.title,
+                p.playlist.owner.clone(),
+                &p.playlist.cover,
+                0,
+                p.playlist.source.clone(),
+                None,
+            ),
+            Opened::Artist(_) => return None,
+        };
+        cover.album = title.clone();
+        cover.album_artist = by.clone();
+        cover.artist = by;
+        cover.year = year;
+        if let Some(path) = cover_path(link) {
+            cover.artwork = Some(path);
+        } else if matches!(opened, Opened::Playlist(_)) {
+            cover.artwork = None;
+        }
+        Some(SourceHeader {
+            cover,
+            songs: opened.songs().to_vec(),
+            source,
+            artist_page,
+        })
+    }
+
+    /// A source page opened: ask the source, on another thread.
+    pub(super) fn load_catalogue_page(&mut self, cx: &mut Context<Self>) {
+        let Page::Catalogue {
+            source, kind, id, ..
+        } = self.page.clone()
+        else {
+            return;
+        };
+        if self
+            .cat
+            .opened
+            .as_ref()
+            .is_some_and(|(page, _)| *page == self.page)
+        {
+            return;
+        }
+        self.cat.opened = None;
+        self.cat.opened_error = None;
+        self.query_error = None;
+        self.explanation = None;
+        self.tracks.clear();
+        self.matched_total = 0;
+        self.groups.clear();
+        self.loading = true;
+        self.loading_since = std::time::Instant::now();
+        let (host, sender, page) = (self.plugins.clone(), self.sender.clone(), self.page.clone());
+        std::thread::spawn(move || {
+            let result = (|| -> Result<Opened, String> {
+                let s = catalogue::source(&host, &source)
+                    .ok_or_else(|| "That source is turned off.".to_string())?;
+                let err = |e: anyhow::Error| format!("{e:#}");
+                Ok(match kind {
+                    CatKind::Album => Opened::Album(s.album(&id).map_err(err)?),
+                    CatKind::Playlist => Opened::Playlist(s.playlist(&id, 0).map_err(err)?),
+                    CatKind::Artist => Opened::Artist(s.artist(&id).map_err(err)?),
+                })
+            })();
+            let _ = sender.send(Event::Catalogue(Msg::Opened(page, result.map(Box::new))));
+        });
+        cx.notify();
+    }
+
+    /// Each source's home shelves, once (Home asks when it opens).
+    pub(super) fn load_catalogue_home(&mut self) {
+        // At most once a minute: Home opens often.
+        if self
+            .cat
+            .home_asked
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(60))
+        {
+            return;
+        }
+        self.cat.home_asked = Some(std::time::Instant::now());
+        let (host, sender) = (self.plugins.clone(), self.sender.clone());
+        std::thread::spawn(move || {
+            let home = catalogue::all(&host)
+                .into_iter()
+                .filter(|s| s.info().capabilities.home)
+                .filter_map(|s| s.home().ok().map(|h| (s.info(), h)))
+                .filter(|(_, h)| !h.shelves.is_empty())
+                .collect();
+            let _ = sender.send(Event::Catalogue(Msg::Home(home)));
+        });
+    }
+
+    // ---- Drawing ----
+
+    /// A part's small title in a source's group, with "All N ›" when it shows fewer than it
+    /// found (a press shows them all, here; a second press shows fewer again).
+    #[allow(clippy::too_many_arguments)]
+    fn source_part_head(
+        &self,
+        g: usize,
+        source: &str,
+        title: &'static str,
+        kind: &'static str,
+        total: usize,
+        shown: usize,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = pal(cx);
+        let key = (source.to_string(), kind);
+        let open = self.cat.expanded.contains(&key);
+        div()
+            .pb_2()
+            .flex()
+            .items_end()
+            .justify_between()
+            .gap_4()
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .when(total > shown || open, |el| {
+                el.child(
+                    div()
+                        .id(SharedString::from(format!("cat-all-{g}-{kind}")))
+                        .text_size(px(12.5))
+                        .text_color(p.ink_2)
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(p.ink))
+                        .child(if open {
+                            "Fewer ›".to_string()
+                        } else {
+                            format!("All {} ›", super::widgets::count(total))
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.cat.expanded.remove(&key) {
+                                this.cat.expanded.insert(key.clone());
+                            }
+                            cx.notify();
+                        })),
+                )
+            })
+    }
+
+    /// The source line under a source page's title: its mark and name.
+    pub(super) fn source_line(
+        &self,
+        source: &catalogue::ItemSource,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = pal(cx);
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .text_size(px(12.))
+            .text_color(p.ink_2)
+            .children(super::marks::mark(Some(source), 12., cx))
+            .child(source.name.clone())
+    }
+
+    /// Search: one group for each source that searches, after the library's own finds.
+    pub(super) fn catalogue_groups(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let groups: Vec<AnyElement> = self
+            .cat
+            .search
+            .iter()
+            .enumerate()
+            .filter_map(|(g, found)| self.catalogue_group(g, found, cx))
+            .collect();
+        (!groups.is_empty()).then(|| div().flex().flex_col().children(groups).into_any_element())
+    }
+
+    fn catalogue_group(
+        &self,
+        g: usize,
+        found: &SourceResults,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let p = pal(cx);
+        let info = &found.source;
+        let source = info.item_source();
+        // Apple Music with no key in this build: it says so in Library, not in each search.
+        if info.id == needle_core::apple_music::source::ID
+            && super::apple_music::view().blocked().is_some()
+        {
+            return None;
+        }
+        let head = div()
+            .px_8()
+            .pt_8()
+            .pb_2()
+            .flex()
+            .items_center()
+            .gap_2()
+            .children(super::marks::mark(Some(&source), 18., cx))
+            .child(display(info.name.clone(), 22.))
+            .child(div().flex_1())
+            .child(faint(
+                if info.stream_only {
+                    format!("Plays from {}. Not in your library.", info.name)
+                } else {
+                    "Not in your library until you add it.".into()
+                },
+                cx,
+            ));
+        let results = match &found.results {
+            Err(error) => {
+                return Some(
+                    div()
+                        .child(head)
+                        .child(div().px_8().child(meta(plain_error(&info.name, error), cx)))
+                        .into_any_element(),
+                );
+            }
+            Ok(r) => r,
+        };
+        if results.songs.is_empty()
+            && results.albums.is_empty()
+            && results.artists.is_empty()
+            && results.playlists.is_empty()
+        {
+            return Some(
+                div()
+                    .child(head)
+                    .child(
+                        div()
+                            .px_8()
+                            .child(meta(format!("{} found nothing.", info.name), cx)),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let songs = results.songs.clone();
+        let id = info.id.clone();
+        let all = |kind: &'static str| self.cat.expanded.contains(&(id.clone(), kind));
+        let rows = results
+            .songs
+            .iter()
+            .take(if all("songs") { usize::MAX } else { SONGS })
+            .enumerate()
+            .map(|(i, song)| {
+                let (list, add) = (songs.clone(), song.clone());
+                let reason = format!("From {}", info.name);
+                let track = track_of(song);
+                div()
+                    .id(("cat-song", g * 1000 + i))
+                    .group("cat-song")
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_2()
+                    .py(px(5.))
+                    .rounded(px(9.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.raised.opacity(0.6)))
+                    .active(|s| s.bg(p.raised))
+                    .child(super::widgets::artwork(Some(&track), 38., cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_size(px(13.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .truncate()
+                                    .child(song.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(p.ink_2)
+                                    .truncate()
+                                    .child(if song.album.is_empty() {
+                                        song.artist.clone()
+                                    } else {
+                                        format!("{} · {}", song.artist, song.album)
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id(("cat-add", g * 1000 + i))
+                            .opacity(0.)
+                            .group_hover("cat-song", |s| s.opacity(1.))
+                            .p_1()
+                            .rounded(px(5.))
+                            .hover(|s| s.bg(p.raised))
+                            .child(glyph("plus").size(px(15.)).text_color(p.ink_2))
+                            .tooltip(|window, cx| {
+                                gpui_component::tooltip::Tooltip::new("Add to library")
+                                    .build(window, cx)
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.add_catalogue(vec![add.clone()]);
+                            })),
+                    )
+                    .child(faint(format_duration(song.duration), cx))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.play_catalogue(&list, i, &reason);
+                        cx.notify();
+                    }))
+            });
+        let rows: Vec<_> = rows.collect();
+        let songs_part = (!results.songs.is_empty()).then(|| {
+            div()
+                .px_8()
+                .flex()
+                .flex_col()
+                .child(self.source_part_head(
+                    g,
+                    &id,
+                    "Songs",
+                    "songs",
+                    results.songs.len(),
+                    SONGS,
+                    cx,
+                ))
+                .children(rows)
+        });
+        // Albums, artists and playlists, each under its own small title as the library's part
+        // has them, each one short row (or all of them, wrapped, after "All N").
+        let part = |title: &'static str,
+                    kind: &'static str,
+                    tiles: Vec<AnyElement>,
+                    width: f32,
+                    this: &Self,
+                    cx: &mut Context<Self>| {
+            (!tiles.is_empty()).then(|| {
+                let total = tiles.len();
+                let open = all(kind);
+                let body = if open {
+                    div()
+                        .px_8()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(20.))
+                        .children(tiles)
+                        .into_any_element()
+                } else {
+                    let fit = (((width - 64.) + 20.) / (TILE + 20.)).floor().max(1.) as usize;
+                    div()
+                        .px_8()
+                        .flex()
+                        .gap(px(20.))
+                        .overflow_hidden()
+                        .children(tiles.into_iter().take(fit))
+                        .into_any_element()
+                };
+                let fit = (((width - 64.) + 20.) / (TILE + 20.)).floor().max(1.) as usize;
+                div()
+                    .pt_4()
+                    .child(
+                        div()
+                            .px_8()
+                            .child(this.source_part_head(g, &id, title, kind, total, fit, cx)),
+                    )
+                    .child(body)
+            })
+        };
+        let width = self.cat.search_width.get();
+        let albums: Vec<AnyElement> = results
+            .albums
+            .iter()
+            .take(TILES)
+            .enumerate()
+            .map(|(j, a)| {
+                self.album_tile(g * 1000 + j, a, TILE, cx)
+                    .into_any_element()
+            })
+            .collect();
+        let artists: Vec<AnyElement> = results
+            .artists
+            .iter()
+            .take(TILES)
+            .enumerate()
+            .map(|(j, a)| {
+                self.artist_tile(g * 1000 + 300 + j, a, TILE, cx)
+                    .into_any_element()
+            })
+            .collect();
+        let playlists: Vec<AnyElement> = results
+            .playlists
+            .iter()
+            .take(TILES)
+            .enumerate()
+            .map(|(j, l)| {
+                self.playlist_tile(g * 1000 + 600 + j, l, TILE, cx)
+                    .into_any_element()
+            })
+            .collect();
+        let albums = part("Albums", "albums", albums, width, self, cx);
+        let artists = part("Artists", "artists", artists, width, self, cx);
+        let playlists = part("Playlists", "playlists", playlists, width, self, cx);
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .child(head)
+                .children(songs_part)
+                .children(albums)
+                .children(artists)
+                .children(playlists)
+                .into_any_element(),
+        )
+    }
+
+    /// A source's tile: Needle's own tile (the Home and Search one) at the size asked, its
+    /// cover lifting on hover, with the play button on it.
+    fn cat_tile(&self, index: usize, tile: Tile, cx: &mut Context<Self>) -> Stateful<Div> {
+        let Tile {
+            title,
+            subtitle,
+            cover: link,
+            round,
+            size,
+            open,
+            play,
+        } = tile;
+        let path = cover_path(&link);
+        let art = cover(path.as_deref(), &seed(&title, &subtitle), size, cx);
+        let glow = super::motion::enabled(cx).then(|| self.cover_glow(path.as_deref(), cx));
+        div()
+            .id(("cat-tile", index))
+            .group("tile")
+            .w(px(size))
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .cursor_pointer()
+            .child(
+                div()
+                    .relative()
+                    .mb_2()
+                    .rounded(if round { px(size) } else { px(8.) })
+                    .shadow_md()
+                    .when_some(glow, |el, glow| {
+                        el.group_hover("tile", move |s| s.top(px(-2.)).shadow(glow.clone()))
+                    })
+                    .child(
+                        div()
+                            .rounded(if round { px(size) } else { px(8.) })
+                            .overflow_hidden()
+                            .child(art),
+                    )
+                    .when(size >= TILE, |el| {
+                        el.child(self.source_play_button(index, size, play, cx))
+                    }),
+            )
+            .child(
+                div()
+                    .text_size(px(13.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .truncate()
+                    .when(round, |el| el.text_center())
+                    .child(title),
+            )
+            .when(!subtitle.is_empty(), |el| {
+                el.child(
+                    meta(subtitle, cx)
+                        .truncate()
+                        .when(round, |el| el.text_center()),
+                )
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if let Some(page) = &open {
+                    this.navigate(page.clone(), window, cx)
+                }
+            }))
+    }
+
+    /// The play button on a source's tile, as Needle's own tiles have it.
+    fn source_play_button(
+        &self,
+        index: usize,
+        size: f32,
+        play: TilePlay,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = pal(cx);
+        let button = (size * 0.22).clamp(34., 46.);
+        div()
+            .id(("cat-tile-play", index))
+            .absolute()
+            .right(px(10.))
+            .bottom(px(10.))
+            .size(px(button))
+            .rounded_full()
+            .bg(p.accent)
+            .shadow_lg()
+            .flex()
+            .items_center()
+            .justify_center()
+            .opacity(0.)
+            .group_hover("tile", |s| s.opacity(1.))
+            .hover(|s| s.bg(p.accent.opacity(0.88)))
+            .active(|s| s.bg(p.accent.opacity(0.7)))
+            .child(
+                glyph("play")
+                    .size(px(button * 0.42))
+                    .text_color(p.accent_ink),
+            )
+            .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new("Play").build(window, cx))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                match &play {
+                    TilePlay::Page(page) => this.play_source_page(page.clone()),
+                    TilePlay::Songs(songs, start, reason) => {
+                        this.play_catalogue(songs, *start, reason)
+                    }
+                }
+                cx.notify();
+            }))
+    }
+
+    /// Play a source's album, playlist or artist (its top songs) from its tile.
+    pub(super) fn play_source_page(&mut self, page: Page) {
+        let Page::Catalogue {
+            source,
+            kind,
+            id,
+            title,
+        } = page
+        else {
+            return;
+        };
+        let (host, sender) = (self.plugins.clone(), self.sender.clone());
+        std::thread::spawn(move || {
+            let result = (|| -> Result<Vec<CatalogueSong>, String> {
+                let s = catalogue::source(&host, &source)
+                    .ok_or_else(|| "That source is turned off.".to_string())?;
+                let err = |e: anyhow::Error| format!("{e:#}");
+                Ok(match kind {
+                    CatKind::Album => s.album(&id).map_err(err)?.songs,
+                    CatKind::Playlist => s.playlist(&id, 0).map_err(err)?.songs,
+                    CatKind::Artist => s.artist(&id).map_err(err)?.songs,
+                })
+            })();
+            let _ = sender.send(Event::Catalogue(Msg::Play(result, format!("From {title}"))));
+        });
+    }
+
+    pub(super) fn album_tile(
+        &self,
+        index: usize,
+        a: &CatalogueAlbum,
+        size: f32,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let sub = match (a.artist.is_empty(), a.year > 0) {
+            (false, true) => format!("{} · {}", a.artist, a.year),
+            (false, false) => a.artist.clone(),
+            (true, true) => a.year.to_string(),
+            (true, false) => String::new(),
+        };
+        let page = Page::Catalogue {
+            source: a.source.id.clone(),
+            kind: CatKind::Album,
+            id: a.id.clone(),
+            title: a.title.clone(),
+        };
+        self.cat_tile(
+            index,
+            Tile {
+                title: a.title.clone(),
+                subtitle: sub,
+                cover: a.cover.clone(),
+                round: false,
+                size,
+                open: Some(page.clone()),
+                play: TilePlay::Page(page),
+            },
+            cx,
+        )
+    }
+
+    pub(super) fn artist_tile(
+        &self,
+        index: usize,
+        a: &CatalogueArtist,
+        size: f32,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let page = Page::Catalogue {
+            source: a.source.id.clone(),
+            kind: CatKind::Artist,
+            id: a.id.clone(),
+            title: a.name.clone(),
+        };
+        self.cat_tile(
+            index,
+            Tile {
+                title: a.name.clone(),
+                subtitle: String::new(),
+                cover: a.cover.clone(),
+                round: true,
+                size,
+                open: Some(page.clone()),
+                play: TilePlay::Page(page),
+            },
+            cx,
+        )
+    }
+
+    pub(super) fn playlist_tile(
+        &self,
+        index: usize,
+        l: &CataloguePlaylist,
+        size: f32,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let sub = match (l.owner.is_empty(), l.count > 0) {
+            (false, true) => format!("{} · {} songs", l.owner, l.count),
+            (false, false) => l.owner.clone(),
+            (true, true) => format!("{} songs", l.count),
+            (true, false) => String::new(),
+        };
+        let page = Page::Catalogue {
+            source: l.source.id.clone(),
+            kind: CatKind::Playlist,
+            id: l.id.clone(),
+            title: l.title.clone(),
+        };
+        self.cat_tile(
+            index,
+            Tile {
+                title: l.title.clone(),
+                subtitle: sub,
+                cover: l.cover.clone(),
+                round: false,
+                size,
+                open: Some(page.clone()),
+                play: TilePlay::Page(page),
+            },
+            cx,
+        )
+    }
+
+    /// A source's song as a tile (a Home shelf of songs): a press plays it and the songs after.
+    fn song_tile(
+        &self,
+        index: usize,
+        songs: &[CatalogueSong],
+        at: usize,
+        reason: String,
+        size: f32,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let song = &songs[at];
+        let (list, again) = (songs.to_vec(), reason.clone());
+        self.cat_tile(
+            index,
+            Tile {
+                title: song.title.clone(),
+                subtitle: song.artist.clone(),
+                cover: song.cover.clone(),
+                round: false,
+                size,
+                open: None,
+                play: TilePlay::Songs(songs.to_vec(), at, reason),
+            },
+            cx,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.play_catalogue(&list, at, &again);
+            cx.notify();
+        }))
+    }
+
+    /// A source's artist: their photo and name across the top as on Needle's artist page, top
+    /// songs, then albums and singles.
+    pub(super) fn catalogue_artist_page(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        let Some((_, Opened::Artist(page))) = &self.cat.opened else {
+            let line = self
+                .cat
+                .opened_error
+                .clone()
+                .unwrap_or_else(|| "Loading…".into());
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(meta(line, cx))
+                .into_any_element();
+        };
+        let artist = &page.artist;
+        let photo = cover_path(&artist.cover);
+        let songs = page.songs.clone();
+        let reason = format!("From {}", artist.name);
+        let photo_size = if width < 760. { 150. } else { 196. };
+        let banner = div()
+            .px_6()
+            .pt(px(34.))
+            .pb_6()
+            .flex()
+            .items_end()
+            .gap_5()
+            .child(
+                div()
+                    .rounded_full()
+                    .overflow_hidden()
+                    .shadow_lg()
+                    .child(cover(photo.as_deref(), &artist.name, photo_size, cx)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        display(artist.name.clone(), if width < 760. { 34. } else { 46. })
+                            .truncate(),
+                    )
+                    .child(self.source_line(&artist.source, cx))
+                    .child(
+                        div()
+                            .mt_4()
+                            .flex()
+                            .gap_2()
+                            .child({
+                                let (songs, reason) = (songs.clone(), reason.clone());
+                                gpui_component::button::Button::new("cat-artist-play")
+                                    .primary()
+                                    .icon(super::widgets::icon("play"))
+                                    .label("Play")
+                                    .disabled(songs.is_empty())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.play_catalogue(&songs, 0, &reason);
+                                        cx.notify();
+                                    }))
+                            })
+                            .child({
+                                let songs = songs.clone();
+                                gpui_component::button::Button::new("cat-artist-add")
+                                    .icon(super::widgets::icon("plus"))
+                                    .label("Add top songs to library")
+                                    .disabled(songs.is_empty())
+                                    .on_click(cx.listener(move |this, _, _, _| {
+                                        this.add_catalogue(songs.clone())
+                                    }))
+                            }),
+                    ),
+            );
+        let top = (!page.songs.is_empty()).then(|| {
+            div()
+                .px_6()
+                .flex()
+                .flex_col()
+                .child(super::widgets::heading("Top songs").pb_2())
+                .children(page.songs.iter().take(10).enumerate().map(|(i, song)| {
+                    let (list, reason) = (songs.clone(), reason.clone());
+                    let track = track_of(song);
+                    div()
+                        .id(("cat-top", i))
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .px_2()
+                        .py(px(5.))
+                        .rounded(px(8.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(p.raised.opacity(0.6)))
+                        .child(
+                            div()
+                                .w(px(18.))
+                                .text_size(px(12.))
+                                .text_color(p.ink_3)
+                                .child((i + 1).to_string()),
+                        )
+                        .child(super::widgets::artwork(Some(&track), 38., cx))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_size(px(13.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .truncate()
+                                        .child(song.title.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(p.ink_2)
+                                        .truncate()
+                                        .child(song.album.clone()),
+                                ),
+                        )
+                        .child(faint(format_duration(song.duration), cx))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.play_catalogue(&list, i, &reason);
+                            cx.notify();
+                        }))
+                }))
+        });
+        let shelf_of = |title: &'static str,
+                        albums: &[CatalogueAlbum],
+                        base: usize,
+                        cx: &mut Context<Self>| {
+            (!albums.is_empty()).then(|| {
+                let tiles = albums
+                    .iter()
+                    .enumerate()
+                    .map(|(j, a)| self.album_tile(base + j, a, TILE, cx).into_any_element())
+                    .collect();
+                div()
+                    .pt_6()
+                    .child(div().px_6().child(super::widgets::heading(title).pb_2()))
+                    .child(shelf(("cat-artist-shelf", base), tiles))
+            })
+        };
+        let albums = shelf_of("Albums", &page.albums, 7_000, cx);
+        let singles = shelf_of("Singles", &page.singles, 7_500, cx);
+        div()
+            .id("cat-artist-page")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.artist_scroll)
+            .pb(px(40.) + self.foot_room())
+            .child(banner)
+            .children(top)
+            .children(albums)
+            .children(singles)
+            .into_any_element()
+    }
+
+    /// Home: each source's shelves (its recently played and its first picks), each titled with
+    /// the source's mark, at the end of Home.
+    pub(super) fn catalogue_home_shelves(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut out = vec![];
+        for (s, (info, home)) in self.cat.home.iter().enumerate() {
+            let source = info.item_source();
+            for (k, shelf_data) in home.shelves.iter().take(HOME_SHELVES).enumerate() {
+                let base = 20_000 + s * 1000 + k * 100;
+                let mut tiles: Vec<AnyElement> = vec![];
+                let songs = shelf_data.songs.clone();
+                let reason = format!("From {}", info.name);
+                for j in 0..songs.len().min(TILES) {
+                    tiles.push(
+                        self.song_tile(base + j, &songs, j, reason.clone(), HOME_TILE, cx)
+                            .into_any_element(),
+                    );
+                }
+                tiles.extend(
+                    shelf_data
+                        .albums
+                        .iter()
+                        .take(TILES)
+                        .enumerate()
+                        .map(|(j, a)| {
+                            self.album_tile(base + 20 + j, a, HOME_TILE, cx)
+                                .into_any_element()
+                        }),
+                );
+                tiles.extend(
+                    shelf_data
+                        .playlists
+                        .iter()
+                        .take(TILES)
+                        .enumerate()
+                        .map(|(j, l)| {
+                            self.playlist_tile(base + 40 + j, l, HOME_TILE, cx)
+                                .into_any_element()
+                        }),
+                );
+                tiles.extend(
+                    shelf_data
+                        .artists
+                        .iter()
+                        .take(TILES)
+                        .enumerate()
+                        .map(|(j, a)| {
+                            self.artist_tile(base + 60 + j, a, HOME_TILE, cx)
+                                .into_any_element()
+                        }),
+                );
+                if tiles.is_empty() {
+                    continue;
+                }
+                out.push(
+                    div()
+                        .pt_6()
+                        .child(
+                            div()
+                                .px_8()
+                                .pb_3()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .children(super::marks::mark(Some(&source), 16., cx))
+                                .child(display(shelf_data.title.clone(), 22.)),
+                        )
+                        .child(shelf(("cat-home", base), tiles))
+                        .into_any_element(),
+                );
+            }
+        }
+        out
+    }
+}
+
+/// A source's error in the listener's words.
+pub fn plain_error(name: &str, error: &str) -> String {
+    let lower = error.to_lowercase();
+    if lower.contains("could not reach") || lower.contains("network") || lower.contains("connect") {
+        format!("{name} cannot be reached. Check the network.")
+    } else if lower.contains("not set up") {
+        format!("{name} is not set up in this build.")
+    } else {
+        format!("{name} could not search: {error}")
+    }
+}
+
+fn shelf(id: impl Into<ElementId>, tiles: Vec<AnyElement>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .overflow_x_scroll()
+        .sideways_only()
+        .child(div().px_8().flex().gap(px(20.)).children(tiles))
+}

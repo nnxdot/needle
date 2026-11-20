@@ -137,6 +137,10 @@ impl AppView {
         )
         .with_size(px(super::chrome::BAR_ICON))
         .when(changed, |b| b.text_color(p.accent))
+        // Resting for this song (it cannot change speed): greyed; it still opens, to say why.
+        .when(self.resting(super::resting::Tool::Speed), |b| {
+            b.opacity(0.45)
+        })
         .on_click(cx.listener(|this, _, window, cx| {
             let position = window.mouse_position() - point(px(0.), px(16.));
             this.open_tool(Tool::Speed, position, cx);
@@ -387,7 +391,8 @@ impl AppView {
         let p = pal(cx);
         let tempo = self.playback.tempo;
         let song_only = self.playback.tempo_song_only;
-        let available = self.playback.tempo_available;
+        let resting = self.resting(super::resting::Tool::Speed);
+        let available = self.playback.tempo_available && !resting;
         let chips = SPEED_PRESETS
             .iter()
             .enumerate()
@@ -454,7 +459,11 @@ impl AppView {
                         .text_size(px(12.))
                         .text_color(p.ink_3)
                         .mb(px(6.))
-                        .child("Off while exclusive output is on, so the sound stays untouched."),
+                        .child(if resting {
+                            super::resting::rest_line(&self.playing_from())
+                        } else {
+                            "Off while exclusive output is on, so the sound stays untouched.".into()
+                        }),
                 )
             })
             .child(self.pane_row(

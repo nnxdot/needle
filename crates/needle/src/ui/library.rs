@@ -152,6 +152,12 @@ impl AppView {
             Page::MoodMap => self.mood_view(width, cx),
             Page::Radio => self.radio_view(width, cx),
             Page::Search => self.search_view(width, cx),
+            // A source's pages show also with no music of one's own.
+            Page::Catalogue {
+                kind: super::catalogue_ui::CatKind::Artist,
+                ..
+            } => self.catalogue_artist_page(width, cx),
+            Page::Catalogue { .. } => self.collection(width, window, cx).into_any_element(),
             _ if self.total == 0 && self.scan.is_none() && !self.loading => {
                 self.onboarding(cx).into_any_element()
             }
@@ -274,10 +280,12 @@ impl AppView {
         let can_play = (!self.tracks.is_empty()
             || matches!(self.page, Page::Artist(_)) && !self.groups.is_empty())
             && self.query_error.is_none();
+        // A source's album or playlist: its own cover, artist (or owner), year, and source.
+        let source_page = self.catalogue_header();
         let album_art = if let Page::Album { .. } = &self.page {
             self.tracks.first().cloned()
         } else {
-            None
+            source_page.as_ref().map(|s| s.cover.clone())
         };
         let artist = if let Page::Artist(name) = &self.page {
             Some(name.clone())
@@ -332,7 +340,10 @@ impl AppView {
                 .when(
                     matches!(self.page, Page::Album { .. })
                         && !self.tracks.is_empty()
-                        && self.tracks.iter().all(|t| t.is_streamed()),
+                        && self
+                            .tracks
+                            .iter()
+                            .all(|t| t.is_streamed() && !needle_core::sources::is_stream_only(t)),
                     |el| {
                         let kept = self.tracks.iter().all(needle_core::sources::is_kept);
                         let ids: Vec<String> = self.tracks.iter().map(|t| t.id.clone()).collect();
@@ -395,9 +406,9 @@ impl AppView {
                 )
                 // Read-only on its server: no Edit (its name and songs are the server's).
                 .when_some(
-                    playlist
-                        .clone()
-                        .filter(|l| !super::playlist_saves::read_only(l)),
+                    playlist.clone().filter(|l| {
+                        !super::playlist_saves::read_only(l) && !super::playlist_saves::locked(l)
+                    }),
                     |el, list| {
                         el.child(
                             Button::new("edit-playlist")
@@ -415,7 +426,19 @@ impl AppView {
                         )
                     },
                 )
-                .when(playlist.is_none(), |el| {
+                .when_some(source_page.as_ref().map(|s| s.songs.clone()), |el, songs| {
+                    el.child(
+                        Button::new("source-add")
+                            .icon(icon("plus"))
+                            .when(!tight, |b| b.label("Add to library"))
+                            .tooltip("Add these songs to your library. They still play from where they are.")
+                            .disabled(songs.is_empty())
+                            .on_click(cx.listener(move |this, _, _, _| {
+                                this.add_catalogue(songs.clone())
+                            })),
+                    )
+                })
+                .when(playlist.is_none() && source_page.is_none(), |el| {
                     el.child(
                         icon_button("save-view", "plus", "Save as a playlist").on_click(
                             cx.listener(|this, _, window, cx| {
@@ -527,24 +550,34 @@ impl AppView {
                         } else {
                             track.album_artist.clone()
                         };
-                        let page = Page::Artist(artist_name.clone());
+                        let page = source_page
+                            .as_ref()
+                            .map(|s| s.artist_page.clone())
+                            .unwrap_or_else(|| Some(Page::Artist(artist_name.clone())));
                         el.child(
                             div()
                                 .id("album-artist")
                                 .text_size(px(14.))
                                 .font_weight(FontWeight::MEDIUM)
-                                .cursor_pointer()
-                                .hover(|s| s.underline())
+                                .when(page.is_some(), |el| {
+                                    el.cursor_pointer().hover(|s| s.underline())
+                                })
                                 .child(if artist_name.is_empty() {
                                     "Unknown artist".into()
                                 } else {
                                     artist_name
                                 })
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.navigate(page.clone(), window, cx)
+                                    if let Some(page) = &page {
+                                        this.navigate(page.clone(), window, cx)
+                                    }
                                 })),
                         )
                     })
+                    .when_some(
+                        source_page.as_ref().map(|s| s.source.clone()),
+                        |el, source| el.child(self.source_line(&source, cx).mt_1()),
+                    )
                     .when(fold < 0.5, |el| {
                         el.child(
                             meta(
@@ -552,7 +585,7 @@ impl AppView {
                                     Some(track) => [
                                         (track.year > 0).then(|| track.year.to_string()),
                                         Some(summary.clone()),
-                                        Some(quality(track)),
+                                        Some(quality(track)).filter(|q| !q.is_empty()),
                                     ]
                                     .into_iter()
                                     .flatten()
@@ -592,6 +625,13 @@ impl AppView {
         // server lets this person only read it (then it cannot be deleted either).
         let on_server = playlist.server.is_some();
         let read_only = super::playlist_saves::read_only(&playlist);
+        // On a service that lets only songs be added (Apple Music): no Delete, and its line.
+        let locked = super::playlist_saves::locked(&playlist);
+        let source = super::marks::playlist_source(&playlist);
+        let source_name = source.as_ref().map(|s| s.name.clone()).unwrap_or_default();
+        let mark = source
+            .as_ref()
+            .and_then(|s| super::marks::mark(Some(s), 12., cx));
         Some(
             div()
                 .px_6()
@@ -611,16 +651,13 @@ impl AppView {
                             .gap_1()
                             .text_size(px(12.))
                             .text_color(p.ink_2)
-                            .child(
-                                glyph("server")
-                                    .flex_shrink_0()
-                                    .size(px(12.))
-                                    .text_color(p.ink_3),
-                            )
-                            .child(div().min_w_0().truncate().child(if read_only {
-                                "Read-only on the server"
+                            .children(mark)
+                            .child(div().min_w_0().truncate().child(if locked {
+                                format!("On {source_name}: songs you add go there too. Change the rest in {source_name}.")
+                            } else if read_only {
+                                "Read-only on the server".to_string()
                             } else {
-                                "On your music server: changes here are saved there too"
+                                "On your music server: changes here are saved there too".to_string()
                             })),
                     )
                 })
@@ -649,7 +686,7 @@ impl AppView {
                         })),
                 )
                 .child(div().flex_1())
-                .when(!read_only, |el| {
+                .when(!read_only && !locked, |el| {
                     el.child(
                         Button::new("delete-playlist")
                             .flex_shrink_0()
@@ -978,7 +1015,15 @@ impl AppView {
 
     fn table(&self, width: f32, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
-        let album_view = matches!(self.page, Page::Album { .. });
+        // A source's album shows as Needle's own album page does.
+        let album_view = matches!(
+            self.page,
+            Page::Album { .. }
+                | Page::Catalogue {
+                    kind: super::catalogue_ui::CatKind::Album,
+                    ..
+                }
+        );
         let columns = self.visible_columns(width, album_view);
         let spare = super::columns::spare(width, &columns);
         // The favorite heart sits just before Time.
@@ -1250,12 +1295,7 @@ impl AppView {
                                     .child(track.title.clone()),
                             )
                             .when(streamed && !artist_line, |el| {
-                                el.child(
-                                    glyph("server")
-                                        .flex_shrink_0()
-                                        .size(px(11.))
-                                        .text_color(p.ink_3),
-                                )
+                                el.children(super::marks::track_mark(track, 11., cx))
                             })
                             .when(track.missing, |el| {
                                 el.child(
@@ -1281,12 +1321,7 @@ impl AppView {
                                 .text_size(px(12.))
                                 .text_color(p.ink_2)
                                 .when(streamed, |el| {
-                                    el.child(
-                                        glyph("server")
-                                            .flex_shrink_0()
-                                            .size(px(11.))
-                                            .text_color(p.ink_3),
-                                    )
+                                    el.children(super::marks::track_mark(track, 11., cx))
                                 })
                                 .child(div().min_w_0().truncate().child(
                                     if show_album || album_view {
@@ -1516,11 +1551,7 @@ impl AppView {
                     .when(round, |el| el.text_center())
                     .child(group.title.clone()),
             )
-            .child(
-                meta(group.subtitle.clone(), cx)
-                    .truncate()
-                    .when(round, |el| el.text_center()),
-            )
+            .child(self.group_line(group, round, cx))
             .on_mouse_down(MouseButton::Right, {
                 let page = page.clone();
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {

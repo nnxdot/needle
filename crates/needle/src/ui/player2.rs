@@ -214,6 +214,7 @@ impl AppView {
         let p = pal(cx);
         let current = self.playback.current.as_ref().map(|i| i.track.clone());
         let (path, path_detail, exclusive) = self.signal_path(cx);
+        let source_mark = self.playing_mark(cx);
         div()
             .flex_1()
             .min_w_0()
@@ -353,7 +354,7 @@ impl AppView {
                     ),
             )
             .when(!narrow && !path.is_empty(), |el| {
-                el.child(
+                el.children(source_mark).child(
                     div()
                         .id("signal-path")
                         .flex_shrink_0()

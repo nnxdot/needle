@@ -515,11 +515,18 @@ impl AppView {
                                 .when(
                                     playlist.server.is_some() && self.settings.server_mark && !rail,
                                     |el| {
-                                        el.child(
-                                            glyph("server")
-                                                .flex_shrink_0()
-                                                .size(px(11.))
-                                                .text_color(p.ink_3),
+                                        el.children(
+                                            super::marks::playlist_source(playlist)
+                                                .and_then(|s| super::marks::mark(Some(&s), 11., cx))
+                                                .or_else(|| {
+                                                    Some(
+                                                        glyph("server")
+                                                            .flex_shrink_0()
+                                                            .size(px(11.))
+                                                            .text_color(p.ink_3)
+                                                            .into_any_element(),
+                                                    )
+                                                }),
                                         )
                                     },
                                 )
@@ -710,6 +717,22 @@ impl AppView {
         };
         let track = &item.track;
         let source = quality(track);
+        // A song in an outside player: Needle's own output is closed while it plays.
+        if let Some(now) = &self.playback.outside {
+            let source = if source.is_empty() {
+                "AAC".to_string()
+            } else {
+                source
+            };
+            return (
+                source.clone(),
+                format!(
+                    "{source} · plays in {}'s own player, outside Needle's sound engine",
+                    now.name
+                ),
+                false,
+            );
+        }
         if self.playback.output_rate == 0 {
             return (
                 source.clone(),
@@ -819,6 +842,8 @@ impl AppView {
         let current = self.playback.current.as_ref().map(|i| i.track.clone());
         let wide = width > px(1180.);
         let (path, path_detail, exclusive) = self.signal_path(cx);
+        // Where the playing song is from: its mark beside the format chip.
+        let source_mark = self.playing_mark(cx);
         let floating = self.on_glass();
         div()
             .h(px(match (floating, lyrics_under) {
@@ -1008,32 +1033,41 @@ impl AppView {
                     .when(!path.is_empty(), |el| {
                         el.child(
                             div()
-                                .id("signal-path")
-                                .mr_1()
-                                .px_2()
-                                .py(px(1.))
-                                .rounded(px(5.))
                                 .flex()
                                 .items_center()
-                                .gap(px(5.))
-                                .max_w_full()
-                                .text_size(px(11.))
-                                .text_color(if exclusive { p.accent } else { p.ink_2 })
-                                .bg(if exclusive { p.accent_soft } else { p.raised })
-                                .cursor_pointer()
-                                .child(glyph("signal").size(px(12.)).text_color(if exclusive {
-                                    p.accent
-                                } else {
-                                    p.ink_2
-                                }))
-                                .child(div().truncate().child(path.clone()))
-                                .tooltip(move |window, cx| {
-                                    gpui_component::tooltip::Tooltip::new(path_detail.clone())
-                                        .build(window, cx)
-                                })
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.navigate(Page::Settings, window, cx)
-                                })),
+                                .gap(px(6.))
+                                .children(source_mark)
+                                .child(
+                                    div()
+                                        .id("signal-path")
+                                        .mr_1()
+                                        .px_2()
+                                        .py(px(1.))
+                                        .rounded(px(5.))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.))
+                                        .max_w_full()
+                                        .text_size(px(11.))
+                                        .text_color(if exclusive { p.accent } else { p.ink_2 })
+                                        .bg(if exclusive { p.accent_soft } else { p.raised })
+                                        .cursor_pointer()
+                                        .child(
+                                            glyph("signal").size(px(12.)).text_color(
+                                                if exclusive { p.accent } else { p.ink_2 },
+                                            ),
+                                        )
+                                        .child(div().truncate().child(path.clone()))
+                                        .tooltip(move |window, cx| {
+                                            gpui_component::tooltip::Tooltip::new(
+                                                path_detail.clone(),
+                                            )
+                                            .build(window, cx)
+                                        })
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.navigate(Page::Settings, window, cx)
+                                        })),
+                                ),
                         )
                     })
                     .child(
@@ -1114,13 +1148,14 @@ impl AppView {
             .when(looping || self.loop_start.is_some(), |b| {
                 b.text_color(p.accent)
             })
-            .disabled(current.is_none())
-            .tooltip(if looping {
-                "A–B loop on · click to clear"
-            } else if self.loop_start.is_some() {
-                "Point A set · click again to set B and start looping"
-            } else {
-                "A–B loop · click to set point A"
+            .disabled(current.is_none() || self.resting(super::resting::Tool::AbLoop))
+            .tooltip(match self.rest_tip(super::resting::Tool::AbLoop) {
+                Some(line) => line,
+                None if looping => "A–B loop on · click to clear".into(),
+                None if self.loop_start.is_some() => {
+                    "Point A set · click again to set B and start looping".into()
+                }
+                None => "A–B loop · click to set point A".into(),
             })
             .on_click(cx.listener(|this, _, _, cx| {
                 this.step_loop();
@@ -1780,10 +1815,15 @@ impl AppView {
                                             let album = super::album_page(track);
                                             // Centred by its row, so the hover style (which
                                             // knows nothing of alignment) cannot move it.
+                                            // The song's source mark before it (this
+                                            // layout has no format chip).
                                             div()
                                                 .flex()
                                                 .justify_center()
+                                                .items_center()
+                                                .gap_1()
                                                 .min_w_0()
+                                                .children(self.playing_mark(cx))
                                                 .child(
                                                     div()
                                                         .id("top-now-title")

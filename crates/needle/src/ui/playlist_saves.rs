@@ -24,6 +24,31 @@ pub(super) fn read_only(playlist: &Playlist) -> bool {
     playlist.server.as_ref().is_some_and(|s| s.read_only)
 }
 
+/// What the service a playlist lives on refuses for it (Apple Music: renaming, reordering,
+/// taking a song out, deleting): its plain line ("… Do this in Apple Music."), or none.
+pub(super) fn refuses(
+    playlist: &Playlist,
+    change: needle_core::catalogue::Change,
+) -> Option<String> {
+    let plugin = &playlist.server.as_ref()?.plugin;
+    needle_core::catalogue::built_in(plugin)?.refuses(change)
+}
+
+/// A playlist whose service lets songs be added but nothing else (an Apple Music playlist): no
+/// Edit, no reorder, no "Remove from this playlist", no Delete, as for a read-only server
+/// playlist; adding songs stays.
+pub(super) fn locked(playlist: &Playlist) -> bool {
+    use needle_core::catalogue::Change;
+    [
+        Change::RenamePlaylist,
+        Change::DeletePlaylist,
+        Change::ReorderPlaylist,
+        Change::RemoveFromPlaylist,
+    ]
+    .into_iter()
+    .any(|change| refuses(playlist, change).is_some())
+}
+
 /// A playlist songs can be added to: one of picked songs, not read-only on its server.
 pub(super) fn takes_songs(playlist: &Playlist) -> bool {
     playlist.query.is_none() && !read_only(playlist)
@@ -362,5 +387,31 @@ mod tests {
             saved_note(&own).as_deref(),
             Some("Your version is kept as “Mix 2”.")
         );
+    }
+
+    #[test]
+    fn a_service_playlist_takes_songs_but_nothing_else() {
+        super::super::am_demo::register_for_tests();
+        let on = |plugin: &str| Playlist {
+            name: "Mix".into(),
+            server: Some(needle_core::model::ServerPlaylist {
+                plugin: plugin.into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let apple = on(needle_core::apple_music::source::ID);
+        use super::{locked, refuses, takes_songs};
+        assert!(locked(&apple));
+        assert!(takes_songs(&apple));
+        assert!(
+            refuses(&apple, needle_core::catalogue::Change::DeletePlaylist)
+                .unwrap()
+                .ends_with("Do this in Apple Music.")
+        );
+        // A music server's playlist is as before.
+        let server = on("subsonic");
+        assert!(!locked(&server));
+        assert!(takes_songs(&server));
     }
 }

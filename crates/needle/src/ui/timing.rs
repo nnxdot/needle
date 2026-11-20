@@ -192,6 +192,11 @@ impl AppView {
                 .into_any_element();
         };
         let playing_this = self.timing_position().is_some();
+        // The song playing now cannot be timed here (no exact time from its player): the page
+        // waits, keeping the work, and never closes by itself.
+        let waiting = self
+            .resting(super::resting::Tool::TimingEditor)
+            .then(|| super::resting::waiting_line(&self.playing_from()));
         let header = div()
             .flex()
             .items_end()
@@ -210,7 +215,8 @@ impl AppView {
                             cx,
                         )
                         .truncate(),
-                    ),
+                    )
+                    .children(waiting.map(|line| faint(line, cx))),
             )
             .when(timing.writing.is_none(), |el| {
                 el.child(segmented(

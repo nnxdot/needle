@@ -179,6 +179,10 @@ impl AppView {
             .flex_col()
             .gap_3()
             .when(big, |el| el.child(strong(format!("Stems · {}", track.title))))
+            // The song playing now cannot have stems (Apple Music): this waits, in its place.
+            .when(self.resting(super::resting::Tool::Stems), |el| {
+                el.child(meta(super::resting::waiting_line(&self.playing_from()), cx).w_full())
+            })
             .when(!ready && job.is_none(), |el| {
                 el.child(meta(
                     if stems::model_ready(&self.library) {

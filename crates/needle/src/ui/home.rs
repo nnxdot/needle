@@ -17,6 +17,8 @@ const TILE: f32 = 164.;
 
 impl AppView {
     pub(super) fn load_home(&mut self) {
+        self.load_catalogue_home();
+        self.refresh_source_index();
         let library = self.library.clone();
         let sender = self.sender.clone();
         std::thread::spawn(move || {
@@ -200,6 +202,8 @@ impl AppView {
                         .child(self.shelf_row(i, tiles, cx))
                 },
             ))
+            // Each catalogue source's own shelves (Recently played, its picks), with its mark.
+            .children(self.catalogue_home_shelves(cx))
     }
 
     /// December's card: the year in music is ready.
@@ -546,11 +550,7 @@ impl AppView {
                     .when(round, |el| el.text_center())
                     .child(group.title.clone()),
             )
-            .child(
-                meta(group.subtitle.clone(), cx)
-                    .truncate()
-                    .when(round, |el| el.text_center()),
-            )
+            .child(self.group_line(group, round, cx))
             .on_mouse_down(MouseButton::Right, {
                 let page = open.clone();
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {

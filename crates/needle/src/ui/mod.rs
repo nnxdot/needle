@@ -1,11 +1,17 @@
+#[cfg(debug_assertions)]
+mod am_demo;
+mod am_token;
 mod ambient;
 mod appearance;
+mod apple_music;
+mod apple_music_ui;
 mod artist;
 mod artist_photos;
 mod artists_ui;
 mod assets;
 mod bench;
 mod big_looks;
+mod catalogue_ui;
 mod chrome;
 mod columns;
 mod crate_view;
@@ -25,6 +31,7 @@ mod insights;
 mod library;
 mod lyric_card;
 mod lyrics;
+mod marks;
 mod media_keys;
 mod menus;
 mod mini;
@@ -42,11 +49,13 @@ mod playlist_art;
 mod playlist_editor;
 mod playlist_saves;
 mod plugin_ask;
+mod plugin_link_ui;
 mod plugin_ui;
 mod queue_drag;
 mod radio;
 mod radio_page;
 mod remote_ui;
+mod resting;
 mod search_page;
 mod server_search;
 mod shortcuts_ui;
@@ -261,6 +270,14 @@ pub enum Page {
         plugin: String,
         name: String,
     },
+    /// An album, playlist, or artist of a catalogue source (Apple Music, or a plugin), in
+    /// Needle's own pages, filled from the source.
+    Catalogue {
+        source: String,
+        kind: catalogue_ui::CatKind,
+        id: String,
+        title: String,
+    },
 }
 impl Page {
     fn title(&self) -> String {
@@ -295,6 +312,7 @@ impl Page {
             Self::Radio => "Radio".into(),
             Self::Search => "Search".into(),
             Self::Source { name, .. } => name.clone(),
+            Self::Catalogue { title, .. } => title.clone(),
         }
     }
     /// The rule behind the page, before any search text is applied.
@@ -330,6 +348,10 @@ impl Page {
                 | Self::MoodMap
                 | Self::Radio
                 | Self::Search
+                | Self::Catalogue {
+                    kind: catalogue_ui::CatKind::Artist,
+                    ..
+                }
         )
     }
     pub fn is_grid(&self) -> bool {
@@ -523,6 +545,10 @@ enum Event {
     ServicesChanged,
     LastfmPending(integrations::LastfmPending),
     LastfmSignedIn(String),
+    /// Catalogue sources: search, pages, covers, home, Add to library.
+    Catalogue(catalogue_ui::Msg),
+    /// Settings › Plugins: a plugin from a link.
+    PluginLink(plugin_link_ui::LinkMsg),
 }
 
 pub struct AppView {
@@ -549,6 +575,10 @@ pub struct AppView {
     /// (`None` until read).
     search_recent: Vec<needle_core::find::Recent>,
     search_browse: Option<std::rc::Rc<search_page::BrowseTiles>>,
+    /// Catalogue sources: what Search found in each, the open source page, home shelves.
+    cat: catalogue_ui::CatState,
+    /// Settings › Plugins › Add a plugin from a link.
+    links: plugin_link_ui::LinkState,
     /// An arrow key moved to another song found: its row scrolls into view at the next draw.
     search_reveal: std::rc::Rc<std::cell::Cell<bool>>,
     /// Browse shows decades in place of genres (kept in the library, see
@@ -1377,6 +1407,8 @@ impl AppView {
             find_generation: 0,
             search_recent: vec![],
             search_browse: None,
+            cat: Default::default(),
+            links: Default::default(),
             search_reveal: Default::default(),
             browse_decades: search_page::saved_browse_decades(&library),
             browse_switched: (0, None),
@@ -1613,6 +1645,13 @@ impl AppView {
             kept_checked: Instant::now(),
             kept_checking: Default::default(),
         };
+        catalogue_ui::start_covers(&view.library.directory, view.sender.clone());
+        apple_music::start(&view.library);
+        cx.on_app_quit(|_, _| {
+            apple_music::shutdown();
+            async {}
+        })
+        .detach();
         view.refresh(cx);
         view.start_theme_extras(window, cx);
         view.load_home();
@@ -1847,6 +1886,7 @@ impl AppView {
         self.update_now_playing();
         self.check_themes(cx);
         self.ensure_source_inputs(window, cx);
+        self.ensure_link_input(window, cx);
         self.refresh_kept_usage();
         self.update_media_keys();
         self.follow_output();
@@ -2138,6 +2178,8 @@ impl AppView {
                     self.themes_found(generation, *themes, window, cx)
                 }
                 Event::KeptUsage(usage) => self.kept_usage = usage,
+                Event::Catalogue(msg) => self.catalogue_message(msg, window, cx),
+                Event::PluginLink(msg) => self.plugin_link_message(msg, cx),
                 Event::ArtFetched => {
                     if let Some(item) = self.playback.current.as_ref()
                         && let Ok(Some(track)) = self.library.track(&item.track.id)
@@ -2382,6 +2424,13 @@ impl AppView {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let choice = self.artist_choice();
         let _slow = bench::Slow::new("refresh");
+        if matches!(self.page, Page::Catalogue { .. }) {
+            self.load_catalogue_page(cx);
+            return;
+        }
+        if self.page.is_grid() || self.page == Page::Search {
+            self.refresh_source_index();
+        }
         if !self.page.is_tracks() {
             return;
         }
@@ -3068,6 +3117,16 @@ impl AppView {
         else {
             return;
         };
+        // A service's playlist (Apple Music) holds only that service's songs.
+        if playlist_saves::locked(&playlist) {
+            let ids: Vec<String> = tracks.iter().map(|t| t.id.clone()).collect();
+            if let Err(error) =
+                needle_core::catalogue::may_add_to_playlist(&self.library, &playlist, &ids)
+            {
+                self.fail(format!("{error:#}"));
+                return;
+            }
+        }
         // Never offered; kept out here too.
         if playlist_saves::read_only(&playlist) {
             self.fail(format!(
@@ -3132,7 +3191,7 @@ impl AppView {
         };
         self.playlists
             .iter()
-            .find(|p| &p.id == id && playlist_saves::takes_songs(p))
+            .find(|p| &p.id == id && playlist_saves::takes_songs(p) && !playlist_saves::locked(p))
             .filter(|_| self.sort == Sort::Default && self.search_text(cx).is_empty())
             .cloned()
     }

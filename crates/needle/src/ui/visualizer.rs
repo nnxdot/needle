@@ -15,13 +15,28 @@ impl AppView {
         self.playback.playing && self.motion_allowed()
     }
 
-    /// The sound's bands now, or all at rest when the visualizer does not move.
-    fn bands(moving: bool) -> Vec<f32> {
-        if moving {
-            needle_core::scope::spectrum(BARS)
-        } else {
-            vec![0.; BARS]
+    /// The sound's bands now, or all at rest when the visualizer does not move. `drawn`: the
+    /// song plays outside Needle's engine (Apple Music), so there is no sound to measure; the
+    /// drawn visualizer takes the real one's place for that song.
+    fn bands(moving: bool, drawn: bool) -> Vec<f32> {
+        if !moving {
+            return vec![0.; BARS];
         }
+        if !drawn {
+            return needle_core::scope::spectrum(BARS);
+        }
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs_f32() % 3600.)
+            .unwrap_or(0.);
+        (0..BARS)
+            .map(|i| {
+                let x = i as f32 / BARS as f32;
+                let low = (1. - x).powf(1.6);
+                let wave = 0.5 + 0.3 * (t * 2.1 + x * 9.).sin() + 0.2 * (t * 3.7 + x * 23.).sin();
+                (low * wave * 0.85).clamp(0., 1.)
+            })
+            .collect()
     }
 
     /// The strip of bars, `width` by `height`, mirrored about its middle line. It draws again
@@ -36,10 +51,11 @@ impl AppView {
         let color = p.accent;
         let soft = p.glow;
         let moving = self.visualizer_moving();
+        let drawn = self.resting(super::resting::Tool::RealVisualizer);
         canvas(
             |_, _, _| {},
             move |b, _, window, _| {
-                let bands = Self::bands(moving);
+                let bands = Self::bands(moving, drawn);
                 let step = b.size.width / BARS as f32;
                 let bar = (step * 0.56).max(px(2.));
                 let middle = b.top() + b.size.height / 2.;
@@ -77,10 +93,11 @@ impl AppView {
         let p = pal(cx);
         let (inner, outer) = (p.accent, p.glow);
         let moving = self.visualizer_moving();
+        let drawn = self.resting(super::resting::Tool::RealVisualizer);
         canvas(
             |_, _, _| {},
             move |b, _, window, _| {
-                let bands = Self::bands(moving);
+                let bands = Self::bands(moving, drawn);
                 let average = |from: usize, to: usize| {
                     bands[from..to].iter().sum::<f32>() / (to - from) as f32
                 };
