@@ -999,8 +999,9 @@ impl AppView {
                         })),
                         cx,
                     ))
-                    .child(self.section_title("Music servers", "Navidrome and other Subsonic servers. Their songs show with your own.", cx))
+                    .child(self.section_title("Music servers", "Navidrome and other Subsonic servers, and Apple Music. Their songs show with your own.", cx))
                     .children(self.music_servers(cx))
+                    .child(self.apple_music_row(cx))
                     .child(setting_row(
                         "Measure songs for radio",
                         &match self.measured {

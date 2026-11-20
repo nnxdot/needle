@@ -78,7 +78,7 @@ pub struct CatState {
     pub opened_error: Option<String>,
     /// Each source's home shelves (for Home).
     pub home: Vec<(catalogue::CatalogueInfo, HomePage)>,
-    pub home_asked: bool,
+    pub home_asked: Option<std::time::Instant>,
     /// A source's own library (albums and playlists), by source id.
     pub library: HashMap<String, LibraryPage>,
     pub library_error: HashMap<String, String>,
@@ -272,7 +272,13 @@ impl AppView {
                     }
                 }
             }
-            Msg::Home(home) => self.cat.home = home,
+            Msg::Home(home) => {
+                // None yet (the plugins may still be starting): ask again next time.
+                if home.is_empty() {
+                    self.cat.home_asked = None;
+                }
+                self.cat.home = home;
+            }
             Msg::Library(source, result) => match result {
                 Ok(page) => {
                     self.cat.library_error.remove(&source);
@@ -505,10 +511,15 @@ impl AppView {
 
     /// Each source's home shelves, once (Home asks when it opens).
     pub(super) fn load_catalogue_home(&mut self) {
-        if self.cat.home_asked {
+        // At most once a minute: Home opens often.
+        if self
+            .cat
+            .home_asked
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(60))
+        {
             return;
         }
-        self.cat.home_asked = true;
+        self.cat.home_asked = Some(std::time::Instant::now());
         let (host, sender) = (self.plugins.clone(), self.sender.clone());
         std::thread::spawn(move || {
             let home = catalogue::all(&host)
@@ -985,12 +996,21 @@ impl AppView {
             .into_any_element()
     }
 
-    /// Home: each source's shelves (its first two), each with the source's mark.
-    pub(super) fn catalogue_home_shelves(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// Home: each source's shelves (its first two), each with the source's mark. `only`: one
+    /// source's, all of them (its page's For you).
+    pub(super) fn catalogue_home_shelves(
+        &self,
+        only: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let mut out = vec![];
         for (s, (info, home)) in self.cat.home.iter().enumerate() {
+            if only.is_some_and(|id| id != info.id) {
+                continue;
+            }
             let source = info.item_source();
-            for (k, shelf_data) in home.shelves.iter().take(2).enumerate() {
+            let take = if only.is_some() { usize::MAX } else { 2 };
+            for (k, shelf_data) in home.shelves.iter().take(take).enumerate() {
                 let base = 20_000 + s * 1000 + k * 100;
                 let mut tiles: Vec<AnyElement> = vec![];
                 let songs = shelf_data.songs.clone();

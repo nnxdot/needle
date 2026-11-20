@@ -3,6 +3,7 @@ mod am_token;
 mod am_demo;
 mod ambient;
 mod apple_music;
+mod apple_music_ui;
 mod appearance;
 mod artist;
 mod artists_ui;

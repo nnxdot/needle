@@ -111,6 +111,13 @@ pub fn view() -> AmView {
     }
 }
 
+/// "Try again" after no network: ask for Needle's key again.
+pub fn check_again() {
+    std::thread::spawn(|| {
+        let _ = am_token::developer_token(false);
+    });
+}
+
 /// "Sign in": Apple's sign-in window, through the player page.
 pub fn sign_in() {
     #[cfg(windows)]

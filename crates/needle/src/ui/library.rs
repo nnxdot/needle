@@ -742,7 +742,9 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = pal(cx);
-        let body = if let Some(error) = self
+        let body = if let Some(body) = self.source_tab_body(width, cx) {
+            body
+        } else if let Some(error) = self
             .query_error
             .as_ref()
             .filter(|_| self.tracks.is_empty() && self.groups.is_empty())
@@ -824,6 +826,7 @@ impl AppView {
             .flex()
             .flex_col()
             .child(self.header(width, cx))
+            .children(self.source_strip(cx))
             .children(self.folder_strip(cx))
             .children(self.playlist_tools(cx))
             .when_some(
