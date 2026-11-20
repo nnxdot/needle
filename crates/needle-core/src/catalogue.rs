@@ -1,0 +1,867 @@
+//! Catalogue sources: sources that answer on demand (a search, an album, an artist, a
+//! playlist, a home page, a radio), because their catalogue is far too large to copy into the
+//! library as a music server's song list is.
+//!
+//! One interface ([`Catalogue`]) with two kinds of provider behind it: plugins (Rhai or
+//! JavaScript, through the plugin thread: [`PluginCatalogue`]) and sources built into Needle
+//! ([`register`]). A catalogue song is not in the library until the listener adds it
+//! ([`add_to_library`]): then it is a row as a music server's songs are (path
+//! `source://<source id>/<service id>`), so ratings, plays, playlists, history and scrobbles
+//! work. Across the bridges a catalogue item is named `<source id>:<service id>`
+//! ([`catalogue_id`]).
+//!
+//! # What a plugin defines
+//!
+//! A plugin is a catalogue source when it defines `catalogue()` and has the network
+//! permission. All other functions are optional; `catalogue()` says which it has. Shapes are
+//! maps (Rhai `#{ }`, JavaScript objects); every list is cut at [`MAX_ITEMS`].
+//!
+//! - `catalogue()` → `#{ name, capabilities: ["search", "album", "artist", "playlist",
+//!   "home", "radio", "song", "library"], stream_only: true, sign_in: "none" }` (sign_in is
+//!   "none", "form", "web" or "platform").
+//! - `find(query, kinds, page)` → `#{ songs, albums, artists, playlists, more }`; `kinds` is
+//!   a list of "song", "album", "artist", "playlist"; pages count from 0.
+//! - `album(id)` → an album with `songs`; `artist(id)` → an artist with `songs` (top songs),
+//!   `albums`, `singles`, `related` (artists); `playlist(id, page)` → a playlist with `songs`
+//!   and `more`.
+//! - `home()` → a list of shelves `#{ title, songs, albums, artists, playlists }`.
+//! - `radio(seed)` → a list of songs; `seed` is `#{ kind: "song" | "artist" | "album", id }`.
+//! - `song(id)` → a song.
+//! - `stream(id)` → a link (text, as today's sources), or `#{ url, expires_at, format,
+//!   headers }`, or `#{ outside: "<player>", id }` for a song only an outside player can play.
+//! - `stream_failed(id, status)` (optional): told when a link failed while playing, before
+//!   `stream(id)` is asked again.
+//! - `library(page)` → `#{ songs, albums, playlists, more }`: the listener's own, when the
+//!   source has a sign-in.
+//!
+//! A song is `#{ id, title, artist, artist_id, album, album_id, duration, cover, year, track,
+//! disc, format, explicit }`; an album `#{ id, title, artist, artist_id, cover, year, count }`;
+//! an artist `#{ id, name, cover }`; a playlist `#{ id, title, owner, cover, count }`. Only
+//! `id` and a title (a name for an artist) are needed; numbers may come as text.
+use crate::{
+    database::Library,
+    model::Track,
+    plugins::PluginHost,
+    sources::{Link, Resolved},
+};
+use anyhow::{Result, anyhow, bail};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock, RwLock},
+};
+
+/// The most items one list from a source may hold.
+pub const MAX_ITEMS: usize = 500;
+/// The most shelves a home page may have.
+pub const MAX_SHELVES: usize = 30;
+
+/// What a search looks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Song,
+    Album,
+    Artist,
+    Playlist,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 4] = [Kind::Song, Kind::Album, Kind::Artist, Kind::Playlist];
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Song => "song",
+            Kind::Album => "album",
+            Kind::Artist => "artist",
+            Kind::Playlist => "playlist",
+        }
+    }
+}
+
+/// How a source signs in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignIn {
+    /// No account.
+    #[default]
+    None,
+    /// A form in Needle (today's music servers).
+    Form,
+    /// A web page.
+    WebPage,
+    /// The platform's own sign-in.
+    Platform,
+}
+
+/// What a source can do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Capabilities {
+    pub search: bool,
+    pub album: bool,
+    pub artist: bool,
+    pub playlist: bool,
+    pub home: bool,
+    pub radio: bool,
+    pub song: bool,
+    pub library: bool,
+}
+
+impl Capabilities {
+    fn from_names(names: &[String]) -> Self {
+        let has = |n: &str| names.iter().any(|x| x.eq_ignore_ascii_case(n));
+        Self {
+            search: has("search"),
+            album: has("album"),
+            artist: has("artist"),
+            playlist: has("playlist"),
+            home: has("home"),
+            radio: has("radio"),
+            song: has("song"),
+            library: has("library"),
+        }
+    }
+}
+
+/// A catalogue source as the apps show it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CatalogueInfo {
+    /// The source's id: the plugin's, or a built-in source's (such as "apple-music").
+    pub id: String,
+    pub name: String,
+    pub capabilities: Capabilities,
+    /// No "Save to my music", no "Keep on this device", no export. The stream cache holds
+    /// its songs only to play them.
+    pub stream_only: bool,
+    pub sign_in: SignIn,
+    /// Built into Needle, not a plugin.
+    pub built_in: bool,
+}
+
+impl CatalogueInfo {
+    /// Read what a plugin's `catalogue()` gave.
+    pub fn from_value(id: &str, fallback_name: &str, value: &Value) -> Self {
+        let names: Vec<String> = value["capabilities"]
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let sign_in = match value["sign_in"].as_str().unwrap_or("none") {
+            "form" => SignIn::Form,
+            "web" | "web_page" => SignIn::WebPage,
+            "platform" => SignIn::Platform,
+            _ => SignIn::None,
+        };
+        Self {
+            id: id.to_string(),
+            name: text(value, "name")
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| fallback_name.to_string()),
+            capabilities: Capabilities::from_names(&names),
+            stream_only: value["stream_only"].as_bool().unwrap_or(false),
+            sign_in,
+            built_in: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CatalogueSong {
+    pub source: String,
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub artist_id: String,
+    pub album: String,
+    pub album_id: String,
+    /// Seconds.
+    pub duration: f64,
+    /// A link to the cover.
+    pub cover: String,
+    pub year: i64,
+    pub track: i64,
+    pub disc: i64,
+    /// File type, such as "m4a", when the source knows it.
+    pub format: String,
+    pub explicit: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CatalogueAlbum {
+    pub source: String,
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub artist_id: String,
+    pub cover: String,
+    pub year: i64,
+    /// How many songs, when known.
+    pub count: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CatalogueArtist {
+    pub source: String,
+    pub id: String,
+    pub name: String,
+    pub cover: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CataloguePlaylist {
+    pub source: String,
+    pub id: String,
+    pub title: String,
+    pub owner: String,
+    pub cover: String,
+    pub count: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SearchResults {
+    pub songs: Vec<CatalogueSong>,
+    pub albums: Vec<CatalogueAlbum>,
+    pub artists: Vec<CatalogueArtist>,
+    pub playlists: Vec<CataloguePlaylist>,
+    /// Another page has more.
+    pub more: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AlbumPage {
+    pub album: CatalogueAlbum,
+    pub songs: Vec<CatalogueSong>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ArtistPage {
+    pub artist: CatalogueArtist,
+    /// Top songs.
+    pub songs: Vec<CatalogueSong>,
+    pub albums: Vec<CatalogueAlbum>,
+    pub singles: Vec<CatalogueAlbum>,
+    pub related: Vec<CatalogueArtist>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PlaylistPage {
+    pub playlist: CataloguePlaylist,
+    pub songs: Vec<CatalogueSong>,
+    pub more: bool,
+}
+
+/// One row of a home page.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Shelf {
+    pub title: String,
+    pub songs: Vec<CatalogueSong>,
+    pub albums: Vec<CatalogueAlbum>,
+    pub artists: Vec<CatalogueArtist>,
+    pub playlists: Vec<CataloguePlaylist>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct HomePage {
+    pub shelves: Vec<Shelf>,
+}
+
+/// A page of the listener's own saved music on the source.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LibraryPage {
+    pub songs: Vec<CatalogueSong>,
+    pub albums: Vec<CatalogueAlbum>,
+    pub playlists: Vec<CataloguePlaylist>,
+    pub more: bool,
+}
+
+/// Where a radio starts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "id", rename_all = "snake_case")]
+pub enum Seed {
+    Song(String),
+    Artist(String),
+    Album(String),
+}
+
+impl Seed {
+    fn to_value(&self) -> Value {
+        let (kind, id) = match self {
+            Seed::Song(id) => ("song", id),
+            Seed::Artist(id) => ("artist", id),
+            Seed::Album(id) => ("album", id),
+        };
+        serde_json::json!({ "kind": kind, "id": id })
+    }
+}
+
+/// How a song plays.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Stream {
+    /// Needle's own engine plays this link.
+    Link(Link),
+    /// Only a player outside the core can play it (copy protection), such as "apple-music".
+    Outside { player: String, id: String },
+}
+
+/// A catalogue source: a plugin, or one built into Needle. Every call may take a while (the
+/// network): call off the interface's thread.
+pub trait Catalogue: Send + Sync {
+    fn info(&self) -> CatalogueInfo;
+    fn search(&self, query: &str, kinds: &[Kind], page: u32) -> Result<SearchResults>;
+    fn album(&self, id: &str) -> Result<AlbumPage>;
+    fn artist(&self, id: &str) -> Result<ArtistPage>;
+    fn playlist(&self, id: &str, page: u32) -> Result<PlaylistPage>;
+    fn home(&self) -> Result<HomePage>;
+    fn radio(&self, seed: &Seed) -> Result<Vec<CatalogueSong>>;
+    fn song(&self, id: &str) -> Result<CatalogueSong>;
+    /// How to play a song. `failed` is the status of a link that stopped working while
+    /// playing (403), when this asks again.
+    fn stream(&self, id: &str, failed: Option<u16>) -> Result<Stream>;
+    fn library(&self, page: u32) -> Result<LibraryPage>;
+}
+
+// ---- Reading what a plugin gave -----------------------------------------------------------
+
+fn text(value: &Value, key: &str) -> Option<String> {
+    match &value[key] {
+        Value::String(s) => Some(s.trim().to_string()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn number(value: &Value, key: &str) -> f64 {
+    match &value[key] {
+        Value::Number(n) => n.as_f64().unwrap_or(0.),
+        Value::String(s) => s.trim().parse::<f64>().ok().filter(|n| n.is_finite()).unwrap_or(0.),
+        _ => 0.,
+    }
+    .max(0.)
+}
+
+fn list<T>(value: &Value, key: &str, read: impl Fn(&Value) -> Option<T>) -> Vec<T> {
+    value[key]
+        .as_array()
+        .map(|items| items.iter().filter_map(read).take(MAX_ITEMS).collect())
+        .unwrap_or_default()
+}
+
+fn song_from(source: &str, value: &Value) -> Option<CatalogueSong> {
+    let song = CatalogueSong {
+        source: source.to_string(),
+        id: text(value, "id")?,
+        title: text(value, "title")?,
+        artist: text(value, "artist").unwrap_or_default(),
+        artist_id: text(value, "artist_id").unwrap_or_default(),
+        album: text(value, "album").unwrap_or_default(),
+        album_id: text(value, "album_id").unwrap_or_default(),
+        duration: number(value, "duration"),
+        cover: text(value, "cover").unwrap_or_default(),
+        year: number(value, "year") as i64,
+        track: number(value, "track") as i64,
+        disc: number(value, "disc") as i64,
+        format: text(value, "format").unwrap_or_default().to_lowercase(),
+        explicit: value["explicit"].as_bool().unwrap_or(false),
+    };
+    (!song.id.is_empty() && !song.title.is_empty()).then_some(song)
+}
+
+fn album_from(source: &str, value: &Value) -> Option<CatalogueAlbum> {
+    let album = CatalogueAlbum {
+        source: source.to_string(),
+        id: text(value, "id")?,
+        title: text(value, "title")?,
+        artist: text(value, "artist").unwrap_or_default(),
+        artist_id: text(value, "artist_id").unwrap_or_default(),
+        cover: text(value, "cover").unwrap_or_default(),
+        year: number(value, "year") as i64,
+        count: number(value, "count") as i64,
+    };
+    (!album.id.is_empty() && !album.title.is_empty()).then_some(album)
+}
+
+fn artist_from(source: &str, value: &Value) -> Option<CatalogueArtist> {
+    let artist = CatalogueArtist {
+        source: source.to_string(),
+        id: text(value, "id")?,
+        name: text(value, "name")?,
+        cover: text(value, "cover").unwrap_or_default(),
+    };
+    (!artist.id.is_empty() && !artist.name.is_empty()).then_some(artist)
+}
+
+fn playlist_from(source: &str, value: &Value) -> Option<CataloguePlaylist> {
+    let playlist = CataloguePlaylist {
+        source: source.to_string(),
+        id: text(value, "id")?,
+        title: text(value, "title")?,
+        owner: text(value, "owner").unwrap_or_default(),
+        cover: text(value, "cover").unwrap_or_default(),
+        count: number(value, "count") as i64,
+    };
+    (!playlist.id.is_empty() && !playlist.title.is_empty()).then_some(playlist)
+}
+
+fn songs(source: &str, value: &Value, key: &str) -> Vec<CatalogueSong> {
+    list(value, key, |v| song_from(source, v))
+}
+
+pub fn parse_search(source: &str, value: &Value) -> SearchResults {
+    SearchResults {
+        songs: songs(source, value, "songs"),
+        albums: list(value, "albums", |v| album_from(source, v)),
+        artists: list(value, "artists", |v| artist_from(source, v)),
+        playlists: list(value, "playlists", |v| playlist_from(source, v)),
+        more: value["more"].as_bool().unwrap_or(false),
+    }
+}
+
+pub fn parse_album(source: &str, value: &Value) -> Result<AlbumPage> {
+    Ok(AlbumPage {
+        album: album_from(source, value).ok_or_else(|| anyhow!("The source gave no album"))?,
+        songs: songs(source, value, "songs"),
+    })
+}
+
+pub fn parse_artist(source: &str, value: &Value) -> Result<ArtistPage> {
+    Ok(ArtistPage {
+        artist: artist_from(source, value).ok_or_else(|| anyhow!("The source gave no artist"))?,
+        songs: songs(source, value, "songs"),
+        albums: list(value, "albums", |v| album_from(source, v)),
+        singles: list(value, "singles", |v| album_from(source, v)),
+        related: list(value, "related", |v| artist_from(source, v)),
+    })
+}
+
+pub fn parse_playlist(source: &str, value: &Value) -> Result<PlaylistPage> {
+    Ok(PlaylistPage {
+        playlist: playlist_from(source, value)
+            .ok_or_else(|| anyhow!("The source gave no playlist"))?,
+        songs: songs(source, value, "songs"),
+        more: value["more"].as_bool().unwrap_or(false),
+    })
+}
+
+pub fn parse_home(source: &str, value: &Value) -> HomePage {
+    let shelves = value
+        .as_array()
+        .or_else(|| value["shelves"].as_array())
+        .map(|list| {
+            list.iter()
+                .filter_map(|shelf| {
+                    let shelf = Shelf {
+                        title: text(shelf, "title").unwrap_or_default(),
+                        songs: songs(source, shelf, "songs"),
+                        albums: self::list(shelf, "albums", |v| album_from(source, v)),
+                        artists: self::list(shelf, "artists", |v| artist_from(source, v)),
+                        playlists: self::list(shelf, "playlists", |v| playlist_from(source, v)),
+                    };
+                    let empty = shelf.songs.is_empty()
+                        && shelf.albums.is_empty()
+                        && shelf.artists.is_empty()
+                        && shelf.playlists.is_empty();
+                    (!empty).then_some(shelf)
+                })
+                .take(MAX_SHELVES)
+                .collect()
+        })
+        .unwrap_or_default();
+    HomePage { shelves }
+}
+
+pub fn parse_songs(source: &str, value: &Value) -> Vec<CatalogueSong> {
+    value
+        .as_array()
+        .or_else(|| value["songs"].as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|v| song_from(source, v))
+                .take(MAX_ITEMS)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn parse_library(source: &str, value: &Value) -> LibraryPage {
+    LibraryPage {
+        songs: songs(source, value, "songs"),
+        albums: list(value, "albums", |v| album_from(source, v)),
+        playlists: list(value, "playlists", |v| playlist_from(source, v)),
+        more: value["more"].as_bool().unwrap_or(false),
+    }
+}
+
+/// Read what a plugin's `stream(id)` gave: a link as text, a link with what goes with it, or
+/// an outside player's song.
+pub fn parse_stream(value: &Value) -> Result<Stream> {
+    if let Some(url) = value.as_str() {
+        return Ok(Stream::Link(Link {
+            url: url.to_string(),
+            ..Default::default()
+        }));
+    }
+    if let Some(player) = value["outside"].as_str().filter(|p| !p.is_empty()) {
+        return Ok(Stream::Outside {
+            player: player.to_string(),
+            id: text(value, "id").unwrap_or_default(),
+        });
+    }
+    let url = value["url"]
+        .as_str()
+        .filter(|u| !u.is_empty())
+        .ok_or_else(|| anyhow!("The source gave no stream link"))?;
+    let mut headers = vec![];
+    if let Some(map) = value["headers"].as_object() {
+        for (key, value) in map {
+            if let Some(value) = value.as_str() {
+                headers.push((key.clone(), value.to_string()));
+            }
+        }
+    }
+    Ok(Stream::Link(Link {
+        url: url.to_string(),
+        expires_at: value["expires_at"].as_f64().map(|t| t as i64),
+        format: text(value, "format")
+            .filter(|f| !f.is_empty())
+            .map(|f| f.to_lowercase()),
+        headers,
+    }))
+}
+
+// ---- Plugins as catalogue sources ---------------------------------------------------------
+
+/// A plugin that is a catalogue source, asked through the plugin thread.
+pub struct PluginCatalogue {
+    host: PluginHost,
+    info: CatalogueInfo,
+}
+
+impl PluginCatalogue {
+    pub fn new(host: PluginHost, info: CatalogueInfo) -> Self {
+        Self { host, info }
+    }
+
+    fn ask(&self, function: &'static str, can: bool, args: Vec<Value>) -> Result<Value> {
+        if !can {
+            bail!("{} cannot do that", self.info.name);
+        }
+        self.host.catalogue_call(&self.info.id, function, args)
+    }
+}
+
+impl Catalogue for PluginCatalogue {
+    fn info(&self) -> CatalogueInfo {
+        self.info.clone()
+    }
+    fn search(&self, query: &str, kinds: &[Kind], page: u32) -> Result<SearchResults> {
+        let kinds: Vec<Value> = kinds.iter().map(|k| Value::from(k.name())).collect();
+        let value = self.ask(
+            "find",
+            self.info.capabilities.search,
+            vec![query.into(), kinds.into(), page.into()],
+        )?;
+        Ok(parse_search(&self.info.id, &value))
+    }
+    fn album(&self, id: &str) -> Result<AlbumPage> {
+        let value = self.ask("album", self.info.capabilities.album, vec![id.into()])?;
+        parse_album(&self.info.id, &value)
+    }
+    fn artist(&self, id: &str) -> Result<ArtistPage> {
+        let value = self.ask("artist", self.info.capabilities.artist, vec![id.into()])?;
+        parse_artist(&self.info.id, &value)
+    }
+    fn playlist(&self, id: &str, page: u32) -> Result<PlaylistPage> {
+        let value = self.ask(
+            "playlist",
+            self.info.capabilities.playlist,
+            vec![id.into(), page.into()],
+        )?;
+        parse_playlist(&self.info.id, &value)
+    }
+    fn home(&self) -> Result<HomePage> {
+        let value = self.ask("home", self.info.capabilities.home, vec![])?;
+        Ok(parse_home(&self.info.id, &value))
+    }
+    fn radio(&self, seed: &Seed) -> Result<Vec<CatalogueSong>> {
+        let value = self.ask("radio", self.info.capabilities.radio, vec![seed.to_value()])?;
+        Ok(parse_songs(&self.info.id, &value))
+    }
+    fn song(&self, id: &str) -> Result<CatalogueSong> {
+        let value = self.ask("song", self.info.capabilities.song, vec![id.into()])?;
+        song_from(&self.info.id, &value).ok_or_else(|| anyhow!("The source gave no song"))
+    }
+    fn stream(&self, id: &str, failed: Option<u16>) -> Result<Stream> {
+        if let Some(status) = failed {
+            // Only a notice: a plugin without it is asked for a link again all the same.
+            let _ = self.host.catalogue_call(
+                &self.info.id,
+                "stream_failed",
+                vec![id.into(), status.into()],
+            );
+        }
+        let value = self.host.catalogue_call(&self.info.id, "stream", vec![id.into()])?;
+        parse_stream(&value)
+    }
+    fn library(&self, page: u32) -> Result<LibraryPage> {
+        let value = self.ask("library", self.info.capabilities.library, vec![page.into()])?;
+        Ok(parse_library(&self.info.id, &value))
+    }
+}
+
+// ---- All catalogue sources ----------------------------------------------------------------
+
+/// Sources built into Needle, by id.
+static BUILT_IN: LazyLock<RwLock<Vec<Arc<dyn Catalogue>>>> = LazyLock::new(Default::default);
+
+/// Add a catalogue source built into Needle (it replaces one with the same id). Its songs
+/// stream through it too.
+pub fn register(source: Arc<dyn Catalogue>) {
+    let mut all = BUILT_IN.write().unwrap_or_else(|e| e.into_inner());
+    let id = source.info().id;
+    all.retain(|s| s.info().id != id);
+    if source.info().stream_only {
+        crate::sources::set_stream_only(&id, true);
+    }
+    all.push(source);
+}
+
+/// Every catalogue source that is on: the built-in ones first, then the turned-on plugins.
+pub fn all(host: &PluginHost) -> Vec<Arc<dyn Catalogue>> {
+    let mut sources: Vec<Arc<dyn Catalogue>> = BUILT_IN
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    for info in host.catalogues() {
+        if !sources.iter().any(|s| s.info().id == info.id) {
+            sources.push(Arc::new(PluginCatalogue::new(host.clone(), info)));
+        }
+    }
+    sources
+}
+
+/// The catalogue source with this id, when it is on.
+pub fn source(host: &PluginHost, id: &str) -> Option<Arc<dyn Catalogue>> {
+    all(host).into_iter().find(|s| s.info().id == id)
+}
+
+/// One source's part of a search.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SourceResults {
+    pub source: CatalogueInfo,
+    pub results: Result<SearchResults, String>,
+}
+
+/// Search every catalogue source that searches, each on its own thread; one group per source,
+/// in the order of [`all`]. A source that fails gives its error, not an empty group.
+pub fn search_all(host: &PluginHost, query: &str, kinds: &[Kind], page: u32) -> Vec<SourceResults> {
+    let sources: Vec<_> = all(host)
+        .into_iter()
+        .filter(|s| s.info().capabilities.search)
+        .collect();
+    std::thread::scope(|scope| {
+        let running: Vec<_> = sources
+            .iter()
+            .map(|source| {
+                scope.spawn(move || SourceResults {
+                    source: source.info(),
+                    results: source
+                        .search(query, kinds, page)
+                        .map_err(|e| format!("{e:#}")),
+                })
+            })
+            .collect();
+        running
+            .into_iter()
+            .zip(&sources)
+            .map(|(job, source)| {
+                job.join().unwrap_or_else(|_| SourceResults {
+                    source: source.info(),
+                    results: Err("The search failed".into()),
+                })
+            })
+            .collect()
+    })
+}
+
+/// How the core plays a catalogue song (for `sources`): `None` when `source` is not a
+/// catalogue source that is on, so today's music servers keep their own way.
+pub fn resolve(host: &PluginHost, source: &str, id: &str, failed: Option<u16>) -> Option<Result<Resolved>> {
+    let catalogue = self::source(host, source)?;
+    Some(catalogue.stream(id, failed).map(|stream| match stream {
+        Stream::Link(link) => Resolved::Link(link),
+        Stream::Outside { player, id } => Resolved::Outside { player, id },
+    }))
+}
+
+/// The name of a catalogue item across the bridges: `<source id>:<service id>`.
+pub fn catalogue_id(source: &str, id: &str) -> String {
+    format!("{source}:{id}")
+}
+
+/// The source and the service's id of a catalogue item's name.
+pub fn parse_catalogue_id(name: &str) -> Option<(&str, &str)> {
+    name.split_once(':').filter(|(s, i)| !s.is_empty() && !i.is_empty())
+}
+
+/// A library track for a catalogue song (not stored): it plays through its source.
+pub fn song_track(song: &CatalogueSong) -> Track {
+    crate::sources::to_track(
+        &song.source,
+        &crate::sources::Song {
+            id: song.id.clone(),
+            title: song.title.clone(),
+            artist: song.artist.clone(),
+            album: song.album.clone(),
+            album_artist: String::new(),
+            year: song.year,
+            track: song.track,
+            disc: song.disc,
+            duration: song.duration,
+            format: song.format.clone(),
+            ..Default::default()
+        },
+        chrono::Utc::now().timestamp(),
+    )
+}
+
+/// Add catalogue songs to the library ("Add to library"): each becomes a row as a music
+/// server's songs are. A song already there keeps its ratings and plays (and comes back if
+/// it was marked missing). Covers are fetched beside. Returns the library ids, in order.
+pub fn add_to_library(library: &Library, songs: &[CatalogueSong]) -> Result<Vec<String>> {
+    let mut ids = vec![];
+    let mut covers = vec![];
+    for song in songs {
+        if song.source.is_empty() || song.id.is_empty() {
+            continue;
+        }
+        let mut track = song_track(song);
+        match library.track(&track.id)? {
+            Some(old) => {
+                track.added_at = old.added_at;
+                track.rating = old.rating;
+                track.play_count = old.play_count;
+                track.last_played = old.last_played;
+                track.artwork = old.artwork.clone();
+                track.replay_gain = old.replay_gain;
+                track.replay_peak = old.replay_peak;
+                track.bpm = old.bpm;
+                if old.artwork.is_none() && !song.cover.is_empty() {
+                    covers.push((track.id.clone(), song.cover.clone(), song.cover.clone()));
+                }
+            }
+            None if !song.cover.is_empty() => {
+                covers.push((track.id.clone(), song.cover.clone(), song.cover.clone()));
+            }
+            None => {}
+        }
+        library.upsert(&track)?;
+        ids.push(track.id);
+    }
+    if !covers.is_empty() {
+        let library = library.clone();
+        std::thread::spawn(move || {
+            crate::sources::fetch_covers(&library, &covers, || {});
+        });
+    }
+    Ok(ids)
+}
+
+/// Group catalogue songs by source (for the apps' "On your server" part and play queues).
+pub fn by_source(songs: &[CatalogueSong]) -> HashMap<String, Vec<CatalogueSong>> {
+    let mut groups: HashMap<String, Vec<CatalogueSong>> = HashMap::new();
+    for song in songs {
+        groups.entry(song.source.clone()).or_default().push(song.clone());
+    }
+    groups
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn plugin_answers_are_read_leniently() {
+        let found = parse_search(
+            "cat",
+            &json!({
+                "songs": [
+                    { "id": "s1", "title": "One", "duration": "61.5", "year": 2001, "format": "M4A" },
+                    { "id": "", "title": "no id" },
+                    { "title": "no id at all" },
+                    { "id": 7, "title": "A number id" },
+                ],
+                "albums": [{ "id": "a1", "title": "Album", "count": "12" }],
+                "artists": [{ "id": "r1", "name": "Artist" }, { "id": "r2" }],
+                "playlists": [{ "id": "p1", "title": "Mix", "owner": "me" }],
+                "more": true,
+            }),
+        );
+        assert_eq!(found.songs.len(), 2);
+        assert_eq!(found.songs[0].duration, 61.5);
+        assert_eq!(found.songs[0].format, "m4a");
+        assert_eq!(found.songs[1].id, "7");
+        assert_eq!(found.albums[0].count, 12);
+        assert_eq!(found.artists.len(), 1);
+        assert!(found.more);
+        let many: Vec<Value> = (0..MAX_ITEMS + 10)
+            .map(|i| json!({ "id": i.to_string(), "title": "x" }))
+            .collect();
+        assert_eq!(parse_songs("cat", &json!(many)).len(), MAX_ITEMS);
+        assert!(parse_album("cat", &json!({ "songs": [] })).is_err());
+        let home = parse_home(
+            "cat",
+            &json!([{ "title": "New", "albums": [{ "id": "a", "title": "A" }] }, { "title": "Empty" }]),
+        );
+        assert_eq!(home.shelves.len(), 1);
+    }
+
+    #[test]
+    fn streams_are_links_with_their_details_or_outside_songs() {
+        assert_eq!(
+            parse_stream(&json!("https://x/a.m4a")).unwrap(),
+            Stream::Link(Link {
+                url: "https://x/a.m4a".into(),
+                ..Default::default()
+            })
+        );
+        let Stream::Link(link) = parse_stream(&json!({
+            "url": "https://x/b", "expires_at": 1700000000, "format": "M4A",
+            "headers": { "User-Agent": "test", "X-Bad": 3 },
+        }))
+        .unwrap() else {
+            panic!("a link")
+        };
+        assert_eq!(link.expires_at, Some(1_700_000_000));
+        assert_eq!(link.format.as_deref(), Some("m4a"));
+        assert_eq!(link.headers, [("User-Agent".to_string(), "test".to_string())]);
+        assert_eq!(
+            parse_stream(&json!({ "outside": "some-player", "id": "42" })).unwrap(),
+            Stream::Outside {
+                player: "some-player".into(),
+                id: "42".into()
+            }
+        );
+        assert!(parse_stream(&json!({})).is_err());
+        assert_eq!(parse_catalogue_id("cat:a:b"), Some(("cat", "a:b")));
+        assert_eq!(parse_catalogue_id(":x"), None);
+    }
+
+    #[test]
+    fn info_says_what_a_source_can_do() {
+        let info = CatalogueInfo::from_value(
+            "cat",
+            "Plugin name",
+            &json!({ "capabilities": ["search", "Album", "stream"], "stream_only": true, "sign_in": "web" }),
+        );
+        assert_eq!(info.name, "Plugin name");
+        assert!(info.capabilities.search && info.capabilities.album && !info.capabilities.home);
+        assert!(info.stream_only);
+        assert_eq!(info.sign_in, SignIn::WebPage);
+    }
+}

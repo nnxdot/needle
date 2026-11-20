@@ -139,6 +139,9 @@ pub struct PluginInfo {
     /// Part of Needle, not a script (Navidrome / Subsonic): always on, with no folder.
     /// Settings show it with the music servers, not in the plugin list.
     pub builtin: bool,
+    /// Set when the plugin is a catalogue source (it defines `catalogue()`, see
+    /// [`crate::catalogue`]) and is turned on.
+    pub catalogue: Option<crate::catalogue::CatalogueInfo>,
 }
 
 /// A music source a plugin brings: what to ask for to sign in, and how it is doing.
@@ -380,6 +383,15 @@ pub enum PluginEvent {
         language: String,
         reply: Sender<Result<Option<Vec<String>>, String>>,
     },
+    /// Ask a catalogue source (see [`crate::catalogue`]) one of its functions: `find`,
+    /// `album`, `artist`, `playlist`, `home`, `radio`, `song`, `stream`, `stream_failed`,
+    /// `library`.
+    Catalogue {
+        plugin: String,
+        function: String,
+        args: Vec<serde_json::Value>,
+        reply: Sender<Result<serde_json::Value, String>>,
+    },
     /// Ask the plugins that find lyrics for a song's.
     Lyrics {
         song: Box<Track>,
@@ -459,6 +471,25 @@ const RESYNC_AFTER: i64 = 6 * 60 * 60;
 const SYNC_AFTER_START: Duration = Duration::from_secs(20);
 
 const ENABLED_KEY: &str = "plugins_enabled";
+/// Catalogue sources whose songs only stream, kept so their songs stay so while the plugin
+/// is off (Keep and Save are refused all the same).
+const STREAM_ONLY_KEY: &str = "catalogue_stream_only";
+/// How long a catalogue source may take to answer.
+const CATALOGUE_WAIT: Duration = Duration::from_secs(45);
+/// The functions a catalogue source may be asked, and the capability each needs ("" for
+/// none).
+const CATALOGUE_FUNCTIONS: &[(&str, &str)] = &[
+    ("find", "search"),
+    ("album", "album"),
+    ("artist", "artist"),
+    ("playlist", "playlist"),
+    ("home", "home"),
+    ("radio", "radio"),
+    ("song", "song"),
+    ("library", "library"),
+    ("stream", ""),
+    ("stream_failed", ""),
+];
 
 struct Loaded {
     info: PluginInfo,
@@ -499,6 +530,21 @@ impl PluginHost {
         {
             let host = host.clone();
             crate::sources::set_resolver(move |plugin, id| host.stream_link(plugin, id));
+        }
+        {
+            // Catalogue sources give links with headers and an end, or outside songs.
+            let host = host.clone();
+            crate::sources::set_link_resolver(move |source, id, failed| {
+                crate::catalogue::resolve(&host, source, id, failed)
+            });
+            let stream_only: BTreeSet<String> = library
+                .get_json(STREAM_ONLY_KEY)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            for source in stream_only {
+                crate::sources::set_stream_only(&source, true);
+            }
         }
         {
             let tx = host.tx.clone();
@@ -630,6 +676,38 @@ impl PluginHost {
     pub fn plugins(&self) -> Vec<PluginInfo> {
         self.infos.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
+    /// The turned-on plugins that are catalogue sources.
+    pub fn catalogues(&self) -> Vec<crate::catalogue::CatalogueInfo> {
+        self.infos
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .filter(|p| p.enabled)
+            .filter_map(|p| p.catalogue.clone())
+            .collect()
+    }
+    /// Ask a catalogue source plugin one of its functions (see [`PluginEvent::Catalogue`]).
+    pub fn catalogue_call(
+        &self,
+        plugin: &str,
+        function: &str,
+        args: Vec<serde_json::Value>,
+    ) -> Result<serde_json::Value> {
+        let (reply, answer) = crossbeam_channel::bounded(1);
+        self.tx
+            .send(PluginEvent::Catalogue {
+                plugin: plugin.into(),
+                function: function.into(),
+                args,
+                reply,
+            })
+            .map_err(|_| anyhow::anyhow!("Plugins are not running"))?;
+        match answer.recv_timeout(CATALOGUE_WAIT) {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(error)) => bail!("{error}"),
+            Err(_) => bail!("The music source did not answer in time"),
+        }
+    }
     pub fn commands(&self) -> Vec<Command> {
         self.plugins()
             .into_iter()
@@ -662,6 +740,7 @@ fn run(
             let now = chrono::Utc::now().timestamp();
             for plugin in loaded.iter_mut() {
                 refresh_source(plugin, &library);
+                refresh_catalogue(plugin, &library);
                 let id = plugin.info.manifest.id.clone();
                 let keeps_playlists = plugin.native.is_some();
                 if let Some(source) = &mut plugin.info.source {
@@ -910,6 +989,23 @@ fn run(
                             .map_err(|_| "The plugin gave no stream link".to_string()),
                         Err(error) => Err(error),
                     },
+                };
+                let _ = reply.send(answer);
+            }
+            PluginEvent::Catalogue {
+                plugin,
+                function,
+                args,
+                reply,
+            } => {
+                let target = loaded
+                    .iter_mut()
+                    .find(|p| p.info.manifest.id == plugin && p.info.enabled);
+                let answer = match target {
+                    None => Err(format!(
+                        "Turn on the plugin {plugin} in Settings › Plugins to use it"
+                    )),
+                    Some(target) => catalogue_answer(target, &function, args),
                 };
                 let _ = reply.send(answer);
             }
@@ -1443,6 +1539,95 @@ fn refresh_source(plugin: &mut Loaded, library: &Library) {
     });
 }
 
+/// Read whether a plugin is a catalogue source (it defines `catalogue()` and may use the
+/// network, as a music source must), and what it can do.
+fn refresh_catalogue(plugin: &mut Loaded, library: &Library) {
+    plugin.info.catalogue = None;
+    if !plugin.info.enabled
+        || plugin.native.is_some()
+        || !plugin
+            .info
+            .manifest
+            .permissions
+            .contains(&Permission::Network)
+        || !defines(plugin, "catalogue", Some(0))
+    {
+        return;
+    }
+    let about = call_source(plugin, "catalogue", vec![])
+        .ok()
+        .and_then(|d| serde_json::to_value(&d).ok())
+        .unwrap_or_default();
+    let id = plugin.info.manifest.id.clone();
+    let info = crate::catalogue::CatalogueInfo::from_value(&id, &plugin.info.manifest.name, &about);
+    // Kept, so its songs stay stream-only while the plugin is off.
+    let mut stream_only: BTreeSet<String> = library
+        .get_json(STREAM_ONLY_KEY)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let changed = if info.stream_only {
+        stream_only.insert(id.clone())
+    } else {
+        stream_only.remove(&id)
+    };
+    if changed && let Err(error) = library.set_json(STREAM_ONLY_KEY, &stream_only) {
+        crate::logfile::warn(format!("Could not save a source's stream-only flag: {error:#}"));
+    }
+    crate::sources::set_stream_only(&id, info.stream_only);
+    plugin.info.catalogue = Some(info);
+}
+
+/// A catalogue source's answer to one of its functions, as JSON. Functions it did not say it
+/// can do are refused; a function it does not define gives an error, not "nothing".
+fn catalogue_answer(
+    plugin: &mut Loaded,
+    function: &str,
+    args: Vec<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    let Some(info) = plugin.info.catalogue.clone() else {
+        return Err(format!(
+            "{} is not a catalogue source",
+            plugin.info.manifest.name
+        ));
+    };
+    let Some((_, needs)) = CATALOGUE_FUNCTIONS.iter().find(|(f, _)| *f == function) else {
+        return Err(format!("A catalogue source has no function {function}"));
+    };
+    let can = &info.capabilities;
+    let allowed = match *needs {
+        "search" => can.search,
+        "album" => can.album,
+        "artist" => can.artist,
+        "playlist" => can.playlist,
+        "home" => can.home,
+        "radio" => can.radio,
+        "song" => can.song,
+        "library" => can.library,
+        _ => true,
+    };
+    if !allowed {
+        return Err(format!("{} cannot do that", info.name));
+    }
+    if !defines(plugin, function, Some(args.len())) {
+        // A notice the plugin does not want is fine.
+        if function == "stream_failed" {
+            return Ok(serde_json::Value::Null);
+        }
+        return Err(format!(
+            "{} has no {function}() with {} arguments",
+            info.name,
+            args.len()
+        ));
+    }
+    let args = args
+        .into_iter()
+        .map(|a| rhai::serde::to_dynamic(a).map_err(|e| e.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let value = call_source(plugin, function, args)?;
+    serde_json::to_value(&value).map_err(|e| e.to_string())
+}
+
 /// The message a script threw, without the engine's wrapping.
 fn plain_error(error: &EvalAltResult) -> String {
     match error {
@@ -1611,6 +1796,7 @@ fn built_in_subsonic(library: &Library) -> Loaded {
             official: true,
             verified: true,
             builtin: true,
+            catalogue: None,
         },
         engine: Engine::new_raw(),
         ast: None,
@@ -1710,6 +1896,7 @@ fn load_all(
                         official: false,
                         verified: false,
                         builtin: false,
+                        catalogue: None,
                     },
                     engine: Engine::new_raw(),
                     ast: None,
@@ -1758,6 +1945,7 @@ fn load_all(
                 verified: is_official(&dir, &manifest.id)
                     && unedited_version(&dir, &manifest.id).is_some(),
                 builtin: false,
+                catalogue: None,
             },
             engine,
             ast: None,
