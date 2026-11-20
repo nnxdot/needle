@@ -790,6 +790,7 @@ fn run(
             Ok(event) => event,
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
                 rest_contexts(&mut loaded);
+                check_links(&library, &tx, &actions);
                 continue;
             }
             Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
@@ -802,6 +803,7 @@ fn run(
                 start_sources(&mut loaded, &syncing);
                 publish(&loaded);
                 offer(&loaded);
+                check_links(&library, &tx, &actions);
             }
             PluginEvent::Enable(id, on) => {
                 let mut enabled: BTreeSet<String> = library
@@ -1572,7 +1574,9 @@ fn refresh_catalogue(plugin: &mut Loaded, library: &Library) {
         stream_only.remove(&id)
     };
     if changed && let Err(error) = library.set_json(STREAM_ONLY_KEY, &stream_only) {
-        crate::logfile::warn(format!("Could not save a source's stream-only flag: {error:#}"));
+        crate::logfile::warn(format!(
+            "Could not save a source's stream-only flag: {error:#}"
+        ));
     }
     crate::sources::set_stream_only(&id, info.stream_only);
     plugin.info.catalogue = Some(info);
@@ -1959,8 +1963,8 @@ fn load_all(
             loaded.push(plugin);
             continue;
         }
-        let source = std::fs::read_to_string(dir.join(&manifest.entry))
-            .context("Cannot read the script");
+        let source =
+            std::fs::read_to_string(dir.join(&manifest.entry)).context("Cannot read the script");
         let compiled = if javascript {
             // Nothing runs before the plugin is turned on: its script starts then.
             source.map(|source| {
@@ -2055,6 +2059,47 @@ fn call_js(js: &mut JsPlugin, name: &str, args: &[Dynamic]) -> Result<Dynamic, S
         .collect();
     let value = js.call(name, &args)?;
     rhai::serde::to_dynamic(value).map_err(|e| e.to_string())
+}
+
+/// A check of the plugins' links for updates is under way.
+static CHECKING_LINKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Once a day: look at the links plugins came from for newer versions, beside the plugin
+/// thread. Updates that may do nothing more are installed (and the plugins load again);
+/// ones that may do more wait for the listener (see `plugin_link::waiting_updates`).
+fn check_links(
+    library: &Library,
+    tx: &Sender<PluginEvent>,
+    actions: &Arc<dyn Fn(HostAction) + Send + Sync>,
+) {
+    use std::sync::atomic::Ordering;
+    let folder = library.directory.join("plugins");
+    let now = chrono::Utc::now().timestamp();
+    if !crate::plugin_link::due(&folder, now) || CHECKING_LINKS.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let (tx, actions) = (tx.clone(), actions.clone());
+    std::thread::spawn(move || {
+        let updates = crate::plugin_link::check_updates(&folder, false, now);
+        for (name, version) in &updates.applied {
+            actions(HostAction::Notify(format!("Updated {name} to {version}.")));
+        }
+        for offer in &updates.waiting {
+            actions(HostAction::Notify(format!(
+                "{} {} asks to do more than before. Open Settings › Plugins to look.",
+                offer.name, offer.version
+            )));
+        }
+        for (id, error) in &updates.failed {
+            crate::logfile::warn(format!(
+                "Could not check the plugin {id} for updates: {error}"
+            ));
+        }
+        if !updates.applied.is_empty() {
+            let _ = tx.send(PluginEvent::Reload);
+        }
+        CHECKING_LINKS.store(false, Ordering::SeqCst);
+    });
 }
 
 /// Let the JavaScript contexts that rested for ten minutes go.
@@ -2208,10 +2253,7 @@ fn engine_for(api: Arc<HostApi>) -> Engine {
         let api = api.clone();
         engine.register_fn("library_search", move |rule: &str| -> Result<Array, Fail> {
             let tracks = api.library_search(rule).map_err(fail)?;
-            Ok(tracks
-                .iter()
-                .map(|t| Dynamic::from(track_map(t)))
-                .collect())
+            Ok(tracks.iter().map(|t| Dynamic::from(track_map(t))).collect())
         });
     }
     {
@@ -2301,11 +2343,14 @@ fn engine_for(api: Arc<HostApi>) -> Engine {
     }
     {
         let api = api.clone();
-        engine.register_fn("http_request", move |request: Map| -> Result<Dynamic, Fail> {
-            let request = serde_json::to_value(Dynamic::from(request))
-                .map_err(|e| fail(e.to_string()))?;
-            json(api.http_request(&request).map_err(fail)?)
-        });
+        engine.register_fn(
+            "http_request",
+            move |request: Map| -> Result<Dynamic, Fail> {
+                let request = serde_json::to_value(Dynamic::from(request))
+                    .map_err(|e| fail(e.to_string()))?;
+                json(api.http_request(&request).map_err(fail)?)
+            },
+        );
     }
     // Asking the person: type something, or choose a file.
     {
@@ -2844,7 +2889,7 @@ fn manifest_unchanged(dir: &Path, name: &str) -> bool {
 }
 
 /// "1.2.0" is newer than "1.1.9"; missing parts count as 0.
-fn newer_version(candidate: &str, than: &str) -> bool {
+pub(crate) fn newer_version(candidate: &str, than: &str) -> bool {
     let parts = |v: &str| -> Vec<u64> {
         v.trim()
             .trim_start_matches('v')

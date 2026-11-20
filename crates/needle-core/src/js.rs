@@ -131,7 +131,7 @@ struct Live {
     // Dropped in this order: the context before its runtime.
     ctx: Context,
     _rt: Runtime,
-    deadline: Rc<Cell<Option<Instant>>>,
+    deadline: Deadline,
     timed_out: Rc<Cell<bool>>,
     last_used: Instant,
 }
@@ -143,11 +143,14 @@ enum Failure {
     Error(String),
 }
 
-fn new_runtime(limits: Limits) -> Result<(Runtime, Rc<Cell<Option<Instant>>>, Rc<Cell<bool>>), String> {
+/// When the running call must stop (none between calls).
+type Deadline = Rc<Cell<Option<Instant>>>;
+
+fn new_runtime(limits: Limits) -> Result<(Runtime, Deadline, Rc<Cell<bool>>), String> {
     let rt = Runtime::new().map_err(|e| format!("JavaScript could not start: {e}"))?;
     rt.set_memory_limit(limits.memory);
     rt.set_max_stack_size(limits.stack);
-    let deadline: Rc<Cell<Option<Instant>>> = Rc::default();
+    let deadline: Deadline = Rc::default();
     let timed_out: Rc<Cell<bool>> = Rc::default();
     {
         let (deadline, timed_out) = (deadline.clone(), timed_out.clone());
@@ -165,7 +168,10 @@ fn new_runtime(limits: Limits) -> Result<(Runtime, Rc<Cell<Option<Instant>>>, Rc
 /// The plain words of a JavaScript error.
 fn describe(error: CaughtError<'_>) -> String {
     match error {
-        CaughtError::Exception(e) => e.message().filter(|m| !m.is_empty()).unwrap_or_else(|| e.to_string()),
+        CaughtError::Exception(e) => e
+            .message()
+            .filter(|m| !m.is_empty())
+            .unwrap_or_else(|| e.to_string()),
         CaughtError::Value(v) => v
             .as_string()
             .and_then(|s| s.to_string().ok())
@@ -177,7 +183,7 @@ fn describe(error: CaughtError<'_>) -> String {
 /// Run `body` with the deadline armed, and turn what stopped it into plain words.
 fn guarded<T>(
     ctx: &Context,
-    deadline: &Rc<Cell<Option<Instant>>>,
+    deadline: &Deadline,
     timed_out: &Rc<Cell<bool>>,
     time: Duration,
     memory: usize,
@@ -287,20 +293,21 @@ impl JsPlugin {
             self.limits.time,
             self.limits.memory,
             move |ctx| {
-                let host = Function::new(ctx.clone(), move |name: String, args: String| -> String {
-                    // Time in the host (a web request, a question) does not count.
-                    let began = Instant::now();
-                    let args: Vec<Value> = serde_json::from_str(&args).unwrap_or_default();
-                    let answer = match api.call_json(&name, &args) {
-                        Ok(value) => serde_json::json!({ "ok": value }),
-                        Err(error) => serde_json::json!({ "error": error }),
-                    };
-                    if let Some(until) = paused.get() {
-                        paused.set(Some(until + began.elapsed()));
-                    }
-                    answer.to_string()
-                })
-                .map_err(|e| e.to_string())?;
+                let host =
+                    Function::new(ctx.clone(), move |name: String, args: String| -> String {
+                        // Time in the host (a web request, a question) does not count.
+                        let began = Instant::now();
+                        let args: Vec<Value> = serde_json::from_str(&args).unwrap_or_default();
+                        let answer = match api.call_json(&name, &args) {
+                            Ok(value) => serde_json::json!({ "ok": value }),
+                            Err(error) => serde_json::json!({ "error": error }),
+                        };
+                        if let Some(until) = paused.get() {
+                            paused.set(Some(until + began.elapsed()));
+                        }
+                        answer.to_string()
+                    })
+                    .map_err(|e| e.to_string())?;
                 ctx.globals()
                     .set("__needle_host", host)
                     .map_err(|e| e.to_string())?;
@@ -526,7 +533,11 @@ mod tests {
             let (api, said) = host(dir.path(), false);
             let mut plugin = JsPlugin::new(api, "main.js", SCRIPT.into());
             assert_eq!(plugin.call("count", &[]).unwrap(), json!(1));
-            assert_eq!(plugin.call("count", &[]).unwrap(), json!(2), "the context stays");
+            assert_eq!(
+                plugin.call("count", &[]).unwrap(),
+                json!(2),
+                "the context stays"
+            );
             assert_eq!(plugin.call("add", &[json!(2), json!(3)]).unwrap(), json!(5));
             assert_eq!(
                 plugin.call("hello", &[json!("you")]).unwrap(),
@@ -564,7 +575,11 @@ mod tests {
             let error = plugin.call("spin", &[]).unwrap_err();
             assert!(error.contains("more than 0.3 seconds"), "{error}");
             assert!(started.elapsed() < Duration::from_secs(3));
-            assert_eq!(plugin.call("count", &[]).unwrap(), json!(1), "healthy again");
+            assert_eq!(
+                plugin.call("count", &[]).unwrap(),
+                json!(1),
+                "healthy again"
+            );
 
             // Memory and stack with the real limits.
             let mut plugin = JsPlugin::new(api, "main.js", SCRIPT.into());
@@ -577,12 +592,8 @@ mod tests {
             assert!(error.contains("too deeply"), "{error}");
             assert_eq!(plugin.call("add", &[json!(1), json!(1)]).unwrap(), json!(2));
             // A script that never finishes loading is stopped too.
-            let mut stuck = JsPlugin::with_limits(
-                plugin.api.clone(),
-                "main.js",
-                "for (;;) {}".into(),
-                limits,
-            );
+            let mut stuck =
+                JsPlugin::with_limits(plugin.api.clone(), "main.js", "for (;;) {}".into(), limits);
             assert!(stuck.start().unwrap_err().contains("could not start"));
         });
     }
@@ -607,7 +618,10 @@ mod tests {
             assert_eq!(heavy.call("solve", &[json!(4)]).unwrap(), json!(8));
             // More than the plugin's own 64 MB fits in the heavy context (about 100 MB here).
             assert_eq!(heavy.call("hog", &[]).unwrap(), json!(250));
-            assert!(heavy.memory_used() < 16 * MB as i64, "the heavy context is gone");
+            assert!(
+                heavy.memory_used() < 16 * MB as i64,
+                "the heavy context is gone"
+            );
             // And its own limit holds.
             let error = run_bare(
                 "const a = []; for (;;) a.push(new Array(100000).fill(1));",

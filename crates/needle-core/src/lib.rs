@@ -5,6 +5,8 @@ pub mod audio_file;
 pub mod browse;
 pub mod cast;
 pub mod catalogue;
+#[cfg(test)]
+mod catalogue_tests;
 pub mod crossfade;
 pub mod cue;
 pub mod database;
@@ -37,6 +39,7 @@ pub mod numbers;
 mod opus;
 pub mod platform_output;
 pub mod plugin_api;
+pub mod plugin_link;
 pub mod plugin_net;
 pub mod plugins;
 pub mod query;

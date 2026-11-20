@@ -467,7 +467,10 @@ pub struct Link {
 pub enum Resolved {
     Link(Link),
     /// Only a player outside the core can play it.
-    Outside { player: String, id: String },
+    Outside {
+        player: String,
+        id: String,
+    },
 }
 
 /// How catalogue sources play their songs: `(source, id, failed)`, where `failed` is the
@@ -1019,6 +1022,7 @@ fn may_retry(job: &Download, tries: &mut u32, quiet: Instant) -> bool {
 fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> {
     // A catalogue source's link may stop working (it expires, or answers 403): the source is
     // asked for a new one once, and the song goes on from where it was.
+    let could_ask = again.is_some();
     let mut again = again;
     let mut ask_again = |status: Option<u16>, link: &mut Link| -> Result<bool> {
         let Some(ask) = again.take() else {
@@ -1095,6 +1099,11 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
             continue;
         }
         if !status.is_success() {
+            if could_ask && again.is_none() {
+                bail!(
+                    "The song's link stopped working, and a new one did not work either (the server answered {status})"
+                );
+            }
             bail!("The server answered {status}");
         }
         // Every answer, not just the first: a login or error page must never be kept as
@@ -1474,9 +1483,13 @@ fn prefetch_with(track: &Track, cache: &Path, resolver: Arc<Resolver>) {
     }
     let (track, cache) = (track.clone(), cache.to_path_buf());
     std::thread::spawn(move || {
-        if let Ok(job) =
-            download_with(&track, &target, &cache, &*resolver, link_resolver().as_ref())
-        {
+        if let Ok(job) = download_with(
+            &track,
+            &target,
+            &cache,
+            &*resolver,
+            link_resolver().as_ref(),
+        ) {
             let _ = job.finish(Duration::from_secs(1800));
             job.release();
         }

@@ -205,9 +205,7 @@ pub fn send(request: &Request) -> Result<Response, String> {
     if let Some(body) = &request.body {
         builder = builder.body(body.clone());
     }
-    let response = builder
-        .send()
-        .map_err(|e| crate::sources::http_error(&e))?;
+    let response = builder.send().map_err(|e| crate::sources::http_error(&e))?;
     let status = response.status().as_u16();
     let host = response
         .url()
@@ -246,9 +244,10 @@ pub fn send(request: &Request) -> Result<Response, String> {
 // ---- The cache ------------------------------------------------------------------------------
 
 fn cache_file(folder: &Path, key: &str) -> PathBuf {
-    folder
-        .join(CACHE_FOLDER)
-        .join(format!("{}.json", &blake3::hash(key.as_bytes()).to_hex()[..32]))
+    folder.join(CACHE_FOLDER).join(format!(
+        "{}.json",
+        &blake3::hash(key.as_bytes()).to_hex()[..32]
+    ))
 }
 
 /// A value the plugin kept with `cache_set`, while it is younger than the age it was kept
@@ -281,8 +280,8 @@ pub fn cache_set(
         let _ = std::fs::remove_file(cache_file(folder, key));
         return Ok(());
     }
-    let text = json!({ "key": key, "until": now.saturating_add(max_age), "value": value })
-        .to_string();
+    let text =
+        json!({ "key": key, "until": now.saturating_add(max_age), "value": value }).to_string();
     if text.len() > MAX_CACHE_VALUE {
         return Err(format!(
             "cache_set keeps at most {} MB in one entry",

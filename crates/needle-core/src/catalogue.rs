@@ -337,7 +337,12 @@ fn text(value: &Value, key: &str) -> Option<String> {
 fn number(value: &Value, key: &str) -> f64 {
     match &value[key] {
         Value::Number(n) => n.as_f64().unwrap_or(0.),
-        Value::String(s) => s.trim().parse::<f64>().ok().filter(|n| n.is_finite()).unwrap_or(0.),
+        Value::String(s) => s
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite())
+            .unwrap_or(0.),
         _ => 0.,
     }
     .max(0.)
@@ -604,7 +609,9 @@ impl Catalogue for PluginCatalogue {
                 vec![id.into(), status.into()],
             );
         }
-        let value = self.host.catalogue_call(&self.info.id, "stream", vec![id.into()])?;
+        let value = self
+            .host
+            .catalogue_call(&self.info.id, "stream", vec![id.into()])?;
         parse_stream(&value)
     }
     fn library(&self, page: u32) -> Result<LibraryPage> {
@@ -632,10 +639,8 @@ pub fn register(source: Arc<dyn Catalogue>) {
 
 /// Every catalogue source that is on: the built-in ones first, then the turned-on plugins.
 pub fn all(host: &PluginHost) -> Vec<Arc<dyn Catalogue>> {
-    let mut sources: Vec<Arc<dyn Catalogue>> = BUILT_IN
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
+    let mut sources: Vec<Arc<dyn Catalogue>> =
+        BUILT_IN.read().unwrap_or_else(|e| e.into_inner()).clone();
     for info in host.catalogues() {
         if !sources.iter().any(|s| s.info().id == info.id) {
             sources.push(Arc::new(PluginCatalogue::new(host.clone(), info)));
@@ -690,7 +695,12 @@ pub fn search_all(host: &PluginHost, query: &str, kinds: &[Kind], page: u32) -> 
 
 /// How the core plays a catalogue song (for `sources`): `None` when `source` is not a
 /// catalogue source that is on, so today's music servers keep their own way.
-pub fn resolve(host: &PluginHost, source: &str, id: &str, failed: Option<u16>) -> Option<Result<Resolved>> {
+pub fn resolve(
+    host: &PluginHost,
+    source: &str,
+    id: &str,
+    failed: Option<u16>,
+) -> Option<Result<Resolved>> {
     let catalogue = self::source(host, source)?;
     Some(catalogue.stream(id, failed).map(|stream| match stream {
         Stream::Link(link) => Resolved::Link(link),
@@ -705,7 +715,8 @@ pub fn catalogue_id(source: &str, id: &str) -> String {
 
 /// The source and the service's id of a catalogue item's name.
 pub fn parse_catalogue_id(name: &str) -> Option<(&str, &str)> {
-    name.split_once(':').filter(|(s, i)| !s.is_empty() && !i.is_empty())
+    name.split_once(':')
+        .filter(|(s, i)| !s.is_empty() && !i.is_empty())
 }
 
 /// A library track for a catalogue song (not stored): it plays through its source.
@@ -775,7 +786,10 @@ pub fn add_to_library(library: &Library, songs: &[CatalogueSong]) -> Result<Vec<
 pub fn by_source(songs: &[CatalogueSong]) -> HashMap<String, Vec<CatalogueSong>> {
     let mut groups: HashMap<String, Vec<CatalogueSong>> = HashMap::new();
     for song in songs {
-        groups.entry(song.source.clone()).or_default().push(song.clone());
+        groups
+            .entry(song.source.clone())
+            .or_default()
+            .push(song.clone());
     }
     groups
 }
@@ -839,7 +853,10 @@ mod tests {
         };
         assert_eq!(link.expires_at, Some(1_700_000_000));
         assert_eq!(link.format.as_deref(), Some("m4a"));
-        assert_eq!(link.headers, [("User-Agent".to_string(), "test".to_string())]);
+        assert_eq!(
+            link.headers,
+            [("User-Agent".to_string(), "test".to_string())]
+        );
         assert_eq!(
             parse_stream(&json!({ "outside": "some-player", "id": "42" })).unwrap(),
             Stream::Outside {

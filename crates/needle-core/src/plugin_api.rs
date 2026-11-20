@@ -268,7 +268,12 @@ impl HostApi {
         crate::plugin_net::send(&request).map(|r| r.to_value())
     }
 
-    pub fn ask_text(&self, title: &str, prompt: &str, default: &str) -> Result<Option<String>, String> {
+    pub fn ask_text(
+        &self,
+        title: &str,
+        prompt: &str,
+        default: &str,
+    ) -> Result<Option<String>, String> {
         self.allowed(Permission::Ask)?;
         let question = Question::Text {
             title: title.into(),
@@ -449,16 +454,16 @@ impl HostApi {
                 self.ask_text(&text(0)?, &text(1)?, &optional_text(2)?)?
                     .map(Value::String),
             )),
-            "pick_file" => Ok(some(self.pick_file(&text(0)?, list(1).unwrap_or_default())?)),
+            "pick_file" => Ok(some(
+                self.pick_file(&text(0)?, list(1).unwrap_or_default())?,
+            )),
             "md5" => Ok(json!(md5_text(&text(0)?))),
             "random_text" => Ok(json!(random_text(number(0)? as i64))),
             "url_encode" => Ok(json!(url_encode(&text(0)?))),
             "secret" => Ok(some(self.secret(&text(0)?)?.map(Value::String))),
             "set_secret" => unit(self.set_secret(&text(0)?, &text(1)?)),
             "delete_secret" => unit(self.delete_secret(&text(0)?)),
-            "parse_json" => {
-                serde_json::from_str(&text(0)?).map_err(|e| format!("Not JSON: {e}"))
-            }
+            "parse_json" => serde_json::from_str(&text(0)?).map_err(|e| format!("Not JSON: {e}")),
             "read_file" => self.read_file(&text(0)?).map(Value::String),
             "write_file" => unit(self.write_file(&text(0)?, &text(1)?)),
             "setting" => Ok(some(self.setting(&text(0)?))),
