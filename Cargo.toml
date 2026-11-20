@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/needle-core", "crates/needle", "crates/needle-mobile"]
+members = ["crates/needle-core", "crates/needle", "crates/needle-mobile", "crates/needle-am-web"]
 resolver = "2"
 
 [workspace.package]
