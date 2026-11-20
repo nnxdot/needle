@@ -28,7 +28,11 @@
 //! - `radio(seed)` → a list of songs; `seed` is `#{ kind: "song" | "artist" | "album", id }`.
 //! - `song(id)` → a song.
 //! - `stream(id)` → a link (text, as today's sources), or `#{ url, expires_at, format,
-//!   headers }`, or `#{ outside: "<player>", id }` for a song only an outside player can play.
+//!   headers, open_ended }`, or `#{ outside: "<player>", id }` for a song only an outside player
+//!   can play, or `#{ error: "a sentence", retry_after: 300 }` when the song cannot play now
+//!   (the listener reads the sentence as it is; with `retry_after`, the source is not asked
+//!   again for that many seconds). A link is read in bounded parts (`Range: bytes=a-b`) unless
+//!   `open_ended` is true.
 //! - `stream_failed(id, status)` (optional): told when a link failed while playing, before
 //!   `stream(id)` is asked again.
 //! - `library(page)` → `#{ songs, albums, playlists, more }`: the listener's own, when the
@@ -162,6 +166,18 @@ pub fn known_source(id: &str) -> Option<ItemSource> {
         .unwrap_or_else(|e| e.into_inner())
         .get(id)
         .cloned()
+}
+
+/// Whether a library song comes from a catalogue source (a plugin's or a built-in one), not a
+/// music server or a file.
+pub fn is_catalogue_track(track: &Track) -> bool {
+    track.source().is_some_and(|(id, _)| {
+        KNOWN
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .is_some_and(|s| matches!(s.kind, SourceKind::Catalogue | SourceKind::BuiltIn))
+    })
 }
 
 /// What a source is called, when it is known (a plugin that has loaded, a built-in source).
@@ -726,6 +742,17 @@ pub fn parse_library(source: &ItemSource, value: &Value) -> LibraryPage {
 /// Read what a plugin's `stream(id)` gave: a link as text, a link with what goes with it, or
 /// an outside player's song.
 pub fn parse_stream(value: &Value) -> Result<Stream> {
+    // The source's own "this cannot play now", maybe with how long to leave it alone.
+    if let Some(message) = value["error"].as_str().filter(|m| !m.trim().is_empty()) {
+        return Err(crate::sources::SourceError {
+            message: message.trim().to_string(),
+            retry_after: value["retry_after"]
+                .as_f64()
+                .filter(|s| s.is_finite() && *s > 0.)
+                .map(|s| s.ceil() as u64),
+        }
+        .into());
+    }
     if let Some(url) = value.as_str() {
         return Ok(Stream::Link(Link {
             url: url.to_string(),
@@ -757,6 +784,7 @@ pub fn parse_stream(value: &Value) -> Result<Stream> {
             .filter(|f| !f.is_empty())
             .map(|f| f.to_lowercase()),
         headers,
+        open_ended: value["open_ended"].as_bool().unwrap_or(false),
     }))
 }
 
@@ -834,9 +862,14 @@ impl Catalogue for PluginCatalogue {
                 vec![id.into(), status.into()],
             );
         }
+        // What the source says when it cannot give a link is its own sentence.
         let value = self
             .host
-            .catalogue_call(&self.info.id, "stream", vec![id.into()])?;
+            .catalogue_call(&self.info.id, "stream", vec![id.into()])
+            .map_err(|error| crate::sources::SourceError {
+                message: format!("{error:#}"),
+                retry_after: None,
+            })?;
         parse_stream(&value)
     }
     fn library(&self, page: u32) -> Result<LibraryPage> {
@@ -1086,6 +1119,35 @@ mod tests {
             &json!([{ "title": "New", "albums": [{ "id": "a", "title": "A" }] }, { "title": "Empty" }]),
         );
         assert_eq!(home.shelves.len(), 1);
+    }
+
+    #[test]
+    fn a_source_can_say_a_song_cannot_play_now() {
+        let error = parse_stream(
+            &json!({ "error": "Too many requests. Try in a while.", "retry_after": 299.5 }),
+        )
+        .unwrap_err();
+        let error = crate::sources::source_error(&error).unwrap();
+        assert_eq!(error.message, "Too many requests. Try in a while.");
+        assert_eq!(error.retry_after, Some(300));
+        let plain = parse_stream(&json!({ "error": "Not here." })).unwrap_err();
+        assert_eq!(plain.to_string(), "Not here.");
+        assert!(
+            crate::sources::source_error(&plain)
+                .unwrap()
+                .retry_after
+                .is_none()
+        );
+        let Stream::Link(link) =
+            parse_stream(&json!({ "url": "https://x/c", "open_ended": true })).unwrap()
+        else {
+            panic!("a link")
+        };
+        assert!(link.open_ended);
+        let Stream::Link(link) = parse_stream(&json!({ "url": "https://x/c" })).unwrap() else {
+            panic!("a link")
+        };
+        assert!(!link.open_ended, "bounded parts by default");
     }
 
     #[test]

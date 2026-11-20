@@ -159,6 +159,8 @@ pub struct PlaybackState {
     pub outside: Option<OutsideNow>,
     /// What the playing song can do: the tools that cannot work for it rest for it.
     pub abilities: crate::outside::Abilities,
+    /// What kind `error` is: a catalogue source's own sentence is shown as it is.
+    pub error_kind: ErrorKind,
 }
 
 /// An outside player's song, as it plays.
@@ -173,6 +175,10 @@ pub struct OutsideNow {
 
 #[path = "audio_outside.rs"]
 mod outside_run;
+
+#[path = "audio_links.rs"]
+mod links;
+pub use links::ErrorKind;
 
 /// A song from a server that a helper thread is opening, for the output of `epoch`.
 struct Opening {
@@ -1096,7 +1102,15 @@ struct Worker {
     staged_serials: VecDeque<(u64, String)>,
     /// A song an outside player plays, or one waiting for the song before it to end.
     outside: outside_run::Outside,
+    /// Catalogue link songs that failed, and the kind of the error shown.
+    links: links::Links,
+    /// Tests open streamed songs their own way (their own cache and links).
+    #[cfg(test)]
+    stream_opener: Option<StreamOpener>,
 }
+
+#[cfg(test)]
+type StreamOpener = Arc<dyn Fn(&Track) -> Result<Box<dyn Source + Send>> + Send + Sync>;
 
 /// The sleep timer as it runs.
 struct Sleep {
@@ -1207,6 +1221,9 @@ impl Worker {
             serial: 0,
             staged_serials: VecDeque::new(),
             outside: outside_run::Outside::default(),
+            links: links::Links::default(),
+            #[cfg(test)]
+            stream_opener: None,
             stem_mix: Arc::default(),
             stems: None,
             ending: None,
@@ -1414,6 +1431,7 @@ impl Worker {
             if let Some(after) = self.queue.pending.front().filter(|i| {
                 i.track.is_streamed()
                     && crate::outside::kind_of(&i.track) == crate::outside::StreamKind::Link
+                    && !crate::catalogue::is_catalogue_track(&i.track)
             }) {
                 crate::sources::prefetch(&after.track);
             }
@@ -1638,6 +1656,10 @@ impl Worker {
                 self.outside_ready(item, stream, None);
                 break;
             }
+            // Opened ahead of its turn and failed: it waits for its turn.
+            if self.waits_for_its_turn(front) {
+                break;
+            }
             // A song on a server and not kept here yet: connecting can take a while (half a
             // minute, when the server does not answer), so it opens on a helper thread, and
             // the worker goes on answering Play, Pause, and Next. It stays first in line
@@ -1653,7 +1675,19 @@ impl Worker {
                     seek: None,
                 });
                 let (epoch, tx) = (self.epoch, self.opened_tx.clone());
+                #[cfg(test)]
+                let opener = self.stream_opener.clone();
                 std::thread::spawn(move || {
+                    #[cfg(test)]
+                    if let Some(open) = opener {
+                        let source = open(&item.track);
+                        let _ = tx.send(Opened {
+                            epoch,
+                            id: item.track.id,
+                            source,
+                        });
+                        return;
+                    }
                     let source = crate::audio_file::decode_track(&item.track);
                     let _ = tx.send(Opened {
                         epoch,
@@ -1677,7 +1711,13 @@ impl Worker {
             };
             match decoded {
                 Ok(source) => self.append(item, source),
-                Err(error) => self.cannot_decode(&item, error),
+                Err(error) => {
+                    self.open_failed(item, error, true);
+                    // The playback stopped at that song.
+                    if self.sink.is_none() {
+                        break;
+                    }
+                }
             }
         }
         #[cfg(windows)]
@@ -1694,16 +1734,23 @@ impl Worker {
         let mut state = self.state.lock().unwrap();
         state.current = Some(item.clone());
         state.position = 0.;
-        state.error = None;
+        // A run of songs that fail keeps its one message.
+        if self.outside.failures == 0 {
+            state.error = None;
+        }
         state.loading = true;
     }
     fn cannot_decode(&mut self, item: &QueueItem, error: anyhow::Error) {
         self.loading = None;
         self.queue.touch();
-        self.fail(anyhow::anyhow!(
-            "Cannot decode {}: {error}",
-            item.track.title
-        ));
+        let text = format!("Cannot decode {}: {error:#}", item.track.title);
+        crate::logfile::error(format!("Playback: {text}"));
+        let kind = if item.track.is_streamed() {
+            ErrorKind::Playback
+        } else {
+            ErrorKind::File
+        };
+        self.set_error(text, kind);
     }
     /// Takes in a song opened on a helper thread, if it is still the one wanted: the same
     /// output, and still first in line. Then the queue fills on.
@@ -1735,6 +1782,17 @@ impl Worker {
                 self.outside_ready(item, stream, opening.seek);
                 continue;
             }
+            // A catalogue source's song that failed: its own rules (see `links`).
+            if opened.source.is_err() {
+                let item = self.queue.pending.front().cloned().unwrap();
+                if crate::catalogue::is_catalogue_track(&item.track) {
+                    let Err(error) = opened.source else {
+                        unreachable!()
+                    };
+                    self.open_failed(item, error, false);
+                    continue;
+                }
+            }
             let item = self.queue.pending.pop_front().unwrap();
             match opened.source {
                 Ok(source) => {
@@ -1750,6 +1808,8 @@ impl Worker {
     }
     /// Puts a decoded song on the output, with its gain, sound tools, and crossfade.
     fn append(&mut self, item: QueueItem, source: Box<dyn Source + Send>) {
+        let mut item = item;
+        self.note_format(&mut item);
         // The app's own output stays bit-exact: no ReplayGain (DoP would be broken by it).
         let gain = if self.platform.is_some() {
             1.0
@@ -2793,6 +2853,7 @@ impl Worker {
         state.current = self.loading.clone().or_else(|| self.queue.active.clone());
         state.loading = self.loading.is_some() || self.outside_loading();
         state.outside = self.outside_now();
+        state.error_kind = self.error_kind(state.error.as_deref());
         state.abilities = state
             .current
             .as_ref()
