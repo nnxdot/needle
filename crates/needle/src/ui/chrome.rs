@@ -515,11 +515,18 @@ impl AppView {
                                 .when(
                                     playlist.server.is_some() && self.settings.server_mark && !rail,
                                     |el| {
-                                        el.child(
-                                            glyph("server")
-                                                .flex_shrink_0()
-                                                .size(px(11.))
-                                                .text_color(p.ink_3),
+                                        el.children(
+                                            super::marks::playlist_source(playlist)
+                                                .and_then(|s| super::marks::mark(Some(&s), 11., cx))
+                                                .or_else(|| {
+                                                    Some(
+                                                        glyph("server")
+                                                            .flex_shrink_0()
+                                                            .size(px(11.))
+                                                            .text_color(p.ink_3)
+                                                            .into_any_element(),
+                                                    )
+                                                }),
                                         )
                                     },
                                 )

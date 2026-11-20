@@ -2428,6 +2428,9 @@ impl AppView {
             self.load_catalogue_page(cx);
             return;
         }
+        if self.page.is_grid() || self.page == Page::Search {
+            self.refresh_source_index();
+        }
         if !self.page.is_tracks() {
             return;
         }
@@ -3114,6 +3117,16 @@ impl AppView {
         else {
             return;
         };
+        // A service's playlist (Apple Music) holds only that service's songs.
+        if playlist_saves::locked(&playlist) {
+            let ids: Vec<String> = tracks.iter().map(|t| t.id.clone()).collect();
+            if let Err(error) =
+                needle_core::catalogue::may_add_to_playlist(&self.library, &playlist, &ids)
+            {
+                self.fail(format!("{error:#}"));
+                return;
+            }
+        }
         // Never offered; kept out here too.
         if playlist_saves::read_only(&playlist) {
             self.fail(format!(
@@ -3178,7 +3191,7 @@ impl AppView {
         };
         self.playlists
             .iter()
-            .find(|p| &p.id == id && playlist_saves::takes_songs(p))
+            .find(|p| &p.id == id && playlist_saves::takes_songs(p) && !playlist_saves::locked(p))
             .filter(|_| self.sort == Sort::Default && self.search_text(cx).is_empty())
             .cloned()
     }

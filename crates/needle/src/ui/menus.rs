@@ -255,7 +255,11 @@ impl AppView {
                 }
                 entries.extend(playlists.into_iter().map(|playlist| {
                     let id = playlist.id.clone();
-                    Entry::item("playlist", playlist.name, None, move |this, _, _| {
+                    // A playlist on a server or a service shows its source's mark.
+                    let icon = super::marks::playlist_source(&playlist)
+                        .map(|s| super::marks::mark_icon(&s))
+                        .unwrap_or("playlist");
+                    Entry::item(icon, playlist.name, None, move |this, _, _| {
                         let selected = this.selected_tracks();
                         this.add_to_playlist(&id, selected);
                     })
@@ -764,7 +768,12 @@ impl AppView {
             return vec![];
         };
         let smart = playlist.query.is_some();
-        let read_only = super::playlist_saves::read_only(&playlist);
+        // Its service lets nothing but adding songs (Apple Music): as a read-only one here.
+        let locked = super::playlist_saves::refuses(
+            &playlist,
+            needle_core::catalogue::Change::RenamePlaylist,
+        );
+        let read_only = super::playlist_saves::read_only(&playlist) || locked.is_some();
         let (play, shuffle, queue, open, export, delete) = (
             playlist.clone(),
             playlist.clone(),
@@ -789,6 +798,9 @@ impl AppView {
         // Read-only on its server: it is not renamed, changed, or deleted here.
         if read_only {
             entries.push(Entry::Separator);
+            if let Some(line) = locked.clone() {
+                entries.push(Entry::Label(line.into()));
+            }
             entries.push(Entry::item(
                 "external",
                 "Export as M3U8…",

@@ -406,9 +406,9 @@ impl AppView {
                 )
                 // Read-only on its server: no Edit (its name and songs are the server's).
                 .when_some(
-                    playlist
-                        .clone()
-                        .filter(|l| !super::playlist_saves::read_only(l)),
+                    playlist.clone().filter(|l| {
+                        !super::playlist_saves::read_only(l) && !super::playlist_saves::locked(l)
+                    }),
                     |el, list| {
                         el.child(
                             Button::new("edit-playlist")
@@ -625,6 +625,13 @@ impl AppView {
         // server lets this person only read it (then it cannot be deleted either).
         let on_server = playlist.server.is_some();
         let read_only = super::playlist_saves::read_only(&playlist);
+        // On a service that lets only songs be added (Apple Music): no Delete, and its line.
+        let locked = super::playlist_saves::locked(&playlist);
+        let source = super::marks::playlist_source(&playlist);
+        let source_name = source.as_ref().map(|s| s.name.clone()).unwrap_or_default();
+        let mark = source
+            .as_ref()
+            .and_then(|s| super::marks::mark(Some(s), 12., cx));
         Some(
             div()
                 .px_6()
@@ -644,16 +651,13 @@ impl AppView {
                             .gap_1()
                             .text_size(px(12.))
                             .text_color(p.ink_2)
-                            .child(
-                                glyph("server")
-                                    .flex_shrink_0()
-                                    .size(px(12.))
-                                    .text_color(p.ink_3),
-                            )
-                            .child(div().min_w_0().truncate().child(if read_only {
-                                "Read-only on the server"
+                            .children(mark)
+                            .child(div().min_w_0().truncate().child(if locked {
+                                format!("On {source_name}: songs you add go there too. Change the rest in {source_name}.")
+                            } else if read_only {
+                                "Read-only on the server".to_string()
                             } else {
-                                "On your music server: changes here are saved there too"
+                                "On your music server: changes here are saved there too".to_string()
                             })),
                     )
                 })
@@ -682,7 +686,7 @@ impl AppView {
                         })),
                 )
                 .child(div().flex_1())
-                .when(!read_only, |el| {
+                .when(!read_only && !locked, |el| {
                     el.child(
                         Button::new("delete-playlist")
                             .flex_shrink_0()
@@ -1547,11 +1551,7 @@ impl AppView {
                     .when(round, |el| el.text_center())
                     .child(group.title.clone()),
             )
-            .child(
-                meta(group.subtitle.clone(), cx)
-                    .truncate()
-                    .when(round, |el| el.text_center()),
-            )
+            .child(self.group_line(group, round, cx))
             .on_mouse_down(MouseButton::Right, {
                 let page = page.clone();
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {

@@ -18,6 +18,7 @@ const TILE: f32 = 164.;
 impl AppView {
     pub(super) fn load_home(&mut self) {
         self.load_catalogue_home();
+        self.refresh_source_index();
         let library = self.library.clone();
         let sender = self.sender.clone();
         std::thread::spawn(move || {
@@ -549,11 +550,7 @@ impl AppView {
                     .when(round, |el| el.text_center())
                     .child(group.title.clone()),
             )
-            .child(
-                meta(group.subtitle.clone(), cx)
-                    .truncate()
-                    .when(round, |el| el.text_center()),
-            )
+            .child(self.group_line(group, round, cx))
             .on_mouse_down(MouseButton::Right, {
                 let page = open.clone();
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {

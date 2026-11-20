@@ -89,6 +89,8 @@ pub enum Msg {
     Home(Vec<(catalogue::CatalogueInfo, HomePage)>),
     Added(Result<usize, String>),
     Radio(Result<Vec<CatalogueSong>, String>, String),
+    /// The source index was read again.
+    Sources(Box<super::marks::SourceIndex>),
     /// A tile's play button: its songs, and why they play.
     Play(Result<Vec<CatalogueSong>, String>, String),
 }
@@ -109,6 +111,9 @@ pub struct CatState {
     pub expanded: HashSet<(String, &'static str)>,
     /// The Search page's width when last drawn, for how many tiles fit in one row.
     pub search_width: std::cell::Cell<f32>,
+    /// Where each library album and artist is from (for their tiles' marks).
+    pub sources: std::rc::Rc<super::marks::SourceIndex>,
+    pub sources_read: Option<std::time::Instant>,
 }
 
 // ---- Covers ---------------------------------------------------------------------------
@@ -320,6 +325,7 @@ impl AppView {
                 Ok(n) => self.notify(format!("Added {n} songs to your library.")),
                 Err(error) => self.fail(error),
             },
+            Msg::Sources(index) => self.cat.sources = std::rc::Rc::new(*index),
             Msg::Play(result, reason) => match result {
                 Ok(songs) if !songs.is_empty() => self.play_catalogue(&songs, 0, &reason),
                 Ok(_) => self.fail("There is nothing to play there."),

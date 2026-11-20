@@ -244,6 +244,7 @@ impl AppView {
     /// answer comes, the old one stays.
     pub(super) fn run_find(&mut self, cx: &mut Context<Self>) {
         self.search_catalogues(cx);
+        self.refresh_source_index();
         self.find_generation += 1;
         let generation = self.find_generation;
         let text = self.search_text(cx);
@@ -1652,11 +1653,7 @@ impl AppView {
                     .child(lit(&group.title, words, p.accent)),
             )
             .when(!round || size >= TILE, |el| {
-                el.child(
-                    meta(group.subtitle.clone(), cx)
-                        .truncate()
-                        .when(round, |el| el.text_center()),
-                )
+                el.child(self.group_line(group, round, cx))
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.remember_search(remember.0, &remember.1);

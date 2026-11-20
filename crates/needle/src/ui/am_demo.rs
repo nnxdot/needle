@@ -152,6 +152,12 @@ fn song(n: usize) -> CatalogueSong {
     }
 }
 
+/// The made-up Apple Music source, for tests.
+#[cfg(test)]
+pub fn register_for_tests() {
+    catalogue::register(Arc::new(Fake));
+}
+
 /// Made-up rows from a music server and from a plugin.
 fn other_rows() -> Vec<CatalogueSong> {
     let row =
