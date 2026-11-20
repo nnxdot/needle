@@ -872,8 +872,42 @@ struct Progress {
     read_to: u64,
     /// Someone waits for the whole song (Keep, a prefetch, a format read from its end).
     want_all: bool,
-    /// Requests sent for this song (for the log and tests).
+    /// Requests sent for this song, and how many were refused (403), for the log and checks.
     requests: usize,
+    forbidden: usize,
+}
+
+/// What a song's download did (see [`stream_stats_in`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StreamStats {
+    pub requests: usize,
+    /// Answers that were 403 (a link that stopped working).
+    pub forbidden: usize,
+    pub received: u64,
+    pub total: Option<u64>,
+    /// Since the download began (to its end, once done).
+    pub seconds: f64,
+    pub done: bool,
+}
+
+/// Downloads that ended, by cache file: what they did.
+static ENDED: LazyLock<Mutex<HashMap<PathBuf, StreamStats>>> = LazyLock::new(Default::default);
+
+/// What the download of `track` into `cache` did (or does, while it runs).
+pub fn stream_stats_in(cache: &Path, track: &Track) -> Option<StreamStats> {
+    let target = cache_path_in(cache, track).ok()?;
+    if let Some(job) = ACTIVE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&target)
+    {
+        return Some(job.stats());
+    }
+    ENDED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&target)
+        .cloned()
 }
 
 impl Progress {
@@ -914,11 +948,23 @@ struct Download {
     changed: Condvar,
     /// A catalogue source's link (its id): its errors are the source's own.
     source: Option<String>,
+    started: Instant,
 }
 
 impl Download {
     fn lock(&self) -> std::sync::MutexGuard<'_, Progress> {
         self.progress.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn stats(&self) -> StreamStats {
+        let progress = self.lock();
+        StreamStats {
+            requests: progress.requests,
+            forbidden: progress.forbidden,
+            received: progress.received,
+            total: progress.total,
+            seconds: self.started.elapsed().as_secs_f64(),
+            done: progress.done,
+        }
     }
     fn add_reader(&self) {
         self.lock().readers += 1;
@@ -1080,6 +1126,7 @@ fn download_with(
         }),
         changed: Condvar::new(),
         source: again.is_some().then(|| plugin.to_string()),
+        started: Instant::now(),
     });
     active.insert(target.to_path_buf(), job.clone());
     drop(active);
@@ -1102,6 +1149,24 @@ fn download_with(
             }
             drop(progress);
             job.changed.notify_all();
+            let stats = job.stats();
+            if job.source.is_some() {
+                crate::logfile::info(format!(
+                    "A source's song came in {} requests ({} refused): {} KB in {:.1} s{}",
+                    stats.requests,
+                    stats.forbidden,
+                    stats.received / 1024,
+                    stats.seconds,
+                    if stats.done { "" } else { ", not whole" }
+                ));
+            }
+            {
+                let mut ended = ENDED.lock().unwrap_or_else(|e| e.into_inner());
+                if ended.len() > 1000 {
+                    ended.clear();
+                }
+                ended.insert(job.target.clone(), stats);
+            }
             ACTIVE
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1229,6 +1294,9 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
             }
         };
         let status = response.status();
+        if status == reqwest::StatusCode::FORBIDDEN {
+            job.lock().forbidden += 1;
+        }
         if status == reqwest::StatusCode::FORBIDDEN && ask_again(Some(403), &mut link)? {
             continue;
         }
@@ -2507,6 +2575,7 @@ mod tests {
             }),
             changed: Condvar::new(),
             source: None,
+            started: Instant::now(),
         });
         ACTIVE.lock().unwrap().insert(target.clone(), job.clone());
         assert!(!waiting_in(dir.path(), &track));
@@ -2551,6 +2620,7 @@ mod tests {
             }),
             changed: Condvar::new(),
             source: None,
+            started: Instant::now(),
         });
         assert!(!cut_short_in(dir.path(), &track));
         job.add_reader();
