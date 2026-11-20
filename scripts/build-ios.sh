@@ -24,6 +24,19 @@ export IPHONEOS_DEPLOYMENT_TARGET=26.0
 unset RUSTFLAGS
 export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=/build"
 target_dir="${CARGO_TARGET_DIR:-$here/target}"
+# The JavaScript engine for plugins (rquickjs) ships no ready bindings for iPhones or the
+# simulator: its build makes them with bindgen, which needs Xcode's libclang and each SDK's
+# headers. Values already set are kept.
+toolchain="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain"
+export LIBCLANG_PATH="${LIBCLANG_PATH:-$toolchain/usr/lib}"
+export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios="${BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios:--isysroot $(xcrun --sdk iphoneos --show-sdk-path)}"
+export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim="${BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim:--isysroot $(xcrun --sdk iphonesimulator --show-sdk-path)}"
+# NEEDLE_AM_TEST=1: the app gets the Apple Music test (Settings › About › Apple Music test,
+# AppleMusicTest.swift), for one test build only. Never set for a release.
+swift_conditions=()
+if [ "${NEEDLE_AM_TEST:-0}" = 1 ]; then
+    swift_conditions=("SWIFT_ACTIVE_COMPILATION_CONDITIONS=\$(inherited) NEEDLE_AM_TEST")
+fi
 
 triples=(aarch64-apple-ios aarch64-apple-ios-sim)
 for triple in "${triples[@]}"; do
@@ -73,6 +86,7 @@ if [ "$kind" = testflight ]; then
         -destination 'generic/platform=iOS' -derivedDataPath build/derived \
         -archivePath build/Needle.xcarchive -allowProvisioningUpdates \
         DEVELOPMENT_TEAM="$team" NEEDLE_ID="$needle_id" CURRENT_PROJECT_VERSION="$build" \
+        ${swift_conditions[@]+"${swift_conditions[@]}"} \
         archive | tail -3
     options="$(mktemp /tmp/needle-testflight.XXXXXX)"
     cat > "$options" <<EOF
@@ -98,11 +112,12 @@ fi
 if [ "$kind" = device ] || [ "$kind" = ipa ]; then
     xcodebuild -project Needle.xcodeproj -scheme Needle -configuration Release \
         -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build/derived \
-        CODE_SIGNING_ALLOWED=NO CONFIGURATION_BUILD_DIR="$ios/build/device" build | tail -3
+        CODE_SIGNING_ALLOWED=NO CONFIGURATION_BUILD_DIR="$ios/build/device" \
+        ${swift_conditions[@]+"${swift_conditions[@]}"} build | tail -3
 else
     xcodebuild -project Needle.xcodeproj -scheme Needle -configuration Debug \
         -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build/derived \
-        CONFIGURATION_BUILD_DIR="$ios/build/sim" build | tail -3
+        CONFIGURATION_BUILD_DIR="$ios/build/sim" ${swift_conditions[@]+"${swift_conditions[@]}"} build | tail -3
 fi
 [ "$kind" = ipa ] || exit 0
 
