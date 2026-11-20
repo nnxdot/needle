@@ -2243,13 +2243,23 @@ impl Worker {
                 }
             }
             Command::Seek(seconds) => {
+                // The song the seek is for: playing, or (just after a change that opened it
+                // again, or while it connects) about to start. A length not known yet (0)
+                // does not hold the seek back.
                 let duration = self
                     .queue
                     .active
                     .as_ref()
+                    .or(self.loading.as_ref())
+                    .or(self.queue.staged.front())
+                    .or(self.queue.pending.front())
                     .map(|i| i.track.duration)
                     .unwrap_or(0.0);
-                let seconds = seconds.max(0.0).min(duration);
+                let seconds = if duration > 0. {
+                    seconds.max(0.0).min(duration)
+                } else {
+                    seconds.max(0.0)
+                };
                 if self.sink.is_some() {
                     self.seek(seconds)?;
                 } else {
@@ -4518,5 +4528,41 @@ mod tests {
     #[test]
     fn play_next_and_moves_never_stutter_the_playing_song_with_crossfade() {
         assert_eq!(stutter_count(5.), (0, 0, 0, 0));
+    }
+}
+
+#[cfg(test)]
+mod seek_race_tests {
+    use super::tests::{FakeOpener, rig};
+    use super::*;
+
+    /// A seek and a setting that rebuilds the playing song, sent together: the song goes on
+    /// from the seek, not from where it was before.
+    #[test]
+    fn a_seek_sent_with_a_rebuild_is_kept() {
+        for order in [true, false] {
+            let opener = FakeOpener::with(&["Speakers"], Some("Speakers"));
+            let mut rig = rig(opener, Settings::default());
+            let list = rig.items(&["a", "b"]);
+            rig.run(Command::PlayAt(list, 0));
+            rig.until_active("a");
+            rig.until("playing a little", |w| w.position() > 0.5);
+            let mut crossfade = rig.worker.settings.clone();
+            crossfade.crossfade = 4.;
+            let commands = if order {
+                vec![Command::Seek(40.), Command::Configure(Box::new(crossfade))]
+            } else {
+                vec![Command::Configure(Box::new(crossfade)), Command::Seek(40.)]
+            };
+            for command in commands {
+                rig.worker.handle(command).unwrap();
+            }
+            for _ in 0..20 {
+                rig.worker.tick().unwrap();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let at = rig.state().position;
+            assert!(at >= 39.5, "seek first: {order}; at {at}");
+        }
     }
 }
