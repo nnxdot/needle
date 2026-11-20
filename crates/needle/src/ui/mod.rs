@@ -1,9 +1,14 @@
+mod am_token;
+#[cfg(debug_assertions)]
+mod am_demo;
 mod ambient;
+mod apple_music;
 mod appearance;
 mod artist;
 mod artists_ui;
 mod assets;
 mod bench;
+mod catalogue_ui;
 mod big_looks;
 mod chrome;
 mod columns;
@@ -24,6 +29,7 @@ mod insights;
 mod library;
 mod lyric_card;
 mod lyrics;
+mod marks;
 mod media_keys;
 mod menus;
 mod mini;
@@ -43,6 +49,7 @@ mod playlist_saves;
 mod plugin_ask;
 mod plugin_ui;
 mod radio;
+mod resting;
 mod radio_page;
 mod remote_ui;
 mod search_page;
@@ -259,6 +266,14 @@ pub enum Page {
         plugin: String,
         name: String,
     },
+    /// An album, playlist, or artist of a catalogue source (Apple Music, or a plugin), in
+    /// Needle's own pages, filled from the source.
+    Catalogue {
+        source: String,
+        kind: catalogue_ui::CatKind,
+        id: String,
+        title: String,
+    },
 }
 impl Page {
     fn title(&self) -> String {
@@ -293,6 +308,7 @@ impl Page {
             Self::Radio => "Radio".into(),
             Self::Search => "Search".into(),
             Self::Source { name, .. } => name.clone(),
+            Self::Catalogue { title, .. } => title.clone(),
         }
     }
     /// The rule behind the page, before any search text is applied.
@@ -328,6 +344,10 @@ impl Page {
                 | Self::MoodMap
                 | Self::Radio
                 | Self::Search
+                | Self::Catalogue {
+                    kind: catalogue_ui::CatKind::Artist,
+                    ..
+                }
         )
     }
     pub fn is_grid(&self) -> bool {
@@ -521,6 +541,8 @@ enum Event {
     ServicesChanged,
     LastfmPending(integrations::LastfmPending),
     LastfmSignedIn(String),
+    /// Catalogue sources: search, pages, covers, home, Add to library.
+    Catalogue(catalogue_ui::Msg),
 }
 
 pub struct AppView {
@@ -547,6 +569,8 @@ pub struct AppView {
     /// (`None` until read).
     search_recent: Vec<needle_core::find::Recent>,
     search_browse: Option<std::rc::Rc<search_page::BrowseTiles>>,
+    /// Catalogue sources: what Search found in each, the open source page, home shelves.
+    cat: catalogue_ui::CatState,
     /// An arrow key moved to another song found: its row scrolls into view at the next draw.
     search_reveal: std::rc::Rc<std::cell::Cell<bool>>,
     /// Browse shows decades in place of genres (kept in the library, see
@@ -1262,6 +1286,7 @@ impl AppView {
                     this.refresh(cx);
                     this.update_suggestions(cx);
                     this.search_servers(cx);
+                    this.search_catalogues(cx);
                 }
                 InputEvent::Focus => {
                     this.search_focused = true;
@@ -1340,6 +1365,7 @@ impl AppView {
             find_generation: 0,
             search_recent: vec![],
             search_browse: None,
+            cat: Default::default(),
             search_reveal: Default::default(),
             browse_decades: search_page::saved_browse_decades(&library),
             browse_switched: (0, None),
@@ -1569,6 +1595,13 @@ impl AppView {
             kept_checked: Instant::now(),
             kept_checking: Default::default(),
         };
+        catalogue_ui::start_covers(&view.library.directory, view.sender.clone());
+        apple_music::start(&view.library);
+        cx.on_app_quit(|_, _| {
+            apple_music::shutdown();
+            async {}
+        })
+        .detach();
         view.refresh(cx);
         view.start_theme_extras(window, cx);
         view.load_home();
@@ -2089,6 +2122,7 @@ impl AppView {
                     self.themes_found(generation, *themes, window, cx)
                 }
                 Event::KeptUsage(usage) => self.kept_usage = usage,
+                Event::Catalogue(msg) => self.catalogue_message(msg, window, cx),
                 Event::ArtFetched => {
                     if let Some(item) = self.playback.current.as_ref()
                         && let Ok(Some(track)) = self.library.track(&item.track.id)
@@ -2335,6 +2369,10 @@ impl AppView {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let choice = self.artist_choice();
         let _slow = bench::Slow::new("refresh");
+        if matches!(self.page, Page::Catalogue { .. }) {
+            self.load_catalogue_page(cx);
+            return;
+        }
         if !self.page.is_tracks() {
             return;
         }

@@ -155,6 +155,12 @@ impl AppView {
             Page::MoodMap => self.mood_view(width, cx),
             Page::Radio => self.radio_view(width, cx),
             Page::Search => self.search_view(width, cx),
+            // A source's pages show also with no music of one's own.
+            Page::Catalogue {
+                kind: super::catalogue_ui::CatKind::Artist,
+                ..
+            } => self.catalogue_artist_page(width, cx),
+            Page::Catalogue { .. } => self.collection(width, window, cx).into_any_element(),
             _ if self.total == 0 && self.scan.is_none() && !self.loading => {
                 self.onboarding(cx).into_any_element()
             }
