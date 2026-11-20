@@ -1,0 +1,38 @@
+[package]
+name = "needle-am-web"
+description = "Apple Music player page host for Needle: a WebView2 that is never shown (Windows only for now)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "needle-am-web-test"
+path = "src/bin/test.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# The web view host is Windows only. On other systems the crate has the protocol types only,
+# so the workspace builds on Linux without WebKitGTK.
+# Licences: wry MIT OR Apache-2.0, webview2-com MIT, windows MIT OR Apache-2.0,
+# raw-window-handle MIT OR Apache-2.0 OR Zlib.
+[target.'cfg(windows)'.dependencies]
+wry = { version = "0.57.3", default-features = false, features = ["devtools"] }
+webview2-com = "0.39"
+raw-window-handle = "0.6"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
