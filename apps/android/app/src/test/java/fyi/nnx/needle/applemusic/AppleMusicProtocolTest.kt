@@ -32,6 +32,20 @@ class AppleMusicProtocolTest {
     }
 
     @Test
+    fun readsTheVolumeInForceAndTheKeySystem() {
+        assertEquals(
+            AppleMusicEvent.Time(3.0, 30.0, AppleMusicVolume(0.5, true)),
+            AppleMusicProtocol.parse("""{"type":"time","position":3,"duration":30,"volume":0.5,"volumeApplied":true}"""),
+        )
+        assertEquals(
+            AppleMusicEvent.State(AppleMusicPlayState.PLAYING, "1", null, false, "com.apple.fps.1_0", AppleMusicVolume(1.0, false)),
+            AppleMusicProtocol.parse("""{"type":"state","state":"playing","id":"1","keySystem":"com.apple.fps.1_0","volume":1,"volumeApplied":false}"""),
+        )
+        // Only one of the two: not told.
+        assertEquals(AppleMusicEvent.Time(1.0, 2.0, null), AppleMusicProtocol.parse("""{"type":"time","position":1,"duration":2,"volume":0.5}"""))
+    }
+
+    @Test
     fun unknownThingsAreSafe() {
         assertNull(AppleMusicProtocol.parse("not json"))
         assertNull(AppleMusicProtocol.parse("""{"type":"later"}"""))

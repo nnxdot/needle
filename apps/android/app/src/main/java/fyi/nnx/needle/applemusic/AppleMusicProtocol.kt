@@ -42,6 +42,13 @@ enum class AppleMusicErrorCode(val wire: String) {
 /** What `load` gets: a catalogue song, or a song in the listener's own Apple Music library. */
 enum class AppleMusicSongKind(val wire: String) { SONG("song"), LIBRARY_SONG("library-song") }
 
+/**
+ * The volume really in force on the page's media element ([inForce], 0 to 1), and whether it is
+ * the volume Needle asked for ([applied]). `applied == false` after a volume other than 1:
+ * this player cannot set its volume (use the system's media volume).
+ */
+data class AppleMusicVolume(val inForce: Double, val applied: Boolean)
+
 /** What the player tells: the page's messages, and a few of the host's own. */
 sealed interface AppleMusicEvent {
     /** The page finished loading. Send `configure` now (again after [PageGone]). */
@@ -56,6 +63,7 @@ sealed interface AppleMusicEvent {
         val keySystem: String,
         val musicKitVersion: String,
         val host: String,
+        val volume: AppleMusicVolume? = null,
     ) : AppleMusicEvent
 
     /** Signed in. [userToken] is a secret: the caller keeps it in the credential store. */
@@ -72,9 +80,12 @@ sealed interface AppleMusicEvent {
         val id: String,
         val reason: AppleMusicErrorCode?,
         val preview: Boolean,
+        /** With `playing`, when known: the copy protection in use. */
+        val keySystem: String? = null,
+        val volume: AppleMusicVolume? = null,
     ) : AppleMusicEvent
 
-    data class Time(val position: Double, val duration: Double) : AppleMusicEvent
+    data class Time(val position: Double, val duration: Double, val volume: AppleMusicVolume? = null) : AppleMusicEvent
 
     data class Error(val code: AppleMusicErrorCode, val plain: String, val detail: String?) : AppleMusicEvent
 
@@ -103,6 +114,7 @@ internal object AppleMusicProtocol {
                 keySystem = m.optString("keySystem"),
                 musicKitVersion = m.optString("musicKitVersion"),
                 host = m.optString("host"),
+                volume = volumeOf(m),
             )
             "authorized" -> AppleMusicEvent.Authorized(m.optString("userToken"), m.optString("storefront"))
             "signedOut" -> AppleMusicEvent.SignedOut
@@ -113,9 +125,11 @@ internal object AppleMusicProtocol {
                     id = m.optString("id"),
                     reason = if (m.has("reason")) AppleMusicErrorCode.fromWire(m.optString("reason")) else null,
                     preview = m.optBoolean("preview"),
+                    keySystem = m.optString("keySystem").ifEmpty { null },
+                    volume = volumeOf(m),
                 )
             }
-            "time" -> AppleMusicEvent.Time(m.optDouble("position", 0.0).finite(), m.optDouble("duration", 0.0).finite())
+            "time" -> AppleMusicEvent.Time(m.optDouble("position", 0.0).finite(), m.optDouble("duration", 0.0).finite(), volumeOf(m))
             "error" -> AppleMusicEvent.Error(
                 code = AppleMusicErrorCode.fromWire(m.optString("code")),
                 plain = m.optString("plain"),
@@ -126,6 +140,14 @@ internal object AppleMusicProtocol {
     }
 
     private fun Double.finite() = if (isFinite()) this else 0.0
+
+    /** The optional `volume` / `volumeApplied` pair; `null` when the page did not tell both. */
+    private fun volumeOf(m: JSONObject): AppleMusicVolume? {
+        if (!m.has("volume") || !m.has("volumeApplied")) return null
+        val v = m.optDouble("volume", Double.NaN)
+        if (!v.isFinite()) return null
+        return AppleMusicVolume(v.coerceIn(0.0, 1.0), m.optBoolean("volumeApplied"))
+    }
 
     private fun message(type: String, fill: JSONObject.() -> Unit = {}): String =
         JSONObject().put("type", type).apply(fill).toString()

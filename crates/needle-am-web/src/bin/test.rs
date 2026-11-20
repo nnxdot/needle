@@ -2,7 +2,7 @@
 //!
 //! `needle-am-web-test --check`  no window, no sound, no sign-in: loads Apple's script with the
 //!                               developer token and checks what an unsigned player does.
-//! `needle-am-web-test --owner`  a small window with five buttons, for the owner's own Apple
+//! `needle-am-web-test --owner`  a small window with six buttons, for the owner's own Apple
 //!                               account: proves a full song plays past 30 seconds. Sound plays.
 //!
 //! Both read the developer token at run time from `%USERPROFILE%\.needle-musickit\dev-token.txt`
@@ -210,8 +210,8 @@ mod app {
             }
         );
 
-        // 3. What Apple itself does unsigned: allow a preview. Muted web view, volume 0, and a
-        //    stop the moment it plays.
+        // 3. What Apple itself does unsigned: allow a preview. Muted web view, volume 0; once
+        //    it plays, volume 0.5 is asked for (still muted) and read back, then a stop.
         println!(
             "\n[{:>5} ms] the same song with previews allowed (web view muted, volume 0)",
             ms()
@@ -221,6 +221,8 @@ mod app {
         player.play();
         let mut outcome = String::from("no answer within 25 s");
         let mut stop_sent_at = None;
+        let mut volume_asked_at: Option<Instant> = None;
+        let mut volume_result = String::from("volume: no answer");
         let _ = wait(&events, Duration::from_secs(25), |ev| {
             println!("[{:>5} ms] {}", ms(), describe(ev));
             match ev {
@@ -228,16 +230,31 @@ mod app {
                     state: PlayState::Playing,
                     preview,
                     ..
-                } => {
-                    player.stop();
-                    stop_sent_at = Some(ms());
+                } if volume_asked_at.is_none() => {
+                    // The web view stays muted: nothing is heard.
+                    player.set_volume(0.5);
+                    volume_asked_at = Some(Instant::now());
                     outcome = format!(
-                        "Apple played it (preview flag {:?}); stop sent at once",
+                        "Apple played it (preview flag {:?}); volume 0.5 asked (muted)",
                         preview
                     );
                     false
                 }
-                Event::Time { duration, .. } if stop_sent_at.is_some() => {
+                Event::Time {
+                    duration,
+                    volume,
+                    volume_applied,
+                    ..
+                } if stop_sent_at.is_none()
+                    && volume_asked_at.is_some_and(|t| t.elapsed() >= Duration::from_millis(300)) =>
+                {
+                    volume_result = match (volume, volume_applied) {
+                        (Some(v), Some(a)) => format!("volume in force {v:.3}, applied {a}"),
+                        _ => "volume: the page did not tell".into(),
+                    };
+                    player.stop();
+                    stop_sent_at = Some(ms());
+                    outcome.push_str("; stop sent");
                     if *duration > 0.0 {
                         outcome.push_str(&format!("; Apple's duration for it: {duration:.1} s"));
                     }
@@ -278,6 +295,9 @@ mod app {
             });
         }
         println!("  result: {outcome}");
+        if volume_asked_at.is_some() {
+            println!("  volume step: {volume_result}");
+        }
         print_memory("hidden player, after the preview test");
 
         drop(player);
@@ -404,12 +424,13 @@ mod app {
     // --owner
     // ---------------------------------------------------------------------------------------
 
-    const BUTTONS: [(i32, PCWSTR); 5] = [
+    const BUTTONS: [(i32, PCWSTR); 6] = [
         (1, w!("Sign in")),
         (2, w!("Play one song")),
         (3, w!("Pause")),
         (4, w!("Seek to 1:00")),
         (5, w!("Sign out")),
+        (6, w!("Volume 50%")),
     ];
 
     thread_local! {
@@ -424,6 +445,7 @@ mod app {
         preview: bool,
         signed_in: Option<bool>,
         error: String,
+        volume: Option<(f64, bool)>,
     }
 
     impl Shown {
@@ -433,8 +455,13 @@ mod app {
                 Some(false) => "no",
                 None => "starting",
             };
+            let volume = match self.volume {
+                Some((v, true)) => format!("{:.0}%", v * 100.0),
+                Some((v, false)) => format!("{:.0}% (NOT the asked volume)", v * 100.0),
+                None => "-".into(),
+            };
             format!(
-                "Signed in: {signed}   State: {}{}   Time: {} / {}   Last error: {}",
+                "Signed in: {signed}   State: {}{}   Time: {} / {}   Volume in force: {volume}   Last error: {}",
                 if self.state.is_empty() {
                     "-"
                 } else {
@@ -509,6 +536,7 @@ mod app {
                     3 => player.pause(),
                     4 => player.seek(60.0),
                     5 => player.unauthorize(),
+                    6 => player.set_volume(0.5),
                     _ => {}
                 }
             }
@@ -520,15 +548,32 @@ mod app {
                     Event::Ready { authorized, .. } => shown.signed_in = Some(authorized),
                     Event::Authorized { .. } => shown.signed_in = Some(true),
                     Event::SignedOut => shown.signed_in = Some(false),
-                    Event::State { state, preview, .. } => {
+                    Event::State {
+                        state,
+                        preview,
+                        volume,
+                        volume_applied,
+                        ..
+                    } => {
                         shown.state = format!("{state:?}").to_lowercase();
                         if let Some(p) = preview {
                             shown.preview = p;
                         }
+                        if let (Some(v), Some(a)) = (volume, volume_applied) {
+                            shown.volume = Some((v, a));
+                        }
                     }
-                    Event::Time { position, duration } => {
+                    Event::Time {
+                        position,
+                        duration,
+                        volume,
+                        volume_applied,
+                    } => {
                         shown.position = position;
                         shown.duration = duration;
+                        if let (Some(v), Some(a)) = (volume, volume_applied) {
+                            shown.volume = Some((v, a));
+                        }
                     }
                     Event::Error {
                         code,
@@ -574,7 +619,7 @@ mod app {
                 WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
-                700,
+                830,
                 170,
                 None,
                 None,
@@ -604,7 +649,7 @@ mod app {
                 WS_CHILD | WS_VISIBLE, // SS_LEFT is 0
                 12,
                 62,
-                660,
+                790,
                 54,
                 Some(hwnd),
                 None,

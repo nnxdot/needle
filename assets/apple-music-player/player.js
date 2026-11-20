@@ -129,6 +129,56 @@
         return origCreate.apply(this, arguments);
       };
     }
+    // WebKit's old way (WKWebView, Safari): MusicKit asks WebKitMediaKeys.isTypeSupported for
+    // FairPlay ("com.apple.fps.1_0"), then gives a new WebKitMediaKeys to the media element
+    // with webkitSetMediaKeys. Only watched, never changed.
+    const WK = window.WebKitMediaKeys;
+    if (WK && typeof WK.isTypeSupported === 'function') {
+      const origSupported = WK.isTypeSupported;
+      try {
+        WK.isTypeSupported = function (ks) {
+          const ok = origSupported.apply(WK, arguments);
+          if (ok && !eme.lastGranted) eme.lastGranted = String(ks);
+          return ok;
+        };
+      } catch (_) {
+        // Not writable here: the element hook below still tells.
+      }
+    }
+    const ME = window.HTMLMediaElement && HTMLMediaElement.prototype;
+    if (ME && typeof ME.webkitSetMediaKeys === 'function') {
+      const origSet = ME.webkitSetMediaKeys;
+      ME.webkitSetMediaKeys = function (keys) {
+        if (keys && keys.keySystem) eme.used = String(keys.keySystem);
+        return origSet.apply(this, arguments);
+      };
+    }
+  })();
+
+  function keySystem() {
+    return eme.used || eme.lastGranted || '';
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // Apple's sign-in window. MusicKit opens it with window.open and waits for it; when the
+  // host refuses the popup, window.open gives null and MusicKit would wait for ever. The page
+  // watches what window.open gives back (authorize below has a time limit too).
+  // ---------------------------------------------------------------------------------------
+  const popup = { tried: false, win: null };
+  (function watchOpen() {
+    const origOpen = window.open;
+    if (typeof origOpen !== 'function') return;
+    window.open = function () {
+      let win = null;
+      try {
+        win = origOpen.apply(window, arguments);
+      } catch (_) {
+        win = null;
+      }
+      popup.tried = true;
+      popup.win = win || null;
+      return win;
+    };
   })();
 
   // The system's media keys and lock screen belong to Needle, not to this page. MusicKit
@@ -159,6 +209,8 @@
   let lastState = null;      // the last state sent for currentId
   let failedCode = null;     // set when the loaded song failed; play repeats the error
   let ticker = null;         // the time timer, only while playing
+  let wantedVolume = 1;      // the host's volume, kept here and applied to every new element
+  let authorizing = false;   // a sign-in is running
 
   function sendState(state, reason) {
     if (currentId === null) return;
@@ -166,7 +218,12 @@
     lastState = state;
     const fields = { state, id: currentId };
     if (reason) fields.reason = reason;
-    if (state === 'playing' && music) fields.preview = !music.isAuthorized || !!music.previewOnly;
+    if (state === 'playing' && music) {
+      fields.preview = !music.isAuthorized || !!music.previewOnly;
+      const ks = keySystem();
+      if (ks) fields.keySystem = ks;
+    }
+    Object.assign(fields, volumeFields());
     send('state', fields);
   }
 
@@ -181,7 +238,7 @@
     if (!music || currentId === null) return;
     const position = Number(music.currentPlaybackTime) || 0;
     const duration = Number(music.currentPlaybackDuration) || 0;
-    send('time', { position, duration });
+    send('time', Object.assign({ position, duration }, volumeFields()));
   }
 
   function startTicker() {
@@ -204,6 +261,77 @@
       send('signedOut');
     }
   }
+
+  // ---------------------------------------------------------------------------------------
+  // Volume. MusicKit's own setter writes the volume of its <audio id="apple-music-player">
+  // (a new element for each song, made with volume 1, then given MusicKit's kept volume). The
+  // page keeps the host's volume, sets it through MusicKit AND on every media element in the
+  // page, again whenever an element comes, starts, or has its volume changed by someone else,
+  // and tells what volume is really in force (an engine may refuse: WKWebView on iPhone keeps 1).
+  // ---------------------------------------------------------------------------------------
+  const SAME = 0.01;
+
+  function mediaElements() {
+    return Array.prototype.slice.call(document.querySelectorAll('audio, video'));
+  }
+
+  // The element that makes the sound: the one playing, else MusicKit's loaded one.
+  function soundElement() {
+    const els = mediaElements();
+    return els.find((e) => !e.paused) ||
+      els.find((e) => e.id === 'apple-music-player' && (e.currentSrc || e.src)) ||
+      els.find((e) => e.currentSrc || e.src) || null;
+  }
+
+  const forcedAt = new WeakMap();
+
+  function applyVolumeTo(el) {
+    try {
+      if (Math.abs(Number(el.volume) - wantedVolume) <= SAME) return;
+      // Never more than 10 times a second for one element (an engine that rounds the value).
+      const now = Date.now();
+      if (now - (forcedAt.get(el) || 0) < 100) return;
+      forcedAt.set(el, now);
+      el.volume = wantedVolume;
+    } catch (_) {
+      // This engine does not let the page set it.
+    }
+  }
+
+  function applyVolume() {
+    if (music) {
+      try {
+        if (Math.abs(Number(music.volume) - wantedVolume) > SAME) music.volume = wantedVolume;
+      } catch (_) { /* no player yet */ }
+    }
+    mediaElements().forEach(applyVolumeTo);
+  }
+
+  // What is in force on the element that makes the sound; nothing while there is none.
+  function volumeFields() {
+    const el = soundElement();
+    if (!el) return {};
+    const v = Number(el.volume);
+    if (!Number.isFinite(v)) return {};
+    return { volume: Math.round(v * 1000) / 1000, volumeApplied: Math.abs(v - wantedVolume) <= SAME };
+  }
+
+  (function watchMediaElements() {
+    // Media events do not bubble; a capturing listener on the document still hears them.
+    ['loadedmetadata', 'play', 'playing', 'volumechange'].forEach((type) => {
+      document.addEventListener(type, (e) => {
+        const el = e.target;
+        if (el && (el.tagName === 'AUDIO' || el.tagName === 'VIDEO')) applyVolumeTo(el);
+      }, true);
+    });
+    if (typeof MutationObserver === 'function') {
+      new MutationObserver((records) => {
+        records.forEach((r) => r.addedNodes.forEach((n) => {
+          if (n && (n.tagName === 'AUDIO' || n.tagName === 'VIDEO')) applyVolumeTo(n);
+        }));
+      }).observe(document.documentElement, { childList: true, subtree: true });
+    }
+  })();
 
   // ---------------------------------------------------------------------------------------
   // Apple's script, from Apple's server.
@@ -251,6 +379,7 @@
       if (currentId === null) return;
       const state = mapPlaybackState(ev && typeof ev.state === 'number' ? ev.state : music.playbackState);
       if (!state) return;
+      if (state === 'playing' || state === 'loading') applyVolume();
       if (state !== 'playing') stopTicker();
       if (state === 'ended') {
         // One song only. Never go on to anything else.
@@ -313,26 +442,75 @@
   }
 
   function sendReady() {
-    send('ready', {
+    send('ready', Object.assign({
       authorized: !!music.isAuthorized,
       storefront: music.storefrontId || '',
-      keySystem: eme.used || eme.lastGranted || '',
+      keySystem: keySystem(),
       musicKitVersion: String(MusicKit.version || ''),
       host: host.name,
+    }, volumeFields()));
+  }
+
+  // The longest a sign-in may take before the page answers "did not finish".
+  const SIGN_IN_LIMIT_MS = 10 * 60 * 1000;
+
+  // Answers when MusicKit's sign-in cannot finish: the host refused the window (window.open
+  // gave null), the window closed without an answer, no window came, or the time is up.
+  function signInWatchdog(started) {
+    let timer = null;
+    let closedAt = 0;
+    const promise = new Promise((resolve) => {
+      timer = setInterval(() => {
+        const now = Date.now();
+        if (popup.tried && !popup.win) {
+          resolve('POPUP_REFUSED');
+          return;
+        }
+        if (popup.win) {
+          let closed = false;
+          try { closed = !!popup.win.closed; } catch (_) { closed = false; }
+          if (closed) {
+            if (!closedAt) closedAt = now;
+            else if (now - closedAt > 3000) {
+              resolve('POPUP_CLOSED');
+              return;
+            }
+          }
+        }
+        if (!popup.tried && now - started > 30000) resolve('NO_POPUP');
+        else if (now - started > SIGN_IN_LIMIT_MS) resolve('TIMEOUT');
+      }, 500);
     });
+    return { promise, cancel: () => clearInterval(timer) };
   }
 
   async function authorize() {
+    // One sign-in at a time: the running one answers.
+    if (authorizing) return;
+    authorizing = true;
+    popup.tried = false;
+    popup.win = null;
+    const watchdog = signInWatchdog(Date.now());
     try {
-      const token = await music.authorize();
-      if (token || music.isAuthorized) {
+      const r = await Promise.race([
+        Promise.resolve().then(() => music.authorize()).then((token) => ({ token }), (error) => ({ error })),
+        watchdog.promise.then((why) => ({ why })),
+      ]);
+      if (r.why) {
+        // MusicKit may still answer later; authorizationStatusDidChange then tells the host.
+        if (music.isAuthorized) setAuthed(true);
+        else sendError('not-signed-in', 'Sign-in did not finish.', r.why);
+      } else if (r.error) {
+        const d = describe(r.error);
+        sendError(d.code === 'unknown' ? 'not-signed-in' : d.code, 'Sign-in did not finish.', d.detail);
+      } else if (r.token || music.isAuthorized) {
         setAuthed(true);
       } else {
         sendError('not-signed-in', 'Sign-in did not finish.');
       }
-    } catch (e) {
-      const d = describe(e);
-      sendError(d.code === 'unknown' ? 'not-signed-in' : d.code, 'Sign-in did not finish.', d.detail);
+    } finally {
+      watchdog.cancel();
+      authorizing = false;
     }
   }
 
@@ -373,6 +551,7 @@
       fail({ code: 'not-in-catalogue', plain: PLAIN['not-in-catalogue'] });
       return;
     }
+    applyVolume();
     sendState('paused');
   }
 
@@ -393,6 +572,7 @@
         try { music.stop(); } catch (_) { /* already stopped */ }
         return;
       }
+      applyVolume();
       if (pendingStartAt > 0) {
         const t = pendingStartAt;
         pendingStartAt = 0;
@@ -422,7 +602,8 @@
   function volume(m) {
     const v = Math.min(1, Math.max(0, Number(m.value)));
     if (Number.isNaN(v)) return;
-    try { music.volume = v; } catch (_) { /* not ready */ }
+    wantedVolume = v;
+    applyVolume();
   }
 
   async function stop() {

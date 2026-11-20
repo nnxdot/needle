@@ -20,7 +20,9 @@ this folder) and every native host that runs it: WebView2 (Windows), Android Web
 - Apple's sign-in opens with `window.open("https://authorize.music.apple.com/...")`. The host
   shows that popup as a normal small window, in the same web view environment so that
   `window.opener` works, and closes it when the page calls `window.close()`. The host refuses
-  every other popup (only `https://` pages on `apple.com` and its subdomains may open).
+  every other popup (only `https://` pages on `apple.com` and its subdomains may open). When
+  the host refuses Apple's popup too (or cannot show it), `window.open` gives `null`; the page
+  sees that and answers `authorize` with an error (below), so a sign-in never waits for ever.
 - The page never plays anything by itself. Apple's autoplay radio is off. The system's media
   keys do nothing in the page (they belong to Needle); a host should also keep the web view
   out of the system's media overlay (WebView2: `--disable-features=HardwareMediaKeyHandling`).
@@ -55,13 +57,13 @@ The page handles messages one at a time, in order (a `play` waits for the `load`
 | `type` | Fields | What the page does |
 |---|---|---|
 | `configure` | `developerToken` (string), `userToken`? (string), `storefront`? (string, such as `us`), `appName` (string), `appBuild` (string) | Loads Apple's script, configures MusicKit, sets the kept user token. Answers `ready`, or `error`. Send it once; a second `configure` only sets a new `userToken` and answers `ready` again. |
-| `authorize` | | Opens Apple's sign-in. Answers `authorized`, or `error` (`not-signed-in`, plain "Sign-in did not finish."). |
+| `authorize` | | Opens Apple's sign-in. Answers `authorized`, or `error` (`not-signed-in`, plain "Sign-in did not finish."). It always answers: `detail` `POPUP_REFUSED` (`window.open` gave `null`), `POPUP_CLOSED` (the window closed and MusicKit did not answer within 3 s), `NO_POPUP` (no window within 30 s), `TIMEOUT` (10 minutes), or Apple's own reason. A second `authorize` while one runs is ignored; the running one answers. If Apple's sign-in finishes after such an error, `authorized` still comes. |
 | `unauthorize` | | Signs out. Answers `signedOut`. |
 | `load` | `id` (string), `kind` (`"song"` or `"library-song"`), `startAt`? (seconds), `allowPreview`? (bool, default false; for tests only) | Stops what was there and readies one song. States `loading`, then `paused` (ready to play) or `failed`. Not signed in and no `allowPreview`: `error not-signed-in` and `state failed`, and Apple is not asked. |
 | `play` | | Plays the loaded song (from `startAt` the first time). After a failed load it repeats that load's error. |
 | `pause` | | Pauses. |
 | `seek` | `seconds` (number) | Jumps there. |
-| `volume` | `value` (0.0 to 1.0) | Apple's player volume. |
+| `volume` | `value` (0.0 to 1.0) | Apple's player volume. The page keeps it and sets it through MusicKit and on every media element in the page, again for each new song and whenever playback starts. What is really in force comes back in `volume` / `volumeApplied` (below). |
 | `stop` | | Stops, forgets the song, and goes quiet: no more `state` or `time` for it. |
 
 Any message other than `configure` before `ready`: `error unknown` ("The player is not
@@ -71,12 +73,22 @@ configured yet."). `stop` then is silently ignored.
 
 | `type` | Fields | When |
 |---|---|---|
-| `ready` | `authorized` (bool), `storefront` (string), `keySystem` (string: the copy protection MusicKit chose, such as `com.widevine.alpha`, `com.microsoft.playready`, `com.apple.fps`; empty if none), `musicKitVersion` (string), `host` (`webview2`, `wkwebview`, `android`, `none`) | After `configure` worked. |
+| `ready` | `authorized` (bool), `storefront` (string), `keySystem` (string: the copy protection MusicKit chose, such as `com.widevine.alpha`, `com.microsoft.playready`, `com.apple.fps`; empty if none), `musicKitVersion` (string), `host` (`webview2`, `wkwebview`, `android`, `none`), `volume`? and `volumeApplied`? (see Volume) | After `configure` worked. WebKit: the key system is also seen in its old `WebKitMediaKeys` way (`com.apple.fps.1_0`). It may only be known once a song plays: see `keySystem` on `state`. |
 | `authorized` | `userToken` (string, a secret), `storefront` (string) | After a sign-in; right after `ready` when the page starts signed in (a kept token, or Apple's own kept sign-in in the web view's data); when Apple's sign-in comes back later. The host stores the token in the system's credential store and gives it back in the next `configure`. |
 | `signedOut` | | After `unauthorize`, or when Apple drops the sign-in. |
-| `state` | `state` (`loading`, `playing`, `paused`, `ended`, `failed`), `id` (the loaded id), `reason`? (an error code, with `failed`), `preview`? (bool, with `playing`: true when Apple plays a 30-second preview) | When the state of the loaded song changes. The same state is not sent twice in a row. `ended` means the song is over; nothing else plays after it. |
-| `time` | `position` (seconds), `duration` (seconds; 0 while unknown) | About 4 a second while `playing`. None while paused, loading, after `ended`, or after `stop`. |
+| `state` | `state` (`loading`, `playing`, `paused`, `ended`, `failed`), `id` (the loaded id), `reason`? (an error code, with `failed`), `preview`? (bool, with `playing`: true when Apple plays a 30-second preview), `keySystem`? (string, with `playing`, when known: the copy protection in use), `volume`? and `volumeApplied`? (see Volume) | When the state of the loaded song changes. The same state is not sent twice in a row. `ended` means the song is over; nothing else plays after it. |
+| `time` | `position` (seconds), `duration` (seconds; 0 while unknown), `volume`? and `volumeApplied`? (see Volume) | About 4 a second while `playing`. None while paused, loading, after `ended`, or after `stop`. |
 | `error` | `code` (below), `plain` (one short sentence a listener can read), `detail`? (Apple's own reason name, such as `MEDIA_LICENSE`; for logs, never shown) | Something failed. A failed song also gets `state failed` with the same code as `reason`. |
+
+### Volume
+
+`volume` (number 0.0 to 1.0) is the volume read back from the media element that makes the
+sound. `volumeApplied` (bool) is true when that is the volume the host asked for (within 0.01),
+false when the engine kept another value (WKWebView on iPhone keeps 1: the page cannot set the
+volume there). Both are missing while no media element exists (before the first song). A host
+learns that a player cannot set the volume only after it asks for a volume other than 1: then
+`volumeApplied: false` means "use the system's own volume for these songs". A host that does
+not know these fields ignores them.
 
 ### Error codes
 
@@ -109,3 +121,5 @@ page: {"type":"state","state":"failed","id":"6781024437","reason":"not-signed-in
 - `library-song`: the page passes the `i.` id to `setQueue({song})`; MusicKit tells library
   ids from catalogue ids by their form. Not tried with a real library.
 - That a kept `userToken` given in `configure` counts as signed in without a new sign-in.
+- That `volume` changes what is heard on Android WebView and WebView2: the page proves only
+  that the element's volume changed (`volumeApplied`), not the sound.

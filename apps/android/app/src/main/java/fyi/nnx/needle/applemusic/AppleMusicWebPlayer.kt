@@ -62,6 +62,13 @@ data class AppleMusicStatus(
     val duration: Double = 0.0,
     val lastError: AppleMusicEvent.Error? = null,
     val signInOpen: Boolean = false,
+    /** The volume Needle last asked for (0 to 1). */
+    val volumeAsked: Double = 1.0,
+    /**
+     * The volume really in force, as the page last told it; `null` before the first song.
+     * After a volume other than 1, `applied == false` means this player cannot set its volume.
+     */
+    val volume: AppleMusicVolume? = null,
 ) {
     /** The position now, counted on from the last `time` while playing. */
     fun positionNow(now: Long = SystemClock.elapsedRealtime()): Double =
@@ -151,8 +158,12 @@ class AppleMusicWebPlayer(context: Context, private val options: Options = Optio
     fun pause() = send(AppleMusicProtocol.pause())
     fun seek(seconds: Double) = send(AppleMusicProtocol.seek(seconds))
 
-    /** Apple's player volume, 0 to 1. */
-    fun setVolume(value: Double) = send(AppleMusicProtocol.volume(value))
+    /** Apple's player volume, 0 to 1. What is really in force comes back in [AppleMusicStatus.volume]. */
+    fun setVolume(value: Double) {
+        val v = if (value.isFinite()) value.coerceIn(0.0, 1.0) else 1.0
+        _status.update { it.copy(volumeAsked = v) }
+        send(AppleMusicProtocol.volume(v))
+    }
     fun stop() = send(AppleMusicProtocol.stop())
 
     /** Stops and throws the web view away. The object cannot start again. */
@@ -207,6 +218,7 @@ class AppleMusicWebPlayer(context: Context, private val options: Options = Optio
                     storefront = event.storefront,
                     keySystem = event.keySystem,
                     musicKitVersion = event.musicKitVersion,
+                    volume = event.volume ?: s.volume,
                 )
                 is AppleMusicEvent.Authorized -> s.copy(authorized = true, storefront = event.storefront.ifEmpty { s.storefront })
                 AppleMusicEvent.SignedOut -> s.copy(authorized = false)
@@ -219,9 +231,16 @@ class AppleMusicWebPlayer(context: Context, private val options: Options = Optio
                         position = if (newSong) 0.0 else s.positionNow(),
                         positionAt = SystemClock.elapsedRealtime(),
                         duration = if (newSong) 0.0 else s.duration,
+                        keySystem = event.keySystem ?: s.keySystem,
+                        volume = event.volume ?: s.volume,
                     )
                 }
-                is AppleMusicEvent.Time -> s.copy(position = event.position, positionAt = SystemClock.elapsedRealtime(), duration = event.duration)
+                is AppleMusicEvent.Time -> s.copy(
+                    position = event.position,
+                    positionAt = SystemClock.elapsedRealtime(),
+                    duration = event.duration,
+                    volume = event.volume ?: s.volume,
+                )
                 is AppleMusicEvent.Error -> s.copy(lastError = event)
                 else -> s
             }

@@ -43,6 +43,7 @@ import androidx.core.content.ContextCompat
 import fyi.nnx.needle.applemusic.AppleMusicPlayState
 import kotlinx.coroutines.delay
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
  * Debug builds only: "Needle AM test", a tool for the owner to try Apple Music's web player on
@@ -132,9 +133,11 @@ class AmTestActivity : ComponentActivity() {
                 Button(onClick = { focus?.pause() }, enabled = player != null, modifier = Modifier.weight(1f)) { Text("Pause") }
                 Button(onClick = { focus?.play() }, enabled = player != null && status.songId != null, modifier = Modifier.weight(1f)) { Text("Resume") }
             }
+            Button(onClick = { player?.seek(60.0) }, enabled = player != null, modifier = Modifier.fillMaxWidth()) { Text("Seek to 1:00") }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                Button(onClick = { player?.seek(60.0) }, enabled = player != null, modifier = Modifier.weight(1f)) { Text("Seek to 1:00") }
-                Button(onClick = { player?.setVolume(0.5) }, enabled = player != null, modifier = Modifier.weight(1f)) { Text("Volume 50%") }
+                Button(onClick = { player?.setVolume(1.0) }, enabled = player != null, modifier = Modifier.weight(1f)) { Text("Volume 100%") }
+                Button(onClick = { player?.setVolume(0.5) }, enabled = player != null, modifier = Modifier.weight(1f)) { Text("50%") }
+                Button(onClick = { player?.setVolume(0.1) }, enabled = player != null, modifier = Modifier.weight(1f)) { Text("10%") }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(
@@ -168,6 +171,11 @@ class AmTestActivity : ComponentActivity() {
             )
             Line("Time", "${clock(status.positionNow(now))} / ${if (status.duration > 0) clock(status.duration) else "?"}")
             Line("Key system", status.keySystem.ifEmpty { if (status.ready) "none" else "?" })
+            Line("Volume asked", percent(status.volumeAsked))
+            Line(
+                "Volume in force",
+                status.volume?.let { v -> "${percent(v.inForce)} (volumeApplied ${v.applied})" } ?: "not told yet (no song)",
+            )
             Line("WebView", webViewVersion.ifEmpty { "?" })
             Line("MusicKit", status.musicKitVersion.ifEmpty { "?" })
             Line("Storefront", status.storefront.ifEmpty { "?" })
@@ -214,6 +222,8 @@ class AmTestActivity : ComponentActivity() {
             Text(value, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace), modifier = Modifier.weight(0.62f))
         }
     }
+
+    private fun percent(v: Double) = "${(v * 100).roundToInt()}%"
 
     private fun clock(seconds: Double): String {
         val s = seconds.coerceAtLeast(0.0).toLong()
