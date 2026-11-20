@@ -1805,10 +1805,15 @@ impl AppView {
                                             let album = super::album_page(track);
                                             // Centred by its row, so the hover style (which
                                             // knows nothing of alignment) cannot move it.
+                                            // The song's source mark before it (this
+                                            // layout has no format chip).
                                             div()
                                                 .flex()
                                                 .justify_center()
+                                                .items_center()
+                                                .gap_1()
                                                 .min_w_0()
+                                                .children(self.playing_mark(cx))
                                                 .child(
                                                     div()
                                                         .id("top-now-title")

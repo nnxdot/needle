@@ -347,6 +347,7 @@ pub fn row_icon(title: &str) -> Option<&'static str> {
         "Show while paused" => "pause",
         "Clear when nothing plays" => "recent",
         "Navidrome / Subsonic" => "server",
+        "Apple Music" => super::marks::APPLE_MUSIC_MARK,
         _ => return None,
     })
 }

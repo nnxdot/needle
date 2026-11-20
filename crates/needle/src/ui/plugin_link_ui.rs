@@ -48,7 +48,7 @@ impl AppView {
         }
     }
 
-    fn look_at_link(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn look_at_link(&mut self, cx: &mut Context<Self>) {
         let Some(input) = &self.links.input else {
             return;
         };

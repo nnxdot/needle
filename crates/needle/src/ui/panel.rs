@@ -334,6 +334,10 @@ impl AppView {
                 .unwrap_or_else(|| plugin.to_string())
         });
         let streamed = streamed_from.is_some();
+        let outside = matches!(
+            needle_core::outside::kind_of(&track),
+            needle_core::outside::StreamKind::Outside(_)
+        );
         div()
             .id("details-scroll")
             .flex_1()
@@ -443,7 +447,9 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .child(self.fact("Quality", quality(&track), cx))
-                    .child(self.fact(
+                    // A song in an outside player (Apple Music): no sample rate to tell, and
+                    // nothing Needle can measure.
+                    .when(!outside, |el| el.child(self.fact(
                         "Sample rate",
                         format!(
                             "{:.1} kHz · {}",
@@ -456,7 +462,7 @@ impl AppView {
                             }
                         ),
                         cx,
-                    ))
+                    )))
                     .child(self.fact("Length", format_duration(track.duration), cx))
                     .child(self.fact("Year", if track.year > 0 { track.year.to_string() } else { "—".into() }, cx))
                     .child(self.fact("Genre", if track.genre.is_empty() { "—".into() } else { track.genre.clone() }, cx))
@@ -478,7 +484,7 @@ impl AppView {
                         cx,
                     ))
                     .child(self.fact("Added", when(track.added_at), cx))
-                    .child(
+                    .when(!outside, |el| el.child(
                         self.fact("ReplayGain", track.replay_gain.map(|g| format!("{g:+.2} dB")).unwrap_or_else(|| "Not measured".into()), cx)
                             .items_center()
                             .child(
@@ -494,8 +500,8 @@ impl AppView {
                                         })
                                     }),
                             ),
-                    )
-                    .child(
+                    ))
+                    .when(!outside, |el| el.child(
                         self.fact("Album gain", track.album_replay_gain.map(|g| format!("{g:+.2} dB")).unwrap_or_else(|| "Not measured".into()), cx)
                             .items_center()
                             .child(
@@ -523,7 +529,7 @@ impl AppView {
                                         })
                                     }),
                             ),
-                    )
+                    ))
                     .map(|el| match streamed_from.clone() {
                         // A song on a music server: say where it comes from, not a made-up path.
                         Some(server) => el.child(self.fact_marked(

@@ -412,6 +412,21 @@ impl AppView {
                                 Default::default()
                             };
                             v.run_find(cx);
+                            // Scrolled down NEEDLE_SHOW_SCROLL pixels once the sources answered.
+                            if let Some(down) = std::env::var("NEEDLE_SHOW_SCROLL")
+                                .ok()
+                                .and_then(|s| s.parse::<f32>().ok())
+                            {
+                                let scroll = v.page_scroll.clone();
+                                cx.spawn(async move |view, cx| {
+                                    cx.background_executor().timer(Duration::from_secs(4)).await;
+                                    let _ = view.update(cx, |_, cx| {
+                                        scroll.set_offset(point(px(0.), px(-down)));
+                                        cx.notify();
+                                    });
+                                })
+                                .detach();
+                            }
                         }
                         cx.notify();
                     }
@@ -441,6 +456,41 @@ impl AppView {
                                 });
                             })
                             .detach();
+                        }
+                    }
+                    // "apple-music:1": the Apple Music page, on its Albums choice (0 songs, 1
+                    // albums, 2 playlists, 3 for you).
+                    Some(("apple-music", tab)) => {
+                        v.cat.source_tab = tab.parse().unwrap_or(0);
+                        if matches!(v.cat.source_tab, 1 | 2) {
+                            v.load_source_library(needle_core::apple_music::source::ID);
+                        }
+                        if v.cat.source_tab == 3 {
+                            v.cat.home_asked = None;
+                            v.load_catalogue_home();
+                        }
+                        let page = Page::Source {
+                            plugin: needle_core::apple_music::source::ID.into(),
+                            name: needle_core::apple_music::source::NAME.into(),
+                        };
+                        open(v, page, window, cx)
+                    }
+                    // "source:sample-catalogue/album/sa1/Sample Sessions": a source's page.
+                    Some(("source", what)) => {
+                        let parts: Vec<&str> = what.splitn(4, '/').collect();
+                        if let [source, kind, id, title] = parts.as_slice() {
+                            let kind = match *kind {
+                                "playlist" => super::catalogue_ui::CatKind::Playlist,
+                                "artist" => super::catalogue_ui::CatKind::Artist,
+                                _ => super::catalogue_ui::CatKind::Album,
+                            };
+                            let page = Page::Catalogue {
+                                source: source.to_string(),
+                                kind,
+                                id: id.to_string(),
+                                title: title.to_string(),
+                            };
+                            open(v, page, window, cx)
                         }
                     }
                     // "playlist:Road trip": a playlist's page, by its name.
@@ -486,6 +536,25 @@ impl AppView {
                         open(v, Page::Wrapped(chrono::Local::now().year()), window, cx)
                     }
                     _ => open(v, Page::Songs, window, cx),
+                });
+            })
+            .detach();
+        }
+        // For screenshots: Settings › Plugins › Add a plugin from a link, with this link looked at
+        // (NEEDLE_SHOW_LINK).
+        if let Ok(link) = std::env::var("NEEDLE_SHOW_LINK") {
+            cx.spawn_in(window, async move |view, cx| {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                let _ = view.update(cx, |v, cx| {
+                    v.links.open = true;
+                    cx.notify();
+                });
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let _ = view.update_in(cx, |v, window, cx| {
+                    if let Some(input) = v.links.input.clone() {
+                        input.update(cx, |s, cx| s.set_value(link.clone(), window, cx));
+                        v.look_at_link(cx);
+                    }
                 });
             })
             .detach();

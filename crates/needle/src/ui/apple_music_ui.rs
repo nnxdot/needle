@@ -3,7 +3,7 @@
 //! and its home shelves.
 use super::{
     AppView, Page, pal,
-    widgets::{count, faint, meta, small_button, strong},
+    widgets::{count, faint, meta, small_button},
 };
 use gpui::{prelude::*, *};
 use gpui_component::{Disableable, button::ButtonVariants};
@@ -30,7 +30,8 @@ fn apple_music_page() -> Page {
 }
 
 impl AppView {
-    /// The Apple Music row in Settings › Library, beside the music servers.
+    /// The Apple Music row in Settings › Library, beside the music servers: the same row as a
+    /// server's (its mark, its name, one line, the control), with more under it once signed in.
     pub(super) fn apple_music_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
         let view = super::apple_music::view();
@@ -49,63 +50,37 @@ impl AppView {
             return super::widgets::setting_row("Apple Music", line, div().children(again), cx)
                 .into_any_element();
         }
+        // Under the row's words: what is under a server's row, in its text column.
+        let under = |el: Div| el.pl(px(32.));
         if !view.signed_in() {
             let detail = if view.signing_in {
                 "Finish signing in in Apple's window."
             } else {
                 "Not signed in. Your Apple Music library shows with your own songs."
             };
-            return super::widgets::card(cx)
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_6()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .children(super::marks::mark(
-                                            Some(&apple_source()),
-                                            14.,
-                                            cx,
-                                        ))
-                                        .child(strong("Apple Music")),
-                                )
-                                .child(meta(detail, cx)),
-                        )
-                        .child(
-                            small_button(
-                                "am-sign-in",
-                                if view.signing_in {
-                                    "Signing in…"
-                                } else {
-                                    "Sign in"
-                                },
-                            )
-                            .primary()
-                            .disabled(view.signing_in)
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                super::apple_music::sign_in();
-                                cx.notify();
-                            })),
-                        ),
+            return am_card(
+                detail,
+                small_button(
+                    "am-sign-in",
+                    if view.signing_in {
+                        "Signing in…"
+                    } else {
+                        "Sign in…"
+                    },
                 )
-                .when_some(view.problem.clone(), |el, problem| {
-                    el.child(meta(problem, cx).text_color(p.danger))
-                })
-                .into_any_element();
+                .primary()
+                .disabled(view.signing_in)
+                .on_click(cx.listener(|_, _, _, cx| {
+                    super::apple_music::sign_in();
+                    cx.notify();
+                }))
+                .into_any_element(),
+                cx,
+            )
+            .when_some(view.problem.clone(), |el, problem| {
+                el.child(under(meta(problem, cx).text_color(p.danger)))
+            })
+            .into_any_element();
         }
         let status = view.status.clone().unwrap_or_default();
         let line = if status.syncing {
@@ -117,61 +92,52 @@ impl AppView {
                 .unwrap_or_default();
             format!("Signed in. {} songs{when}.", count(status.songs))
         };
-        super::widgets::card(cx)
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .children(super::marks::mark(Some(&apple_source()), 14., cx))
-                    .child(strong("Apple Music")),
-            )
-            .child(meta(line, cx))
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        small_button("am-show", "Show library").on_click(cx.listener(
-                            |this, _, window, cx| this.navigate(apple_music_page(), window, cx),
-                        )),
-                    )
-                    .child(
-                        small_button("am-sync", "Update now")
-                            .ghost()
-                            .disabled(status.syncing)
-                            .tooltip("Get your Apple Music library again")
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                super::apple_music::update_now();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        small_button("am-out", "Sign out")
-                            .ghost()
-                            .tooltip("Its songs stay, marked missing, until you sign in again.")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Err(error) = super::apple_music::sign_out() {
-                                    this.fail(format!("{error:#}"));
-                                }
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .when_some(view.sync_problem(), |el, problem| {
-                el.child(meta(problem, cx).w_full().text_color(p.danger))
-            })
-            .child(
-                faint(
-                    "Songs play from Apple Music, up to 256 kbps AAC. They cannot be kept on this computer or saved as files.",
-                    cx,
+        am_card(
+            &line,
+            small_button("am-show", "Show library")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.navigate(apple_music_page(), window, cx)
+                }))
+                .into_any_element(),
+            cx,
+        )
+        .child(under(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    small_button("am-sync", "Update now")
+                        .ghost()
+                        .disabled(status.syncing)
+                        .tooltip("Get your Apple Music library again")
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            super::apple_music::update_now();
+                            cx.notify();
+                        })),
                 )
-                .w_full(),
+                .child(
+                    small_button("am-out", "Sign out")
+                        .ghost()
+                        .tooltip("Its songs stay, marked missing, until you sign in again.")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Err(error) = super::apple_music::sign_out() {
+                                this.fail(format!("{error:#}"));
+                            }
+                            cx.notify();
+                        })),
+                ),
+        ))
+        .when_some(view.sync_problem(), |el, problem| {
+            el.child(under(meta(problem, cx).w_full().text_color(p.danger)))
+        })
+        .child(under(
+            faint(
+                "Songs play from Apple Music, up to 256 kbps AAC. They cannot be kept on this computer or saved as files.",
+                cx,
             )
-            .into_any_element()
+            .w_full(),
+        ))
+        .into_any_element()
     }
 
     /// The Apple Music page's strip under its title: how it is doing, and its four choices.
@@ -330,11 +296,14 @@ impl AppView {
     }
 }
 
-fn apple_source() -> needle_core::catalogue::ItemSource {
-    needle_core::catalogue::ItemSource {
-        id: am::ID.into(),
-        name: am::NAME.into(),
-        mark: None,
-        kind: needle_core::catalogue::SourceKind::BuiltIn,
-    }
+/// A card that starts as a settings row: Apple Music's mark and name, one line, the control.
+fn am_card(line: &str, control: AnyElement, cx: &App) -> Div {
+    super::widgets::card(cx).flex().flex_col().gap_2().child(
+        div()
+            .flex()
+            .items_center()
+            .gap_6()
+            .child(super::widgets::row_label("Apple Music", line, cx))
+            .child(div().flex_shrink_0().child(control)),
+    )
 }

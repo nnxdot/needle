@@ -8,6 +8,10 @@
 //! - `linux`: as Linux shows it.
 //!
 //! Covers come from `NEEDLE_DEMO_COVERS` (a local folder served over http), as `am-<n>.png`.
+//!
+//! `NEEDLE_DEMO_ROWS=1` also adds made-up library rows from a music server ("subsonic") and from
+//! a plugin ("sample-catalogue"), so rows, the queue and the player show marks from three
+//! sources.
 use super::{am_token::TokenState, apple_music::AmView};
 use anyhow::Result;
 use needle_core::{
@@ -38,6 +42,9 @@ fn mode() -> Option<&'static str> {
 
 /// Set up the made-up Apple Music; true when the demo is on (the real one is not started).
 pub fn start(library: &Library) -> bool {
+    if std::env::var_os("NEEDLE_DEMO_ROWS").is_some() {
+        let _ = catalogue::add_to_library(library, &other_rows());
+    }
     let Some(mode) = mode() else {
         return false;
     };
@@ -143,6 +150,67 @@ fn song(n: usize) -> CatalogueSong {
         format: "AAC".into(),
         explicit: false,
     }
+}
+
+/// Made-up rows from a music server and from a plugin.
+fn other_rows() -> Vec<CatalogueSong> {
+    let row =
+        |source: &str, kind, n: usize, title: &str, artist: &str, album: &str| CatalogueSong {
+            source: catalogue::ItemSource {
+                id: source.into(),
+                name: source.into(),
+                mark: None,
+                kind,
+            },
+            id: format!("row{n}"),
+            title: title.into(),
+            artist: artist.into(),
+            album: album.into(),
+            duration: 200. + n as f64 * 7.,
+            cover: std::env::var("NEEDLE_DEMO_COVERS")
+                .map(|base| format!("{}/pl-{}.png", base.trim_end_matches('/'), n % 6))
+                .unwrap_or_default(),
+            year: 2022,
+            track: n as i64 + 1,
+            disc: 1,
+            format: "FLAC".into(),
+            ..Default::default()
+        };
+    use catalogue::SourceKind::{Catalogue as Plugin, Server};
+    vec![
+        row(
+            "subsonic",
+            Server,
+            0,
+            "Basement Tapes",
+            "Room Tone",
+            "Home Server",
+        ),
+        row(
+            "subsonic",
+            Server,
+            1,
+            "Quiet Rack",
+            "Room Tone",
+            "Home Server",
+        ),
+        row(
+            "sample-catalogue",
+            Plugin,
+            2,
+            "Morning Static",
+            "Field Choir",
+            "Sample Sessions",
+        ),
+        row(
+            "sample-catalogue",
+            Plugin,
+            3,
+            "Open Window",
+            "Field Choir",
+            "Sample Sessions",
+        ),
+    ]
 }
 
 fn library_songs() -> Vec<CatalogueSong> {
