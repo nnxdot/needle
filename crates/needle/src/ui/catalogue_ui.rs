@@ -950,9 +950,10 @@ impl AppView {
                         .when(round, |el| el.text_center()),
                 )
             })
-            .on_click(cx.listener(move |this, _, window, cx| match &open {
-                Some(page) => this.navigate(page.clone(), window, cx),
-                None => {}
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if let Some(page) = &open {
+                    this.navigate(page.clone(), window, cx)
+                }
             }))
     }
 

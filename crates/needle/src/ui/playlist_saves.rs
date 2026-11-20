@@ -414,5 +414,4 @@ mod tests {
         assert!(!locked(&server));
         assert!(takes_songs(&server));
     }
-
 }

@@ -51,6 +51,8 @@ impl Render for QueueRowLift {
             .border_1()
             .border_color(p.accent.opacity(0.5))
             .shadow_lg()
+            // Its own view: the page's ink is not inherited, so it is set here.
+            .text_color(p.ink)
             .flex()
             .items_center()
             .gap_3()

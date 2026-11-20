@@ -523,6 +523,50 @@ impl AppView {
             })
             .detach();
         }
+        // For screenshots: a song in Up next held and moved, as a drag in progress
+        // (NEEDLE_SHOW_QUEUE_DRAG = "x,y,down": pressed at x,y in the window, moved down that
+        // far, never let go). Input made inside this window only; the system's pointer stays.
+        if let Ok(how) = std::env::var("NEEDLE_SHOW_QUEUE_DRAG") {
+            let n: Vec<f32> = how
+                .split(',')
+                .filter_map(|s| s.trim().parse().ok())
+                .collect();
+            if let [x, y, down] = n.as_slice() {
+                let (x, y, down) = (*x, *y, *down);
+                cx.spawn_in(window, async move |_, cx| {
+                    cx.background_executor().timer(Duration::from_secs(6)).await;
+                    let _ = cx.update(|window, cx| {
+                        window.dispatch_event(
+                            PlatformInput::MouseDown(MouseDownEvent {
+                                button: MouseButton::Left,
+                                position: point(px(x), px(y)),
+                                modifiers: Modifiers::default(),
+                                click_count: 1,
+                                first_mouse: false,
+                            }),
+                            cx,
+                        );
+                    });
+                    for step in 1..=12 {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(40))
+                            .await;
+                        let at = y + down * step as f32 / 12.;
+                        let _ = cx.update(|window, cx| {
+                            window.dispatch_event(
+                                PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                                    position: point(px(x - 6.), px(at)),
+                                    pressed_button: Some(MouseButton::Left),
+                                    modifiers: Modifiers::default(),
+                                }),
+                                cx,
+                            );
+                        });
+                    }
+                })
+                .detach();
+            }
+        }
         // For screenshots: the page scrolled down this far once it has drawn
         // (NEEDLE_SHOW_PAGE_SCROLL, in pixels; Home, Search and the pages that scroll as one).
         if let Some(down) = std::env::var("NEEDLE_SHOW_PAGE_SCROLL")
