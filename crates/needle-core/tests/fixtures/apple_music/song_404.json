@@ -1,0 +1,11 @@
+{
+ "errors": [
+  {
+   "id": "IQ5N62ZCOUDIJIJAVV34KL6S5Y",
+   "title": "Resource Not Found",
+   "detail": "Resource with requested id was not found",
+   "status": "404",
+   "code": "40400"
+  }
+ ]
+}

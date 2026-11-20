@@ -1,0 +1,92 @@
+{
+ "data": [
+  {
+   "id": "1097861770",
+   "type": "songs",
+   "href": "/v1/catalog/us/songs/1097861770",
+   "attributes": {
+    "albumName": "OK Computer",
+    "artistName": "Radiohead",
+    "artwork": {
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music116/v4/07/60/ba/0760ba0f-148c-b18f-d0ff-169ee96f3af5/634904078164.png/{w}x{h}bb.jpg",
+     "width": 4000,
+     "height": 4000
+    },
+    "discNumber": 1,
+    "durationInMillis": 387213,
+    "genreNames": [
+     "Alternative",
+     "Music"
+    ],
+    "isrc": "GBAYE9701376",
+    "name": "Paranoid Android",
+    "playParams": {
+     "id": "1097861770",
+     "kind": "song"
+    },
+    "releaseDate": "1997-05-21",
+    "trackNumber": 2,
+    "url": "https://music.apple.com/us/album/paranoid-android/1097861387?i=1097861770"
+   }
+  },
+  {
+   "id": "1097863108",
+   "type": "songs",
+   "href": "/v1/catalog/us/songs/1097863108",
+   "attributes": {
+    "albumName": "Kid A",
+    "artistName": "Radiohead",
+    "artwork": {
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music122/v4/bd/8e/13/bd8e1358-b367-a689-cb84-cebd0b067dc4/634904078263.png/{w}x{h}bb.jpg",
+     "width": 4000,
+     "height": 4000
+    },
+    "discNumber": 1,
+    "durationInMillis": 251427,
+    "genreNames": [
+     "Alternative",
+     "Music"
+    ],
+    "isrc": "GBAYE0000810",
+    "name": "Everything In Its Right Place",
+    "playParams": {
+     "id": "1097863108",
+     "kind": "song"
+    },
+    "releaseDate": "2000-10-02",
+    "trackNumber": 1,
+    "url": "https://music.apple.com/us/album/everything-in-its-right-place/1097862870?i=1097863108"
+   }
+  },
+  {
+   "id": "1109715168",
+   "type": "songs",
+   "href": "/v1/catalog/us/songs/1109715168",
+   "attributes": {
+    "albumName": "In Rainbows",
+    "artistName": "Radiohead",
+    "artwork": {
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music126/v4/dd/50/c7/dd50c790-99ac-d3d0-5ab8-e3891fb8fd52/634904032463.png/{w}x{h}bb.jpg",
+     "width": 4000,
+     "height": 4000
+    },
+    "discNumber": 1,
+    "durationInMillis": 318187,
+    "genreNames": [
+     "Alternative",
+     "Music"
+    ],
+    "isrc": "GBSTK0700004",
+    "name": "Weird Fishes / Arpeggi",
+    "playParams": {
+     "id": "1109715168",
+     "kind": "song"
+    },
+    "releaseDate": "2007-10-10",
+    "trackNumber": 4,
+    "url": "https://music.apple.com/us/album/weird-fishes-arpeggi/1109714933?i=1109715168"
+   }
+  }
+ ],
+ "next": "/v1/catalog/us/playlists/pl.fdc21e2843764a8a99076ad5b6c40f4d/tracks?offset=20"
+}

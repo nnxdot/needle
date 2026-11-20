@@ -1,0 +1,12 @@
+{"data": [
+  {"id": "6-27s5hU6azhJY", "type": "personal-recommendation", "href": "/v1/me/recommendations/6-27s5hU6azhJY",
+   "attributes": {"resourceTypes": ["playlists"], "title": {"stringForDisplay": "Made for You"}, "isGroupRecommendation": false, "kind": "music-recommendations", "nextUpdateDate": "2021-10-07T15:59:59Z"},
+   "relationships": {"contents": {"href": "/v1/me/recommendations/6-27s5hU6azhJY/contents", "data": [
+     {"id": "pl.pm-20e9f373919da080f53d220d517f74d7", "type": "playlists", "href": "/v1/catalog/gb/playlists/pl.pm-20e9f373919da080f53d220d517f74d7",
+      "attributes": {"name": "Favourites Mix", "curatorName": "Apple Music", "description": {"standard": "The songs you love."}, "artwork": {"width": 1200, "height": 1200, "url": "https://is1-ssl.mzstatic.com/image/thumb/Music/example.jpg/{w}x{h}bb.jpg"},
+       "playParams": {"id": "pl.pm-20e9f373919da080f53d220d517f74d7", "kind": "playlist"}}}]}}},
+  {"id": "6-27s5hU6azhJZ", "type": "personal-recommendation",
+   "attributes": {"resourceTypes": ["albums"], "title": {"stringForDisplay": "Recently Played"}, "kind": "music-recommendations"},
+   "relationships": {"contents": {"data": [
+     {"id": "1097861387", "type": "albums", "attributes": {"artistName": "Radiohead", "name": "OK Computer", "artwork": {"width": 1200, "height": 1200, "url": "https://is1-ssl.mzstatic.com/image/thumb/Music/example.jpg/{w}x{h}bb.jpg"}, "playParams": {"id": "1097861387", "kind": "album"}}}]}}}
+ ]}

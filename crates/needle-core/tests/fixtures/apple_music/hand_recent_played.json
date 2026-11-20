@@ -1,0 +1,11 @@
+{"next": "/v1/me/recent/played?offset=10",
+ "data": [
+  {"id": "ra.1498157166", "type": "stations", "href": "/v1/catalog/gb/stations/ra.1498157166",
+   "attributes": {"isLive": true, "name": "Apple Music Country", "mediaKind": "audio",
+    "artwork": {"width": 4320, "height": 1080, "url": "https://is5-ssl.mzstatic.com/image/thumb/Features/example.png/{w}x{h}sr.jpg"}}},
+  {"id": "1097861387", "type": "albums", "href": "/v1/catalog/gb/albums/1097861387",
+   "attributes": {"artistName": "Radiohead", "name": "OK Computer", "releaseDate": "1997-05-21", "trackCount": 12, "artwork": {"width": 1200, "height": 1200, "url": "https://is1-ssl.mzstatic.com/image/thumb/Music/example.jpg/{w}x{h}bb.jpg"}, "playParams": {"id": "1097861387", "kind": "album"}}},
+  {"id": "p.RB1AARBIv74Zkl", "type": "library-playlists", "href": "/v1/me/library/playlists/p.RB1AARBIv74Zkl",
+   "attributes": {"canEdit": true, "name": "Road trip", "playParams": {"id": "p.RB1AARBIv74Zkl", "kind": "playlist", "isLibrary": true}}},
+  {"id": "1500000000", "type": "music-videos", "attributes": {"name": "A video"}}
+ ]}

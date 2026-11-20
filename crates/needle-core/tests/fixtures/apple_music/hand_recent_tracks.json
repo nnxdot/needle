@@ -1,0 +1,9 @@
+{"next": "/v1/me/recent/played/tracks?offset=2",
+ "data": [
+  {"id": "1097862231", "type": "songs", "href": "/v1/catalog/gb/songs/1097862231",
+   "attributes": {"albumName": "Pablo Honey", "artistName": "Radiohead", "name": "Creep", "durationInMillis": 238640, "trackNumber": 2, "discNumber": 1,
+    "releaseDate": "1992-09-21", "genreNames": ["Alternative", "Music"], "contentRating": "explicit", "artwork": {"width": 1200, "height": 1200, "url": "https://is1-ssl.mzstatic.com/image/thumb/Music/example.jpg/{w}x{h}bb.jpg"}, "playParams": {"id": "1097862231", "kind": "song"}}},
+  {"id": "i.LVk4NkKT2bV0qR", "type": "library-songs", "href": "/v1/me/library/songs/i.LVk4NkKT2bV0qR",
+   "attributes": {"albumName": "Home Recordings", "artistName": "Someone", "name": "A Song From A Disc", "durationInMillis": 180000,
+    "playParams": {"id": "i.LVk4NkKT2bV0qR", "kind": "song", "isLibrary": true}}}
+ ]}
