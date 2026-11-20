@@ -130,7 +130,7 @@ impl AppView {
                 .on_click(cx.listener(|this, _, _, _| this.player.send(Command::Next)))
                 .into_any_element(),
             "play" => {
-                let playing = self.playback.playing;
+                let playing = self.shows_playing();
                 div()
                     .id("play-pause")
                     .size(px(34.))

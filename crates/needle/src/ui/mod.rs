@@ -17,6 +17,8 @@ mod columns;
 mod crate_view;
 mod discord;
 mod doctor;
+#[cfg(debug_assertions)]
+mod e2e;
 mod files;
 mod float;
 mod flow;
@@ -1112,7 +1114,19 @@ pub fn run(library: Library, files: Vec<std::path::PathBuf>) -> Result<()> {
                 KeyBinding::new("secondary-,", GoTo(7), Some("Needle")),
             ]);
             let bounds = Bounds::centered(None, size(px(1380.), px(880.)), cx);
+            // Debug builds, for test copies: NEEDLE_TEST_QUIET puts the window off the screens
+            // and never takes the focus, so a test run stays out of the person's way.
+            #[cfg(debug_assertions)]
+            let quiet = std::env::var_os("NEEDLE_TEST_QUIET").is_some();
+            #[cfg(not(debug_assertions))]
+            let quiet = false;
+            let bounds = if quiet {
+                Bounds::new(point(px(-6000.), px(-6000.)), size(px(1380.), px(880.)))
+            } else {
+                bounds
+            };
             let options = WindowOptions {
+                focus: !quiet,
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
                 titlebar: Some(TitlebarOptions {
@@ -1134,6 +1148,7 @@ pub fn run(library: Library, files: Vec<std::path::PathBuf>) -> Result<()> {
                 }
                 cx.new(|cx| Root::new(view, window, cx))
             }) {
+                Ok(_) if quiet => {}
                 Ok(_) => cx.activate(true),
                 Err(e) => eprintln!("Unable to open Needle: {e:#}"),
             }
@@ -1723,6 +1738,8 @@ impl AppView {
         .detach();
         view.list_output_devices();
         view.maybe_bench(window, cx);
+        #[cfg(debug_assertions)]
+        view.maybe_e2e(window, cx);
         view
     }
 
@@ -1832,7 +1849,8 @@ impl AppView {
         if playback.error != self.playback.error
             && let Some(error) = &playback.error
         {
-            self.fail(error.clone());
+            let line = self.plain_playback_error(&playback, error);
+            self.fail(line);
         }
         if playback.output_notice != self.playback.output_notice
             && let Some(notice) = &playback.output_notice
@@ -3022,6 +3040,12 @@ impl AppView {
             }
         });
     }
+    /// The message shown now, if any (for the end-to-end run's log).
+    #[cfg(debug_assertions)]
+    fn toast_text(&self) -> Option<String> {
+        self.toast.as_ref().map(|t| t.text.clone())
+    }
+
     fn play_tracks(&mut self, tracks: Vec<Track>, reason: &str) {
         let items = tracks
             .into_iter()

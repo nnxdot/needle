@@ -717,6 +717,13 @@ impl AppView {
         };
         let track = &item.track;
         let source = quality(track);
+        // A source's song whose kind of file its source did not say (a catalogue plugin's
+        // search results): "Stream", not an empty start.
+        let source = if source.trim().is_empty() && track.is_streamed() {
+            "Stream".to_string()
+        } else {
+            source
+        };
         // A song in an outside player: Needle's own output is closed while it plays.
         if let Some(now) = &self.playback.outside {
             let source = if source.is_empty() {
@@ -1248,7 +1255,7 @@ impl AppView {
     /// Without `all`, only previous, play or pause, and next.
     fn transport_buttons(&self, play: f32, all: bool, cx: &mut Context<Self>) -> Div {
         let p = pal(cx);
-        let playing = self.playback.playing;
+        let playing = self.shows_playing();
         let repeat = self.playback.repeat;
         div()
             .flex()
