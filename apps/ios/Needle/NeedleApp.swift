@@ -20,6 +20,11 @@ struct NeedleApp: App {
                     // Slide Over), which the simulator cannot make from a shell.
                     .modifier(CompactTest())
                     #endif
+                    #if NEEDLE_AM_TEST && DEBUG
+                    // The Apple Music test build in the simulator: -am-test opens the test
+                    // screen at start (a shell cannot tap); -am-test-play also taps Play.
+                    .modifier(AppleMusicTestLaunch())
+                    #endif
                     // The text font chosen (Settings › Appearance › Text). Every `Font.needle`
                     // follows a change by itself, so the pages and their places stay.
                     .font(.needle(.body))

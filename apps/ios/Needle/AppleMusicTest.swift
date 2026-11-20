@@ -6,8 +6,26 @@ import SwiftUI
 /// condition NEEDLE_AM_TEST, which no normal build has: one TestFlight build for the owner's
 /// test on a real iPhone. It drives `AppleMusicNativePlayer` by hand and shows what it says.
 /// A pasted developer token lives in this screen's memory only: never stored, never shown.
+#if DEBUG
+/// Test builds in the simulator: `-am-test` opens the test screen over everything at start, and
+/// `-am-test-play` taps "Play one song" once (a shell cannot tap).
+struct AppleMusicTestLaunch: ViewModifier {
+    @State private var shown = CommandLine.arguments.contains("-am-test")
+
+    func body(content: Content) -> some View {
+        content.fullScreenCover(isPresented: $shown) {
+            NavigationStack {
+                AppleMusicTestView(playAtStart: CommandLine.arguments.contains("-am-test-play"))
+                    .toolbar { Button("Done") { shown = false } }
+            }
+        }
+    }
+}
+#endif
+
 struct AppleMusicTestView: View {
     @State private var model = AppleMusicTestModel()
+    var playAtStart = false
 
     var body: some View {
         Form {
@@ -66,7 +84,7 @@ struct AppleMusicTestView: View {
             }
         }
         .navigationTitle("Apple Music test")
-        .task { await model.run() }
+        .task { await model.run(playAtStart: playAtStart) }
     }
 }
 
@@ -124,10 +142,11 @@ final class AppleMusicTestModel {
         }
     }
 
-    func run() async {
+    func run(playAtStart: Bool = false) async {
         guard !started else { return }
         started = true
         configure()
+        if playAtStart { playSong() }
         for await event in player.events {
             authorization = MusicAuthorization.currentStatus.rawValue
             switch event {
