@@ -393,7 +393,9 @@ mod host {
                             },
                         );
                     }
-                    PageEvent::Time { position, duration } => {
+                    PageEvent::Time {
+                        position, duration, ..
+                    } => {
                         outside::event(am::PLAYER, Event::Time { position, duration });
                     }
                     PageEvent::Error { plain, .. } => last_plain = Some(plain),

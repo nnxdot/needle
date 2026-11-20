@@ -551,7 +551,8 @@ fn a_javascript_catalogue_source_searches_streams_and_stays_stream_only() {
         .find(|h| h.path.ends_with("token=fresh"))
         .expect("a new link was used");
     let from = range_start(fresh).expect("asked from where it stopped");
-    assert!(from >= 32 * 1024, "went on from {from}");
+    // The first part came whole; the next part, from the dying link, was refused.
+    assert!(from >= sources::CHUNK as usize, "went on from {from}");
     let told = wait(|| {
         crate::plugin_net::cache_get(
             &library.directory.join("plugins/test-catalogue"),

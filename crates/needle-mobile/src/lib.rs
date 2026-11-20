@@ -365,6 +365,10 @@ pub struct Playback {
     /// The playing song is in an outside player (Apple Music): which, and what it does.
     #[uniffi(default = None)]
     pub outside: Option<outside::OutsideNow>,
+    /// What kind `error` is: "source" (a music source's own sentence: show it as it is),
+    /// "file" (a file here that cannot be read), or "playback" (anything else).
+    #[uniffi(default = "playback")]
+    pub error_kind: String,
 }
 
 #[derive(Clone, Default, uniffi::Record)]
@@ -1052,6 +1056,7 @@ impl Needle {
             loop_end: state.loop_range.map(|r| r.1),
             network_output: state.network_output,
             outside: state.outside.clone().map(Into::into),
+            error_kind: state.error_kind.name().into(),
         }
     }
 
