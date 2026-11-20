@@ -219,6 +219,11 @@ pub struct ServerPlaylist {
     /// changes made in Needle never go to it, and it is never deleted there.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub read_only: bool,
+    /// The server takes only new songs at the playlist's end (Apple Music): renaming,
+    /// reordering, removing songs and deleting are refused in Needle with the source's plain
+    /// line, and never sent.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub append_only: bool,
     /// When the server last changed it, as the server writes it: a playlist whose time and
     /// count of songs are as at the last sync is not read again.
     #[serde(skip_serializing_if = "String::is_empty")]

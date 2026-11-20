@@ -625,6 +625,17 @@ impl Library {
                 }
             }
         }
+        // One whose server takes only new songs at its end refuses anything else, plainly.
+        if let Some(stored) = &stored
+            && let Some(line) = crate::server_playlists::refuse_append_only(
+                &tx,
+                stored,
+                &playlist.name,
+                &playlist.track_ids,
+            )?
+        {
+            bail!(line)
+        }
         // One the server lets this person only read keeps the server's name and songs; the
         // person's version is saved as their own.
         if let Some(stored) = &stored
@@ -705,6 +716,14 @@ impl Library {
         if let Some(q) = &merged.query {
             query::compile(q, chrono::Utc::now().timestamp())?;
         }
+        if let Some(line) = crate::server_playlists::refuse_append_only(
+            &tx,
+            &stored,
+            &merged.name,
+            &merged.track_ids,
+        )? {
+            bail!(line)
+        }
         if let Some((mine, kept)) = crate::server_playlists::keep_read_only(&stored, &merged) {
             copy = copy.or(Some(mine));
             merged = kept;
@@ -748,6 +767,12 @@ impl Library {
                     "“{}” is read-only on your music server, so it cannot be deleted",
                     playlist.name
                 )
+            }
+            if link.append_only {
+                bail!(crate::server_playlists::refusal(
+                    &link.plugin,
+                    crate::catalogue::Change::DeletePlaylist
+                ))
             }
             crate::server_playlists::remember_deleted(&tx, &link)?;
             Self::drop_playlist_on(&tx, id)?;

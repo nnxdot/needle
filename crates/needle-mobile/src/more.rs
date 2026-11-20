@@ -98,6 +98,24 @@ pub struct PlaylistDetail {
     /// cannot be deleted (see `Playlist::read_only`).
     #[uniffi(default = false)]
     pub read_only: bool,
+    /// Where it lives, for the mark (the same as a song's): `None` for Needle's own and for a
+    /// music server not described yet.
+    #[uniffi(default = None)]
+    pub source: Option<crate::catalogue::SongSource>,
+    /// What can be done to it here. All true for Needle's own playlists. A read-only server
+    /// playlist: all false (an edit is saved as a copy). A playlist on Apple Music: only songs
+    /// can be added (`can_add_songs`); leave out rename, reorder, remove a song and delete (they
+    /// are refused with a line that ends "Do this in Apple Music.").
+    #[uniffi(default = true)]
+    pub can_rename: bool,
+    #[uniffi(default = true)]
+    pub can_reorder: bool,
+    #[uniffi(default = true)]
+    pub can_remove_songs: bool,
+    #[uniffi(default = true)]
+    pub can_delete: bool,
+    #[uniffi(default = true)]
+    pub can_add_songs: bool,
 }
 
 fn stats(s: needle_core::history::HistoryStats, library: &needle_core::database::Library) -> Stats {
@@ -354,7 +372,14 @@ impl Needle {
                 })
                 .unzip()
         };
+        let can = crate::playlist_can(&playlist);
         Ok(PlaylistDetail {
+            source: crate::playlist_source(&playlist),
+            can_rename: can.rename,
+            can_reorder: can.reorder,
+            can_remove_songs: can.remove_songs,
+            can_delete: can.delete,
+            can_add_songs: can.add_songs,
             server: playlist.server.is_some(),
             read_only: crate::read_only(&playlist),
             artwork: playlist.cover.clone(),

@@ -435,6 +435,7 @@ impl crate::server_playlists::Server for Subsonic {
             unread,
             read_only: read_only(playlist, &self.text("username")),
             changed: text(&playlist["changed"]),
+            ..Default::default()
         })
     }
 

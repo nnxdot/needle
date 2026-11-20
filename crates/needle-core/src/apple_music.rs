@@ -239,6 +239,8 @@ pub struct AmPlaylist {
     pub playable: bool,
     /// A library playlist the listener may add songs to.
     pub can_edit: bool,
+    /// When it last changed (Apple's `lastModifiedDate`; "" when Apple does not say).
+    pub modified: String,
 }
 
 /// A radio station (recently played and recommendations hold them).
@@ -1313,6 +1315,7 @@ fn playlist(v: &Value, cx: &Cx) -> Option<AmPlaylist> {
         artwork,
         playable: a["playParams"].is_object(),
         can_edit: library && a["canEdit"].as_bool().unwrap_or(false),
+        modified: text(a, "lastModifiedDate"),
     })
 }
 

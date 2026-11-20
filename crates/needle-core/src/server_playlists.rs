@@ -49,6 +49,8 @@ pub struct Remote {
     pub unread: Vec<(usize, String)>,
     /// The server lets this person only read it.
     pub read_only: bool,
+    /// The server takes only new songs at its end (see `ServerPlaylist::append_only`).
+    pub append_only: bool,
     /// When the server last changed it, as the server writes it ("" when it does not say).
     pub changed: String,
 }
@@ -218,7 +220,29 @@ pub fn set_edit_hook(hook: impl Fn(&str) + Send + Sync + 'static) {
     *EDITED.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(hook));
 }
 
+/// Sources whose playlist changes are sent by their own code, not the plugin host's.
+static HANDLERS: std::sync::LazyLock<RwLock<HashMap<String, Hook>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Called with `plugin` when one of its playlists is changed or deleted in Needle, in place of
+/// the hook (a built-in source sends its own changes).
+pub fn set_source_handler(plugin: &str, handler: impl Fn(&str) + Send + Sync + 'static) {
+    HANDLERS
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(plugin.to_string(), Arc::new(handler));
+}
+
 pub(crate) fn edited(plugin: &str) {
+    let own = HANDLERS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(plugin)
+        .cloned();
+    if let Some(handler) = own {
+        handler(plugin);
+        return;
+    }
     let hook = EDITED.read().unwrap_or_else(|e| e.into_inner()).clone();
     if let Some(hook) = hook {
         hook(plugin);
@@ -636,8 +660,10 @@ impl Run<'_> {
             self.commit(local, version, Pulled(why))?;
             self.report.updated += 1;
         } else {
-            let shown =
-                there || remote.comment != base.comment || remote.read_only != base.read_only;
+            let shown = there
+                || remote.comment != base.comment
+                || remote.read_only != base.read_only
+                || remote.append_only != base.append_only;
             if shown || remote.changed != base.changed || remote.unread != base.unread {
                 let version = server_version(self.plugin, local, remote, theirs);
                 self.commit(local, version, Pulled(None))?;
@@ -1121,10 +1147,82 @@ fn link(plugin: &str, remote: &Remote, songs: Vec<String>) -> ServerPlaylist {
         songs,
         comment: remote.comment.clone(),
         read_only: remote.read_only,
+        append_only: remote.append_only,
         changed: remote.changed.clone(),
         unread: remote.unread.clone(),
         pushed_over: None,
     }
+}
+
+/// A playlist that takes only new songs at its end (see `ServerPlaylist::append_only`):
+/// whether `name` and `songs` change it in a way its server refuses, and the plain line why.
+/// Songs added from another source are refused too. Its words and picture are Needle's own and
+/// may change.
+pub(crate) fn refuse_append_only(
+    db: &Connection,
+    stored: &Playlist,
+    name: &str,
+    songs: &[String],
+) -> Result<Option<String>> {
+    let Some(link) = stored.server.as_ref().filter(|s| s.append_only) else {
+        return Ok(None);
+    };
+    let change = if name != stored.name {
+        crate::catalogue::Change::RenamePlaylist
+    } else if songs.starts_with(&stored.track_ids) {
+        let added = &songs[stored.track_ids.len()..];
+        if has_foreign(db, &link.plugin, added)? {
+            return Ok(Some(crate::catalogue::only_its_own(
+                &stored.name,
+                &link.plugin,
+            )));
+        }
+        return Ok(None);
+    } else {
+        let mut mine = songs.to_vec();
+        let mut theirs = stored.track_ids.clone();
+        mine.sort();
+        theirs.sort();
+        if mine == theirs {
+            crate::catalogue::Change::ReorderPlaylist
+        } else {
+            crate::catalogue::Change::RemoveFromPlaylist
+        }
+    };
+    Ok(Some(refusal(&link.plugin, change)))
+}
+
+type Refusals = Arc<dyn Fn(crate::catalogue::Change) -> String + Send + Sync>;
+/// What each source whose playlists take only new songs says when it refuses a change.
+static REFUSALS: std::sync::LazyLock<RwLock<HashMap<String, Refusals>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// The plain line `plugin` gives for each change to its playlists it refuses.
+pub fn set_refusals(
+    plugin: &str,
+    lines: impl Fn(crate::catalogue::Change) -> String + Send + Sync + 'static,
+) {
+    REFUSALS
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(plugin.to_string(), Arc::new(lines));
+}
+
+/// The source's plain line for a change it refuses.
+pub(crate) fn refusal(plugin: &str, change: crate::catalogue::Change) -> String {
+    let own = REFUSALS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(plugin)
+        .cloned();
+    if let Some(lines) = own {
+        return lines(change);
+    }
+    crate::catalogue::built_in(plugin)
+        .and_then(|source| source.refuses(change))
+        .unwrap_or_else(|| {
+            "This playlist only takes new songs at its end. Do this where it lives.".into()
+        })
 }
 
 /// A playlist needs a name in Needle; a server can have one without.

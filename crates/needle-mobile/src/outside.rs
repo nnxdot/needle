@@ -294,6 +294,19 @@ impl Needle {
                 .developer_token(refused)
                 .ok_or_else(|| AppleMusicError::NoDeveloperToken("the app gave none".into()))
         };
+        // Its notices (a sync's notes, lists to read again) join the plugins' (`take_notices`).
+        let state = self.plugin_state.clone();
+        am::set_notifier(move |notice| {
+            let notice = match notice {
+                am::Notice::Message(text) => crate::plugins::Notice::Message { text },
+                am::Notice::LibraryChanged => crate::plugins::Notice::LibraryChanged,
+            };
+            state
+                .notices
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push_back(notice);
+        });
         am::start(&self.library, provider);
     }
 
@@ -512,6 +525,109 @@ mod tests {
             needle.catalogue_refusal("nothing".into(), "rename_playlist".into()),
             None
         );
+        needle.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod playlist_tests {
+    use super::*;
+    use needle_core::server_playlists::{self, Listed, Remote, Server, ServerError};
+
+    /// A service whose one playlist takes only new songs at its end.
+    struct OneList;
+    impl Server for OneList {
+        fn playlists(&self) -> std::result::Result<Vec<Listed>, ServerError> {
+            Ok(vec![Listed {
+                id: "p.1".into(),
+                ..Default::default()
+            }])
+        }
+        fn playlist(&self, id: &str) -> std::result::Result<Remote, ServerError> {
+            Ok(Remote {
+                id: id.into(),
+                name: "Road trip".into(),
+                songs: vec![needle_core::sources::Song {
+                    id: "s1".into(),
+                    title: "One".into(),
+                    ..Default::default()
+                }],
+                append_only: true,
+                ..Default::default()
+            })
+        }
+        fn save_playlist(
+            &self,
+            _: &str,
+            _: Option<&str>,
+            _: &[String],
+        ) -> std::result::Result<(), ServerError> {
+            Ok(())
+        }
+        fn delete_playlist(&self, _: &str) -> std::result::Result<(), ServerError> {
+            Ok(())
+        }
+        fn account(&self) -> String {
+            String::new()
+        }
+    }
+
+    #[test]
+    fn an_append_only_playlist_through_the_bridge() {
+        let dir = tempfile::tempdir().unwrap();
+        let needle = Needle::new(dir.path().to_string_lossy().into()).unwrap();
+        let source = "bridge-append-source";
+        needle_core::catalogue::describe_sources([needle_core::catalogue::ItemSource {
+            id: source.into(),
+            name: "Pretend Music".into(),
+            mark: None,
+            kind: needle_core::catalogue::SourceKind::BuiltIn,
+        }]);
+        server_playlists::set_refusals(source, |_| "Not here. Do this in Pretend Music.".into());
+        server_playlists::sync(&needle.library, source, &OneList, false).unwrap();
+        let listed = needle.playlists().unwrap();
+        let road = listed.iter().find(|p| p.name == "Road trip").unwrap();
+        assert!(road.server && !road.read_only);
+        assert_eq!(road.source.as_ref().unwrap().name, "Pretend Music");
+        assert!(road.can_add_songs);
+        assert!(
+            !road.can_rename && !road.can_reorder && !road.can_remove_songs && !road.can_delete
+        );
+        let page = needle.playlists_page(0, 10).unwrap();
+        assert!(!page[0].can_delete && page[0].source.is_some());
+        let detail = needle.playlist_detail(road.id.clone()).unwrap();
+        assert!(detail.can_add_songs && !detail.can_rename);
+        assert_eq!(detail.source.unwrap().kind, "built_in");
+        // A rename is refused with the source's line; the playlist stays.
+        let refused = needle
+            .edit_playlist(
+                road.id.clone(),
+                "New name".into(),
+                String::new(),
+                None,
+                "Road trip".into(),
+                String::new(),
+            )
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(refused.ends_with("Do this in Pretend Music."), "{refused}");
+        assert!(needle.delete_playlist(road.id.clone()).is_err());
+        assert_eq!(
+            needle.playlist_detail(road.id.clone()).unwrap().name,
+            "Road trip"
+        );
+        // Needle's own playlists can do everything.
+        let own = needle
+            .create_playlist("Mine".into(), String::new(), vec![], None)
+            .unwrap();
+        let mine = needle
+            .playlists()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == own)
+            .unwrap();
+        assert!(mine.can_rename && mine.can_delete && mine.can_add_songs && mine.source.is_none());
         needle.shutdown();
     }
 }

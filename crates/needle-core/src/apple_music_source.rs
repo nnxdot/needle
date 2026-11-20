@@ -9,9 +9,16 @@
 //! rows as a music server's are: at sign-in, at start (at most every 30 minutes), and on
 //! "Update now"; a song gone from the listener's library is marked missing.
 //!
+//! The listener's library playlists come into Needle as a music server's playlists do (see
+//! `crate::server_playlists`), synced with the library. Apple lets other apps only add songs at
+//! a playlist's end: so each is `append_only`, songs added in Needle go to Apple (and wait for
+//! the network when it is gone, as a server playlist's changes do), and renaming, reordering,
+//! removing songs and deleting are refused with a line that ends "Do this in Apple Music."
+//!
 //! The source's mark: the apps draw Apple's own Apple Music mark for a built-in source with this
 //! id ([`MARK_PLACEHOLDER`]); the core draws none.
 use super::{AmAlbum, AmArtist, AmItem, AmPlaylist, AmSong, AppleMusic, Kind as AmKind};
+use crate::server_playlists::{self, Listed, Remote, Server, ServerError};
 use crate::{
     catalogue::{
         AlbumPage, ArtistPage, Capabilities, Catalogue, CatalogueAlbum, CatalogueArtist,
@@ -23,11 +30,12 @@ use crate::{
 };
 use anyhow::{Result, bail};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{
-        Arc, Mutex, RwLock,
-        atomic::{AtomicBool, Ordering},
+        Arc, LazyLock, Mutex, RwLock,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 /// The source's id (and the prefix of its songs' library paths).
@@ -72,9 +80,43 @@ pub struct AppleMusicSource {
     library: Library,
     syncing: AtomicBool,
     error: Mutex<Option<String>>,
+    /// Playlist changes made in Needle are on their way (one send at a time).
+    sending: AtomicBool,
+    /// A later try of changes that waited for the network is set, and how many tries in a
+    /// row found none.
+    retry_set: AtomicBool,
+    retries: AtomicUsize,
 }
 
 static CURRENT: RwLock<Option<Arc<AppleMusicSource>>> = RwLock::new(None);
+
+/// What the source tells the apps (the bridge passes it on with its other notices).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Notice {
+    /// One plain line for the listener.
+    Message(String),
+    /// Songs or playlists changed: lists read again.
+    LibraryChanged,
+}
+
+type Notifier = Arc<dyn Fn(Notice) + Send + Sync>;
+static NOTIFY: RwLock<Option<Notifier>> = RwLock::new(None);
+
+/// Where the source's notices go (the bridge sets it).
+pub fn set_notifier(notify: impl Fn(Notice) + Send + Sync + 'static) {
+    *NOTIFY.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(notify));
+}
+
+fn tell(notice: Notice) {
+    let notify = NOTIFY.read().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(notify) = notify {
+        notify(notice);
+    }
+}
+
+/// Minutes until playlist changes that found no network try again: after the first failed try,
+/// the second, and so on; then every hour (as a music server's playlists do).
+const RETRY_MINUTES: [u64; 4] = [1, 5, 15, 60];
 
 /// Start Apple Music: the source with the kept sign-in, its player's name, its songs' way to
 /// the outside player; and a sync when the last one is over [`SYNC_EVERY`] old. `tokens` gives
@@ -111,10 +153,13 @@ fn kept(key: &str) -> Option<String> {
         .filter(|v| !v.trim().is_empty())
 }
 
-/// Its songs play in the outside player [`PLAYER`], which the listener knows as [`NAME`].
+/// Its songs play in the outside player [`PLAYER`], which the listener knows as [`NAME`]; its
+/// items carry its name and kind; its playlists refuse what Apple refuses, with Apple's line.
 fn link_player() {
     crate::outside::set_player_name(PLAYER, NAME);
     crate::outside::set_source_player(ID, PLAYER, stream_id);
+    crate::catalogue::describe_sources([mark()]);
+    server_playlists::set_refusals(ID, refusal_line);
 }
 
 /// The player's id for a song of this source: a library-only song ("i.…") is a
@@ -138,6 +183,9 @@ impl AppleMusicSource {
             library: library.clone(),
             syncing: AtomicBool::new(false),
             error: Mutex::new(None),
+            sending: AtomicBool::new(false),
+            retry_set: AtomicBool::new(false),
+            retries: AtomicUsize::new(0),
         })
     }
 
@@ -147,6 +195,22 @@ impl AppleMusicSource {
         link_player();
         crate::catalogue::register(self.clone());
         *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = Some(self.clone());
+        // Changes made in Needle to its playlists go to Apple from here.
+        let me = Arc::downgrade(self);
+        server_playlists::set_source_handler(ID, move |_| {
+            if let Some(source) = me.upgrade() {
+                source.send_soon();
+            }
+        });
+        // A network back: changes that waited for it go.
+        let me = Arc::downgrade(self);
+        crate::network::on_change(move || {
+            if let Some(source) = me.upgrade()
+                && server_playlists::pending(&source.library, ID).unwrap_or(false)
+            {
+                source.send_soon();
+            }
+        });
     }
 
     pub fn client(&self) -> &AppleMusic {
@@ -170,12 +234,17 @@ impl AppleMusicSource {
         Ok(())
     }
 
-    /// Sign out: the kept token goes, and the library's Apple Music songs are marked missing
-    /// (signing in again brings them back).
+    /// Sign out: the kept token goes, the library's Apple Music songs are marked missing, and
+    /// its playlists leave Needle (as a music server's do; signing in again brings them back).
     pub fn sign_out(&self) -> Result<()> {
         crate::secret_store::delete(SECRETS, USER_TOKEN)?;
         self.client.set_user_token(None);
+        server_playlists::signing_out(&self.library, ID, true);
+        let forgot = server_playlists::forget(&self.library, ID);
+        server_playlists::signing_out(&self.library, ID, false);
+        forgot?;
         sources::forget(&self.library, ID)?;
+        tell(Notice::LibraryChanged);
         Ok(())
     }
 
@@ -192,7 +261,7 @@ impl AppleMusicSource {
         }
     }
 
-    fn sync_due(&self) -> bool {
+    pub fn sync_due(&self) -> bool {
         let (_, last) = sources::status(&self.library, ID);
         last.is_none_or(|at| chrono::Utc::now().timestamp() - at >= SYNC_EVERY)
     }
@@ -205,16 +274,111 @@ impl AppleMusicSource {
         let source = self.clone();
         std::thread::spawn(move || {
             let result = source.sync();
-            *source.error.lock().unwrap_or_else(|e| e.into_inner()) =
-                result.as_ref().err().map(|e| format!("{e:#}"));
             source.syncing.store(false, Ordering::SeqCst);
-            match result {
-                Ok(synced) if !synced.covers.is_empty() => {
-                    sources::fetch_covers(&source.library, &synced.covers, || {});
+            let mut covers = vec![];
+            let error = match result {
+                Ok(synced) => {
+                    covers = synced.covers;
+                    // The playlists, with the songs the library sync just brought.
+                    match source.sync_playlists(false) {
+                        Ok(report) => {
+                            covers.extend(report.covers.iter().cloned());
+                            source.after_playlists(&report);
+                            None
+                        }
+                        Err(error) => Some(error),
+                    }
                 }
-                Ok(_) => {}
-                Err(error) => crate::logfile::warn(format!("Apple Music sync: {error:#}")),
+                Err(error) => Some(error),
+            };
+            *source.error.lock().unwrap_or_else(|e| e.into_inner()) =
+                error.as_ref().map(|e| format!("{e:#}"));
+            if let Some(error) = error {
+                crate::logfile::warn(format!("Apple Music sync: {error:#}"));
             }
+            tell(Notice::LibraryChanged);
+            if !covers.is_empty()
+                && sources::fetch_covers(&source.library, &covers, || tell(Notice::LibraryChanged))
+                    > 0
+            {
+                tell(Notice::LibraryChanged);
+            }
+        });
+    }
+
+    /// Bring the listener's Apple Music playlists in step with Needle's copies of them; with
+    /// `only_edited`, only send the songs added in Needle (and let playlists gone from Apple
+    /// go). Blocking.
+    pub fn sync_playlists(&self, only_edited: bool) -> Result<server_playlists::Report> {
+        if !self.client.signed_in() {
+            bail!(super::AppleMusicError::NotSignedIn);
+        }
+        let server = Playlists::new(&self.client);
+        server_playlists::sync(&self.library, ID, &server, only_edited)
+    }
+
+    /// Tell what a playlist sync did, and try again later what waits for the network.
+    fn after_playlists(self: &Arc<Self>, report: &server_playlists::Report) {
+        for note in &report.notes {
+            tell(Notice::Message(format!("{NAME}: {note}.")));
+        }
+        if report.waiting {
+            let first = self.retries.fetch_add(1, Ordering::SeqCst) == 0;
+            if first {
+                for wait in &report.waits {
+                    tell(Notice::Message(format!("{NAME}: {wait}.")));
+                }
+            }
+            self.retry_later();
+        } else {
+            self.retries.store(0, Ordering::SeqCst);
+        }
+        if report.changed() {
+            tell(Notice::LibraryChanged);
+        }
+    }
+
+    /// Send the playlist changes made in Needle, two seconds from now (a run of quick edits
+    /// goes as one), on a thread of its own.
+    pub fn send_soon(self: &Arc<Self>) {
+        if !self.client.signed_in() || self.sending.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let source = self.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(2));
+            source.sending.store(false, Ordering::SeqCst);
+            if !server_playlists::pending(&source.library, ID).unwrap_or(true) {
+                source.retries.store(0, Ordering::SeqCst);
+                return;
+            }
+            match source.sync_playlists(true) {
+                Ok(report) => {
+                    source.after_playlists(&report);
+                    if !report.covers.is_empty() {
+                        sources::fetch_covers(&source.library, &report.covers, || {});
+                    }
+                }
+                Err(error) => {
+                    crate::logfile::warn(format!("Apple Music playlists: {error:#}"));
+                    source.retry_later();
+                }
+            }
+        });
+    }
+
+    /// Changes wait for the network: try again later (once; the wait grows with each try).
+    fn retry_later(self: &Arc<Self>) {
+        if self.retry_set.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let tries = self.retries.load(Ordering::SeqCst).max(1);
+        let wait = RETRY_MINUTES[tries.min(RETRY_MINUTES.len()) - 1];
+        let source = self.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(60 * wait));
+            source.retry_set.store(false, Ordering::SeqCst);
+            source.send_soon();
         });
     }
 
@@ -253,6 +417,194 @@ impl AppleMusicSource {
         }
         self.library.set_json(SYNCED_KEY, &ids)?;
         Ok(synced)
+    }
+}
+
+/// The plain line for a change Apple's API does not let other apps make.
+pub fn refusal_line(change: Change) -> String {
+    let what = match change {
+        Change::RemoveFromLibrary => "remove songs or albums from your Apple Music library",
+        Change::DeletePlaylist => "delete Apple Music playlists",
+        Change::RenamePlaylist => "rename Apple Music playlists",
+        Change::RemoveFromPlaylist => "take songs out of Apple Music playlists",
+        Change::ReorderPlaylist => "change the order of Apple Music playlists",
+        Change::RemoveFavourite => "take songs out of your Apple Music favourites",
+    };
+    format!("Apple Music does not let other apps {what}. Do this in Apple Music.")
+}
+
+/// Songs just added to a playlist on Apple, which Apple may take a while to show: by playlist
+/// id, their ids and when. Shown as there meanwhile, so a sync does not take them back out.
+type Added = HashMap<String, (Vec<String>, Instant)>;
+static ADDED: LazyLock<Mutex<Added>> = LazyLock::new(Default::default);
+/// How long songs just added are shown before Apple does.
+const ADDED_SHOWN_FOR: Duration = Duration::from_secs(30 * 60);
+
+/// The songs added in Needle that Apple does not show yet, at the end of `songs`.
+fn with_added(playlist: &str, songs: &mut Vec<sources::Song>) {
+    let mut added = ADDED.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((ids, at)) = added.get(playlist) else {
+        return;
+    };
+    if at.elapsed() > ADDED_SHOWN_FOR {
+        added.remove(playlist);
+        return;
+    }
+    let shown: HashSet<&str> = songs.iter().map(|s| s.id.as_str()).collect();
+    let missing: Vec<String> = ids
+        .iter()
+        .filter(|id| !shown.contains(id.as_str()))
+        .cloned()
+        .collect();
+    if missing.is_empty() {
+        added.remove(playlist);
+        return;
+    }
+    for id in missing {
+        songs.push(sources::Song {
+            title: id.clone(),
+            id,
+            ..Default::default()
+        });
+    }
+}
+
+/// How a request's failure counts for a playlist sync: "no" from Apple, or no answer (the
+/// change waits and is sent again).
+fn server_error(error: super::AppleMusicError) -> ServerError {
+    use super::AppleMusicError as E;
+    match error {
+        E::NoNetwork(_)
+        | E::RateLimited { .. }
+        | E::ServerFailed(_)
+        | E::NotSignedIn
+        | E::NoDeveloperToken(_)
+        | E::DeveloperTokenRefused => ServerError::Unreachable(error.to_string()),
+        other => ServerError::Refused(other.to_string()),
+    }
+}
+
+/// The listener's Apple Music library playlists, as a server that keeps playlists.
+struct Playlists<'a> {
+    client: &'a AppleMusic,
+    /// What the list said of each, for its name and words.
+    listed: Mutex<HashMap<String, AmPlaylist>>,
+}
+
+impl<'a> Playlists<'a> {
+    fn new(client: &'a AppleMusic) -> Self {
+        Self {
+            client,
+            listed: Mutex::default(),
+        }
+    }
+
+    fn songs(&self, id: &str) -> Result<Vec<sources::Song>, ServerError> {
+        let found = self
+            .client
+            .all_library_playlist_songs(id)
+            .map_err(server_error)?;
+        let mut songs: Vec<sources::Song> = found.iter().map(source_song).collect();
+        with_added(id, &mut songs);
+        Ok(songs)
+    }
+}
+
+impl Server for Playlists<'_> {
+    fn playlists(&self) -> Result<Vec<Listed>, ServerError> {
+        let all = self.client.all_library_playlists().map_err(server_error)?;
+        let mut listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
+        listed.clear();
+        Ok(all
+            .into_iter()
+            .map(|p| {
+                let entry = Listed {
+                    id: p.id.clone(),
+                    read_only: !p.can_edit,
+                    changed: p.modified.clone(),
+                    song_count: None,
+                };
+                listed.insert(p.id.clone(), p);
+                entry
+            })
+            .collect())
+    }
+
+    fn playlist(&self, id: &str) -> Result<Remote, ServerError> {
+        let songs = self.songs(id)?;
+        let info = self
+            .listed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .cloned()
+            .unwrap_or_default();
+        // With songs just added and not shown by Apple yet, it is read every time.
+        let waiting = ADDED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(id);
+        Ok(Remote {
+            id: id.to_string(),
+            name: info.name,
+            comment: info.description,
+            songs,
+            unread: vec![],
+            read_only: !info.can_edit,
+            append_only: true,
+            changed: if waiting {
+                String::new()
+            } else {
+                info.modified
+            },
+        })
+    }
+
+    /// Apple takes only songs added at the end; anything else is refused with its line.
+    fn save_playlist(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        songs: &[String],
+    ) -> Result<(), ServerError> {
+        if name.is_some() {
+            return Err(ServerError::Refused(refusal_line(Change::RenamePlaylist)));
+        }
+        let now: Vec<String> = self.songs(id)?.into_iter().map(|s| s.id).collect();
+        if !songs.starts_with(&now) {
+            let (mut mine, mut theirs) = (songs.to_vec(), now.clone());
+            mine.sort();
+            theirs.sort();
+            let change = if mine == theirs {
+                Change::ReorderPlaylist
+            } else {
+                Change::RemoveFromPlaylist
+            };
+            return Err(ServerError::Refused(refusal_line(change)));
+        }
+        let new: Vec<&str> = songs[now.len()..].iter().map(String::as_str).collect();
+        if new.is_empty() {
+            return Ok(());
+        }
+        self.client
+            .add_to_playlist(id, &new)
+            .map_err(server_error)?;
+        let mut added = ADDED.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = added
+            .entry(id.to_string())
+            .or_insert_with(|| (vec![], Instant::now()));
+        entry.0.extend(new.iter().map(|s| s.to_string()));
+        entry.1 = Instant::now();
+        Ok(())
+    }
+
+    fn delete_playlist(&self, _id: &str) -> Result<(), ServerError> {
+        Err(ServerError::Refused(refusal_line(Change::DeletePlaylist)))
+    }
+
+    /// Apple says nothing that names the listener: nothing waiting is dropped at a new sign-in.
+    fn account(&self) -> String {
+        String::new()
     }
 }
 
@@ -536,23 +888,13 @@ impl Catalogue for AppleMusicSource {
     }
 
     fn refuses(&self, change: Change) -> Option<String> {
-        let what = match change {
-            Change::RemoveFromLibrary => "remove songs or albums from your Apple Music library",
-            Change::DeletePlaylist => "delete Apple Music playlists",
-            Change::RenamePlaylist => "rename Apple Music playlists",
-            Change::RemoveFromPlaylist => "take songs out of Apple Music playlists",
-            Change::ReorderPlaylist => "change the order of Apple Music playlists",
-            Change::RemoveFavourite => "take songs out of your Apple Music favourites",
-        };
-        Some(format!(
-            "Apple Music does not let other apps {what}. Do this in Apple Music."
-        ))
+        Some(refusal_line(change))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{fake, ok, seen};
+    use super::super::tests::{fake, ok, seen, status};
     use super::*;
     use std::time::Duration;
 
@@ -749,5 +1091,284 @@ mod tests {
             Change::from_name("reorder_playlist"),
             Some(Change::ReorderPlaylist)
         );
+    }
+    const PLAYLISTS: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/apple_music/hand_library_playlists.json"
+    ));
+    const ROAD_TRIP: &str = "p.RB1AARBIv74Zkl";
+    const ESSENTIALS: &str = "p.ZOAXxMmCNPpdPL";
+
+    /// A library playlist's songs: (library id, catalogue id, title).
+    fn tracks(songs: &[(&str, Option<&str>, &str)]) -> String {
+        let data: Vec<serde_json::Value> = songs
+            .iter()
+            .map(|(id, catalog, title)| {
+                let mut play = serde_json::json!({ "id": id, "kind": "song", "isLibrary": true });
+                if let Some(catalog) = catalog {
+                    play["catalogId"] = serde_json::json!(catalog);
+                }
+                serde_json::json!({
+                    "id": id,
+                    "type": "library-songs",
+                    "attributes": {
+                        "name": title,
+                        "artistName": "Radiohead",
+                        "albumName": "An album",
+                        "durationInMillis": 200000,
+                        "playParams": play,
+                    }
+                })
+            })
+            .collect();
+        serde_json::json!({ "data": data }).to_string()
+    }
+
+    fn road_trip() -> String {
+        tracks(&[
+            ("i.A1", Some("1097862231"), "Creep"),
+            ("i.A2", Some("1097861700"), "Airbag"),
+        ])
+    }
+
+    fn essentials() -> String {
+        tracks(&[("i.B1", None, "A Song From A Disc")])
+    }
+
+    /// Signed in, with the listener's two playlists synced in.
+    fn with_playlists(
+        replies: Vec<super::super::tests::Reply>,
+    ) -> (
+        Arc<AppleMusicSource>,
+        tempfile::TempDir,
+        super::super::tests::Log,
+    ) {
+        let mut all = vec![ok(PLAYLISTS), ok(&road_trip()), ok(&essentials())];
+        all.extend(replies);
+        let (base, log) = fake(all);
+        let dir = tempfile::tempdir().unwrap();
+        let am = source(&base, &dir);
+        am.client.set_user_token(Some("user".into()));
+        let report = am.sync_playlists(false).unwrap();
+        assert_eq!(report.added, 2, "{report:?}");
+        (am, dir, log)
+    }
+
+    fn playlist(am: &AppleMusicSource, id: &str) -> crate::model::Playlist {
+        am.library
+            .playlist_by_id(&server_playlists::playlist_id(ID, id))
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn library_playlists_come_in_as_server_playlists() {
+        let (am, _dir, log) = with_playlists(vec![]);
+        assert_eq!(seen(&log).len(), 3);
+        assert!(
+            seen(&log)[0]
+                .target
+                .starts_with("/v1/me/library/playlists?")
+        );
+        assert!(
+            seen(&log)[1]
+                .target
+                .contains(&format!("/playlists/{ROAD_TRIP}/tracks"))
+        );
+        let road = playlist(&am, ROAD_TRIP);
+        assert_eq!(road.name, "Road trip");
+        assert_eq!(road.description, "For the car");
+        let link = road.server.clone().unwrap();
+        assert_eq!(link.plugin, ID);
+        assert!(link.append_only && !link.read_only);
+        // Its songs are library rows of Apple Music, made for it when not there yet.
+        assert_eq!(
+            road.track_ids,
+            [
+                sources::track_id(ID, "1097862231"),
+                sources::track_id(ID, "1097861700")
+            ]
+        );
+        let creep = am.library.track(&road.track_ids[0]).unwrap().unwrap();
+        assert_eq!(creep.title, "Creep");
+        let from = crate::catalogue::source_of(&creep).unwrap();
+        assert_eq!((from.id.as_str(), from.name.as_str()), (ID, NAME));
+        // One the listener may not change on Apple is read-only, as a server's.
+        let essentials = playlist(&am, ESSENTIALS);
+        assert!(essentials.server.as_ref().unwrap().read_only);
+        assert_eq!(
+            essentials.track_ids,
+            [sources::track_id(ID, "i.B1")],
+            "a song with no catalogue id is kept by its library id"
+        );
+    }
+
+    #[test]
+    fn songs_added_in_needle_go_to_apple() {
+        let (am, _dir, log) = with_playlists(vec![
+            ok(PLAYLISTS),
+            ok(&road_trip()),
+            ok(&road_trip()),
+            status(204, ""),
+            // Apple does not show the new song yet.
+            ok(&road_trip()),
+        ]);
+        let added = crate::catalogue::add_to_library(
+            &am.library,
+            &[CatalogueSong {
+                source: mark(),
+                id: "555".into(),
+                title: "Added in Needle".into(),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        let mut road = playlist(&am, ROAD_TRIP);
+        // Another source's song is refused by the playlist check, with its plain line.
+        am.library
+            .upsert(&crate::model::Track {
+                id: "file".into(),
+                path: "/music/file.flac".into(),
+                title: "A file".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let refused = crate::catalogue::may_add_to_playlist(&am.library, &road, &["file".into()])
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("lives on Apple Music"), "{refused}");
+        assert!(crate::catalogue::may_add_to_playlist(&am.library, &road, &added).is_ok());
+        // And by the save itself, with the same line.
+        let mut foreign = road.clone();
+        foreign.track_ids.push("file".into());
+        assert_eq!(
+            am.library.save_playlist(&foreign).unwrap_err().to_string(),
+            refused
+        );
+        road.track_ids.extend(added.clone());
+        am.library.save_playlist(&road).unwrap();
+        assert!(server_playlists::pending(&am.library, ID).unwrap());
+        let report = am.sync_playlists(true).unwrap();
+        assert_eq!(report.sent, 1, "{report:?}");
+        assert!(report.notes.is_empty(), "{report:?}");
+        let post = seen(&log).into_iter().find(|s| s.method == "POST").unwrap();
+        assert_eq!(
+            post.target,
+            format!("/v1/me/library/playlists/{ROAD_TRIP}/tracks")
+        );
+        assert!(post.body.contains("555"), "{}", post.body);
+        let road = playlist(&am, ROAD_TRIP);
+        assert_eq!(road.track_ids.last(), added.last());
+        assert!(!road.edited_here());
+        assert!(!server_playlists::pending(&am.library, ID).unwrap());
+    }
+
+    #[test]
+    fn an_add_waits_for_the_network() {
+        // The list, then the playlist; then Apple stops answering (500s).
+        let (am, _dir, log) = with_playlists(vec![ok(PLAYLISTS), ok(&road_trip())]);
+        let added = crate::catalogue::add_to_library(
+            &am.library,
+            &[CatalogueSong {
+                source: mark(),
+                id: "556".into(),
+                title: "Added offline".into(),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        let mut road = playlist(&am, ROAD_TRIP);
+        road.track_ids.extend(added.clone());
+        am.library.save_playlist(&road).unwrap();
+        let report = am.sync_playlists(true).unwrap();
+        assert!(report.waiting, "{report:?}");
+        assert!(!report.waits.is_empty());
+        assert!(seen(&log).iter().all(|s| s.method == "GET"));
+        // Nothing is lost: the song stays, and waits to be sent.
+        assert_eq!(playlist(&am, ROAD_TRIP).track_ids.last(), added.last());
+        assert!(server_playlists::pending(&am.library, ID).unwrap());
+    }
+
+    #[test]
+    fn what_apple_refuses_for_its_playlists() {
+        let (am, _dir, _) = with_playlists(vec![]);
+        let road = playlist(&am, ROAD_TRIP);
+        let refused = |result: Result<()>| {
+            let line = result.unwrap_err().to_string();
+            assert!(line.ends_with("Do this in Apple Music."), "{line}");
+            line
+        };
+        let renamed = crate::model::Playlist {
+            name: "Another name".into(),
+            ..road.clone()
+        };
+        assert!(refused(am.library.save_playlist(&renamed)).contains("rename"));
+        let mut reordered = road.clone();
+        reordered.track_ids.reverse();
+        assert!(refused(am.library.save_playlist(&reordered)).contains("order"));
+        let mut removed = road.clone();
+        removed.track_ids.pop();
+        assert!(refused(am.library.save_playlist(&removed)).contains("take songs out"));
+        // The editor's way too.
+        assert!(
+            am.library
+                .save_playlist_changes(&road, &removed)
+                .unwrap_err()
+                .to_string()
+                .ends_with("Do this in Apple Music.")
+        );
+        assert!(refused(am.library.delete_playlist(&road.id)).contains("delete"));
+        // Nothing changed, and nothing waits.
+        let now = playlist(&am, ROAD_TRIP);
+        assert_eq!(
+            (now.name, now.track_ids),
+            (road.name.clone(), road.track_ids.clone())
+        );
+        assert!(!server_playlists::pending(&am.library, ID).unwrap());
+        // Its own words may change: they are Needle's.
+        let worded = crate::model::Playlist {
+            description: "Mine".into(),
+            ..road.clone()
+        };
+        am.library.save_playlist(&worded).unwrap();
+        assert_eq!(playlist(&am, ROAD_TRIP).description, "Mine");
+    }
+
+    #[test]
+    fn a_playlist_gone_from_apple_leaves() {
+        let (am, _dir, _) = with_playlists(vec![
+            ok(&PLAYLISTS.replacen(ESSENTIALS, "p.gone-placeholder", 1)),
+            ok(&road_trip()),
+            ok(&essentials()),
+        ]);
+        // The second list no longer has "Radiohead Essentials" (its id changed: it is another).
+        let report = am.sync_playlists(false).unwrap();
+        assert_eq!(report.removed, 1, "{report:?}");
+        assert!(
+            am.library
+                .playlist_by_id(&server_playlists::playlist_id(ID, ESSENTIALS))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            am.library
+                .playlist_by_id(&server_playlists::playlist_id(ID, ROAD_TRIP))
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_sync_at_start_waits_30_minutes() {
+        let (base, _) = fake(vec![]);
+        let dir = tempfile::tempdir().unwrap();
+        let am = source(&base, &dir);
+        assert!(am.sync_due(), "never synced");
+        let now = chrono::Utc::now().timestamp();
+        let key = format!("source-synced:{ID}");
+        am.library.set_json(&key, &(now - 60)).unwrap();
+        assert!(!am.sync_due());
+        am.library.set_json(&key, &(now - SYNC_EVERY - 1)).unwrap();
+        assert!(am.sync_due());
     }
 }
