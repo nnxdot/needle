@@ -471,6 +471,15 @@ pub fn small_button(id: impl Into<ElementId>, label: impl Into<SharedString>) ->
     Button::new(id).small().label(label)
 }
 
+/// A song's length as rows show it; nothing when it is not known (a source may give none).
+pub fn length(seconds: f64) -> String {
+    if seconds < 0.5 {
+        String::new()
+    } else {
+        needle_core::model::format_duration(seconds)
+    }
+}
+
 /// 500000 → "500,000".
 pub fn count(n: usize) -> String {
     let digits = n.to_string();

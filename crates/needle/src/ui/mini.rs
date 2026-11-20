@@ -667,7 +667,7 @@ impl Render for MiniView {
                         faint(
                             current
                                 .as_ref()
-                                .map(|c| format_duration(c.track.duration))
+                                .map(|c| super::widgets::length(c.track.duration))
                                 .unwrap_or_default(),
                             cx,
                         )

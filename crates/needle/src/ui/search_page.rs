@@ -19,7 +19,7 @@ use needle_core::{
     browse::{AlbumSummary, ArtistSummary},
     database::Library,
     find::{Best, Found, LyricMatch, RULE_EXAMPLES, Recent},
-    model::{Track, format_duration},
+    model::Track,
 };
 use rand::seq::SliceRandom;
 use std::{
@@ -1748,7 +1748,7 @@ impl AppView {
                             ),
                         ),
                 )
-                .child(faint(format_duration(track.duration), cx))
+                .child(faint(super::widgets::length(track.duration), cx))
                 .on_click(cx.listener(move |this, _, _, _| this.play_found(&id))),
         )
     }

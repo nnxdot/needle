@@ -1,5 +1,5 @@
 use super::{
-    AppView, Event, Page, Panel, motion, pal,
+    AppView, Event, Panel, motion, pal,
     widgets::{artwork, faint, glyph, icon, icon_button, meta, quality, segmented, strong},
 };
 use gpui::{prelude::*, *};
@@ -403,8 +403,8 @@ impl AppView {
                 )
                 .into_any_element();
         };
-        let album_page = super::album_page(&track);
-        let artist_page = Page::Artist(track.artist.clone());
+        let album_page = self.album_target(&track);
+        let artist_page = self.artist_target(&track);
         let rating = track.rating;
         let id = track.id.clone();
         let (play, queue) = (track.clone(), track.clone());
@@ -552,7 +552,7 @@ impl AppView {
                         ),
                         cx,
                     )))
-                    .child(self.fact("Length", format_duration(track.duration), cx))
+                    .child(self.fact("Length", { let l = super::widgets::length(track.duration); if l.is_empty() { "—".to_string() } else { l } }, cx))
                     .child(self.fact("Year", if track.year > 0 { track.year.to_string() } else { "—".into() }, cx))
                     .child(self.fact("Genre", if track.genre.is_empty() { "—".into() } else { track.genre.clone() }, cx))
                     .child(self.fact(

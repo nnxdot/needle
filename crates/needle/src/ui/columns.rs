@@ -3,7 +3,7 @@
 use super::{AppView, Sort, menus::Entry, motion, pal, widgets::glyph};
 use gpui::{prelude::*, *};
 use gpui_component::ActiveTheme;
-use needle_core::model::{ColumnSetting, Track, format_duration};
+use needle_core::model::{ColumnSetting, Track};
 
 /// Every column: key, header, sort field, default width.
 pub const COLUMNS: &[(&str, &str, &str, f32)] = &[
@@ -96,7 +96,7 @@ pub fn cell_text(key: &str, track: &Track) -> String {
         "last_played" => day(track.last_played),
         "added" => day(Some(track.added_at)),
         "rating" => "★".repeat(track.rating.clamp(0, 5) as usize),
-        "time" => format_duration(track.duration),
+        "time" => super::widgets::length(track.duration),
         _ => String::new(),
     }
 }

@@ -1,5 +1,5 @@
 use super::{
-    AppView, Page, album_page, motion, pal,
+    AppView, motion, pal,
     widgets::{artwork, faint, glyph, icon_button, meta, quality},
 };
 use gpui::{prelude::*, *};
@@ -471,7 +471,7 @@ impl AppView {
                                 Some(item) => {
                                     let track = item.track.clone();
                                     let (artist, album) =
-                                        (Page::Artist(track.artist.clone()), album_page(&track));
+                                        (self.artist_target(&track), self.album_target(&track));
                                     div()
                                         .w(px(column))
                                         .flex()
@@ -556,7 +556,7 @@ impl AppView {
                                         faint(
                                             current
                                                 .as_ref()
-                                                .map(|i| format_duration(i.track.duration))
+                                                .map(|i| super::widgets::length(i.track.duration))
                                                 .unwrap_or_else(|| "0:00".into()),
                                             cx,
                                         )

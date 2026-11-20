@@ -281,8 +281,8 @@ impl AppView {
                             .child("Nothing playing")
                             .into_any_element(),
                         Some(track) => {
-                            let album = super::album_page(track);
-                            let artist = Page::Artist(track.artist.clone());
+                            let album = self.album_target(track);
+                            let artist = self.artist_target(track);
                             let second = if track.album.is_empty() {
                                 track.display_artist().to_string()
                             } else {

@@ -567,6 +567,70 @@ impl AppView {
                 .detach();
             }
         }
+        // For screenshots: play what a catalogue source finds (NEEDLE_SHOW_PLAY_SOURCE =
+        // "source/words"), songs that are not in the library.
+        if let Ok(what) = std::env::var("NEEDLE_SHOW_PLAY_SOURCE")
+            && let Some((source, words)) = what.split_once('/')
+        {
+            let (source, words) = (source.to_string(), words.to_string());
+            cx.spawn_in(window, async move |view, cx| {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                let _ = view.update(cx, |v, _| {
+                    let (host, sender) = (v.plugins.clone(), v.sender.clone());
+                    std::thread::spawn(move || {
+                        let result = match needle_core::catalogue::source(&host, &source) {
+                            Some(s) => s
+                                .search(&words, &[needle_core::catalogue::Kind::Song], 0)
+                                .map(|r| r.songs)
+                                .map_err(|e| format!("{e:#}")),
+                            None => Err("not on".into()),
+                        };
+                        let _ = sender.send(super::Event::Catalogue(
+                            super::catalogue_ui::Msg::Play(result, "From the test".into()),
+                        ));
+                    });
+                });
+            })
+            .detach();
+        }
+        // For screenshots: one click inside this window (NEEDLE_SHOW_CLICK = "x,y,seconds").
+        if let Ok(how) = std::env::var("NEEDLE_SHOW_CLICK") {
+            let n: Vec<f32> = how
+                .split(',')
+                .filter_map(|s| s.trim().parse().ok())
+                .collect();
+            if let [x, y, after] = n.as_slice() {
+                let (x, y, after) = (*x, *y, *after);
+                cx.spawn_in(window, async move |_, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_secs_f32(after))
+                        .await;
+                    let at = point(px(x), px(y));
+                    let _ = cx.update(|window, cx| {
+                        window.dispatch_event(
+                            PlatformInput::MouseDown(MouseDownEvent {
+                                button: MouseButton::Left,
+                                position: at,
+                                modifiers: Modifiers::default(),
+                                click_count: 1,
+                                first_mouse: false,
+                            }),
+                            cx,
+                        );
+                        window.dispatch_event(
+                            PlatformInput::MouseUp(gpui::MouseUpEvent {
+                                button: MouseButton::Left,
+                                position: at,
+                                modifiers: Modifiers::default(),
+                                click_count: 1,
+                            }),
+                            cx,
+                        );
+                    });
+                })
+                .detach();
+            }
+        }
         // For screenshots: the page scrolled down this far once it has drawn
         // (NEEDLE_SHOW_PAGE_SCROLL, in pixels; Home, Search and the pages that scroll as one).
         if let Some(down) = std::env::var("NEEDLE_SHOW_PAGE_SCROLL")
