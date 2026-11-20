@@ -23,12 +23,15 @@ mod android;
 mod app;
 #[cfg(test)]
 mod audit_tests;
+mod catalogue;
 mod connect;
 mod core2;
 mod discord;
 mod ios;
 #[cfg(feature = "desktop")]
 mod mac;
+#[cfg(feature = "desktop")]
+mod mac_catalogue;
 mod media;
 mod more;
 #[cfg(test)]

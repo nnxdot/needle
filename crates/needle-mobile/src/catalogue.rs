@@ -1,0 +1,567 @@
+//! Catalogue sources and plugins from a link, for the apps (Kotlin and Swift through UniFFI):
+//! search with results by source, the album / artist / playlist / home / radio / library
+//! pages, Add to library, playing catalogue songs, and a plugin from a link (look, install,
+//! update). Every call that asks a source may take seconds (the network): call it off the
+//! interface's thread.
+use crate::{Needle, NeedleError, Result};
+use needle_core::{
+    audio::{Command, QueueItem},
+    catalogue::{self as core, Kind, Seed, SignIn},
+    plugin_link,
+    plugins::PluginEvent,
+};
+
+fn failed(error: impl std::fmt::Display) -> NeedleError {
+    NeedleError::Failed(error.to_string())
+}
+
+/// A catalogue source as Settings and Search show it.
+#[derive(Clone, uniffi::Record)]
+pub struct CatalogueSource {
+    pub id: String,
+    pub name: String,
+    /// No Save to my music, no Keep on this device, no export: grey those out, with the
+    /// reason "This source's songs can only be streamed".
+    pub stream_only: bool,
+    /// "none", "form", "web_page" or "platform".
+    pub sign_in: String,
+    pub can_search: bool,
+    pub can_album: bool,
+    pub can_artist: bool,
+    pub can_playlist: bool,
+    pub can_home: bool,
+    pub can_radio: bool,
+    pub can_song: bool,
+    pub can_library: bool,
+    /// Built into Needle, not a plugin.
+    pub built_in: bool,
+}
+
+impl From<core::CatalogueInfo> for CatalogueSource {
+    fn from(info: core::CatalogueInfo) -> Self {
+        let c = info.capabilities;
+        Self {
+            sign_in: match info.sign_in {
+                SignIn::None => "none",
+                SignIn::Form => "form",
+                SignIn::WebPage => "web_page",
+                SignIn::Platform => "platform",
+            }
+            .into(),
+            id: info.id,
+            name: info.name,
+            stream_only: info.stream_only,
+            can_search: c.search,
+            can_album: c.album,
+            can_artist: c.artist,
+            can_playlist: c.playlist,
+            can_home: c.home,
+            can_radio: c.radio,
+            can_song: c.song,
+            can_library: c.library,
+            built_in: info.built_in,
+        }
+    }
+}
+
+/// A song of a catalogue (not in the library unless `library_id` is set). Give it back as it
+/// is to play it or add it.
+#[derive(Clone, uniffi::Record)]
+pub struct CatalogueSong {
+    /// `<source id>:<service id>`.
+    pub key: String,
+    pub source: String,
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub artist_id: String,
+    pub album: String,
+    pub album_id: String,
+    pub duration: f64,
+    pub cover: String,
+    pub year: i64,
+    pub track: i64,
+    pub disc: i64,
+    pub format: String,
+    pub explicit: bool,
+    /// Its id in the library, when it was added.
+    pub library_id: Option<String>,
+}
+
+impl CatalogueSong {
+    fn to_core(&self) -> core::CatalogueSong {
+        core::CatalogueSong {
+            source: self.source.clone(),
+            id: self.id.clone(),
+            title: self.title.clone(),
+            artist: self.artist.clone(),
+            artist_id: self.artist_id.clone(),
+            album: self.album.clone(),
+            album_id: self.album_id.clone(),
+            duration: self.duration,
+            cover: self.cover.clone(),
+            year: self.year,
+            track: self.track,
+            disc: self.disc,
+            format: self.format.clone(),
+            explicit: self.explicit,
+        }
+    }
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct CatalogueAlbum {
+    pub key: String,
+    pub source: String,
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub artist_id: String,
+    pub cover: String,
+    pub year: i64,
+    pub count: i64,
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct CatalogueArtist {
+    pub key: String,
+    pub source: String,
+    pub id: String,
+    pub name: String,
+    pub cover: String,
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct CataloguePlaylist {
+    pub key: String,
+    pub source: String,
+    pub id: String,
+    pub title: String,
+    pub owner: String,
+    pub cover: String,
+    pub count: i64,
+}
+
+/// One source's part of a search (Search shows one group per source, beside "On your
+/// server").
+#[derive(Clone, uniffi::Record)]
+pub struct CatalogueGroup {
+    pub source: CatalogueSource,
+    pub songs: Vec<CatalogueSong>,
+    pub albums: Vec<CatalogueAlbum>,
+    pub artists: Vec<CatalogueArtist>,
+    pub playlists: Vec<CataloguePlaylist>,
+    pub more: bool,
+    /// What went wrong with this source (its lists are then empty).
+    pub error: Option<String>,
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct CatalogueAlbumPage {
+    pub album: CatalogueAlbum,
+    pub songs: Vec<CatalogueSong>,
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct CatalogueArtistPage {
+    pub artist: CatalogueArtist,
+    pub songs: Vec<CatalogueSong>,
+    pub albums: Vec<CatalogueAlbum>,
+    pub singles: Vec<CatalogueAlbum>,
+    pub related: Vec<CatalogueArtist>,
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct CataloguePlaylistPage {
+    pub playlist: CataloguePlaylist,
+    pub songs: Vec<CatalogueSong>,
+    pub more: bool,
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct CatalogueShelf {
+    pub title: String,
+    pub songs: Vec<CatalogueSong>,
+    pub albums: Vec<CatalogueAlbum>,
+    pub artists: Vec<CatalogueArtist>,
+    pub playlists: Vec<CataloguePlaylist>,
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct CatalogueLibraryPage {
+    pub songs: Vec<CatalogueSong>,
+    pub albums: Vec<CatalogueAlbum>,
+    pub playlists: Vec<CataloguePlaylist>,
+    pub more: bool,
+}
+
+/// What a plugin from a link would install (or an update), to show before the yes.
+#[derive(Clone, uniffi::Record)]
+pub struct PluginOffer {
+    /// Give it back to `install_plugin_offer` or `forget_plugin_offer`.
+    pub token: String,
+    pub link: String,
+    /// Where it comes from, such as "plugins.example.org".
+    pub from: String,
+    /// The link and its files came over https.
+    pub secure: bool,
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub author: String,
+    /// What it may do, as the listener reads it.
+    pub permissions: Vec<String>,
+    /// It may use more memory for a few seconds at a time (`heavy_text` says it).
+    pub heavy: bool,
+    pub heavy_text: String,
+    /// The version installed now, for an update.
+    pub installed_version: Option<String>,
+    /// What an update may do that the installed version may not.
+    pub new_permissions: Vec<String>,
+    /// Ask before installing: a new plugin, or an update that may do more.
+    pub needs_yes: bool,
+}
+
+impl From<plugin_link::Offer> for PluginOffer {
+    fn from(offer: plugin_link::Offer) -> Self {
+        Self {
+            token: offer.token,
+            link: offer.link,
+            from: offer.from,
+            secure: offer.secure,
+            id: offer.id,
+            name: offer.name,
+            version: offer.version,
+            description: offer.description,
+            author: offer.author,
+            permissions: offer.permission_texts,
+            heavy: offer.heavy,
+            heavy_text: needle_core::plugins::HEAVY_DESCRIPTION.into(),
+            installed_version: offer.installed_version,
+            new_permissions: offer.new_permissions,
+            needs_yes: offer.needs_yes,
+        }
+    }
+}
+
+/// What "Update now" did.
+#[derive(Clone, uniffi::Record)]
+pub struct PluginUpdates {
+    /// "Name 1.2.0" for each plugin updated (they may do nothing more).
+    pub applied: Vec<String>,
+    /// Updates that may do more: show each, and install it only after a yes.
+    pub waiting: Vec<PluginOffer>,
+    /// "id: what went wrong" for each link that could not be checked.
+    pub failed: Vec<String>,
+}
+
+/// What a plugin's turn-on question must say beyond its permissions, and where it is from.
+#[derive(Clone, uniffi::Record)]
+pub struct PluginExtras {
+    pub id: String,
+    /// `heavy = true`: say `heavy_text` when the listener turns it on.
+    pub heavy: bool,
+    pub heavy_text: String,
+    /// Set when it is a catalogue source and turned on.
+    pub catalogue: Option<CatalogueSource>,
+    /// The link it was installed from, if it was.
+    pub link: Option<String>,
+    pub link_version: Option<String>,
+}
+
+impl Needle {
+    fn bridge_song(&self, song: core::CatalogueSong) -> CatalogueSong {
+        let track = core::song_track(&song);
+        let library_id = self
+            .library
+            .track(&track.id)
+            .ok()
+            .flatten()
+            .filter(|t| !t.missing)
+            .map(|t| t.id);
+        CatalogueSong {
+            key: core::catalogue_id(&song.source, &song.id),
+            source: song.source,
+            id: song.id,
+            title: song.title,
+            artist: song.artist,
+            artist_id: song.artist_id,
+            album: song.album,
+            album_id: song.album_id,
+            duration: song.duration,
+            cover: song.cover,
+            year: song.year,
+            track: song.track,
+            disc: song.disc,
+            format: song.format,
+            explicit: song.explicit,
+            library_id,
+        }
+    }
+
+    fn bridge_songs(&self, songs: Vec<core::CatalogueSong>) -> Vec<CatalogueSong> {
+        songs.into_iter().map(|s| self.bridge_song(s)).collect()
+    }
+
+    fn catalogue_named(&self, source: &str) -> Result<std::sync::Arc<dyn core::Catalogue>> {
+        core::source(&self.plugins, source)
+            .ok_or_else(|| failed("That music source is not on. Turn it on in Settings › Plugins."))
+    }
+}
+
+fn album(a: core::CatalogueAlbum) -> CatalogueAlbum {
+    CatalogueAlbum {
+        key: core::catalogue_id(&a.source, &a.id),
+        source: a.source,
+        id: a.id,
+        title: a.title,
+        artist: a.artist,
+        artist_id: a.artist_id,
+        cover: a.cover,
+        year: a.year,
+        count: a.count,
+    }
+}
+
+fn artist(a: core::CatalogueArtist) -> CatalogueArtist {
+    CatalogueArtist {
+        key: core::catalogue_id(&a.source, &a.id),
+        source: a.source,
+        id: a.id,
+        name: a.name,
+        cover: a.cover,
+    }
+}
+
+fn playlist(p: core::CataloguePlaylist) -> CataloguePlaylist {
+    CataloguePlaylist {
+        key: core::catalogue_id(&p.source, &p.id),
+        source: p.source,
+        id: p.id,
+        title: p.title,
+        owner: p.owner,
+        cover: p.cover,
+        count: p.count,
+    }
+}
+
+fn albums(list: Vec<core::CatalogueAlbum>) -> Vec<CatalogueAlbum> {
+    list.into_iter().map(album).collect()
+}
+
+#[uniffi::export]
+impl Needle {
+    // ---------- Catalogue sources
+
+    /// The catalogue sources that are on (built-in ones first, then plugins).
+    pub fn catalogue_sources(&self) -> Vec<CatalogueSource> {
+        core::all(&self.plugins)
+            .into_iter()
+            .map(|s| s.info().into())
+            .collect()
+    }
+
+    /// Search every catalogue source that searches, for songs, albums, artists and
+    /// playlists: one group per source. Takes a while; call off the main thread.
+    pub fn catalogue_search(&self, query: String, page: u32) -> Vec<CatalogueGroup> {
+        core::search_all(&self.plugins, &query, &Kind::ALL, page)
+            .into_iter()
+            .map(|group| {
+                let (found, error) = match group.results {
+                    Ok(found) => (found, None),
+                    Err(error) => (Default::default(), Some(error)),
+                };
+                CatalogueGroup {
+                    source: group.source.into(),
+                    songs: self.bridge_songs(found.songs),
+                    albums: albums(found.albums),
+                    artists: found.artists.into_iter().map(artist).collect(),
+                    playlists: found.playlists.into_iter().map(playlist).collect(),
+                    more: found.more,
+                    error,
+                }
+            })
+            .collect()
+    }
+
+    pub fn catalogue_album(&self, source: String, id: String) -> Result<CatalogueAlbumPage> {
+        let page = self.catalogue_named(&source)?.album(&id)?;
+        Ok(CatalogueAlbumPage {
+            album: album(page.album),
+            songs: self.bridge_songs(page.songs),
+        })
+    }
+
+    pub fn catalogue_artist(&self, source: String, id: String) -> Result<CatalogueArtistPage> {
+        let page = self.catalogue_named(&source)?.artist(&id)?;
+        Ok(CatalogueArtistPage {
+            artist: artist(page.artist),
+            songs: self.bridge_songs(page.songs),
+            albums: albums(page.albums),
+            singles: albums(page.singles),
+            related: page.related.into_iter().map(artist).collect(),
+        })
+    }
+
+    pub fn catalogue_playlist(
+        &self,
+        source: String,
+        id: String,
+        page: u32,
+    ) -> Result<CataloguePlaylistPage> {
+        let found = self.catalogue_named(&source)?.playlist(&id, page)?;
+        Ok(CataloguePlaylistPage {
+            playlist: playlist(found.playlist),
+            songs: self.bridge_songs(found.songs),
+            more: found.more,
+        })
+    }
+
+    pub fn catalogue_home(&self, source: String) -> Result<Vec<CatalogueShelf>> {
+        let home = self.catalogue_named(&source)?.home()?;
+        Ok(home
+            .shelves
+            .into_iter()
+            .map(|shelf| CatalogueShelf {
+                title: shelf.title,
+                songs: self.bridge_songs(shelf.songs),
+                albums: albums(shelf.albums),
+                artists: shelf.artists.into_iter().map(artist).collect(),
+                playlists: shelf.playlists.into_iter().map(playlist).collect(),
+            })
+            .collect())
+    }
+
+    /// Songs to play after a song, an artist or an album: `seed_kind` is "song", "artist"
+    /// or "album".
+    pub fn catalogue_radio(
+        &self,
+        source: String,
+        seed_kind: String,
+        seed_id: String,
+    ) -> Result<Vec<CatalogueSong>> {
+        let seed = match seed_kind.as_str() {
+            "song" => Seed::Song(seed_id),
+            "artist" => Seed::Artist(seed_id),
+            "album" => Seed::Album(seed_id),
+            other => return Err(failed(format!("A radio cannot start from a {other}"))),
+        };
+        Ok(self.bridge_songs(self.catalogue_named(&source)?.radio(&seed)?))
+    }
+
+    /// The listener's own saved music on a source with a sign-in.
+    pub fn catalogue_library(&self, source: String, page: u32) -> Result<CatalogueLibraryPage> {
+        let found = self.catalogue_named(&source)?.library(page)?;
+        Ok(CatalogueLibraryPage {
+            songs: self.bridge_songs(found.songs),
+            albums: albums(found.albums),
+            playlists: found.playlists.into_iter().map(playlist).collect(),
+            more: found.more,
+        })
+    }
+
+    /// "Add to library": the songs become library songs (ratings, plays, playlists work).
+    /// Returns their library ids, in order.
+    pub fn catalogue_add_to_library(&self, songs: Vec<CatalogueSong>) -> Result<Vec<String>> {
+        let songs: Vec<_> = songs.iter().map(CatalogueSong::to_core).collect();
+        Ok(core::add_to_library(&self.library, &songs)?)
+    }
+
+    /// Play catalogue songs (in the library or not) from `start`. A song only an outside
+    /// player can play fails when it comes up, with that reason.
+    pub fn play_catalogue_songs(&self, songs: Vec<CatalogueSong>, start: u32) {
+        let items: Vec<QueueItem> = songs
+            .iter()
+            .map(|song| QueueItem {
+                track: core::song_track(&song.to_core()),
+                reason: "From a music source".into(),
+            })
+            .collect();
+        if items.is_empty() {
+            return;
+        }
+        let start = (start as usize).min(items.len() - 1);
+        self.player.send(Command::PlayAt(items, start));
+    }
+
+    // ---------- A plugin from a link
+
+    /// Fetch a plugin's list file and its files, check each hash, and say what would be
+    /// installed. Nothing is installed or run yet. Takes a while; call off the main thread.
+    pub fn look_at_plugin_link(&self, link: String) -> Result<PluginOffer> {
+        let folder = self.library.directory.join("plugins");
+        std::fs::create_dir_all(&folder).map_err(failed)?;
+        Ok(plugin_link::look(&folder, &link)?.into())
+    }
+
+    /// The listener said yes: install what was looked at (turned off). Returns its id.
+    pub fn install_plugin_offer(&self, token: String) -> Result<String> {
+        let id = plugin_link::install(&self.library.directory.join("plugins"), &token)?;
+        self.plugins.send(PluginEvent::Reload);
+        Ok(id)
+    }
+
+    /// The listener said no.
+    pub fn forget_plugin_offer(&self, token: String) {
+        plugin_link::forget(&token);
+    }
+
+    /// "Update now": look at every plugin's link. Updates that may do nothing more are
+    /// installed; ones that may do more come back in `waiting`. Call off the main thread.
+    pub fn update_linked_plugins(&self) -> PluginUpdates {
+        let updates = plugin_link::check_updates(
+            &self.library.directory.join("plugins"),
+            true,
+            chrono::Utc::now().timestamp(),
+        );
+        if !updates.applied.is_empty() {
+            self.plugins.send(PluginEvent::Reload);
+        }
+        PluginUpdates {
+            applied: updates
+                .applied
+                .into_iter()
+                .map(|(name, version)| format!("{name} {version}"))
+                .collect(),
+            waiting: updates.waiting.into_iter().map(Into::into).collect(),
+            failed: updates
+                .failed
+                .into_iter()
+                .map(|(id, error)| format!("{id}: {error}"))
+                .collect(),
+        }
+    }
+
+    /// Updates found by the daily check that wait for a yes.
+    pub fn waiting_plugin_updates(&self) -> Vec<PluginOffer> {
+        plugin_link::waiting_updates()
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
+
+    /// What a plugin's turn-on question must add (heavy work), and where it came from.
+    pub fn plugin_extras(&self, id: String) -> Option<PluginExtras> {
+        let plugin = self
+            .plugins
+            .plugins()
+            .into_iter()
+            .find(|p| p.manifest.id == id)?;
+        let record = plugin_link::record(&plugin.folder);
+        Some(PluginExtras {
+            id,
+            heavy: plugin.manifest.heavy,
+            heavy_text: needle_core::plugins::HEAVY_DESCRIPTION.into(),
+            catalogue: plugin.catalogue.map(Into::into),
+            link_version: record.as_ref().map(|r| r.version.clone()),
+            link: record.map(|r| r.link),
+        })
+    }
+
+    /// Tell the plugins how much memory this device has, in bytes (at start). Heavy work is
+    /// refused under 3 GB.
+    pub fn set_device_memory(&self, bytes: u64) {
+        needle_core::js::set_device_memory(bytes);
+    }
+}
