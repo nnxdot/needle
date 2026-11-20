@@ -83,6 +83,78 @@ pub fn display(text: impl Into<SharedString>, size: f32) -> Div {
         .child(text.into())
 }
 
+/// A big title in the display face that may be cut short with "…" (`lines` lines at most):
+/// while it is cut, and only then, the pointer on it shows the whole text in a tooltip (the
+/// app's own, which shows at once after another one). `cut` keeps the last measure: the title
+/// is measured as it is drawn, and drawn again when that changes.
+pub fn whole_on_hover(
+    id: impl Into<ElementId>,
+    title: Div,
+    text: SharedString,
+    size: f32,
+    lines: usize,
+    cut: std::rc::Rc<std::cell::Cell<bool>>,
+) -> Stateful<Div> {
+    let shown = cut.get();
+    let whole = text.clone();
+    title
+        .id(id)
+        .relative()
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let is_cut = title_is_cut(&text, size, lines, bounds.size.width, window);
+                    if cut.replace(is_cut) != is_cut {
+                        window.refresh();
+                    }
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
+        .when(shown, |el| {
+            el.tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(whole.clone()).build(window, cx)
+            })
+        })
+}
+
+/// Whether `text` in the display face at `size` takes more than `lines` lines `width` wide.
+fn title_is_cut(
+    text: &SharedString,
+    size: f32,
+    lines: usize,
+    width: Pixels,
+    window: &Window,
+) -> bool {
+    if text.is_empty() || width <= px(1.) {
+        return false;
+    }
+    let run = TextRun {
+        len: text.len(),
+        font: Font {
+            family: display_font().into(),
+            weight: super::theme::display_weight(),
+            ..font(display_font())
+        },
+        color: black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_text(text.clone(), px(size), &[run], Some(width), None)
+        .is_ok_and(|shaped| {
+            shaped
+                .iter()
+                .map(|line| line.wrap_boundaries().len() + 1)
+                .sum::<usize>()
+                > lines.max(1)
+        })
+}
+
 fn seed_hash(seed: &str) -> u32 {
     seed.to_lowercase()
         .bytes()

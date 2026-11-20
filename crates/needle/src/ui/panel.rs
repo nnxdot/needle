@@ -23,6 +23,93 @@ fn when(timestamp: i64) -> String {
 /// The height of a row in the queue.
 const QUEUE_ROW: f32 = 48.;
 
+/// A song in Up next being dragged to a new place: the row as it was picked up.
+#[derive(Clone)]
+pub struct DraggedQueueRow {
+    from: usize,
+    track: needle_core::model::Track,
+    width: f32,
+    /// Its source mark shows (Settings › Appearance › Mark where songs are from).
+    mark: bool,
+}
+
+/// The row lifted under the pointer while it is dragged.
+pub struct QueueRowLift {
+    track: needle_core::model::Track,
+    width: f32,
+    mark: bool,
+}
+impl Render for QueueRowLift {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = pal(cx);
+        div()
+            .w(px(self.width))
+            .h(px(QUEUE_ROW))
+            .px_2()
+            .rounded(px(super::glass::SMALL))
+            .bg(p.raised)
+            .border_1()
+            .border_color(p.accent.opacity(0.5))
+            .shadow_lg()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(artwork(Some(&self.track), 34., cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .truncate()
+                            .child(self.track.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .children(
+                                self.mark
+                                    .then(|| super::marks::track_mark(&self.track, 11., cx))
+                                    .flatten(),
+                            )
+                            .child(
+                                meta(self.track.display_artist().to_string(), cx)
+                                    .min_w_0()
+                                    .truncate(),
+                            ),
+                    ),
+            )
+    }
+}
+
+/// The drag in Up next, while it goes on (see queue_drag.rs).
+pub struct QueueDrag {
+    from: usize,
+    id: String,
+    /// The place it would take now.
+    over: usize,
+    /// The pointer, points from the list's top, and the list's height.
+    pointer: f32,
+    height: f32,
+    /// The list scrolls by itself (the pointer is near an edge).
+    scrolling: bool,
+    /// Rows that have made room once, and slide back when they no longer need to.
+    touched: std::collections::HashSet<usize>,
+    serial: u64,
+}
+
+/// A drop the player has not answered yet: Up next shows the song in its new place meanwhile.
+pub struct QueueDrop {
+    from: usize,
+    to: usize,
+    id: String,
+    at: std::time::Instant,
+}
+
 /// A song moved up in the queue: its rows slide into place once the player has moved it.
 pub struct QueueMove {
     serial: u64,
@@ -663,6 +750,183 @@ impl AppView {
             .into_any_element()
     }
 
+    /// The pointer moved with a row of Up next held.
+    fn queue_drag_moved(&mut self, event: &DragMoveEvent<DraggedQueueRow>, cx: &mut Context<Self>) {
+        let (from, id) = {
+            let dragged = event.drag(cx);
+            (dragged.from, dragged.track.id.clone())
+        };
+        let len = self.playback.queue.len();
+        if self
+            .playback
+            .queue
+            .get(from)
+            .is_none_or(|i| i.track.id != id)
+        {
+            // The queue changed under the drag (the song playing ended, say): it is let go.
+            self.queue_drag = None;
+            return;
+        }
+        let y = f32::from(event.event.position.y - event.bounds.top());
+        // Beside the list (on the way to a drop outside, which puts it back) it does not
+        // scroll: no height, no edges.
+        let x = event.event.position.x;
+        let beside = x < event.bounds.left() || x > event.bounds.right();
+        let height = if beside {
+            0.
+        } else {
+            f32::from(event.bounds.size.height)
+        };
+        let scrolled = f32::from(self.queue_scroll.0.borrow().base_handle.offset().y);
+        let over = super::queue_drag::target(y - scrolled, QUEUE_ROW, len);
+        let serial = self.queue_drag.as_ref().map_or(0, |d| d.serial);
+        let drag = match &mut self.queue_drag {
+            Some(drag) if drag.from == from && drag.id == id => drag,
+            slot => slot.insert(QueueDrag {
+                from,
+                id,
+                over: from,
+                pointer: y,
+                height,
+                scrolling: false,
+                touched: Default::default(),
+                serial: serial + 1,
+            }),
+        };
+        drag.pointer = y;
+        drag.height = height;
+        if over != drag.over {
+            drag.touched
+                .extend(super::queue_drag::moved_rows(from, drag.over));
+            drag.touched
+                .extend(super::queue_drag::moved_rows(from, over));
+            drag.over = over;
+            cx.notify();
+        }
+        if super::queue_drag::edge_speed(y, height) != 0. && !drag.scrolling {
+            drag.scrolling = true;
+            // Near an edge the list scrolls on by itself, each frame, while the row is held
+            // there.
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(16))
+                        .await;
+                    let on = this
+                        .update(cx, |this, cx| this.queue_edge_scroll(cx))
+                        .unwrap_or(false);
+                    if !on {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+    }
+
+    /// One step of the scroll near an edge; false once it stops.
+    fn queue_edge_scroll(&mut self, cx: &mut Context<Self>) -> bool {
+        let len = self.playback.queue.len();
+        let Some(drag) = self.queue_drag.as_mut().filter(|_| cx.has_active_drag()) else {
+            return false;
+        };
+        let speed = super::queue_drag::edge_speed(drag.pointer, drag.height);
+        let scroll = self.queue_scroll.0.borrow().base_handle.clone();
+        let offset = scroll.offset();
+        let lowest = -f32::from(scroll.max_offset().height);
+        let y = (f32::from(offset.y) - speed).clamp(lowest.min(0.), 0.);
+        if speed == 0. || y == f32::from(offset.y) {
+            drag.scrolling = false;
+            return false;
+        }
+        scroll.set_offset(point(offset.x, px(y)));
+        let over = super::queue_drag::target(drag.pointer - y, QUEUE_ROW, len);
+        if over != drag.over {
+            let from = drag.from;
+            drag.touched
+                .extend(super::queue_drag::moved_rows(from, drag.over));
+            drag.touched
+                .extend(super::queue_drag::moved_rows(from, over));
+            drag.over = over;
+        }
+        cx.notify();
+        true
+    }
+
+    /// A row of Up next let go over the list: the song moves there, at once on screen.
+    fn queue_dropped(&mut self, dragged: &DraggedQueueRow, cx: &mut Context<Self>) {
+        let Some(drag) = self.queue_drag.take() else {
+            return;
+        };
+        cx.notify();
+        if drag.from != dragged.from
+            || drag.over == drag.from
+            || self
+                .playback
+                .queue
+                .get(drag.from)
+                .is_none_or(|i| i.track.id != drag.id)
+        {
+            return;
+        }
+        super::queue_drag::move_item(
+            std::sync::Arc::make_mut(&mut self.playback.queue),
+            drag.from,
+            drag.over,
+        );
+        self.queue_drop = Some(QueueDrop {
+            from: drag.from,
+            to: drag.over,
+            id: drag.id,
+            at: std::time::Instant::now(),
+        });
+        self.player.send(Command::Move(drag.from, drag.over));
+    }
+
+    /// Escape while a row of Up next is held: it goes back to its place.
+    pub(super) fn cancel_queue_drag(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.queue_drag.take().is_none() {
+            return false;
+        }
+        cx.stop_active_drag(window);
+        cx.notify();
+        true
+    }
+
+    /// Up next as the player gave it, with a drop it has not answered yet already in place; a
+    /// drag that ended away from the list is forgotten.
+    pub(super) fn settle_queue_drag(&mut self, cx: &mut Context<Self>) {
+        if self.queue_drag.is_some() && !cx.has_active_drag() {
+            self.queue_drag = None;
+            cx.notify();
+        }
+        if let Some(drop) = &self.queue_drop {
+            let landed = self
+                .playback
+                .queue
+                .get(drop.to)
+                .is_some_and(|i| i.track.id == drop.id);
+            if landed || drop.at.elapsed() > std::time::Duration::from_millis(800) {
+                self.queue_drop = None;
+            } else if self
+                .playback
+                .queue
+                .get(drop.from)
+                .is_some_and(|i| i.track.id == drop.id)
+            {
+                super::queue_drag::move_item(
+                    std::sync::Arc::make_mut(&mut self.playback.queue),
+                    drop.from,
+                    drop.to,
+                );
+            }
+        }
+    }
+
     pub(super) fn queue(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
         let count = self.playback.queue.len();
@@ -751,51 +1015,116 @@ impl AppView {
                     .line_height(relative(1.5)),
                 )
             })
-            .child(
-                uniform_list(
-                    "queue-list",
-                    count,
-                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                        range
-                            .map(|index| {
-                                let item = &this.playback.queue[index];
-                                let press = super::glass::press_fill(&pal(cx));
-                                let row = div()
-                                    .id(("queue-row", index))
-                                    .group("queue-row")
-                                    .h(px(48.))
-                                    .w_full()
-                                    .px_2()
-                                    .rounded(px(super::glass::SMALL))
-                                    .flex()
-                                    .items_center()
-                                    .gap_3()
-                                    .cursor_pointer()
-                                    .active(move |s| s.bg(press))
-                                    .map(|el| super::glass::hover_row(el, super::glass::SMALL, cx))
-                                    .on_click(cx.listener(move |this, event: &ClickEvent, _, _| {
-                                        if event.click_count() == 2 {
-                                            this.player.send(Command::Jump(index));
+            .child({
+                let width = self.queue_width.clone();
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    // A row held over the list: the place it would take, and its drop.
+                    .on_drag_move(cx.listener(
+                        |this, event: &DragMoveEvent<DraggedQueueRow>, _, cx| {
+                            this.queue_drag_moved(event, cx)
+                        },
+                    ))
+                    .on_drop(cx.listener(|this, dragged: &DraggedQueueRow, _, cx| {
+                        this.queue_dropped(dragged, cx)
+                    }))
+                    .child(
+                        uniform_list(
+                            "queue-list",
+                            count,
+                            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                                // The row held, while it is still the song it was.
+                                let held = this.queue_drag.as_ref().filter(|d| {
+                                    this.playback
+                                        .queue
+                                        .get(d.from)
+                                        .is_some_and(|i| i.track.id == d.id)
+                                });
+                                range
+                                    .map(|index| {
+                                        let item = &this.playback.queue[index];
+                                        let p = pal(cx);
+                                        if let Some(drag) = held.filter(|d| d.from == index) {
+                                            // Its place, empty, where it would land.
+                                            let to =
+                                                (drag.over as f32 - drag.from as f32) * QUEUE_ROW;
+                                            return div()
+                                                .w_full()
+                                                .px_2()
+                                                .relative()
+                                                .top(px(to))
+                                                .child(
+                                                    div()
+                                                        .h(px(QUEUE_ROW))
+                                                        .w_full()
+                                                        .rounded(px(super::glass::SMALL))
+                                                        .bg(p.accent_soft),
+                                                )
+                                                .into_any_element();
                                         }
-                                    }))
-                                    .child(artwork(Some(&item.track), 34., cx))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
+                                        let press = super::glass::press_fill(&p);
+                                        let lifted = DraggedQueueRow {
+                                            from: index,
+                                            track: item.track.clone(),
+                                            width: this.queue_width.get(),
+                                            mark: this.settings.server_mark,
+                                        };
+                                        let row = div()
+                                            .id(("queue-row", index))
+                                            .group("queue-row")
+                                            .h(px(48.))
+                                            .w_full()
+                                            .px_2()
+                                            .rounded(px(super::glass::SMALL))
+                                            .flex()
+                                            .items_center()
+                                            .gap_3()
+                                            .cursor_pointer()
+                                            .active(move |s| s.bg(press))
+                                            .map(|el| {
+                                                super::glass::hover_row(el, super::glass::SMALL, cx)
+                                            })
+                                            .on_click(cx.listener(
+                                                move |this, event: &ClickEvent, _, _| {
+                                                    if event.click_count() == 2 {
+                                                        this.player.send(Command::Jump(index));
+                                                    }
+                                                },
+                                            ))
+                                            // Held and moved, the row lifts and follows the pointer.
+                                            .on_drag(lifted, |row, _, _, cx| {
+                                                let (track, width, mark) =
+                                                    (row.track.clone(), row.width, row.mark);
+                                                cx.new(|_| QueueRowLift { track, width, mark })
+                                            })
+                                            .child(artwork(Some(&item.track), 34., cx))
                                             .child(
                                                 div()
-                                                    .text_size(px(13.))
-                                                    .truncate()
-                                                    .child(item.track.title.clone()),
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(13.))
+                                                            .truncate()
+                                                            .child(item.track.title.clone()),
+                                                    )
+                                                    .child(this.marked(
+                                                        &item.track,
+                                                        meta(
+                                                            item.track.display_artist().to_string(),
+                                                            cx,
+                                                        ),
+                                                        cx,
+                                                    )),
                                             )
-                                            .child(this.marked(
-                                                &item.track,
-                                                meta(item.track.display_artist().to_string(), cx),
-                                                cx,
-                                            )),
-                                    )
-                                    .child(
+                                            // Move up and Remove: Tab reaches them, so the keyboard
+                                            // moves songs too. Hidden while a row is held.
+                                            .when(held.is_none(), |el| {
+                                                el.child(
                                         div()
                                             .flex()
                                             .opacity(0.)
@@ -846,40 +1175,85 @@ impl AppView {
                                                     this.player.send(Command::Remove(index))
                                                 })),
                                             ),
-                                    );
-                                let row = div().w_full().px_2().child(row);
-                                // After Move up: the song moved comes up from one row lower,
-                                // and the one it passed goes down from one row higher.
-                                let shift = this.queue_move.as_ref().and_then(|m| {
-                                    let landed = this
-                                        .playback
-                                        .queue
-                                        .get(m.to)
-                                        .is_some_and(|i| i.track.id == m.id);
-                                    let fresh =
-                                        m.at.elapsed() < std::time::Duration::from_millis(1500);
-                                    match index {
-                                        _ if !landed || !fresh => None,
-                                        i if i == m.to => Some((m.serial, QUEUE_ROW)),
-                                        i if i == m.to + 1 => Some((m.serial, -QUEUE_ROW)),
-                                        _ => None,
-                                    }
-                                });
-                                match shift {
-                                    Some((serial, from)) => motion::animate(
-                                        row,
-                                        ("queue-move", serial * 2 + (from > 0.) as u64),
-                                        200,
-                                        cx,
-                                        move |el, t| el.relative().top(px(from * (1. - t))),
-                                    ),
-                                    None => row.into_any_element(),
-                                }
-                            })
-                            .collect::<Vec<_>>()
-                    }),
-                )
-                .flex_1(),
-            )
+                                    )
+                                            });
+                                        let row = div().w_full().px_2().child(row);
+                                        // A row held elsewhere: the rows between make room, sliding
+                                        // over 120 ms (and back, when the held row moves away).
+                                        if let Some(drag) = held {
+                                            let to = super::queue_drag::offset(
+                                                index, drag.from, drag.over, QUEUE_ROW,
+                                            );
+                                            if !drag.touched.contains(&index) {
+                                                return row
+                                                    .relative()
+                                                    .top(px(to))
+                                                    .into_any_element();
+                                            }
+                                            let side = if index > drag.from {
+                                                -QUEUE_ROW
+                                            } else {
+                                                QUEUE_ROW
+                                            };
+                                            let start = if to == 0. { side } else { 0. };
+                                            let key = (drag.serial << 33)
+                                                | ((index as u64) << 1)
+                                                | u64::from(to != 0.);
+                                            return motion::animate(
+                                                row,
+                                                ("queue-room", key),
+                                                120,
+                                                cx,
+                                                move |el, t| {
+                                                    el.relative().top(px(start + (to - start) * t))
+                                                },
+                                            );
+                                        }
+                                        // After Move up: the song moved comes up from one row lower,
+                                        // and the one it passed goes down from one row higher.
+                                        let shift = this.queue_move.as_ref().and_then(|m| {
+                                            let landed = this
+                                                .playback
+                                                .queue
+                                                .get(m.to)
+                                                .is_some_and(|i| i.track.id == m.id);
+                                            let fresh = m.at.elapsed()
+                                                < std::time::Duration::from_millis(1500);
+                                            match index {
+                                                _ if !landed || !fresh => None,
+                                                i if i == m.to => Some((m.serial, QUEUE_ROW)),
+                                                i if i == m.to + 1 => Some((m.serial, -QUEUE_ROW)),
+                                                _ => None,
+                                            }
+                                        });
+                                        match shift {
+                                            Some((serial, from)) => motion::animate(
+                                                row,
+                                                ("queue-move", serial * 2 + (from > 0.) as u64),
+                                                200,
+                                                cx,
+                                                move |el, t| el.relative().top(px(from * (1. - t))),
+                                            ),
+                                            None => row.into_any_element(),
+                                        }
+                                    })
+                                    .collect::<Vec<_>>()
+                            }),
+                        )
+                        .track_scroll(self.queue_scroll.clone())
+                        .flex_1(),
+                    )
+                    // The rows' width, for the lifted row.
+                    .child(
+                        canvas(
+                            |_, _, _| {},
+                            move |bounds, _, _, _| {
+                                width.set((f32::from(bounds.size.width) - 16.).max(120.))
+                            },
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+            })
     }
 }
