@@ -1009,7 +1009,15 @@ impl AppView {
 
     fn table(&self, width: f32, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
-        let album_view = matches!(self.page, Page::Album { .. });
+        // A source's album shows as Needle's own album page does.
+        let album_view = matches!(
+            self.page,
+            Page::Album { .. }
+                | Page::Catalogue {
+                    kind: super::catalogue_ui::CatKind::Album,
+                    ..
+                }
+        );
         let columns = self.visible_columns(width, album_view);
         let spare = super::columns::spare(width, &columns);
         // The favorite heart sits just before Time.

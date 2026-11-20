@@ -71,6 +71,7 @@ static SIGNING_IN: AtomicBool = AtomicBool::new(false);
 static PROBLEM: Mutex<Option<String>> = Mutex::new(None);
 static CHECKED: AtomicBool = AtomicBool::new(false);
 
+#[cfg(windows)]
 fn set_problem(problem: Option<String>) {
     *PROBLEM.lock().unwrap_or_else(|e| e.into_inner()) = problem;
 }

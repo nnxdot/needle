@@ -314,6 +314,6 @@ impl AppView {
                 }
                 out
             })
-            .child(faint("Plugins are Rhai scripts in their own folders. Each one lists what it may do, and nothing runs until you turn it on. Learn to write one at needle.nnx.fyi/plugins.", cx).w_full())
+            .child(faint("Plugins are small scripts (Rhai or JavaScript) in their own folders. Each one lists what it may do, and nothing runs until you turn it on. Learn to write one at needle.nnx.fyi/plugins.", cx).w_full())
     }
 }

@@ -540,6 +540,21 @@ impl AppView {
             })
             .detach();
         }
+        // For screenshots: the page scrolled down this far once it has drawn
+        // (NEEDLE_SHOW_PAGE_SCROLL, in pixels; Home, Search and the pages that scroll as one).
+        if let Some(down) = std::env::var("NEEDLE_SHOW_PAGE_SCROLL")
+            .ok()
+            .and_then(|s| s.parse::<f32>().ok())
+        {
+            cx.spawn_in(window, async move |view, cx| {
+                cx.background_executor().timer(Duration::from_secs(6)).await;
+                let _ = view.update(cx, |v, cx| {
+                    v.page_scroll.set_offset(point(px(0.), px(-down)));
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         // For screenshots: Settings › Plugins › Add a plugin from a link, with this link looked at
         // (NEEDLE_SHOW_LINK).
         if let Ok(link) = std::env::var("NEEDLE_SHOW_LINK") {
