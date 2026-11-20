@@ -255,7 +255,7 @@ impl AppView {
             }
             let asked = query.clone();
             std::thread::spawn(move || {
-                let found = catalogue::search_all(&host, &query, &Kind::ALL, 0);
+                let found = search_sources(&host, &query);
                 let _ = sender.send(Event::Catalogue(Msg::Search(generation, found)));
             });
             let _ = this.update(cx, |this, _| this.cat.searched = asked);
@@ -345,6 +345,54 @@ impl AppView {
     }
 
     // ---- Playing and adding ----
+
+    /// A playback error as the listener reads it. For a song from a source (a server, a
+    /// plugin), the source's own sentence alone: the core's "Cannot decode <title>: " in front
+    /// is for a broken file. A file's error is as it was.
+    pub(super) fn plain_playback_error(
+        &self,
+        new: &needle_core::audio::PlaybackState,
+        error: &str,
+    ) -> String {
+        let Some(rest) = error.strip_prefix("Cannot decode ") else {
+            return error.to_string();
+        };
+        let candidates = [self.playback.current.as_ref(), new.current.as_ref()]
+            .into_iter()
+            .flatten()
+            .chain(self.playback.queue.iter().take(50))
+            .chain(new.queue.iter().take(50));
+        for item in candidates {
+            if !item.track.is_streamed() {
+                continue;
+            }
+            if let Some(sentence) = rest
+                .strip_prefix(item.track.title.as_str())
+                .and_then(|r| r.strip_prefix(": "))
+                .filter(|s| !s.is_empty())
+            {
+                return sentence.to_string();
+            }
+        }
+        error.to_string()
+    }
+
+    /// The play button shows "pause" only while the song really plays: not while a catalogue
+    /// source's song still connects (the core shows it as current then, and after a failed
+    /// song the next one connects).
+    pub(super) fn shows_playing(&self) -> bool {
+        let p = &self.playback;
+        let connecting = p.loading
+            && p.current.as_ref().is_some_and(|c| {
+                catalogue::source_of(&c.track).is_some_and(|s| {
+                    matches!(
+                        s.kind,
+                        catalogue::SourceKind::Catalogue | catalogue::SourceKind::BuiltIn
+                    )
+                })
+            });
+        p.playing && !connecting
+    }
 
     /// Play a source's songs from `start`.
     pub(super) fn play_catalogue(&mut self, songs: &[CatalogueSong], start: usize, reason: &str) {
@@ -566,7 +614,7 @@ impl AppView {
         std::thread::spawn(move || {
             let home = catalogue::all(&host)
                 .into_iter()
-                .filter(|s| s.info().capabilities.home)
+                .filter(|s| s.info().capabilities.home && may_ask(&s.info()))
                 .filter_map(|s| s.home().ok().map(|h| (s.info(), h)))
                 .filter(|(_, h)| !h.shelves.is_empty())
                 .collect();
@@ -1392,6 +1440,52 @@ impl AppView {
     }
 }
 
+/// Whether a source may be asked anything for Search and Home now: a built-in source with a
+/// sign-in (Apple Music) only while the listener is signed in to it. Not signed in, it is not
+/// asked at all (no request to the service, no key asked for), and shows no group or shelf.
+pub fn may_ask(info: &catalogue::CatalogueInfo) -> bool {
+    may_ask_with(info, super::apple_music::signed_in())
+}
+
+fn may_ask_with(info: &catalogue::CatalogueInfo, apple_signed_in: bool) -> bool {
+    !(info.built_in && info.id == needle_core::apple_music::source::ID) || apple_signed_in
+}
+
+/// Search every source that searches and may be asked (see [`may_ask`]), each on its own
+/// thread; one group per source, in the core's order.
+fn search_sources(host: &needle_core::plugins::PluginHost, query: &str) -> Vec<SourceResults> {
+    let sources: Vec<_> = catalogue::all(host)
+        .into_iter()
+        .filter(|s| {
+            let info = s.info();
+            info.capabilities.search && may_ask(&info)
+        })
+        .collect();
+    std::thread::scope(|scope| {
+        let running: Vec<_> = sources
+            .iter()
+            .map(|source| {
+                scope.spawn(move || SourceResults {
+                    source: source.info(),
+                    results: source
+                        .search(query, &Kind::ALL, 0)
+                        .map_err(|e| format!("{e:#}")),
+                })
+            })
+            .collect();
+        running
+            .into_iter()
+            .zip(&sources)
+            .map(|(job, source)| {
+                job.join().unwrap_or_else(|_| SourceResults {
+                    source: source.info(),
+                    results: Err("The search failed".into()),
+                })
+            })
+            .collect()
+    })
+}
+
 /// A source's error in the listener's words.
 pub fn plain_error(name: &str, error: &str) -> String {
     let lower = error.to_lowercase();
@@ -1410,4 +1504,30 @@ fn shelf(id: impl Into<ElementId>, tiles: Vec<AnyElement>) -> Stateful<Div> {
         .overflow_x_scroll()
         .sideways_only()
         .child(div().px_8().flex().gap(px(20.)).children(tiles))
+}
+
+#[cfg(test)]
+mod tests {
+    use needle_core::catalogue::CatalogueInfo;
+
+    #[test]
+    fn apple_music_is_asked_only_when_signed_in() {
+        let apple = CatalogueInfo {
+            id: needle_core::apple_music::source::ID.into(),
+            name: "Apple Music".into(),
+            built_in: true,
+            ..Default::default()
+        };
+        assert!(!super::may_ask_with(&apple, false));
+        assert!(super::may_ask_with(&apple, true));
+        // A plugin's catalogue is asked as before.
+        let plugin = CatalogueInfo {
+            id: "sample-catalogue".into(),
+            name: "Sample".into(),
+            ..Default::default()
+        };
+        assert!(super::may_ask_with(&plugin, false));
+        // Not signed in, here: the app's own check says no.
+        assert!(!super::may_ask(&apple));
+    }
 }

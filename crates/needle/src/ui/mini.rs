@@ -345,7 +345,7 @@ impl Render for MiniView {
                 });
             (
                 a.playback.current.clone(),
-                a.playback.playing,
+                a.shows_playing(),
                 a.playback.position,
                 a.playback.volume,
                 self.seek.clone(),

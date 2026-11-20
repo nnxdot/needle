@@ -69,7 +69,6 @@ impl AmView {
 
 static SIGNING_IN: AtomicBool = AtomicBool::new(false);
 static PROBLEM: Mutex<Option<String>> = Mutex::new(None);
-static CHECKED: AtomicBool = AtomicBool::new(false);
 
 #[cfg(windows)]
 fn set_problem(problem: Option<String>) {
@@ -91,17 +90,22 @@ pub fn start(library: &needle_core::database::Library) {
     host::register(library.directory.join("apple-music"));
 }
 
-/// What the row and the page show. The first call asks for Needle's key in the background, so
-/// "not set up" and "no network" can show.
+/// The listener is signed in to Apple Music. Only then is Apple asked anything for Search and
+/// Home, and only then is Needle's key asked for (signing in asks for it too).
+pub fn signed_in() -> bool {
+    #[cfg(debug_assertions)]
+    if let Some(view) = super::am_demo::view() {
+        return view.signed_in();
+    }
+    am::current().is_some_and(|s| s.client().signed_in())
+}
+
+/// What the row shows. Nothing is asked here: "not set up" and "no network" show once signing
+/// in (or a song) asked for Needle's key.
 pub fn view() -> AmView {
     #[cfg(debug_assertions)]
     if let Some(view) = super::am_demo::view() {
         return view;
-    }
-    if ON_THIS_SYSTEM && !CHECKED.swap(true, Ordering::SeqCst) {
-        std::thread::spawn(|| {
-            let _ = am_token::developer_token(false);
-        });
     }
     AmView {
         on_system: ON_THIS_SYSTEM,
