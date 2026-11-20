@@ -1,0 +1,3 @@
+{"data": [{"id": "p.eoGxA8pi9Zxv", "type": "library-playlists", "href": "/v1/me/library/playlists/p.eoGxA8pi9Zxv",
+  "attributes": {"canEdit": true, "name": "New one", "isPublic": false, "hasCatalog": false, "description": {"standard": "Made in Needle"},
+   "playParams": {"id": "p.eoGxA8pi9Zxv", "kind": "playlist", "isLibrary": true}}}]}

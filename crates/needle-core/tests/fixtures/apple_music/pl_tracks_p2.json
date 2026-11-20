@@ -1,0 +1,62 @@
+{
+ "data": [
+  {
+   "id": "1097863247",
+   "type": "songs",
+   "href": "/v1/catalog/us/songs/1097863247",
+   "attributes": {
+    "albumName": "Kid A",
+    "artistName": "Radiohead",
+    "artwork": {
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music122/v4/bd/8e/13/bd8e1358-b367-a689-cb84-cebd0b067dc4/634904078263.png/{w}x{h}bb.jpg",
+     "width": 4000,
+     "height": 4000
+    },
+    "discNumber": 1,
+    "durationInMillis": 356333,
+    "genreNames": [
+     "Alternative",
+     "Music"
+    ],
+    "isrc": "GBAYE0000813",
+    "name": "How to Disappear Completely",
+    "playParams": {
+     "id": "1097863247",
+     "kind": "song"
+    },
+    "releaseDate": "2000-09-27",
+    "trackNumber": 4,
+    "url": "https://music.apple.com/us/album/how-to-disappear-completely/1097862870?i=1097863247"
+   }
+  },
+  {
+   "id": "1111577770",
+   "type": "songs",
+   "href": "/v1/catalog/us/songs/1111577770",
+   "attributes": {
+    "albumName": "A Moon Shaped Pool",
+    "artistName": "Radiohead",
+    "artwork": {
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music124/v4/b7/f2/5d/b7f25d91-4320-47c8-146a-6f84d5bc7e78/cover.jpg/{w}x{h}bb.jpg",
+     "width": 1400,
+     "height": 1400
+    },
+    "discNumber": 1,
+    "durationInMillis": 220607,
+    "genreNames": [
+     "Alternative",
+     "Music"
+    ],
+    "isrc": "GBBKS1600071",
+    "name": "Burn the Witch",
+    "playParams": {
+     "id": "1111577770",
+     "kind": "song"
+    },
+    "releaseDate": "2016-05-03",
+    "trackNumber": 1,
+    "url": "https://music.apple.com/us/album/burn-the-witch/1111577743?i=1111577770"
+   }
+  }
+ ]
+}

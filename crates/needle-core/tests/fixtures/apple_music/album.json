@@ -1,0 +1,391 @@
+{
+ "data": [
+  {
+   "id": "1097861387",
+   "type": "albums",
+   "href": "/v1/catalog/us/albums/1097861387",
+   "attributes": {
+    "artistName": "Radiohead",
+    "artwork": {
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music116/v4/07/60/ba/0760ba0f-148c-b18f-d0ff-169ee96f3af5/634904078164.png/{w}x{h}bb.jpg",
+     "width": 4000,
+     "height": 4000
+    },
+    "genreNames": [
+     "Alternative",
+     "Music",
+     "Electronic",
+     "Pop",
+     "Britpop",
+     "Rock",
+     "Adult Alternative"
+    ],
+    "isCompilation": false,
+    "isSingle": false,
+    "name": "OK Computer",
+    "playParams": {
+     "id": "1097861387",
+     "kind": "album"
+    },
+    "releaseDate": "1997-05-21",
+    "trackCount": 12,
+    "url": "https://music.apple.com/us/album/ok-computer/1097861387"
+   },
+   "relationships": {
+    "tracks": {
+     "href": "/v1/catalog/us/albums/1097861387/tracks",
+     "data": [
+      {
+       "id": "1097861769",
+       "type": "songs",
+       "href": "/v1/catalog/us/songs/1097861769",
+       "attributes": {
+        "albumName": "OK Computer",
+        "artistName": "Radiohead",
+        "artwork": {
+         "url": "https://is1-ssl.mzstatic.com/image/thumb/Music116/v4/07/60/ba/0760ba0f-148c-b18f-d0ff-169ee96f3af5/634904078164.png/{w}x{h}bb.jpg",
+         "width": 4000,
+         "height": 4000
+        },
+        "discNumber": 1,
+        "durationInMillis": 287880,
+        "genreNames": [
+         "Alternative",
+         "Music"
+        ],
+        "isrc": "GBAYE9701274",
+        "name": "Airbag",
+        "playParams": {
+         "id": "1097861769",
+         "kind": "song"
+        },
+        "releaseDate": "1997-05-21",
+        "trackNumber": 1,
+        "url": "https://music.apple.com/us/album/airbag/1097861387?i=1097861769"
+       }
+      },
+      {
+       "id": "1097861770",
+       "type": "songs",
+       "href": "/v1/catalog/us/songs/1097861770",
+       "attributes": {
+        "albumName": "OK Computer",
+        "artistName": "Radiohead",
+        "artwork": {
+         "url": "https://is1-ssl.mzstatic.com/image/thumb/Music116/v4/07/60/ba/0760ba0f-148c-b18f-d0ff-169ee96f3af5/634904078164.png/{w}x{h}bb.jpg",
+         "width": 4000,
+         "height": 4000
+        },
+        "discNumber": 1,
+        "durationInMillis": 387213,
+        "genreNames": [
+         "Alternative",
+         "Music"
+        ],
+        "isrc": "GBAYE9701376",
+        "name": "Paranoid Android",
+        "playParams": {
+         "id": "1097861770",
+         "kind": "song"
+        },
+        "releaseDate": "1997-05-21",
+        "trackNumber": 2,
+        "url": "https://music.apple.com/us/album/paranoid-android/1097861387?i=1097861770"
+       }
+      },
+      {
+       "id": "1097861832",
+       "type": "songs",
+       "href": "/v1/catalog/us/songs/1097861832",
+       "attributes": {
+        "albumName": "OK Computer",
+        "artistName": "Radiohead",
+        "artwork": {
+         "url": "https://is1-ssl.mzstatic.com/image/thumb/Music116/v4/07/60/ba/0760ba0f-148c-b18f-d0ff-169ee96f3af5/634904078164.png/{w}x{h}bb.jpg",
+         "width": 4000,
+         "height": 4000
+        },
+        "discNumber": 1,
+        "durationInMillis": 267693,
+        "genreNames": [
+         "Alternative",
+         "Music"
+        ],
+        "isrc": "GBAYE9701377",
+        "name": "Subterranean Homesick Alien",
+        "playParams": {
+         "id": "1097861832",
+         "kind": "song"
+        },
+        "releaseDate": "1997-05-21",
+        "trackNumber": 3,
+        "url": "https://music.apple.com/us/album/subterranean-homesick-alien/1097861387?i=1097861832"
+       }
+      },
+      {
+       "id": "1097861833",
+       "type": "songs",
+       "href": "/v1/catalog/us/songs/1097861833",
+       "attributes": {
+        "albumName": "OK Computer",
+        "artistName": "Radiohead",
+        "artwork": {
+         "url": "https://is1-ssl.mzstatic.com/image/thumb/Music116/v4/07/60/ba/0760ba0f-148c-b18f-d0ff-169ee96f3af5/634904078164.png/{w}x{h}bb.jpg",
+         "width": 4000,
+         "height": 4000
+        },
+        "discNumber": 1,
+        "durationInMillis": 267187,
+        "genreNames": [
+         "Alternative",
+         "Music"
+        ],
+        "isrc": "GBAYE9701372",
+        "name": "Exit Music (For a Film)",
+        "playParams": {
+         "id": "1097861833",
+         "kind": "song"
+        },
+        "releaseDate": "1997-05-21",
+        "trackNumber": 4,
+        "url": "https://music.apple.com/us/album/exit-music-for-a-film/1097861387?i=1097861833"
+       }
+      },
+      {
+       "id": "1097861834",
+       "type": "songs",
+       "href": "/v1/catalog/us/songs/1097861834",
+       "attributes": {
+        "albumName": "OK Computer",
+        "artistName": "Radiohead",
+        "artwork": {
+         "url": "https://is1-ssl.mzstatic.com/image/thumb/Music116/v4/07/60/ba/0760ba0f-148c-b18f-d0ff-169ee96f3af5/634904078164.png/{w}x{h}bb.jpg",
+         "width": 4000,
+         "height": 4000
+        },
+        "discNumber": 1,
+        "durationInMillis": 299560,
+        "genreNames": [
+         "Alternative",
+         "Music"
+        ],
+        "isrc": "GBAYE9701374",
+        "name": "Let Down",
+        "playParams": {
+         "id": "1097861834",
+         "kind": "song"
+        },
+        "releaseDate": "1997-05-21",
+        "trackNumber": 5,
+        "url": "https://music.apple.com/us/album/let-down/1097861387?i=1097861834"
+       }
+      },
+      {
+       "id": "1097861836",
+       "type": "songs",
+       "href": "/v1/catalog/us/songs/1097861836",
+       "attributes": {
+        "albumName": "OK Computer",
+        "artistName": "Radiohead",
+        "artwork": {
+         "url": "https://is1-ssl.mzstatic.com/image/thumb/Music116/v4/07/60/ba/0760ba0f-148c-b18f-d0ff-169ee96f3af5/634904078164.png/{w}x{h}bb.jpg",
+         "width": 4000,
+         "height": 4000
+        },
+        "discNumber": 1,
+        "durationInMillis": 264067,
+        "genreNames": [
+         "Alternative",
+         "Music"
+        ],
+        "isrc": "GBAYE9701368",
+        "name": "Karma Police",
+        "playParams": {
+         "id": "1097861836",
+         "kind": "song"
+        },
+        "releaseDate": "1997-05-21",
+        "trackNumber": 6,
+        "url": "https://music.apple.com/us/album/karma-police/1097861387?i=1097861836"
+       }
+      },
+      {
+       "id": "1097861838",
+       "type": "songs",
+       "href": "/v1/catalog/us/songs/1097861838",
+       "attributes": {
+        "albumName": "OK Computer",
+        "artistName": "Radiohead",
+        "artwork": {
+         "url": "https://is1-ssl.mzstatic.com/image/thumb/Music116/v4/07/60/ba/0760ba0f-148c-b18f-d0ff-169ee96f3af5/634904078164.png/{w}x{h}bb.jpg",
+         "width": 4000,
+         "height": 4000
+        },
+        "discNumber": 1,
+        "durationInMillis": 117333,
+        "genreNames": [
+         "Alternative",
+         "Music"
+        ],
+        "isrc": "GBAYE9701373",
+        "name": "Fitter Happier",
+        "playParams": {
+         "id": "1097861838",
+         "kind": "song"
+        },
+        "releaseDate": "1997-05-21",
+        "trackNumber": 7,
+        "url": "https://music.apple.com/us/album/fitter-happier/1097861387?i=1097861838"
+       }
+      },
+      {
+       "id": "1097861839",
+       "type": "songs",
+       "href": "/v1/catalog/us/songs/1097861839",
+       "attributes": {
+        "albumName": "OK Computer",
+        "artistName": "Radiohead",
+        "artwork": {
+         "url": "https://is1-ssl.mzstatic.com/image/thumb/Music116/v4/07/60/ba/0760ba0f-148c-b18f-d0ff-169ee96f3af5/634904078164.png/{w}x{h}bb.jpg",
+         "width": 4000,
+         "height": 4000
+        },
+        "discNumber": 1,
+        "durationInMillis": 230627,
+        "genreNames": [
+         "Alternative",
+         "Music"
+        ],
+        "isrc": "GBAYE9701371",
+        "name": "Electioneering",
+        "playParams": {
+         "id": "1097861839",
+         "kind": "song"
+        },
+        "releaseDate": "1997-05-21",
+        "trackNumber": 8,
+        "url": "https://music.apple.com/us/album/electioneering/1097861387?i=1097861839"
+       }
+      },
+      {
+       "id": "1097861841",
+       "type": "songs",
+       "href": "/v1/catalog/us/songs/1097861841",
+       "attributes": {
+        "albumName": "OK Computer",
+        "artistName": "Radiohead",
+        "artwork": {
+         "url": "https://is1-ssl.mzstatic.com/image/thumb/Music116/v4/07/60/ba/0760ba0f-148c-b18f-d0ff-169ee96f3af5/634904078164.png/{w}x{h}bb.jpg",
+         "width": 4000,
+         "height": 4000
+        },
+        "discNumber": 1,
+        "durationInMillis": 285200,
+        "genreNames": [
+         "Alternative",
+         "Music"
+        ],
+        "isrc": "GBAYE9701370",
+        "name": "Climbing Up the Walls",
+        "playParams": {
+         "id": "1097861841",
+         "kind": "song"
+        },
+        "releaseDate": "1997-05-21",
+        "trackNumber": 9,
+        "url": "https://music.apple.com/us/album/climbing-up-the-walls/1097861387?i=1097861841"
+       }
+      },
+      {
+       "id": "1097861842",
+       "type": "songs",
+       "href": "/v1/catalog/us/songs/1097861842",
+       "attributes": {
+        "albumName": "OK Computer",
+        "artistName": "Radiohead",
+        "artwork": {
+         "url": "https://is1-ssl.mzstatic.com/image/thumb/Music116/v4/07/60/ba/0760ba0f-148c-b18f-d0ff-169ee96f3af5/634904078164.png/{w}x{h}bb.jpg",
+         "width": 4000,
+         "height": 4000
+        },
+        "discNumber": 1,
+        "durationInMillis": 229120,
+        "genreNames": [
+         "Alternative",
+         "Music"
+        ],
+        "isrc": "GBAYE9700386",
+        "name": "No Surprises",
+        "playParams": {
+         "id": "1097861842",
+         "kind": "song"
+        },
+        "releaseDate": "1997-05-21",
+        "trackNumber": 10,
+        "url": "https://music.apple.com/us/album/no-surprises/1097861387?i=1097861842"
+       }
+      },
+      {
+       "id": "1097861843",
+       "type": "songs",
+       "href": "/v1/catalog/us/songs/1097861843",
+       "attributes": {
+        "albumName": "OK Computer",
+        "artistName": "Radiohead",
+        "artwork": {
+         "url": "https://is1-ssl.mzstatic.com/image/thumb/Music116/v4/07/60/ba/0760ba0f-148c-b18f-d0ff-169ee96f3af5/634904078164.png/{w}x{h}bb.jpg",
+         "width": 4000,
+         "height": 4000
+        },
+        "discNumber": 1,
+        "durationInMillis": 258813,
+        "genreNames": [
+         "Alternative",
+         "Music"
+        ],
+        "isrc": "GBAYE9701375",
+        "name": "Lucky",
+        "playParams": {
+         "id": "1097861843",
+         "kind": "song"
+        },
+        "releaseDate": "1997-05-21",
+        "trackNumber": 11,
+        "url": "https://music.apple.com/us/album/lucky/1097861387?i=1097861843"
+       }
+      },
+      {
+       "id": "1097861845",
+       "type": "songs",
+       "href": "/v1/catalog/us/songs/1097861845",
+       "attributes": {
+        "albumName": "OK Computer",
+        "artistName": "Radiohead",
+        "artwork": {
+         "url": "https://is1-ssl.mzstatic.com/image/thumb/Music116/v4/07/60/ba/0760ba0f-148c-b18f-d0ff-169ee96f3af5/634904078164.png/{w}x{h}bb.jpg",
+         "width": 4000,
+         "height": 4000
+        },
+        "discNumber": 1,
+        "durationInMillis": 326533,
+        "genreNames": [
+         "Alternative",
+         "Music"
+        ],
+        "isrc": "GBAYE9701378",
+        "name": "The Tourist",
+        "playParams": {
+         "id": "1097861845",
+         "kind": "song"
+        },
+        "releaseDate": "1997-05-21",
+        "trackNumber": 12,
+        "url": "https://music.apple.com/us/album/the-tourist/1097861387?i=1097861845"
+       }
+      }
+     ]
+    }
+   }
+  }
+ ]
+}

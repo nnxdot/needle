@@ -1,4 +1,5 @@
 pub mod analysis;
+pub mod apple_music;
 pub mod artists;
 pub mod audio;
 pub mod audio_file;

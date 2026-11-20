@@ -1,0 +1,8 @@
+{"data": [
+  {"id": "p.RB1AARBIv74Zkl", "type": "library-playlists", "href": "/v1/me/library/playlists/p.RB1AARBIv74Zkl",
+   "attributes": {"canEdit": true, "name": "Road trip", "isPublic": false, "hasCatalog": false, "dateAdded": "2024-03-04T10:00:00Z",
+    "description": {"standard": "For the car"}, "playParams": {"id": "p.RB1AARBIv74Zkl", "kind": "playlist", "isLibrary": true}}},
+  {"id": "p.ZOAXxMmCNPpdPL", "type": "library-playlists", "href": "/v1/me/library/playlists/p.ZOAXxMmCNPpdPL",
+   "attributes": {"canEdit": false, "name": "Radiohead Essentials", "isPublic": false, "hasCatalog": true, "artwork": {"width": 1200, "height": 1200, "url": "https://is1-ssl.mzstatic.com/image/thumb/Music/example.jpg/{w}x{h}bb.jpg"},
+    "playParams": {"id": "p.ZOAXxMmCNPpdPL", "kind": "playlist", "isLibrary": true, "globalId": "pl.fdc21e2843764a8a99076ad5b6c40f4d"}}}
+ ]}

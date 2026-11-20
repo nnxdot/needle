@@ -1,0 +1,11 @@
+{
+ "errors": [
+  {
+   "id": "VSY5OEQH4C3CANCWAVZLYUQFW4",
+   "title": "Unknown Storefront",
+   "detail": "Unknown storefront 'xx'",
+   "status": "400",
+   "code": "40009"
+  }
+ ]
+}

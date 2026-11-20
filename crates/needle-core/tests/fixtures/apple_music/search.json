@@ -1,0 +1,394 @@
+{
+ "results": {
+  "albums": {
+   "href": "/v1/catalog/us/search?limit=3&term=radiohead&types=albums",
+   "next": "/v1/catalog/us/search?offset=3&term=radiohead&types=albums",
+   "data": [
+    {
+     "id": "1097861387",
+     "type": "albums",
+     "href": "/v1/catalog/us/albums/1097861387",
+     "attributes": {
+      "artistName": "Radiohead",
+      "artwork": {
+       "url": "https://is1-ssl.mzstatic.com/image/thumb/Music116/v4/07/60/ba/0760ba0f-148c-b18f-d0ff-169ee96f3af5/634904078164.png/{w}x{h}bb.jpg",
+       "width": 4000,
+       "height": 4000
+      },
+      "genreNames": [
+       "Alternative",
+       "Music",
+       "Electronic",
+       "Pop",
+       "Britpop",
+       "Rock",
+       "Adult Alternative"
+      ],
+      "isCompilation": false,
+      "isSingle": false,
+      "name": "OK Computer",
+      "playParams": {
+       "id": "1097861387",
+       "kind": "album"
+      },
+      "releaseDate": "1997-05-21",
+      "trackCount": 12,
+      "url": "https://music.apple.com/us/album/ok-computer/1097861387"
+     }
+    },
+    {
+     "id": "1109714933",
+     "type": "albums",
+     "href": "/v1/catalog/us/albums/1109714933",
+     "attributes": {
+      "artistName": "Radiohead",
+      "artwork": {
+       "url": "https://is1-ssl.mzstatic.com/image/thumb/Music126/v4/dd/50/c7/dd50c790-99ac-d3d0-5ab8-e3891fb8fd52/634904032463.png/{w}x{h}bb.jpg",
+       "width": 4000,
+       "height": 4000
+      },
+      "genreNames": [
+       "Alternative",
+       "Music",
+       "Rock",
+       "Prog-Rock/Art Rock",
+       "Adult Alternative"
+      ],
+      "isCompilation": false,
+      "isSingle": false,
+      "name": "In Rainbows",
+      "playParams": {
+       "id": "1109714933",
+       "kind": "album"
+      },
+      "releaseDate": "2007-10-10",
+      "trackCount": 10,
+      "url": "https://music.apple.com/us/album/in-rainbows/1109714933"
+     }
+    },
+    {
+     "id": "1097862703",
+     "type": "albums",
+     "href": "/v1/catalog/us/albums/1097862703",
+     "attributes": {
+      "artistName": "Radiohead",
+      "artwork": {
+       "url": "https://is1-ssl.mzstatic.com/image/thumb/Music126/v4/1b/a9/5c/1ba95cac-b245-d386-63fb-6b857aa9dce8/634904078065.png/{w}x{h}bb.jpg",
+       "width": 4000,
+       "height": 4000
+      },
+      "genreNames": [
+       "Alternative",
+       "Music",
+       "Rock",
+       "Adult Alternative",
+       "Pop",
+       "Britpop"
+      ],
+      "isCompilation": false,
+      "isSingle": false,
+      "name": "The Bends",
+      "playParams": {
+       "id": "1097862703",
+       "kind": "album"
+      },
+      "releaseDate": "1995-03-08",
+      "trackCount": 12,
+      "url": "https://music.apple.com/us/album/the-bends/1097862703"
+     }
+    }
+   ]
+  },
+  "artists": {
+   "href": "/v1/catalog/us/search?limit=3&term=radiohead&types=artists",
+   "next": "/v1/catalog/us/search?offset=3&term=radiohead&types=artists",
+   "data": [
+    {
+     "id": "657515",
+     "type": "artists",
+     "href": "/v1/catalog/us/artists/657515",
+     "attributes": {
+      "artwork": {
+       "url": "https://is1-ssl.mzstatic.com/image/thumb/AMCArtistImages211/v4/8a/49/84/8a498443-718e-40c0-404e-d1380c2352b7/ami-identity-531db02daa273271c643ba631a46b9d5-2026-09-07T07-12-12.872Z_cropped.png/{w}x{h}bb.jpg",
+       "width": 1050,
+       "height": 1050
+      },
+      "genreNames": [
+       "Alternative"
+      ],
+      "name": "Radiohead",
+      "url": "https://music.apple.com/us/artist/radiohead/657515"
+     },
+     "relationships": {
+      "albums": {
+       "href": "/v1/catalog/us/artists/657515/albums",
+       "next": "/v1/catalog/us/artists/657515/albums?offset=25",
+       "data": [
+        {
+         "id": "1097861387",
+         "type": "albums",
+         "href": "/v1/catalog/us/albums/1097861387"
+        },
+        {
+         "id": "1109714933",
+         "type": "albums",
+         "href": "/v1/catalog/us/albums/1109714933"
+        },
+        {
+         "id": "1111577743",
+         "type": "albums",
+         "href": "/v1/catalog/us/albums/1111577743"
+        }
+       ]
+      }
+     }
+    },
+    {
+     "id": "156334706",
+     "type": "artists",
+     "href": "/v1/catalog/us/artists/156334706",
+     "attributes": {
+      "artwork": {
+       "url": "https://is1-ssl.mzstatic.com/image/thumb/AMCArtistImages221/v4/3e/1c/8d/3e1c8ddf-90c9-bba3-e0e5-d0020666f239/ami_U003aidentity_U003aedd7ff071086cf77813db2cc769437ab-2026-10-05T16-03-39.015Z_cropped.png/{w}x{h}bb.jpg",
+       "width": 1120,
+       "height": 1120
+      },
+      "genreNames": [
+       "Pop"
+      ],
+      "name": "Ed O'Brien",
+      "url": "https://music.apple.com/us/artist/ed-obrien/156334706"
+     },
+     "relationships": {
+      "albums": {
+       "href": "/v1/catalog/us/artists/156334706/albums",
+       "data": [
+        {
+         "id": "1497027406",
+         "type": "albums",
+         "href": "/v1/catalog/us/albums/1497027406"
+        },
+        {
+         "id": "1874551790",
+         "type": "albums",
+         "href": "/v1/catalog/us/albums/1874551790"
+        },
+        {
+         "id": "1485662267",
+         "type": "albums",
+         "href": "/v1/catalog/us/albums/1485662267"
+        }
+       ]
+      }
+     }
+    },
+    {
+     "id": "39753073",
+     "type": "artists",
+     "href": "/v1/catalog/us/artists/39753073",
+     "attributes": {
+      "artwork": {
+       "url": "https://is1-ssl.mzstatic.com/image/thumb/AMCArtistImages221/v4/b0/09/53/b00953ca-d77a-7d08-d4d4-298c84aa17f4/ami-identity-40cfd6ea230d3f9c15908a64b4bd5cd0-2026-03-24T10-32-45.159Z_cropped.png/{w}x{h}bb.jpg",
+       "width": 2400,
+       "height": 2400
+      },
+      "genreNames": [
+       "Alternative"
+      ],
+      "name": "Thom Yorke",
+      "url": "https://music.apple.com/us/artist/thom-yorke/39753073"
+     },
+     "relationships": {
+      "albums": {
+       "href": "/v1/catalog/us/artists/39753073/albums",
+       "next": "/v1/catalog/us/artists/39753073/albums?offset=25",
+       "data": [
+        {
+         "id": "1491639343",
+         "type": "albums",
+         "href": "/v1/catalog/us/albums/1491639343"
+        },
+        {
+         "id": "1467347588",
+         "type": "albums",
+         "href": "/v1/catalog/us/albums/1467347588"
+        },
+        {
+         "id": "161162568",
+         "type": "albums",
+         "href": "/v1/catalog/us/albums/161162568"
+        }
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "playlists": {
+   "href": "/v1/catalog/us/search?limit=3&term=radiohead&types=playlists",
+   "next": "/v1/catalog/us/search?offset=3&term=radiohead&types=playlists",
+   "data": [
+    {
+     "id": "pl.fdc21e2843764a8a99076ad5b6c40f4d",
+     "type": "playlists",
+     "href": "/v1/catalog/us/playlists/pl.fdc21e2843764a8a99076ad5b6c40f4d",
+     "attributes": {
+      "artwork": {
+       "url": "https://is1-ssl.mzstatic.com/image/thumb/AMCArtistImages211/v4/8a/49/84/8a498443-718e-40c0-404e-d1380c2352b7/ami-identity-531db02daa273271c643ba631a46b9d5-2026-09-07T07-12-12.872Z_cropped.png/{w}x{h}SC.FPESS05.jpg?l=en-US",
+       "width": 1080,
+       "height": 1080
+      },
+      "curatorName": "Apple Music Alternative",
+      "description": {
+       "standard": "As hard as it is to believe now, Radiohead’s “Creep” didn’t hit until nearly a year after its 1992 release, eventually r"
+      },
+      "name": "Radiohead Essentials",
+      "playParams": {
+       "id": "pl.fdc21e2843764a8a99076ad5b6c40f4d",
+       "kind": "playlist",
+       "versionHash": "f575b28995b6a90577a51964568687eca5f56196b676edae54c29121ae80b4c8"
+      },
+      "url": "https://music.apple.com/us/playlist/radiohead-essentials/pl.fdc21e2843764a8a99076ad5b6c40f4d"
+     }
+    },
+    {
+     "id": "pl.c1b72602d9f24dc9adb6e0bfd1e70573",
+     "type": "playlists",
+     "href": "/v1/catalog/us/playlists/pl.c1b72602d9f24dc9adb6e0bfd1e70573",
+     "attributes": {
+      "artwork": {
+       "url": "https://is1-ssl.mzstatic.com/image/thumb/AMCArtistImages211/v4/8a/49/84/8a498443-718e-40c0-404e-d1380c2352b7/ami-identity-531db02daa273271c643ba631a46b9d5-2026-09-07T07-12-12.872Z_cropped.png/{w}x{h}SC.FPCHL03.jpg?l=en-US",
+       "width": 1080,
+       "height": 1080
+      },
+      "curatorName": "Apple Music Alternative",
+      "name": "Radiohead: Chill",
+      "playParams": {
+       "id": "pl.c1b72602d9f24dc9adb6e0bfd1e70573",
+       "kind": "playlist",
+       "versionHash": "23c4f9698e25d38daa59b769c8186227a9e500fb647d1e99fcd8ab43cd8ce460"
+      },
+      "url": "https://music.apple.com/us/playlist/radiohead-chill/pl.c1b72602d9f24dc9adb6e0bfd1e70573"
+     }
+    },
+    {
+     "id": "pl.20b70a5a1efb4db982a127453fb385b2",
+     "type": "playlists",
+     "href": "/v1/catalog/us/playlists/pl.20b70a5a1efb4db982a127453fb385b2",
+     "attributes": {
+      "artwork": {
+       "url": "https://is1-ssl.mzstatic.com/image/thumb/AMCArtistImages211/v4/8a/49/84/8a498443-718e-40c0-404e-d1380c2352b7/ami-identity-531db02daa273271c643ba631a46b9d5-2026-09-07T07-12-12.872Z_cropped.png/{w}x{h}SC.FPDC04.jpg?l=en-US",
+       "width": 1080,
+       "height": 1080
+      },
+      "curatorName": "Apple Music Alternative",
+      "description": {
+       "standard": "Retracing Radiohead's uncharted steps from their start as early ‘90s alt-rockers adds fresh context to their various mus"
+      },
+      "name": "Radiohead: Deep Cuts",
+      "playParams": {
+       "id": "pl.20b70a5a1efb4db982a127453fb385b2",
+       "kind": "playlist",
+       "versionHash": "dcacebbe677c0c1bbcd1f108d75bb9fceacdff0542a5980e773e9ee8a4bb9277"
+      },
+      "url": "https://music.apple.com/us/playlist/radiohead-deep-cuts/pl.20b70a5a1efb4db982a127453fb385b2"
+     }
+    }
+   ]
+  },
+  "songs": {
+   "href": "/v1/catalog/us/search?limit=3&term=radiohead&types=songs",
+   "next": "/v1/catalog/us/search?offset=3&term=radiohead&types=songs",
+   "data": [
+    {
+     "id": "1097862231",
+     "type": "songs",
+     "href": "/v1/catalog/us/songs/1097862231",
+     "attributes": {
+      "albumName": "Pablo Honey",
+      "artistName": "Radiohead",
+      "artwork": {
+       "url": "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/78/a4/ec/78a4ec7b-c6d6-c9c8-441b-660486e56a89/634904077969.png/{w}x{h}bb.jpg",
+       "width": 4000,
+       "height": 4000
+      },
+      "contentRating": "explicit",
+      "discNumber": 1,
+      "durationInMillis": 238640,
+      "genreNames": [
+       "Alternative",
+       "Music"
+      ],
+      "isrc": "GBAYE9200070",
+      "name": "Creep",
+      "playParams": {
+       "id": "1097862231",
+       "kind": "song"
+      },
+      "releaseDate": "1992-09-21",
+      "trackNumber": 2,
+      "url": "https://music.apple.com/us/album/creep/1097862062?i=1097862231"
+     }
+    },
+    {
+     "id": "1097861834",
+     "type": "songs",
+     "href": "/v1/catalog/us/songs/1097861834",
+     "attributes": {
+      "albumName": "OK Computer",
+      "artistName": "Radiohead",
+      "artwork": {
+       "url": "https://is1-ssl.mzstatic.com/image/thumb/Music116/v4/07/60/ba/0760ba0f-148c-b18f-d0ff-169ee96f3af5/634904078164.png/{w}x{h}bb.jpg",
+       "width": 4000,
+       "height": 4000
+      },
+      "discNumber": 1,
+      "durationInMillis": 299560,
+      "genreNames": [
+       "Alternative",
+       "Music"
+      ],
+      "isrc": "GBAYE9701374",
+      "name": "Let Down",
+      "playParams": {
+       "id": "1097861834",
+       "kind": "song"
+      },
+      "releaseDate": "1997-05-21",
+      "trackNumber": 5,
+      "url": "https://music.apple.com/us/album/let-down/1097861387?i=1097861834"
+     }
+    },
+    {
+     "id": "1097862845",
+     "type": "songs",
+     "href": "/v1/catalog/us/songs/1097862845",
+     "attributes": {
+      "albumName": "The Bends",
+      "artistName": "Radiohead",
+      "artwork": {
+       "url": "https://is1-ssl.mzstatic.com/image/thumb/Music126/v4/1b/a9/5c/1ba95cac-b245-d386-63fb-6b857aa9dce8/634904078065.png/{w}x{h}bb.jpg",
+       "width": 4000,
+       "height": 4000
+      },
+      "discNumber": 1,
+      "durationInMillis": 290707,
+      "genreNames": [
+       "Alternative",
+       "Music"
+      ],
+      "isrc": "GBAYE9400056",
+      "name": "Fake Plastic Trees",
+      "playParams": {
+       "id": "1097862845",
+       "kind": "song"
+      },
+      "releaseDate": "1995-03-08",
+      "trackNumber": 4,
+      "url": "https://music.apple.com/us/album/fake-plastic-trees/1097862703?i=1097862845"
+     }
+    }
+   ]
+  }
+ }
+}
