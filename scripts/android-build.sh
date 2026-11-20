@@ -21,6 +21,14 @@ app="$here/apps/android/app"
 # /c/Users/... would otherwise be read as C:\c\Users\...
 if command -v cygpath > /dev/null; then app="$(cygpath -m "$app")"; fi
 
+# The JavaScript engine for plugins (rquickjs) makes its bindings with bindgen on Android,
+# which needs libclang (the NDK has one) and clang's own headers (stdbool.h). cargo ndk sets
+# its own bindgen arguments, so the headers go in through C_INCLUDE_PATH, which it leaves alone.
+ndk_llvm="$(ls -d "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/* | head -n 1)"
+if command -v cygpath > /dev/null; then ndk_llvm="$(cygpath -m "$ndk_llvm")"; fi
+export LIBCLANG_PATH="${LIBCLANG_PATH:-$ndk_llvm/$([ -f "$ndk_llvm/bin/libclang.dll" ] && echo bin || echo lib)}"
+export C_INCLUDE_PATH="${C_INCLUDE_PATH:-$(ls -d "$ndk_llvm"/lib/clang/*/include | tail -n 1)}"
+
 cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -P 26 -o "$app/src/main/jniLibs" \
     build --release -p needle-mobile
 # Needle's Dolby decoder (see build-ffmpeg-android.sh), beside the core.

@@ -450,6 +450,101 @@ pub fn fetch_covers(
 
 pub type Resolver = dyn Fn(&str, &str) -> Result<String> + Send + Sync;
 static RESOLVER: RwLock<Option<Arc<Resolver>>> = RwLock::new(None);
+
+/// A stream link with what goes with it: when it stops working, the file type, and headers to
+/// send with every request for it.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Link {
+    pub url: String,
+    /// Unix seconds; past it, the source is asked for a new link before the next request.
+    pub expires_at: Option<i64>,
+    pub format: Option<String>,
+    pub headers: Vec<(String, String)>,
+}
+
+/// How a catalogue source plays a song.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Resolved {
+    Link(Link),
+    /// Only a player outside the core can play it.
+    Outside {
+        player: String,
+        id: String,
+    },
+}
+
+/// How catalogue sources play their songs: `(source, id, failed)`, where `failed` is the
+/// status of a link that stopped working (the one time it is asked again). `None` when the
+/// source is not a catalogue source: then [`Resolver`] gives the link.
+pub type LinkResolver = dyn Fn(&str, &str, Option<u16>) -> Option<Result<Resolved>> + Send + Sync;
+static LINK_RESOLVER: RwLock<Option<Arc<LinkResolver>>> = RwLock::new(None);
+
+/// A song only an outside player can play: what `open` fails with for it. The core does not
+/// decode it; the app's outside player will (not built yet).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutsideStream {
+    pub player: String,
+    pub id: String,
+}
+
+impl std::fmt::Display for OutsideStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "This song needs an outside player ({}), which this version of Needle does not have",
+            self.player
+        )
+    }
+}
+
+impl std::error::Error for OutsideStream {}
+
+/// The outside player a song needs, when that is why it could not be opened.
+pub fn outside_player(error: &anyhow::Error) -> Option<&OutsideStream> {
+    error.downcast_ref::<OutsideStream>()
+}
+
+/// Sources whose songs only stream: no Keep, no Save to my music, no export.
+static STREAM_ONLY: LazyLock<RwLock<std::collections::HashSet<String>>> =
+    LazyLock::new(Default::default);
+
+/// Say whether a source's songs only stream (the plugin host and built-in sources do).
+pub fn set_stream_only(source: &str, on: bool) {
+    let mut all = STREAM_ONLY.write().unwrap_or_else(|e| e.into_inner());
+    if on {
+        all.insert(source.to_string());
+    } else {
+        all.remove(source);
+    }
+}
+
+/// Whether a song comes from a source whose songs only stream.
+pub fn is_stream_only(track: &Track) -> bool {
+    track.source().is_some_and(|(source, _)| {
+        STREAM_ONLY
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(source)
+    })
+}
+
+/// Refuse a song that only streams, in plain words: `what` is what was asked, such as "kept
+/// on this device".
+fn refuse_stream_only(track: &Track, what: &str) -> Result<()> {
+    if is_stream_only(track) {
+        bail!(
+            "\"{}\" can only be streamed: its source does not allow it to be {what}",
+            track.title
+        );
+    }
+    Ok(())
+}
+
+/// Whether a song may leave Needle as a file (any export: to a folder, a device, another
+/// app). Songs that only stream may not.
+pub fn may_export(track: &Track) -> Result<()> {
+    refuse_stream_only(track, "exported")
+}
 static CACHE: RwLock<Option<PathBuf>> = RwLock::new(None);
 /// Downloads under way, by cache file.
 static ACTIVE: LazyLock<Mutex<HashMap<PathBuf, Arc<Download>>>> = LazyLock::new(Default::default);
@@ -462,6 +557,20 @@ const JUMP_AFTER: u64 = 1 << 20;
 /// How to turn a source song into a stream link (the plugin host sets this).
 pub fn set_resolver(resolver: impl Fn(&str, &str) -> Result<String> + Send + Sync + 'static) {
     *RESOLVER.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(resolver));
+}
+
+/// How catalogue sources play their songs (the plugin host sets this; see [`LinkResolver`]).
+pub fn set_link_resolver(
+    resolver: impl Fn(&str, &str, Option<u16>) -> Option<Result<Resolved>> + Send + Sync + 'static,
+) {
+    *LINK_RESOLVER.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(resolver));
+}
+
+fn link_resolver() -> Option<Arc<LinkResolver>> {
+    LINK_RESOLVER
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
 }
 
 /// Where streamed songs are kept. Songs kept on purpose go in `stream-kept` beside it.
@@ -665,6 +774,8 @@ struct Progress {
     retrying: bool,
     /// Readers waiting now for a part that has not come yet.
     waiting: usize,
+    /// The file type a catalogue source's link says, when it says one.
+    format: Option<String>,
 }
 
 impl Progress {
@@ -757,11 +868,69 @@ impl Download {
 
 /// Start (or join) the download of a source song into `target`. The caller counts as a
 /// reader until it calls `release`.
+/// Asks a catalogue source for a new link once a link stopped working (its status, if any).
+type AskAgain = Box<dyn Fn(Option<u16>) -> Result<Link> + Send>;
+
+/// The link for a source song: from its catalogue source (with a way to ask again), or from
+/// the music server's plugin as today.
+fn link_for(
+    plugin: &str,
+    id: &str,
+    resolver: &Resolver,
+    links: Option<&Arc<LinkResolver>>,
+) -> Result<(Link, Option<AskAgain>)> {
+    if let Some(links) = links
+        && let Some(answer) = links(plugin, id, None)
+    {
+        return match answer? {
+            Resolved::Link(link) => {
+                let (links, plugin, id) = (links.clone(), plugin.to_string(), id.to_string());
+                let again: AskAgain = Box::new(move |failed| match links(&plugin, &id, failed) {
+                    Some(Ok(Resolved::Link(link))) => Ok(link),
+                    Some(Ok(Resolved::Outside { player, id })) => {
+                        Err(OutsideStream { player, id }.into())
+                    }
+                    Some(Err(error)) => Err(error),
+                    None => bail!("The music source is no longer on"),
+                });
+                Ok((link, Some(again)))
+            }
+            Resolved::Outside { player, id } => Err(OutsideStream { player, id }.into()),
+        };
+    }
+    Ok((
+        Link {
+            url: resolver(plugin, id)?,
+            ..Default::default()
+        },
+        None,
+    ))
+}
+
+fn web_link(link: &Link) -> Result<()> {
+    if !(link.url.starts_with("http://") || link.url.starts_with("https://")) {
+        bail!("The plugin gave no stream link for this song");
+    }
+    Ok(())
+}
+
+/// `download_with`, for a music server's song (no catalogue source asked).
+#[cfg(test)]
 fn download(
     track: &Track,
     target: &Path,
     cache: &Path,
     resolver: &Resolver,
+) -> Result<Arc<Download>> {
+    download_with(track, target, cache, resolver, None)
+}
+
+fn download_with(
+    track: &Track,
+    target: &Path,
+    cache: &Path,
+    resolver: &Resolver,
+    links: Option<&Arc<LinkResolver>>,
 ) -> Result<Arc<Download>> {
     let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(running) = active.get(target) {
@@ -769,10 +938,8 @@ fn download(
         return Ok(running.clone());
     }
     let (plugin, id) = track.source().context("Not a streamed song")?;
-    let link = resolver(plugin, &id)?;
-    if !(link.starts_with("http://") || link.starts_with("https://")) {
-        bail!("The plugin gave no stream link for this song");
-    }
+    let (link, again) = link_for(plugin, &id, resolver, links)?;
+    web_link(&link)?;
     if let Some(folder) = target.parent() {
         std::fs::create_dir_all(folder)?;
     }
@@ -785,6 +952,10 @@ fn download(
         target: target.to_path_buf(),
         progress: Mutex::new(Progress {
             readers: 1,
+            format: link
+                .format
+                .clone()
+                .filter(|f| !f.is_empty() && f.chars().all(|c| c.is_ascii_alphanumeric())),
             ..Default::default()
         }),
         changed: Condvar::new(),
@@ -796,7 +967,7 @@ fn download(
         .name("needle-stream".into())
         .spawn(move || {
             let job = thread_job;
-            let result = fetch(&job, &link);
+            let result = fetch(&job, link, again);
             let mut progress = job.lock();
             match result {
                 Ok(()) => progress.done = true,
@@ -848,7 +1019,25 @@ fn may_retry(job: &Download, tries: &mut u32, quiet: Instant) -> bool {
 /// can send part of a file, then filling the gaps. Renames it to the cache file when whole.
 /// A dropped connection is asked again from where the song stopped (see `may_retry`), so a
 /// network that sleeps for a while does not end the song.
-fn fetch(job: &Download, link: &str) -> Result<()> {
+fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> {
+    // A catalogue source's link may stop working (it expires, or answers 403): the source is
+    // asked for a new one once, and the song goes on from where it was.
+    let could_ask = again.is_some();
+    let mut again = again;
+    let mut ask_again = |status: Option<u16>, link: &mut Link| -> Result<bool> {
+        let Some(ask) = again.take() else {
+            return Ok(false);
+        };
+        let fresh = ask(status)?;
+        web_link(&fresh)?;
+        crate::logfile::info("A stream's link stopped working; the source gave a new one");
+        *link = fresh;
+        Ok(true)
+    };
+    let expired = |link: &Link| {
+        link.expires_at
+            .is_some_and(|at| chrono::Utc::now().timestamp() >= at)
+    };
     // `timeout` bounds each read of the answer, so a server that goes quiet ends the
     // download (and frees its place for the next try) instead of hanging it.
     let client = reqwest::blocking::Client::builder()
@@ -878,7 +1067,16 @@ fn fetch(job: &Download, link: &str) -> Result<()> {
             .unwrap_or(0)
     };
     loop {
-        let mut request = client.get(link);
+        if expired(&link) {
+            ask_again(None, &mut link)?;
+        }
+        let mut request = client.get(&link.url);
+        for (key, value) in &link.headers {
+            // Needle asks for the parts itself.
+            if !key.eq_ignore_ascii_case("range") && !key.eq_ignore_ascii_case("host") {
+                request = request.header(key.as_str(), value.as_str());
+            }
+        }
         if start > 0 {
             request = request.header("Range", format!("bytes={start}-"));
         }
@@ -897,7 +1095,15 @@ fn fetch(job: &Download, link: &str) -> Result<()> {
             }
         };
         let status = response.status();
+        if status == reqwest::StatusCode::FORBIDDEN && ask_again(Some(403), &mut link)? {
+            continue;
+        }
         if !status.is_success() {
+            if could_ask && again.is_none() {
+                bail!(
+                    "The song's link stopped working, and a new one did not work either (the server answered {status})"
+                );
+            }
             bail!("The server answered {status}");
         }
         // Every answer, not just the first: a login or error page must never be kept as
@@ -1166,6 +1372,16 @@ pub fn open_with(
     cache: &Path,
     resolver: &Resolver,
 ) -> Result<Box<dyn Source + Send>> {
+    open_with_links(track, cache, resolver, link_resolver().as_ref())
+}
+
+/// `open_with`, with the way catalogue sources give their links given too.
+pub fn open_with_links(
+    track: &Track,
+    cache: &Path,
+    resolver: &Resolver,
+    links: Option<&Arc<LinkResolver>>,
+) -> Result<Box<dyn Source + Send>> {
     let kept = kept_path_in(cache, track)?;
     if kept.is_file() {
         return Ok(Box::new(crate::audio_file::decode(&kept)?));
@@ -1184,8 +1400,12 @@ pub fn open_with(
             .and_then(|f| f.set_modified(SystemTime::now()));
         return Ok(Box::new(crate::audio_file::decode(&target)?));
     }
-    let job = download(track, &target, cache, resolver)?;
-    let format = track.format.to_lowercase();
+    let job = download_with(track, &target, cache, resolver, links)?;
+    let format = job
+        .lock()
+        .format
+        .clone()
+        .unwrap_or_else(|| track.format.to_lowercase());
     if streams_as_it_comes(&format) {
         job.wait(|p| p.total.is_some() || !p.ranges.is_empty(), STALL)
             .map_err(|e| anyhow::anyhow!("{} could not be streamed: {e}", track.title))?;
@@ -1231,7 +1451,7 @@ fn ensure_local(track: &Track, cache: &Path, resolver: &Resolver) -> Result<Path
     }
     let target = cache_path_in(cache, track)?;
     if !target.is_file() {
-        let job = download(track, &target, cache, resolver)?;
+        let job = download_with(track, &target, cache, resolver, link_resolver().as_ref())?;
         let waited = job.finish(Duration::from_secs(1800));
         job.release();
         waited?;
@@ -1263,7 +1483,13 @@ fn prefetch_with(track: &Track, cache: &Path, resolver: Arc<Resolver>) {
     }
     let (track, cache) = (track.clone(), cache.to_path_buf());
     std::thread::spawn(move || {
-        if let Ok(job) = download(&track, &target, &cache, &*resolver) {
+        if let Ok(job) = download_with(
+            &track,
+            &target,
+            &cache,
+            &*resolver,
+            link_resolver().as_ref(),
+        ) {
             let _ = job.finish(Duration::from_secs(1800));
             job.release();
         }
@@ -1273,6 +1499,7 @@ fn prefetch_with(track: &Track, cache: &Path, resolver: Arc<Resolver>) {
 /// Keep a source song on this computer: download it if needed, and move it where the cache
 /// never clears it.
 pub fn keep(track: &Track) -> Result<()> {
+    refuse_stream_only(track, "kept on this device")?;
     keep_with(track, &cache_dir()?, &*resolver()?)
 }
 
@@ -1311,6 +1538,7 @@ pub fn unkeep(track: &Track) -> Result<()> {
 /// Download a source song completely and copy it into `folder` as
 /// `Artist/Album/NN Title.ext`. Returns the new file.
 pub fn save_to(track: &Track, folder: &Path) -> Result<PathBuf> {
+    refuse_stream_only(track, "saved as a file")?;
     let local = ensure_local(track, &cache_dir()?, &*resolver()?)?;
     let clean = |s: &str, fallback: &str| {
         let s: String = s

@@ -1,0 +1,363 @@
+//! What plugins of both languages (Rhai and JavaScript) get for talking to a catalogue's
+//! server: `http_request` (any method, headers, the status as data), a request budget the
+//! host enforces, and a small cache with a maximum age in the plugin's own folder.
+use serde_json::{Map, Value, json};
+use std::{
+    collections::{HashMap, VecDeque},
+    io::Read,
+    path::{Path, PathBuf},
+    sync::{LazyLock, Mutex},
+    time::Duration,
+};
+
+/// The most web requests one plugin may make in a minute.
+pub const REQUESTS_PER_MINUTE: usize = 60;
+/// The most web requests one plugin may make in a day (24 hours, sliding).
+pub const REQUESTS_PER_DAY: usize = 2_000;
+/// The biggest answer `http_request` gives a plugin.
+pub const MAX_REPLY: usize = 8 << 20;
+/// How long a request waits for the server unless the plugin asks for less or more.
+const DEFAULT_TIMEOUT: u64 = 15;
+/// The longest wait a plugin may ask for.
+const MAX_TIMEOUT: u64 = 30;
+/// The most headers a plugin may send with one request.
+const MAX_HEADERS: usize = 64;
+/// The biggest value one cache entry may hold (as JSON text).
+pub const MAX_CACHE_VALUE: usize = 8 << 20;
+/// The most a plugin's cache may hold; the entries written longest ago go first.
+pub const MAX_CACHE: u64 = 64 << 20;
+/// The cache's folder inside the plugin's own.
+pub const CACHE_FOLDER: &str = ".cache";
+
+const MINUTE_MS: i64 = 60_000;
+const DAY_MS: i64 = 24 * 60 * MINUTE_MS;
+
+/// One plugin's requests of the last day, to hold it to `REQUESTS_PER_MINUTE` and
+/// `REQUESTS_PER_DAY`. Times are milliseconds from any fixed point (tests give their own).
+#[derive(Debug, Default)]
+pub struct Budget {
+    /// When each request of the last day was made, oldest first.
+    made: VecDeque<i64>,
+}
+
+/// Which limit a refused request hit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverBudget {
+    Minute,
+    Day,
+}
+
+impl Budget {
+    /// Count a request made at `now`, or refuse it (and count nothing) when the plugin has
+    /// used its minute's or its day's requests.
+    pub fn spend(&mut self, now: i64) -> Result<(), OverBudget> {
+        while self.made.front().is_some_and(|&at| at <= now - DAY_MS) {
+            self.made.pop_front();
+        }
+        if self.made.len() >= REQUESTS_PER_DAY {
+            return Err(OverBudget::Day);
+        }
+        let last_minute = self
+            .made
+            .iter()
+            .rev()
+            .take_while(|&&at| at > now - MINUTE_MS)
+            .count();
+        if last_minute >= REQUESTS_PER_MINUTE {
+            return Err(OverBudget::Minute);
+        }
+        self.made.push_back(now);
+        Ok(())
+    }
+}
+
+/// Each plugin's budget, by id. Kept beside the plugins, so turning a plugin off and on
+/// again (which loads it anew) does not give it a fresh budget.
+static BUDGETS: LazyLock<Mutex<HashMap<String, Budget>>> = LazyLock::new(Default::default);
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+/// Count one request of `plugin` (named `name` in the message), or refuse it.
+pub fn spend(plugin: &str, name: &str) -> Result<(), String> {
+    let mut all = BUDGETS.lock().unwrap_or_else(|e| e.into_inner());
+    match all.entry(plugin.to_string()).or_default().spend(now_ms()) {
+        Ok(()) => Ok(()),
+        Err(OverBudget::Minute) => Err(format!(
+            "{name} made too many web requests: at most {REQUESTS_PER_MINUTE} a minute. Try again in a minute."
+        )),
+        Err(OverBudget::Day) => Err(format!(
+            "{name} made too many web requests: at most {REQUESTS_PER_DAY} a day. Try again tomorrow."
+        )),
+    }
+}
+
+/// What `http_request` sends: `#{ method, url, headers, body, timeout }`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Request {
+    pub method: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<String>,
+    /// Seconds.
+    pub timeout: Option<u64>,
+}
+
+impl Request {
+    /// Read a request from a plugin's map. Only `url` must be there; the method is GET.
+    pub fn from_value(value: &Value) -> Result<Self, String> {
+        let url = value["url"]
+            .as_str()
+            .filter(|u| !u.is_empty())
+            .ok_or("http_request needs a url")?
+            .to_string();
+        let method = value["method"]
+            .as_str()
+            .unwrap_or("GET")
+            .trim()
+            .to_ascii_uppercase();
+        if !matches!(
+            method.as_str(),
+            "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS"
+        ) {
+            return Err(format!("http_request cannot send a {method} request"));
+        }
+        let mut headers = vec![];
+        if let Some(map) = value["headers"].as_object() {
+            for (key, value) in map {
+                let value = match value {
+                    Value::String(s) => s.clone(),
+                    Value::Null => continue,
+                    other => other.to_string(),
+                };
+                headers.push((key.clone(), value));
+            }
+        }
+        if headers.len() > MAX_HEADERS {
+            return Err(format!(
+                "http_request can send at most {MAX_HEADERS} headers"
+            ));
+        }
+        let body = match &value["body"] {
+            Value::Null => None,
+            Value::String(s) => Some(s.clone()),
+            // A map or a list goes as JSON.
+            other => Some(other.to_string()),
+        };
+        let timeout = value["timeout"].as_f64().map(|t| t.max(1.) as u64);
+        Ok(Self {
+            method,
+            url,
+            headers,
+            body,
+            timeout,
+        })
+    }
+}
+
+/// What `http_request` gives back: `#{ status, headers, body }`. A status that is not a
+/// success is data, not an error: the plugin decides.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Response {
+    pub status: u16,
+    /// Header names in lower case; a header sent more than once is joined with ", ".
+    pub headers: Vec<(String, String)>,
+    pub body: String,
+}
+
+impl Response {
+    pub fn to_value(&self) -> Value {
+        let mut headers = Map::new();
+        for (key, value) in &self.headers {
+            headers.insert(key.clone(), Value::String(value.clone()));
+        }
+        json!({ "status": self.status, "headers": headers, "body": self.body })
+    }
+}
+
+/// Whether a plugin may reach this address: web addresses only (`http://` and `https://`),
+/// as for every other request a plugin makes.
+pub fn reachable(url: &str) -> Result<reqwest::Url, String> {
+    let parsed = reqwest::Url::parse(url).map_err(|_| "That is not a web address".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err("Plugins can only reach http:// and https:// addresses".into());
+    }
+    Ok(parsed)
+}
+
+/// Send a plugin's request. The budget is counted by the caller.
+pub fn send(request: &Request) -> Result<Response, String> {
+    let url = reachable(&request.url)?;
+    let method = reqwest::Method::from_bytes(request.method.as_bytes())
+        .map_err(|_| format!("http_request cannot send a {} request", request.method))?;
+    let timeout = request
+        .timeout
+        .unwrap_or(DEFAULT_TIMEOUT)
+        .clamp(1, MAX_TIMEOUT);
+    let client = crate::integrations::client().map_err(|e| e.to_string())?;
+    let mut builder = client
+        .request(method, url)
+        .timeout(Duration::from_secs(timeout));
+    for (key, value) in &request.headers {
+        builder = builder.header(key.as_str(), value.as_str());
+    }
+    if let Some(body) = &request.body {
+        builder = builder.body(body.clone());
+    }
+    let response = builder.send().map_err(|e| crate::sources::http_error(&e))?;
+    let status = response.status().as_u16();
+    let host = response
+        .url()
+        .host_str()
+        .unwrap_or("the server")
+        .to_string();
+    let mut headers: Vec<(String, String)> = vec![];
+    for (key, value) in response.headers() {
+        let value = String::from_utf8_lossy(value.as_bytes()).to_string();
+        match headers.iter_mut().find(|(k, _)| k == key.as_str()) {
+            Some((_, old)) => {
+                old.push_str(", ");
+                old.push_str(&value);
+            }
+            None => headers.push((key.as_str().to_string(), value)),
+        }
+    }
+    let mut bytes = vec![];
+    response
+        .take(MAX_REPLY as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| format!("The connection to {host} failed"))?;
+    if bytes.len() > MAX_REPLY {
+        return Err(format!(
+            "The answer from {host} is over {} MB, too big for a plugin",
+            MAX_REPLY >> 20
+        ));
+    }
+    Ok(Response {
+        status,
+        headers,
+        body: String::from_utf8_lossy(&bytes).to_string(),
+    })
+}
+
+// ---- The cache ------------------------------------------------------------------------------
+
+fn cache_file(folder: &Path, key: &str) -> PathBuf {
+    folder.join(CACHE_FOLDER).join(format!(
+        "{}.json",
+        &blake3::hash(key.as_bytes()).to_hex()[..32]
+    ))
+}
+
+/// A value the plugin kept with `cache_set`, while it is younger than the age it was kept
+/// for; `None` when there is none (or it is too old: then it is removed).
+pub fn cache_get(folder: &Path, key: &str, now: i64) -> Option<Value> {
+    let path = cache_file(folder, key);
+    let entry: Value = serde_json::from_str(&std::fs::read_to_string(&path).ok()?).ok()?;
+    // The key itself is kept, so two keys with the same hash never give each other's values.
+    if entry["key"].as_str() != Some(key) {
+        return None;
+    }
+    let until = entry["until"].as_i64()?;
+    if now >= until {
+        let _ = std::fs::remove_file(&path);
+        return None;
+    }
+    Some(entry["value"].clone())
+}
+
+/// Keep `value` under `key` for at most `max_age` seconds. Values over `MAX_CACHE_VALUE`
+/// are refused; the cache keeps under `MAX_CACHE`, dropping the oldest entries.
+pub fn cache_set(
+    folder: &Path,
+    key: &str,
+    value: &Value,
+    max_age: i64,
+    now: i64,
+) -> Result<(), String> {
+    if max_age <= 0 {
+        let _ = std::fs::remove_file(cache_file(folder, key));
+        return Ok(());
+    }
+    let text =
+        json!({ "key": key, "until": now.saturating_add(max_age), "value": value }).to_string();
+    if text.len() > MAX_CACHE_VALUE {
+        return Err(format!(
+            "cache_set keeps at most {} MB in one entry",
+            MAX_CACHE_VALUE >> 20
+        ));
+    }
+    let path = cache_file(folder, key);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&path, text).map_err(|e| e.to_string())?;
+    crate::sources::prune(&folder.join(CACHE_FOLDER), MAX_CACHE);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_budget_holds_a_plugin_to_its_minute_and_its_day() {
+        let mut budget = Budget::default();
+        let start = 1_000_000;
+        // A minute's requests, at once.
+        for i in 0..REQUESTS_PER_MINUTE {
+            assert_eq!(budget.spend(start + i as i64), Ok(()));
+        }
+        assert_eq!(budget.spend(start + 100), Err(OverBudget::Minute));
+        // A refused request is not counted: a minute after the first, there is room again.
+        assert_eq!(budget.spend(start + MINUTE_MS), Ok(()));
+        assert_eq!(budget.spend(start + MINUTE_MS + 1), Ok(()));
+        // The day: requests spread over hours (never a minute's worth in a minute).
+        let mut now = start + 2 * MINUTE_MS;
+        let mut made = REQUESTS_PER_MINUTE + 2;
+        while made < REQUESTS_PER_DAY {
+            assert_eq!(budget.spend(now), Ok(()), "request {made}");
+            made += 1;
+            now += 2_000;
+        }
+        now += MINUTE_MS;
+        assert_eq!(budget.spend(now), Err(OverBudget::Day));
+        // A day after the first requests, they no longer count.
+        assert_eq!(budget.spend(start + DAY_MS + 1), Ok(()));
+    }
+
+    #[test]
+    fn requests_are_read_leniently_and_only_web_addresses_are_reached() {
+        let request = Request::from_value(&json!({
+            "url": "https://example.com/x",
+            "method": "post",
+            "headers": { "X-One": "1", "X-Two": 2, "X-None": null },
+            "body": { "a": 1 },
+        }))
+        .unwrap();
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.headers.len(), 2);
+        assert_eq!(request.body.as_deref(), Some("{\"a\":1}"));
+        assert!(Request::from_value(&json!({ "url": "https://e.com", "method": "BREW" })).is_err());
+        assert!(Request::from_value(&json!({})).is_err());
+        assert!(reachable("file:///etc/passwd").is_err());
+        assert!(reachable("ftp://example.com/").is_err());
+        assert!(reachable("http://127.0.0.1:9/").is_ok());
+    }
+
+    #[test]
+    fn the_cache_keeps_values_until_their_age() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        cache_set(folder, "player", &json!("v1"), 60, 1000).unwrap();
+        assert_eq!(cache_get(folder, "player", 1059), Some(json!("v1")));
+        assert_eq!(cache_get(folder, "player", 1060), None, "too old");
+        assert_eq!(cache_get(folder, "player", 1000), None, "and removed");
+        cache_set(folder, "map", &json!({ "a": [1, 2] }), 10, 0).unwrap();
+        assert_eq!(cache_get(folder, "map", 5), Some(json!({ "a": [1, 2] })));
+        assert_eq!(cache_get(folder, "other", 5), None);
+        let big = Value::String("x".repeat(MAX_CACHE_VALUE));
+        assert!(cache_set(folder, "big", &big, 10, 0).is_err());
+    }
+}

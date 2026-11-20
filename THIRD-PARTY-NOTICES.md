@@ -11,6 +11,7 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 - **Fraunces** typeface (72pt Soft SemiBold and Bold; SIL Open Font License 1.1, Copyright 2018 The Fraunces Project Authors, github.com/undercasetype/Fraunces) is built into Needle for titles. Its license text is at the end of `third-party/licenses.txt`.
 - **Title and text fonts** built into Needle 2.0, each under the SIL Open Font License 1.1, from Google Fonts (`scripts/fetch-fonts.py`): Roboto Condensed (shown as Poster), Instrument Serif, DM Serif Display, Space Grotesk, Bricolage Grotesque, Outfit, Inter, Atkinson Hyperlegible, Lexend, and IBM Plex Mono. Each family's license text, with its copyright, is in `assets/fonts/<name>-OFL.txt`.
 - **FFmpeg** 7.1.1 (GNU LGPL 2.1 or later; Copyright the FFmpeg developers, ffmpeg.org) is shipped as `needle-ffmpeg.exe`, a separate program Needle runs to decode Dolby Digital and Dolby Digital Plus (Atmos) music. It is built with only the MP4 reader, the AC-3 and E-AC-3 decoders, and audio resampling, and with no GPL or version-3 parts, by `scripts/build-ffmpeg.sh` from the unmodified release `ffmpeg-7.1.1.tar.xz` (SHA-256 733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1, from ffmpeg.org/releases). Its license is `third-party/ffmpeg/COPYING.LGPLv2.1`; the source release is also published with each Needle release. Dolby, Dolby Atmos, and Dolby Digital Plus are trademarks of Dolby Laboratories.
+- **QuickJS-ng** (MIT License, Copyright the QuickJS-ng authors, Fabrice Bellard and Charlie Gordon; github.com/quickjs-ng/quickjs) is the JavaScript engine for plugins, built into Needle from the C source vendored in the `rquickjs-sys` crate. Its license text is in `third-party/licenses.txt` under rquickjs-sys.
 - **Online services** used only when you turn them on: MusicBrainz, the Cover Art Archive, AcoustID, LRCLIB (lyrics), Wikidata and Wikimedia Commons (artist photos; each image keeps its own Commons license), Last.fm, and ListenBrainz.
 
 | Package | License | Source release |
@@ -21,6 +22,7 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 | aho-corasick-1.1.5 | Unlicense OR MIT | [crates.io](https://crates.io/crates/aho-corasick/1.1.5) |
 | aligned-0.4.3 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/aligned/0.4.3) |
 | aligned-vec-0.6.4 | MIT | [crates.io](https://crates.io/crates/aligned-vec/0.6.4) |
+| allocator-api2-0.2.21 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/allocator-api2/0.2.21) |
 | anstream-1.0.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/anstream/1.0.0) |
 | anstyle-1.0.14 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/anstyle/1.0.14) |
 | anstyle-parse-1.0.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/anstyle-parse/1.0.0) |
@@ -59,6 +61,7 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 | base64-0.22.1 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/base64/0.22.1) |
 | base64-0.23.1 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/base64/0.23.1) |
 | base64ct-1.8.3 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/base64ct/1.8.3) |
+| bindgen-0.72.1 | BSD-3-Clause | [crates.io](https://crates.io/crates/bindgen/0.72.1) |
 | bit-set-0.8.0 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/bit-set/0.8.0) |
 | bit-vec-0.8.0 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/bit-vec/0.8.0) |
 | bit_field-0.10.3 | Apache-2.0/MIT | [crates.io](https://crates.io/crates/bit_field/0.10.3) |
@@ -104,6 +107,7 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 | const-random-0.1.18 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/const-random/0.1.18) |
 | const-random-macro-0.1.16 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/const-random-macro/0.1.16) |
 | constant_time_eq-0.4.2 | CC0-1.0 OR MIT-0 OR Apache-2.0 | [crates.io](https://crates.io/crates/constant_time_eq/0.4.2) |
+| convert_case-0.12.0 | MIT | [crates.io](https://crates.io/crates/convert_case/0.12.0) |
 | convert_case-0.4.0 | MIT | [crates.io](https://crates.io/crates/convert_case/0.4.0) |
 | core_detect-1.0.0 | MIT/Apache-2.0 | [crates.io](https://crates.io/crates/core_detect/1.0.0) |
 | core_maths-0.1.1 | MIT | [crates.io](https://crates.io/crates/core_maths/0.1.1) |
@@ -174,6 +178,7 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 | flume-0.11.1 | Apache-2.0/MIT | [crates.io](https://crates.io/crates/flume/0.11.1) |
 | fnv-1.0.7 | Apache-2.0 / MIT | [crates.io](https://crates.io/crates/fnv/1.0.7) |
 | foldhash-0.1.5 | Zlib | [crates.io](https://crates.io/crates/foldhash/0.1.5) |
+| foldhash-0.2.0 | Zlib | [crates.io](https://crates.io/crates/foldhash/0.2.0) |
 | fontdb-0.23.0 | MIT | [crates.io](https://crates.io/crates/fontdb/0.23.0) |
 | form_urlencoded-1.2.2 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/form_urlencoded/1.2.2) |
 | futf-0.1.5 | MIT / Apache-2.0 | [crates.io](https://crates.io/crates/futf/0.1.5) |
@@ -403,6 +408,7 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 | regex-1.13.1 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/regex/1.13.1) |
 | regex-automata-0.4.18 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/regex-automata/0.4.18) |
 | regex-syntax-0.8.11 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/regex-syntax/0.8.11) |
+| relative-path-2.0.3 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/relative-path/2.0.3) |
 | reqwest-0.12.28 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/reqwest/0.12.28) |
 | resvg-0.45.1 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/resvg/0.45.1) |
 | rfd-0.15.4 | MIT | [crates.io](https://crates.io/crates/rfd/0.15.4) |
@@ -413,6 +419,10 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 | rodio-0.21.1 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/rodio/0.21.1) |
 | ropey-2.0.0-beta.1 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/ropey/2.0.0-beta.1) |
 | roxmltree-0.20.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/roxmltree/0.20.0) |
+| rquickjs-0.14.0 | MIT | [crates.io](https://crates.io/crates/rquickjs/0.14.0) |
+| rquickjs-core-0.14.0 | MIT | [crates.io](https://crates.io/crates/rquickjs-core/0.14.0) |
+| rquickjs-macro-0.14.0 | MIT | [crates.io](https://crates.io/crates/rquickjs-macro/0.14.0) |
+| rquickjs-sys-0.14.0 | MIT | [crates.io](https://crates.io/crates/rquickjs-sys/0.14.0) |
 | rubato-0.16.2 | MIT | [crates.io](https://crates.io/crates/rubato/0.16.2) |
 | rusqlite-0.37.0 | MIT | [crates.io](https://crates.io/crates/rusqlite/0.37.0) |
 | rust-embed-8.12.0 | MIT | [crates.io](https://crates.io/crates/rust-embed/8.12.0) |

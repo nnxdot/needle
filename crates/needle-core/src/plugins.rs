@@ -13,6 +13,9 @@
 //! permissions = ["files"]
 //! ```
 //!
+//! The script is Rhai (`entry = "main.rhai"`) or JavaScript (`entry = "main.js"`, see
+//! [`crate::js`]); both get the same host functions ([`crate::plugin_api`]).
+//!
 //! Scripts may define `on_load()`, `on_track_start(track)`, `on_listen(listen)`,
 //! `on_pause()`, `on_resume()`, `commands()` (an array of `#{ id, title, scope }` where scope
 //! is "track" or "global"), `run(command, track_ids)`, and `effects()` (sound effects, see
@@ -22,8 +25,9 @@
 //! sandboxed WebAssembly, never as script.
 use crate::{
     database::Library,
-    integrations::client,
-    model::{Listen, Playlist, Track},
+    js::JsPlugin,
+    model::{Listen, Track},
+    plugin_api::HostApi,
 };
 use anyhow::{Context, Result, bail};
 use crossbeam_channel::{Receiver, Sender};
@@ -89,7 +93,19 @@ pub struct Manifest {
     /// Needle's window. It gets them through `on_file_dropped(file)`.
     #[serde(default)]
     pub opens: Vec<String>,
+    /// It may do heavy work: a short-lived JavaScript context of up to 256 MB for up to
+    /// 15 s (`run_heavy`). Shown to the listener when they turn the plugin on.
+    #[serde(default)]
+    pub heavy: bool,
+    /// The plugin's mark, shown beside its songs, albums and playlists: one-colour SVG path
+    /// data (see [`crate::catalogue::valid_mark`]). A mark that is not valid is left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<String>,
 }
+
+/// What `heavy = true` lets a plugin do, as the listener reads it.
+pub const HEAVY_DESCRIPTION: &str = "Use up to 256 MB of memory for a few seconds at a time";
+
 fn default_entry() -> String {
     "main.rhai".into()
 }
@@ -127,6 +143,9 @@ pub struct PluginInfo {
     /// Part of Needle, not a script (Navidrome / Subsonic): always on, with no folder.
     /// Settings show it with the music servers, not in the plugin list.
     pub builtin: bool,
+    /// Set when the plugin is a catalogue source (it defines `catalogue()`, see
+    /// [`crate::catalogue`]) and is turned on.
+    pub catalogue: Option<crate::catalogue::CatalogueInfo>,
 }
 
 /// A music source a plugin brings: what to ask for to sign in, and how it is doing.
@@ -264,7 +283,7 @@ pub fn file_map(path: &Path) -> Result<serde_json::Value> {
 }
 
 /// Ask the person and wait for the reply (at most ten minutes).
-fn ask(
+pub(crate) fn ask(
     actions: &Arc<dyn Fn(HostAction) + Send + Sync>,
     plugin: &str,
     question: Question,
@@ -368,6 +387,15 @@ pub enum PluginEvent {
         language: String,
         reply: Sender<Result<Option<Vec<String>>, String>>,
     },
+    /// Ask a catalogue source (see [`crate::catalogue`]) one of its functions: `find`,
+    /// `album`, `artist`, `playlist`, `home`, `radio`, `song`, `stream`, `stream_failed`,
+    /// `library`.
+    Catalogue {
+        plugin: String,
+        function: String,
+        args: Vec<serde_json::Value>,
+        reply: Sender<Result<serde_json::Value, String>>,
+    },
     /// Ask the plugins that find lyrics for a song's.
     Lyrics {
         song: Box<Track>,
@@ -447,11 +475,32 @@ const RESYNC_AFTER: i64 = 6 * 60 * 60;
 const SYNC_AFTER_START: Duration = Duration::from_secs(20);
 
 const ENABLED_KEY: &str = "plugins_enabled";
+/// Catalogue sources whose songs only stream, kept so their songs stay so while the plugin
+/// is off (Keep and Save are refused all the same).
+const STREAM_ONLY_KEY: &str = "catalogue_stream_only";
+/// How long a catalogue source may take to answer.
+const CATALOGUE_WAIT: Duration = Duration::from_secs(45);
+/// The functions a catalogue source may be asked, and the capability each needs ("" for
+/// none).
+const CATALOGUE_FUNCTIONS: &[(&str, &str)] = &[
+    ("find", "search"),
+    ("album", "album"),
+    ("artist", "artist"),
+    ("playlist", "playlist"),
+    ("home", "home"),
+    ("radio", "radio"),
+    ("song", "song"),
+    ("library", "library"),
+    ("stream", ""),
+    ("stream_failed", ""),
+];
 
 struct Loaded {
     info: PluginInfo,
     engine: Engine,
     ast: Option<AST>,
+    /// A JavaScript plugin's script (`ast` is then empty).
+    js: Option<JsPlugin>,
     scope: Scope<'static>,
     effects: Vec<Arc<crate::effects::EffectDef>>,
     /// A source built into Needle, called in place of a script.
@@ -487,6 +536,21 @@ impl PluginHost {
             crate::sources::set_resolver(move |plugin, id| host.stream_link(plugin, id));
         }
         {
+            // Catalogue sources give links with headers and an end, or outside songs.
+            let host = host.clone();
+            crate::sources::set_link_resolver(move |source, id, failed| {
+                crate::catalogue::resolve(&host, source, id, failed)
+            });
+            let stream_only: BTreeSet<String> = library
+                .get_json(STREAM_ONLY_KEY)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            for source in stream_only {
+                crate::sources::set_stream_only(&source, true);
+            }
+        }
+        {
             let tx = host.tx.clone();
             crate::server_playlists::set_edit_hook(move |plugin| {
                 let _ = tx.send(PluginEvent::SourcePlaylists {
@@ -515,6 +579,8 @@ impl PluginHost {
         let own = host.tx.clone();
         std::thread::Builder::new()
             .name("needle-plugins".into())
+            // JavaScript checks its stack limit against this thread's stack (see `js`).
+            .stack_size(crate::js::THREAD_STACK)
             .spawn(move || run(library, rx, own, infos, effects, actions))
             .expect("start plugin thread");
         let _ = host.tx.send(PluginEvent::Reload);
@@ -614,6 +680,38 @@ impl PluginHost {
     pub fn plugins(&self) -> Vec<PluginInfo> {
         self.infos.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
+    /// The turned-on plugins that are catalogue sources.
+    pub fn catalogues(&self) -> Vec<crate::catalogue::CatalogueInfo> {
+        self.infos
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .filter(|p| p.enabled)
+            .filter_map(|p| p.catalogue.clone())
+            .collect()
+    }
+    /// Ask a catalogue source plugin one of its functions (see [`PluginEvent::Catalogue`]).
+    pub fn catalogue_call(
+        &self,
+        plugin: &str,
+        function: &str,
+        args: Vec<serde_json::Value>,
+    ) -> Result<serde_json::Value> {
+        let (reply, answer) = crossbeam_channel::bounded(1);
+        self.tx
+            .send(PluginEvent::Catalogue {
+                plugin: plugin.into(),
+                function: function.into(),
+                args,
+                reply,
+            })
+            .map_err(|_| anyhow::anyhow!("Plugins are not running"))?;
+        match answer.recv_timeout(CATALOGUE_WAIT) {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(error)) => bail!("{error}"),
+            Err(_) => bail!("The music source did not answer in time"),
+        }
+    }
     pub fn commands(&self) -> Vec<Command> {
         self.plugins()
             .into_iter()
@@ -646,6 +744,7 @@ fn run(
             let now = chrono::Utc::now().timestamp();
             for plugin in loaded.iter_mut() {
                 refresh_source(plugin, &library);
+                refresh_catalogue(plugin, &library);
                 let id = plugin.info.manifest.id.clone();
                 let keeps_playlists = plugin.native.is_some();
                 if let Some(source) = &mut plugin.info.source {
@@ -678,6 +777,7 @@ fn run(
             }
         };
     let publish = |loaded: &Vec<Loaded>| {
+        crate::catalogue::describe_sources(loaded.iter().filter_map(item_source));
         *infos.lock().unwrap_or_else(|p| p.into_inner()) =
             loaded.iter().map(|l| l.info.clone()).collect();
     };
@@ -690,7 +790,17 @@ fn run(
                 .collect(),
         );
     };
-    while let Ok(event) = rx.recv() {
+    loop {
+        let event = match rx.recv_timeout(Duration::from_secs(60)) {
+            Ok(event) => event,
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                rest_contexts(&mut loaded);
+                check_links(&library, &tx, &actions);
+                continue;
+            }
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+        };
+        rest_contexts(&mut loaded);
         match event {
             PluginEvent::Shutdown => break,
             PluginEvent::Reload => {
@@ -698,6 +808,7 @@ fn run(
                 start_sources(&mut loaded, &syncing);
                 publish(&loaded);
                 offer(&loaded);
+                check_links(&library, &tx, &actions);
             }
             PluginEvent::Enable(id, on) => {
                 let mut enabled: BTreeSet<String> = library
@@ -885,6 +996,23 @@ fn run(
                             .map_err(|_| "The plugin gave no stream link".to_string()),
                         Err(error) => Err(error),
                     },
+                };
+                let _ = reply.send(answer);
+            }
+            PluginEvent::Catalogue {
+                plugin,
+                function,
+                args,
+                reply,
+            } => {
+                let target = loaded
+                    .iter_mut()
+                    .find(|p| p.info.manifest.id == plugin && p.info.enabled);
+                let answer = match target {
+                    None => Err(format!(
+                        "Turn on the plugin {plugin} in Settings › Plugins to use it"
+                    )),
+                    Some(target) => catalogue_answer(target, &function, args),
                 };
                 let _ = reply.send(answer);
             }
@@ -1339,24 +1467,12 @@ fn source_plugin<'a>(loaded: &'a mut [Loaded], id: &str) -> Option<&'a mut Loade
 
 /// Read a source plugin's description and whether it is signed in.
 fn refresh_source(plugin: &mut Loaded, library: &Library) {
-    let defines = |plugin: &Loaded, name: &str| {
-        plugin
-            .ast
-            .as_ref()
-            .is_some_and(|ast| ast.iter_functions().any(|f| f.name == name))
-    };
-    plugin.info.lyrics = plugin.ast.as_ref().is_some_and(|ast| {
-        ast.iter_functions()
-            .any(|f| f.name == "lyrics" && f.params.len() == 1)
-    });
-    plugin.info.translates = plugin.ast.as_ref().is_some_and(|ast| {
-        ast.iter_functions()
-            .any(|f| f.name == "translate" && f.params.len() == 2)
-    });
+    plugin.info.lyrics = defines(plugin, "lyrics", Some(1));
+    plugin.info.translates = defines(plugin, "translate", Some(2));
     // Needle fetches the links a source gives it, so being one needs the network permission:
     // otherwise a plugin could send library data out inside a link.
     if !plugin.info.enabled
-        || !(plugin.native.is_some() || defines(plugin, "source"))
+        || !(plugin.native.is_some() || defines(plugin, "source", None))
         || !plugin
             .info
             .manifest
@@ -1430,6 +1546,124 @@ fn refresh_source(plugin: &mut Loaded, library: &Library) {
     });
 }
 
+/// Where a plugin's songs are from, for the apps' source marks: catalogue sources and music
+/// servers (a plugin turned off keeps what it was last seen as).
+fn item_source(plugin: &Loaded) -> Option<crate::catalogue::ItemSource> {
+    use crate::catalogue::{ItemSource, SourceKind};
+    let kind = if plugin.info.catalogue.is_some() {
+        SourceKind::Catalogue
+    } else if plugin.info.source.is_some() || plugin.info.builtin {
+        SourceKind::Server
+    } else {
+        return None;
+    };
+    Some(ItemSource {
+        id: plugin.info.manifest.id.clone(),
+        name: plugin
+            .info
+            .catalogue
+            .as_ref()
+            .map(|c| c.name.clone())
+            .or_else(|| plugin.info.source.as_ref().map(|s| s.name.clone()))
+            .unwrap_or_else(|| plugin.info.manifest.name.clone()),
+        mark: plugin.info.manifest.mark.clone(),
+        kind,
+    })
+}
+
+/// Read whether a plugin is a catalogue source (it defines `catalogue()` and may use the
+/// network, as a music source must), and what it can do.
+fn refresh_catalogue(plugin: &mut Loaded, library: &Library) {
+    plugin.info.catalogue = None;
+    if !plugin.info.enabled
+        || plugin.native.is_some()
+        || !plugin
+            .info
+            .manifest
+            .permissions
+            .contains(&Permission::Network)
+        || !defines(plugin, "catalogue", Some(0))
+    {
+        return;
+    }
+    let about = call_source(plugin, "catalogue", vec![])
+        .ok()
+        .and_then(|d| serde_json::to_value(&d).ok())
+        .unwrap_or_default();
+    let id = plugin.info.manifest.id.clone();
+    let mut info =
+        crate::catalogue::CatalogueInfo::from_value(&id, &plugin.info.manifest.name, &about);
+    info.mark = plugin.info.manifest.mark.clone();
+    // Kept, so its songs stay stream-only while the plugin is off.
+    let mut stream_only: BTreeSet<String> = library
+        .get_json(STREAM_ONLY_KEY)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let changed = if info.stream_only {
+        stream_only.insert(id.clone())
+    } else {
+        stream_only.remove(&id)
+    };
+    if changed && let Err(error) = library.set_json(STREAM_ONLY_KEY, &stream_only) {
+        crate::logfile::warn(format!(
+            "Could not save a source's stream-only flag: {error:#}"
+        ));
+    }
+    crate::sources::set_stream_only(&id, info.stream_only);
+    plugin.info.catalogue = Some(info);
+}
+
+/// A catalogue source's answer to one of its functions, as JSON. Functions it did not say it
+/// can do are refused; a function it does not define gives an error, not "nothing".
+fn catalogue_answer(
+    plugin: &mut Loaded,
+    function: &str,
+    args: Vec<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    let Some(info) = plugin.info.catalogue.clone() else {
+        return Err(format!(
+            "{} is not a catalogue source",
+            plugin.info.manifest.name
+        ));
+    };
+    let Some((_, needs)) = CATALOGUE_FUNCTIONS.iter().find(|(f, _)| *f == function) else {
+        return Err(format!("A catalogue source has no function {function}"));
+    };
+    let can = &info.capabilities;
+    let allowed = match *needs {
+        "search" => can.search,
+        "album" => can.album,
+        "artist" => can.artist,
+        "playlist" => can.playlist,
+        "home" => can.home,
+        "radio" => can.radio,
+        "song" => can.song,
+        "library" => can.library,
+        _ => true,
+    };
+    if !allowed {
+        return Err(format!("{} cannot do that", info.name));
+    }
+    if !defines(plugin, function, Some(args.len())) {
+        // A notice the plugin does not want is fine.
+        if function == "stream_failed" {
+            return Ok(serde_json::Value::Null);
+        }
+        return Err(format!(
+            "{} has no {function}() with {} arguments",
+            info.name,
+            args.len()
+        ));
+    }
+    let args = args
+        .into_iter()
+        .map(|a| rhai::serde::to_dynamic(a).map_err(|e| e.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let value = call_source(plugin, function, args)?;
+    serde_json::to_value(&value).map_err(|e| e.to_string())
+}
+
 /// The message a script threw, without the engine's wrapping.
 fn plain_error(error: &EvalAltResult) -> String {
     match error {
@@ -1444,6 +1678,17 @@ fn plain_error(error: &EvalAltResult) -> String {
 fn call_source(plugin: &mut Loaded, name: &str, args: Vec<Dynamic>) -> Result<Dynamic, String> {
     if let Some(native) = &plugin.native {
         return call_native(native, name, &args).inspect_err(|message| {
+            crate::logfile::warn(format!(
+                "Source {} failed in {name}: {message}",
+                plugin.info.manifest.id
+            ))
+        });
+    }
+    if let Some(js) = &mut plugin.js {
+        if !plugin.info.enabled {
+            return Ok(Dynamic::UNIT);
+        }
+        return call_js(js, name, &args).inspect_err(|message| {
             crate::logfile::warn(format!(
                 "Source {} failed in {name}: {message}",
                 plugin.info.manifest.id
@@ -1521,6 +1766,18 @@ fn call_native(
 
 /// Call `name` if the plugin defines it; failures are recorded on the plugin, not raised.
 fn call(plugin: &mut Loaded, name: &str, args: Vec<Dynamic>) -> Result<Dynamic, String> {
+    if let Some(js) = &mut plugin.js {
+        if !plugin.info.enabled {
+            return Ok(Dynamic::UNIT);
+        }
+        return call_js(js, name, &args).inspect_err(|message| {
+            crate::logfile::warn(format!(
+                "Plugin {} failed in {name}: {message}",
+                plugin.info.manifest.id
+            ));
+            plugin.info.error = Some(format!("{name}: {message}"));
+        });
+    }
     let Some(ast) = &plugin.ast else {
         return Ok(Dynamic::UNIT);
     };
@@ -1561,6 +1818,8 @@ fn built_in_subsonic(library: &Library) -> Loaded {
                 entry: String::new(),
                 permissions: [Permission::Network].into(),
                 opens: vec![],
+                heavy: false,
+                mark: None,
             },
             folder: PathBuf::new(),
             enabled: true,
@@ -1574,9 +1833,11 @@ fn built_in_subsonic(library: &Library) -> Loaded {
             official: true,
             verified: true,
             builtin: true,
+            catalogue: None,
         },
         engine: Engine::new_raw(),
         ast: None,
+        js: None,
         scope: Scope::new(),
         effects: vec![],
         native: Some(crate::subsonic::Subsonic::new(library.clone())),
@@ -1658,6 +1919,8 @@ fn load_all(
                             entry: default_entry(),
                             permissions: BTreeSet::new(),
                             opens: vec![],
+                            heavy: false,
+                            mark: None,
                         },
                         folder: dir,
                         enabled: false,
@@ -1671,9 +1934,11 @@ fn load_all(
                         official: false,
                         verified: false,
                         builtin: false,
+                        catalogue: None,
                     },
                     engine: Engine::new_raw(),
                     ast: None,
+                    js: None,
                     scope: Scope::new(),
                     effects: vec![],
                     native: None,
@@ -1688,13 +1953,20 @@ fn load_all(
             continue;
         }
         let is_enabled = enabled.contains(&manifest.id);
-        let engine = engine_for(
+        let javascript = is_javascript(&manifest);
+        let api = Arc::new(HostApi::new(
             &manifest,
             &dir,
             library.clone(),
             actions.clone(),
             now_playing.clone(),
-        );
+            javascript,
+        ));
+        let engine = if javascript {
+            Engine::new_raw()
+        } else {
+            engine_for(api.clone())
+        };
         let mut plugin = Loaded {
             info: PluginInfo {
                 manifest: manifest.clone(),
@@ -1711,9 +1983,11 @@ fn load_all(
                 verified: is_official(&dir, &manifest.id)
                     && unedited_version(&dir, &manifest.id).is_some(),
                 builtin: false,
+                catalogue: None,
             },
             engine,
             ast: None,
+            js: None,
             scope: Scope::new(),
             effects: vec![],
             native: None,
@@ -1723,21 +1997,42 @@ fn load_all(
             loaded.push(plugin);
             continue;
         }
-        match std::fs::read_to_string(dir.join(&manifest.entry))
-            .context("Cannot read the script")
-            .and_then(|source| {
-                plugin
-                    .engine
-                    .compile(&source)
-                    .map_err(|e| anyhow::anyhow!("{e}"))
-            }) {
-            Ok(ast) => {
-                plugin.ast = Some(ast);
+        let source =
+            std::fs::read_to_string(dir.join(&manifest.entry)).context("Cannot read the script");
+        let compiled = if javascript {
+            // Nothing runs before the plugin is turned on: its script starts then.
+            source.map(|source| {
+                plugin.js = Some(JsPlugin::new(api.clone(), &manifest.entry, source));
+            })
+        } else {
+            source
+                .and_then(|source| {
+                    plugin
+                        .engine
+                        .compile(&source)
+                        .map_err(|e| anyhow::anyhow!("{e}"))
+                })
+                .map(|ast| {
+                    // A catalogue source's requests all count against its budget.
+                    if ast.iter_functions().any(|f| f.name == "catalogue") {
+                        api.budget_all
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    plugin.ast = Some(ast);
+                })
+        };
+        match compiled {
+            Ok(()) => {
                 if is_enabled {
                     if let Some(ast) = &plugin.ast
                         && let Err(error) = plugin.engine.run_ast_with_scope(&mut plugin.scope, ast)
                     {
                         plugin.info.error = Some(error.to_string());
+                    }
+                    if let Some(js) = &mut plugin.js
+                        && let Err(error) = js.start()
+                    {
+                        plugin.info.error = Some(error);
                     }
                     let _ = call(&mut plugin, "on_load", vec![]);
                     if let Ok(list) = call(&mut plugin, "commands", vec![]) {
@@ -1771,6 +2066,91 @@ fn load_all(
     loaded
 }
 
+/// Whether a plugin's script is JavaScript.
+fn is_javascript(manifest: &Manifest) -> bool {
+    Path::new(&manifest.entry)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("js") || e.eq_ignore_ascii_case("mjs"))
+}
+
+/// Whether the plugin defines `name` (with `params` parameters, for Rhai; JavaScript does not
+/// count them).
+fn defines(plugin: &mut Loaded, name: &str, params: Option<usize>) -> bool {
+    if let Some(js) = &mut plugin.js {
+        return plugin.info.enabled && js.defines(name);
+    }
+    plugin.ast.as_ref().is_some_and(|ast| {
+        ast.iter_functions()
+            .any(|f| f.name == name && params.is_none_or(|n| f.params.len() == n))
+    })
+}
+
+/// Call a JavaScript plugin's function with Rhai's values (as JSON both ways).
+fn call_js(js: &mut JsPlugin, name: &str, args: &[Dynamic]) -> Result<Dynamic, String> {
+    let args: Vec<serde_json::Value> = args
+        .iter()
+        .map(|a| serde_json::to_value(a).unwrap_or(serde_json::Value::Null))
+        .collect();
+    let value = js.call(name, &args)?;
+    rhai::serde::to_dynamic(value).map_err(|e| e.to_string())
+}
+
+/// A check of the plugins' links for updates is under way.
+static CHECKING_LINKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Once a day: look at the links plugins came from for newer versions, beside the plugin
+/// thread. Updates that may do nothing more are installed (and the plugins load again);
+/// ones that may do more wait for the listener (see `plugin_link::waiting_updates`).
+fn check_links(
+    library: &Library,
+    tx: &Sender<PluginEvent>,
+    actions: &Arc<dyn Fn(HostAction) + Send + Sync>,
+) {
+    use std::sync::atomic::Ordering;
+    let folder = library.directory.join("plugins");
+    let now = chrono::Utc::now().timestamp();
+    if !crate::plugin_link::due(&folder, now) || CHECKING_LINKS.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let (tx, actions) = (tx.clone(), actions.clone());
+    std::thread::spawn(move || {
+        let updates = crate::plugin_link::check_updates(&folder, false, now);
+        for (name, version) in &updates.applied {
+            actions(HostAction::Notify(format!("Updated {name} to {version}.")));
+        }
+        for offer in &updates.waiting {
+            actions(HostAction::Notify(format!(
+                "{} {} asks to do more than before. Open Settings › Plugins to look.",
+                offer.name, offer.version
+            )));
+        }
+        for (id, error) in &updates.failed {
+            crate::logfile::warn(format!(
+                "Could not check the plugin {id} for updates: {error}"
+            ));
+        }
+        if !updates.applied.is_empty() {
+            let _ = tx.send(PluginEvent::Reload);
+        }
+        CHECKING_LINKS.store(false, Ordering::SeqCst);
+    });
+}
+
+/// Let the JavaScript contexts that rested for ten minutes go.
+fn rest_contexts(loaded: &mut [Loaded]) {
+    let now = std::time::Instant::now();
+    for plugin in loaded {
+        if let Some(js) = &mut plugin.js
+            && js.rest(now)
+        {
+            crate::logfile::info(format!(
+                "Plugin {} rested; its JavaScript stopped until it is needed",
+                plugin.info.manifest.id
+            ));
+        }
+    }
+}
+
 pub fn read_manifest(dir: &Path) -> Result<Manifest> {
     let text =
         std::fs::read_to_string(dir.join("plugin.toml")).context("Cannot read plugin.toml")?;
@@ -1785,6 +2165,16 @@ pub fn read_manifest(dir: &Path) -> Result<Manifest> {
     }
     if manifest.entry.contains("..") || Path::new(&manifest.entry).is_absolute() {
         bail!("The entry script must be inside the plugin folder");
+    }
+    let mut manifest = manifest;
+    if let Some(mark) = &manifest.mark
+        && let Err(why) = crate::catalogue::valid_mark(mark)
+    {
+        crate::logfile::warn(format!(
+            "Plugin {}: its mark is left out: {why}",
+            manifest.id
+        ));
+        manifest.mark = None;
     }
     Ok(manifest)
 }
@@ -1855,14 +2245,9 @@ fn ids(array: Array) -> Vec<String> {
 }
 
 /// An engine with safety limits and the host functions this plugin's permissions allow.
-/// Functions outside its permissions exist but fail with a clear message.
-fn engine_for(
-    manifest: &Manifest,
-    folder: &Path,
-    library: Library,
-    actions: Arc<dyn Fn(HostAction) + Send + Sync>,
-    now_playing: Arc<Mutex<Option<Track>>>,
-) -> Engine {
+/// Functions outside its permissions exist but fail with a clear message. The functions
+/// themselves (and their checks) are [`HostApi`]'s, shared with JavaScript plugins.
+fn engine_for(api: Arc<HostApi>) -> Engine {
     let mut engine = Engine::new();
     engine.set_max_operations(2_000_000);
     engine.set_max_call_levels(48);
@@ -1873,62 +2258,52 @@ fn engine_for(
     engine.set_max_array_size(50_000);
     engine.set_max_map_size(200_000);
     engine.disable_symbol("eval");
-    let permissions = manifest.permissions.clone();
-    let name = manifest.name.clone();
-    let id = manifest.id.clone();
-    let allowed = move |p: Permission| -> Result<(), Fail> {
-        if permissions.contains(&p) {
-            Ok(())
-        } else {
-            Err(fail(format!(
-                "{name} did not ask for permission to {}",
-                p.describe().to_lowercase()
-            )))
+    let json = |value: serde_json::Value| -> Result<Dynamic, Fail> {
+        rhai::serde::to_dynamic(value).map_err(|e| fail(e.to_string()))
+    };
+    let optional = |value: Option<serde_json::Value>| -> Result<Dynamic, Fail> {
+        match value {
+            Some(value) => rhai::serde::to_dynamic(value).map_err(|e| fail(e.to_string())),
+            None => Ok(Dynamic::UNIT),
+        }
+    };
+    let text_or_unit = |value: Option<String>| -> Dynamic {
+        match value {
+            Some(text) => text.into(),
+            None => Dynamic::UNIT,
         }
     };
 
     {
-        let (label, actions) = (manifest.name.clone(), actions.clone());
-        engine.register_fn("notify", move |text: &str| {
-            actions(HostAction::Notify(format!("{label}: {text}")))
-        });
+        let api = api.clone();
+        engine.register_fn("notify", move |text: &str| api.notify(text));
     }
     {
-        let id = manifest.id.clone();
-        engine.register_fn("log", move |text: &str| {
-            crate::logfile::info(format!("[plugin {id}] {text}"))
-        });
+        let api = api.clone();
+        engine.register_fn("log", move |text: &str| api.log(text));
     }
     engine.register_fn("now", || chrono::Utc::now().timestamp());
     {
-        let now_playing = now_playing.clone();
+        let api = api.clone();
         engine.register_fn("now_playing", move || -> Dynamic {
-            match &*now_playing.lock().unwrap_or_else(|p| p.into_inner()) {
-                Some(track) => track_map(track).into(),
+            match api.now_playing() {
+                Some(track) => track_map(&track).into(),
                 None => Dynamic::UNIT,
             }
         });
     }
     // Library
     {
-        let (library, allowed) = (library.clone(), allowed.clone());
+        let api = api.clone();
         engine.register_fn("library_search", move |rule: &str| -> Result<Array, Fail> {
-            allowed(Permission::LibraryRead)?;
-            let tracks = library.search(rule).map_err(|e| fail(format!("{e:#}")))?;
-            Ok(tracks
-                .iter()
-                .take(10_000)
-                .map(|t| Dynamic::from(track_map(t)))
-                .collect())
+            let tracks = api.library_search(rule).map_err(fail)?;
+            Ok(tracks.iter().map(|t| Dynamic::from(track_map(t))).collect())
         });
     }
     {
-        let (library, allowed) = (library.clone(), allowed.clone());
+        let api = api.clone();
         engine.register_fn("recent_listens", move |count: i64| -> Result<Array, Fail> {
-            allowed(Permission::LibraryRead)?;
-            let listens = library
-                .history(count.clamp(1, 1000) as usize)
-                .map_err(|e| fail(format!("{e:#}")))?;
+            let listens = api.recent_listens(count).map_err(fail)?;
             Ok(listens
                 .iter()
                 .map(|l| Dynamic::from(listen_map(l)))
@@ -1936,47 +2311,20 @@ fn engine_for(
         });
     }
     {
-        let (library, allowed, actions) = (library.clone(), allowed.clone(), actions.clone());
+        let api = api.clone();
         engine.register_fn(
             "set_rating",
             move |track: &str, stars: i64| -> Result<(), Fail> {
-                allowed(Permission::LibraryWrite)?;
-                library
-                    .rate(track, stars.clamp(0, 5))
-                    .map_err(|e| fail(format!("{e:#}")))?;
-                actions(HostAction::LibraryChanged);
-                Ok(())
+                api.set_rating(track, stars).map_err(fail)
             },
         );
     }
     {
-        let (library, allowed, actions, plugin) = (
-            library.clone(),
-            allowed.clone(),
-            actions.clone(),
-            id.clone(),
-        );
+        let api = api.clone();
         engine.register_fn(
             "save_playlist",
             move |name: &str, tracks: Array| -> Result<(), Fail> {
-                allowed(Permission::LibraryWrite)?;
-                // One playlist per plugin and name, so running a command again updates it.
-                let id = format!(
-                    "plugin-{plugin}-{}",
-                    &blake3::hash(name.as_bytes()).to_hex()[..12]
-                );
-                library
-                    .save_playlist(&Playlist {
-                        id,
-                        name: name.to_string(),
-                        query: None,
-                        track_ids: ids(tracks),
-                        updated_at: chrono::Utc::now().timestamp(),
-                        ..Default::default()
-                    })
-                    .map_err(|e| fail(format!("{e:#}")))?;
-                actions(HostAction::LibraryChanged);
-                Ok(())
+                api.save_playlist(name, ids(tracks)).map_err(fail)
             },
         );
     }
@@ -1986,11 +2334,9 @@ fn engine_for(
         ("enqueue", HostAction::Enqueue),
         ("play_next", HostAction::PlayNext),
     ] {
-        let (allowed, actions) = (allowed.clone(), actions.clone());
+        let api = api.clone();
         engine.register_fn(function, move |tracks: Array| -> Result<(), Fail> {
-            allowed(Permission::Playback)?;
-            actions(make(ids(tracks)));
-            Ok(())
+            api.playback(make(ids(tracks))).map_err(fail)
         });
     }
     for (function, action) in [
@@ -1998,182 +2344,112 @@ fn engine_for(
         ("next_track", HostAction::Next),
         ("previous_track", HostAction::Previous),
     ] {
-        let (allowed, actions) = (allowed.clone(), actions.clone());
+        let api = api.clone();
         engine.register_fn(function, move || -> Result<(), Fail> {
-            allowed(Permission::Playback)?;
-            actions(action.clone());
-            Ok(())
+            api.playback(action.clone()).map_err(fail)
         });
     }
     // Sound effects
     {
-        let (allowed, actions, plugin) = (allowed.clone(), actions.clone(), id.clone());
+        let api = api.clone();
         engine.register_fn(
             "set_effect",
             move |effect: &str, param: &str, value: f64| -> Result<(), Fail> {
-                allowed(Permission::Audio)?;
-                if !value.is_finite() {
-                    return Err(fail("The value must be a number"));
-                }
-                actions(HostAction::EffectParam {
-                    plugin: plugin.clone(),
-                    effect: effect.into(),
-                    param: param.into(),
-                    value: value as f32,
-                });
-                Ok(())
+                api.set_effect(effect, param, value).map_err(fail)
             },
         );
     }
     {
-        let (allowed, actions, plugin) = (allowed.clone(), actions.clone(), id.clone());
+        let api = api.clone();
         engine.register_fn(
             "effect_on",
             move |effect: &str, on: bool| -> Result<(), Fail> {
-                allowed(Permission::Audio)?;
-                actions(HostAction::EffectOn {
-                    plugin: plugin.clone(),
-                    effect: effect.into(),
-                    on,
-                });
-                Ok(())
+                api.effect_on(effect, on).map_err(fail)
             },
         );
     }
     // Network
     {
-        let allowed = allowed.clone();
+        let api = api.clone();
         engine.register_fn("http_get", move |url: &str| -> Result<String, Fail> {
-            allowed(Permission::Network)?;
-            web(client().map_err(|e| fail(e.to_string()))?.get(url))
+            api.http_get(url).map_err(fail)
         });
     }
     {
-        let allowed = allowed.clone();
+        let api = api.clone();
         engine.register_fn(
             "http_post_json",
             move |url: &str, body: Dynamic| -> Result<String, Fail> {
-                allowed(Permission::Network)?;
                 let json = serde_json::to_string(&body).map_err(|e| fail(e.to_string()))?;
-                web(client()
-                    .map_err(|e| fail(e.to_string()))?
-                    .post(url)
-                    .header("Content-Type", "application/json")
-                    .body(json))
+                api.http_post_json(url, json).map_err(fail)
+            },
+        );
+    }
+    {
+        let api = api.clone();
+        engine.register_fn(
+            "http_request",
+            move |request: Map| -> Result<Dynamic, Fail> {
+                let request = serde_json::to_value(Dynamic::from(request))
+                    .map_err(|e| fail(e.to_string()))?;
+                json(api.http_request(&request).map_err(fail)?)
             },
         );
     }
     // Asking the person: type something, or choose a file.
     {
-        let (allowed, actions, name) = (allowed.clone(), actions.clone(), manifest.name.clone());
+        let api = api.clone();
         engine.register_fn(
             "ask_text",
             move |title: &str, prompt: &str| -> Result<Dynamic, Fail> {
-                allowed(Permission::Ask)?;
-                let question = Question::Text {
-                    title: title.into(),
-                    prompt: prompt.into(),
-                    default: String::new(),
-                };
-                Ok(
-                    match ask(&actions, &name, question).and_then(|v| v.as_str().map(String::from))
-                    {
-                        Some(text) => text.into(),
-                        None => Dynamic::UNIT,
-                    },
-                )
+                Ok(text_or_unit(api.ask_text(title, prompt, "").map_err(fail)?))
             },
         );
     }
     {
-        let (allowed, actions, name) = (allowed.clone(), actions.clone(), manifest.name.clone());
+        let api = api.clone();
         engine.register_fn(
             "ask_text",
             move |title: &str, prompt: &str, default: &str| -> Result<Dynamic, Fail> {
-                allowed(Permission::Ask)?;
-                let question = Question::Text {
-                    title: title.into(),
-                    prompt: prompt.into(),
-                    default: default.into(),
-                };
-                Ok(
-                    match ask(&actions, &name, question).and_then(|v| v.as_str().map(String::from))
-                    {
-                        Some(text) => text.into(),
-                        None => Dynamic::UNIT,
-                    },
-                )
+                Ok(text_or_unit(
+                    api.ask_text(title, prompt, default).map_err(fail)?,
+                ))
             },
         );
     }
     {
-        let (allowed, actions, name) = (allowed.clone(), actions.clone(), manifest.name.clone());
+        let api = api.clone();
         engine.register_fn(
             "pick_file",
             move |title: &str, extensions: Array| -> Result<Dynamic, Fail> {
-                allowed(Permission::Ask)?;
-                let extensions = extensions
-                    .into_iter()
-                    .filter_map(|e| e.into_string().ok())
-                    .map(|e| e.trim_start_matches('.').to_lowercase())
-                    .collect();
-                let question = Question::File {
-                    title: title.into(),
-                    extensions,
-                };
-                match ask(&actions, &name, question) {
-                    Some(file) => rhai::serde::to_dynamic(&file).map_err(|e| fail(e.to_string())),
-                    None => Ok(Dynamic::UNIT),
-                }
+                optional(api.pick_file(title, ids(extensions)).map_err(fail)?)
             },
         );
     }
     // Helpers for talking to servers (a source's sign-in, for example).
-    engine.register_fn("md5", |text: &str| {
-        format!("{:x}", md5::compute(text.as_bytes()))
-    });
-    engine.register_fn("random_text", |length: i64| {
-        use rand::Rng;
-        rand::thread_rng()
-            .sample_iter(&rand::distributions::Alphanumeric)
-            .take(length.clamp(1, 256) as usize)
-            .map(char::from)
-            .collect::<String>()
-    });
-    engine.register_fn("url_encode", |text: &str| {
-        let mut out = String::new();
-        for byte in text.bytes() {
-            if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
-                out.push(byte as char);
-            } else {
-                out += &format!("%{byte:02X}");
-            }
-        }
-        out
-    });
+    engine.register_fn("md5", crate::plugin_api::md5_text);
+    engine.register_fn("random_text", crate::plugin_api::random_text);
+    engine.register_fn("url_encode", crate::plugin_api::url_encode);
     // Secrets (a password), kept in Windows' Credential Manager under the plugin's name.
     {
-        let plugin = id.clone();
+        let api = api.clone();
         engine.register_fn("secret", move |key: &str| -> Result<Dynamic, Fail> {
-            match crate::secrets::plugin::get(&plugin, key).map_err(|e| fail(format!("{e:#}")))? {
-                Some(value) => Ok(value.into()),
-                None => Ok(Dynamic::UNIT),
-            }
+            Ok(text_or_unit(api.secret(key).map_err(fail)?))
         });
     }
     {
-        let plugin = id.clone();
+        let api = api.clone();
         engine.register_fn(
             "set_secret",
             move |key: &str, value: &str| -> Result<(), Fail> {
-                crate::secrets::plugin::set(&plugin, key, value).map_err(|e| fail(format!("{e:#}")))
+                api.set_secret(key, value).map_err(fail)
             },
         );
     }
     {
-        let plugin = id.clone();
+        let api = api.clone();
         engine.register_fn("delete_secret", move |key: &str| -> Result<(), Fail> {
-            crate::secrets::plugin::delete(&plugin, key).map_err(|e| fail(format!("{e:#}")))
+            api.delete_secret(key).map_err(fail)
         });
     }
     engine.register_fn("parse_json", |text: &str| -> Result<Dynamic, Fail> {
@@ -2181,95 +2457,68 @@ fn engine_for(
     });
     // Files, confined to the plugin folder
     {
-        let (allowed, folder) = (allowed.clone(), folder.to_path_buf());
+        let api = api.clone();
         engine.register_fn("read_file", move |name: &str| -> Result<String, Fail> {
-            allowed(Permission::Files)?;
-            std::fs::read_to_string(inside(&folder, name)?).map_err(|e| fail(e.to_string()))
+            api.read_file(name).map_err(fail)
         });
     }
     {
-        let (allowed, folder) = (allowed.clone(), folder.to_path_buf());
+        let api = api.clone();
         engine.register_fn(
             "write_file",
             move |name: &str, text: &str| -> Result<(), Fail> {
-                allowed(Permission::Files)?;
-                let path = inside(&folder, name)?;
-                // A folder inside the plugin's own (such as "themes") is made when needed.
-                if let Some(parent) = path.parent() {
-                    std::fs::create_dir_all(parent).map_err(|e| fail(e.to_string()))?;
-                }
-                std::fs::write(path, text).map_err(|e| fail(e.to_string()))
+                api.write_file(name, text).map_err(fail)
             },
         );
     }
     // Per-plugin settings, stored in the library
     {
-        let (library, plugin) = (library.clone(), id.clone());
+        let api = api.clone();
         engine.register_fn("setting", move |key: &str| -> Dynamic {
-            let all: HashMap<String, serde_json::Value> = library
-                .get_json(&format!("plugin:{plugin}"))
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            all.get(key)
-                .and_then(|v| serde_json::from_value::<Dynamic>(v.clone()).ok())
+            api.setting(key)
+                .and_then(|v| serde_json::from_value::<Dynamic>(v).ok())
                 .unwrap_or(Dynamic::UNIT)
         });
     }
     {
-        let (library, plugin) = (library.clone(), id.clone());
+        let api = api.clone();
         engine.register_fn(
             "set_setting",
             move |key: &str, value: Dynamic| -> Result<(), Fail> {
-                let storage = format!("plugin:{plugin}");
-                let mut all: HashMap<String, serde_json::Value> = library
-                    .get_json(&storage)
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default();
-                all.insert(
-                    key.into(),
-                    serde_json::to_value(&value).map_err(|e| fail(e.to_string()))?,
-                );
-                library
-                    .set_json(&storage, &all)
-                    .map_err(|e| fail(format!("{e:#}")))
+                let value = serde_json::to_value(&value).map_err(|e| fail(e.to_string()))?;
+                api.set_setting(key, value).map_err(fail)
+            },
+        );
+    }
+    // A cache with a maximum age, in the plugin's own folder.
+    {
+        let api = api.clone();
+        engine.register_fn("cache_get", move |key: &str| -> Result<Dynamic, Fail> {
+            optional(api.cache_get(key))
+        });
+    }
+    {
+        let api = api.clone();
+        engine.register_fn(
+            "cache_set",
+            move |key: &str, value: Dynamic, max_age: i64| -> Result<(), Fail> {
+                let value = serde_json::to_value(&value).map_err(|e| fail(e.to_string()))?;
+                api.cache_set(key, &value, max_age).map_err(fail)
+            },
+        );
+    }
+    // Heavy work in a short-lived JavaScript context (for plugins with heavy = true).
+    {
+        let api = api.clone();
+        engine.register_fn(
+            "run_heavy",
+            move |code: &str, input: Dynamic| -> Result<Dynamic, Fail> {
+                let input = serde_json::to_value(&input).map_err(|e| fail(e.to_string()))?;
+                json(api.run_heavy(code, &input).map_err(fail)?)
             },
         );
     }
     engine
-}
-
-fn web(request: reqwest::blocking::RequestBuilder) -> Result<String, Fail> {
-    let response = request
-        .timeout(Duration::from_secs(15))
-        .send()
-        .map_err(|e| fail(crate::sources::http_error(&e)))?;
-    let status = response.status();
-    let text = response
-        .text()
-        .map_err(|e| fail(crate::sources::http_error(&e)))?;
-    if !status.is_success() {
-        return Err(fail(format!("The server answered {status}")));
-    }
-    Ok(text.chars().take(1 << 20).collect())
-}
-
-fn inside(folder: &Path, name: &str) -> Result<PathBuf, Fail> {
-    let path = Path::new(name);
-    // `\` and `:` are refused everywhere, so a plugin names the same files on every system.
-    if name.is_empty()
-        || name.contains(['\\', ':'])
-        || path.is_absolute()
-        || path
-            .components()
-            .any(|c| !matches!(c, std::path::Component::Normal(_)))
-    {
-        return Err(fail(
-            "Plugins can only use files inside their own folder, such as \"notes.txt\" or \"themes/dark.toml\"",
-        ));
-    }
-    Ok(folder.join(path))
 }
 
 /// Example plugins shipped with Needle: (folder name, manifest, script).
@@ -2684,7 +2933,7 @@ fn manifest_unchanged(dir: &Path, name: &str) -> bool {
 }
 
 /// "1.2.0" is newer than "1.1.9"; missing parts count as 0.
-fn newer_version(candidate: &str, than: &str) -> bool {
+pub(crate) fn newer_version(candidate: &str, than: &str) -> bool {
     let parts = |v: &str| -> Vec<u64> {
         v.trim()
             .trim_start_matches('v')
@@ -2855,6 +3104,7 @@ pub fn install_examples(library: &Library) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugin_api::inside;
     use std::time::Instant;
 
     #[test]
