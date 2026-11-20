@@ -942,8 +942,8 @@ impl AppView {
                             )
                             .child(faint("Double-click a track to start.", cx)),
                         Some(track) => {
-                            let album = super::album_page(track);
-                            let artist = Page::Artist(track.artist.clone());
+                            let album = self.album_target(track);
+                            let artist = self.artist_target(track);
                             div()
                                 .flex_shrink()
                                 .min_w_0()
@@ -1018,7 +1018,7 @@ impl AppView {
                                 faint(
                                     current
                                         .as_ref()
-                                        .map(|t| format_duration(t.duration))
+                                        .map(|t| super::widgets::length(t.duration))
                                         .unwrap_or_else(|| "0:00".into()),
                                     cx,
                                 )
@@ -1819,7 +1819,7 @@ impl AppView {
                                             .child("Nothing playing")
                                             .into_any_element(),
                                         Some(track) => {
-                                            let album = super::album_page(track);
+                                            let album = self.album_target(track);
                                             // Centred by its row, so the hover style (which
                                             // knows nothing of alignment) cannot move it.
                                             // The song's source mark before it (this

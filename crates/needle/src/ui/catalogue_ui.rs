@@ -8,13 +8,12 @@ use super::{
     widgets::{SidewaysOnly as _, cover, display, faint, glyph, meta},
 };
 use gpui::{prelude::*, *};
-use gpui_component::{Disableable, button::ButtonVariants};
 use needle_core::{
     catalogue::{
         self, AlbumPage, ArtistPage, CatalogueAlbum, CatalogueArtist, CataloguePlaylist,
         CatalogueSong, HomePage, Kind, PlaylistPage, Seed, SourceResults,
     },
-    model::{Track, format_duration},
+    model::Track,
 };
 use std::{
     collections::HashSet,
@@ -107,6 +106,9 @@ pub struct CatState {
     /// Each source's home shelves (for Home).
     pub home: Vec<(catalogue::CatalogueInfo, HomePage)>,
     pub home_asked: Option<std::time::Instant>,
+    /// Whether a source's song is in the library (asked once per song; forgotten when the
+    /// library changes).
+    pub in_library: std::cell::RefCell<std::collections::HashMap<String, bool>>,
     /// Search's source groups opened with "All N": (source, "songs" | "albums" | ...).
     pub expanded: HashSet<(String, &'static str)>,
     /// The Search page's width when last drawn, for how many tiles fit in one row.
@@ -210,7 +212,33 @@ pub fn cover_path(url: &str) -> Option<String> {
 pub fn track_of(song: &CatalogueSong) -> Track {
     let mut track = catalogue::song_track(song);
     track.artwork = cover_path(&song.cover);
+    remember_ids(&track.id, song);
     track
+}
+
+/// A source's song's artist and album ids on its source, by its track id, for the links to its
+/// artist and album pages (the library's track has no place for them).
+static SONG_IDS: Mutex<Option<std::collections::HashMap<String, (String, String)>>> =
+    Mutex::new(None);
+
+fn remember_ids(track_id: &str, song: &CatalogueSong) {
+    SONG_IDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(Default::default)
+        .insert(
+            track_id.to_string(),
+            (song.artist_id.clone(), song.album_id.clone()),
+        );
+}
+
+fn song_ids(track_id: &str) -> Option<(String, String)> {
+    SONG_IDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()?
+        .get(track_id)
+        .cloned()
 }
 
 /// What a source's album or playlist page shows in its header.
@@ -221,6 +249,8 @@ pub struct SourceHeader {
     pub source: catalogue::ItemSource,
     /// Where the artist line goes (none for a playlist's owner).
     pub artist_page: Option<Page>,
+    /// A playlist (it shows as the library's playlists do).
+    pub playlist: bool,
 }
 
 fn seed(title: &str, by: &str) -> String {
@@ -269,6 +299,10 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(msg, Msg::Added(_)) {
+            // Songs came into the library: their links go to the library's pages now.
+            self.cat.in_library.borrow_mut().clear();
+        }
         match msg {
             Msg::Search(generation, found) => {
                 if generation == self.cat.search_gen {
@@ -282,15 +316,10 @@ impl AppView {
                 match result {
                     Ok(opened) => {
                         self.cat.opened_error = None;
-                        if !matches!(
-                            &page,
-                            Page::Catalogue {
-                                kind: CatKind::Artist,
-                                ..
-                            }
-                        ) {
-                            self.tracks = opened.songs().iter().map(track_of).collect();
-                            self.matched_total = self.tracks.len();
+                        self.tracks = opened.songs().iter().map(track_of).collect();
+                        self.matched_total = self.tracks.len();
+                        if let Opened::Artist(artist) = &*opened {
+                            self.fill_artist_page(artist);
                         }
                         self.cat.opened = Some((page, *opened));
                     }
@@ -303,7 +332,11 @@ impl AppView {
                 self.loading = false;
             }
             Msg::Art => {
-                // Covers that came: on the open page's songs, and the playing song.
+                // Covers that came: on the open artist page, its songs, and the playing song.
+                if let Some((_, Opened::Artist(artist))) = &self.cat.opened {
+                    let artist = artist.clone();
+                    self.fill_artist_page(&artist);
+                }
                 if let Some((_, opened)) = &self.cat.opened {
                     let songs = opened.songs();
                     for (track, song) in self.tracks.iter_mut().zip(songs) {
@@ -475,6 +508,130 @@ impl AppView {
         entries
     }
 
+    // ---- The artist page ----
+
+    /// A source's artist in Needle's own artist page: the same state a library artist fills
+    /// (`artist_view`, `groups`, the songs Play plays), from the source.
+    fn fill_artist_page(&mut self, page: &catalogue::ArtistPage) {
+        let name = page.artist.name.clone();
+        let banner = cover_path(&page.artist.cover).or_else(|| {
+            self.artist_view
+                .banner
+                .clone()
+                .filter(|_| self.artist_view.name == name)
+        });
+        let top: Vec<Track> = page.songs.iter().map(track_of).collect();
+        if self.artist_view.name != name {
+            self.artist_scroll.set_offset(point(px(0.), px(0.)));
+        }
+        self.artist_view = super::artist::ArtistView {
+            name: name.clone(),
+            top: top.clone(),
+            banner,
+            ..Default::default()
+        };
+        self.groups = page
+            .albums
+            .iter()
+            .chain(&page.singles)
+            .map(group_of)
+            .collect();
+        self.tracks = top;
+        self.matched_total = self.tracks.len();
+    }
+
+    /// The source of the artist page open now, when it is a source's artist.
+    pub(super) fn artist_page_source(&self) -> Option<catalogue::ItemSource> {
+        match &self.cat.opened {
+            Some((
+                page @ Page::Catalogue {
+                    kind: CatKind::Artist,
+                    ..
+                },
+                Opened::Artist(a),
+            )) if *page == self.page => Some(a.artist.source.clone()),
+            _ => None,
+        }
+    }
+
+    /// Radio from the open source artist, where the source has one.
+    pub(super) fn source_artist_radio(&mut self) {
+        let Some((_, Opened::Artist(a))) = &self.cat.opened else {
+            return;
+        };
+        let (source, id, name) = (
+            a.artist.source.id.clone(),
+            a.artist.id.clone(),
+            a.artist.name.clone(),
+        );
+        let (host, sender) = (self.plugins.clone(), self.sender.clone());
+        self.notify("Tuning in…");
+        std::thread::spawn(move || {
+            let result = match catalogue::source(&host, &source) {
+                Some(s) => s.radio(&Seed::Artist(id)).map_err(|e| format!("{e:#}")),
+                None => Err("That source is turned off.".into()),
+            };
+            let _ = sender.send(Event::Catalogue(Msg::Radio(result, name)));
+        });
+    }
+
+    // ---- Links from a song ----
+
+    /// The catalogue source of a song that is not in the library: its links go to the source's
+    /// pages. A song in the library (or a file, or a server's song) goes to the library's.
+    fn outside_library_source(&self, track: &Track) -> Option<catalogue::ItemSource> {
+        if !track.is_streamed() {
+            return None;
+        }
+        let source = catalogue::source_of(track).filter(|s| {
+            matches!(
+                s.kind,
+                catalogue::SourceKind::Catalogue | catalogue::SourceKind::BuiltIn
+            )
+        })?;
+        let known = self.cat.in_library.borrow().get(&track.id).copied();
+        let in_library = known.unwrap_or_else(|| {
+            let found = self
+                .library
+                .track(&track.id)
+                .ok()
+                .flatten()
+                .is_some_and(|t| !t.missing);
+            self.cat
+                .in_library
+                .borrow_mut()
+                .insert(track.id.clone(), found);
+            found
+        });
+        (!in_library).then_some(source)
+    }
+
+    /// Where a click on a song's artist goes.
+    pub(super) fn artist_target(&self, track: &Track) -> Page {
+        match self.outside_library_source(track) {
+            Some(source) => Page::Catalogue {
+                source: source.id,
+                kind: CatKind::Artist,
+                id: song_ids(&track.id).map(|(a, _)| a).unwrap_or_default(),
+                title: track.artist.clone(),
+            },
+            None => Page::Artist(track.artist.clone()),
+        }
+    }
+
+    /// Where a click on a song's album goes.
+    pub(super) fn album_target(&self, track: &Track) -> Page {
+        match self.outside_library_source(track) {
+            Some(source) => Page::Catalogue {
+                source: source.id,
+                kind: CatKind::Album,
+                id: song_ids(&track.id).map(|(_, a)| a).unwrap_or_default(),
+                title: track.album.clone(),
+            },
+            None => super::album_page(track),
+        }
+    }
+
     // ---- Pages ----
 
     /// The header of the open source album or playlist page.
@@ -519,6 +676,7 @@ impl AppView {
             cover.artwork = None;
         }
         Some(SourceHeader {
+            playlist: matches!(opened, Opened::Playlist(_)),
             cover,
             songs: opened.songs().to_vec(),
             source,
@@ -529,7 +687,10 @@ impl AppView {
     /// A source page opened: ask the source, on another thread.
     pub(super) fn load_catalogue_page(&mut self, cx: &mut Context<Self>) {
         let Page::Catalogue {
-            source, kind, id, ..
+            source,
+            kind,
+            id,
+            title,
         } = self.page.clone()
         else {
             return;
@@ -557,6 +718,16 @@ impl AppView {
                 let s = catalogue::source(&host, &source)
                     .ok_or_else(|| "That source is turned off.".to_string())?;
                 let err = |e: anyhow::Error| format!("{e:#}");
+                let name = s.info().name;
+                // No id (a song that came without one): the best match for that exact name.
+                let id = if id.trim().is_empty() {
+                    find_by_name(&*s, kind, &title).ok_or_else(|| match kind {
+                        CatKind::Artist => format!("{name} has no artist named “{title}”."),
+                        _ => format!("{name} has no album named “{title}”."),
+                    })?
+                } else {
+                    id.clone()
+                };
                 Ok(match kind {
                     CatKind::Album => Opened::Album(s.album(&id).map_err(err)?),
                     CatKind::Playlist => Opened::Playlist(s.playlist(&id, 0).map_err(err)?),
@@ -799,7 +970,7 @@ impl AppView {
                                 this.add_catalogue(vec![add.clone()]);
                             })),
                     )
-                    .child(faint(format_duration(song.duration), cx))
+                    .child(faint(super::widgets::length(song.duration), cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.play_catalogue(&list, i, &reason);
                         cx.notify();
@@ -1172,165 +1343,20 @@ impl AppView {
         }))
     }
 
-    /// A source's artist: their photo and name across the top as on Needle's artist page, top
-    /// songs, then albums and singles.
-    pub(super) fn catalogue_artist_page(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
-        let p = pal(cx);
-        let Some((_, Opened::Artist(page))) = &self.cat.opened else {
-            let line = self
-                .cat
-                .opened_error
-                .clone()
-                .unwrap_or_else(|| "Loading…".into());
-            return div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(meta(line, cx))
-                .into_any_element();
-        };
-        let artist = &page.artist;
-        let photo = cover_path(&artist.cover);
-        let songs = page.songs.clone();
-        let reason = format!("From {}", artist.name);
-        let photo_size = if width < 760. { 150. } else { 196. };
-        let banner = div()
-            .px_6()
-            .pt(px(34.))
-            .pb_6()
-            .flex()
-            .items_end()
-            .gap_5()
-            .child(
-                div()
-                    .rounded_full()
-                    .overflow_hidden()
-                    .shadow_lg()
-                    .child(cover(photo.as_deref(), &artist.name, photo_size, cx)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        display(artist.name.clone(), if width < 760. { 34. } else { 46. })
-                            .truncate(),
-                    )
-                    .child(self.source_line(&artist.source, cx))
-                    .child(
-                        div()
-                            .mt_4()
-                            .flex()
-                            .gap_2()
-                            .child({
-                                let (songs, reason) = (songs.clone(), reason.clone());
-                                gpui_component::button::Button::new("cat-artist-play")
-                                    .primary()
-                                    .icon(super::widgets::icon("play"))
-                                    .label("Play")
-                                    .disabled(songs.is_empty())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.play_catalogue(&songs, 0, &reason);
-                                        cx.notify();
-                                    }))
-                            })
-                            .child({
-                                let songs = songs.clone();
-                                gpui_component::button::Button::new("cat-artist-add")
-                                    .icon(super::widgets::icon("plus"))
-                                    .label("Add top songs to library")
-                                    .disabled(songs.is_empty())
-                                    .on_click(cx.listener(move |this, _, _, _| {
-                                        this.add_catalogue(songs.clone())
-                                    }))
-                            }),
-                    ),
-            );
-        let top = (!page.songs.is_empty()).then(|| {
-            div()
-                .px_6()
-                .flex()
-                .flex_col()
-                .child(super::widgets::heading("Top songs").pb_2())
-                .children(page.songs.iter().take(10).enumerate().map(|(i, song)| {
-                    let (list, reason) = (songs.clone(), reason.clone());
-                    let track = track_of(song);
-                    div()
-                        .id(("cat-top", i))
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .px_2()
-                        .py(px(5.))
-                        .rounded(px(8.))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(p.raised.opacity(0.6)))
-                        .child(
-                            div()
-                                .w(px(18.))
-                                .text_size(px(12.))
-                                .text_color(p.ink_3)
-                                .child((i + 1).to_string()),
-                        )
-                        .child(super::widgets::artwork(Some(&track), 38., cx))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .text_size(px(13.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .truncate()
-                                        .child(song.title.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .text_color(p.ink_2)
-                                        .truncate()
-                                        .child(song.album.clone()),
-                                ),
-                        )
-                        .child(faint(format_duration(song.duration), cx))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.play_catalogue(&list, i, &reason);
-                            cx.notify();
-                        }))
-                }))
-        });
-        let shelf_of = |title: &'static str,
-                        albums: &[CatalogueAlbum],
-                        base: usize,
-                        cx: &mut Context<Self>| {
-            (!albums.is_empty()).then(|| {
-                let tiles = albums
-                    .iter()
-                    .enumerate()
-                    .map(|(j, a)| self.album_tile(base + j, a, TILE, cx).into_any_element())
-                    .collect();
-                div()
-                    .pt_6()
-                    .child(div().px_6().child(super::widgets::heading(title).pb_2()))
-                    .child(shelf(("cat-artist-shelf", base), tiles))
-            })
-        };
-        let albums = shelf_of("Albums", &page.albums, 7_000, cx);
-        let singles = shelf_of("Singles", &page.singles, 7_500, cx);
+    /// A source's artist while it loads (or when it could not): one quiet line. Once it came,
+    /// Needle's own artist page shows it (see `fill_artist_page`).
+    pub(super) fn catalogue_artist_page(&self, _width: f32, cx: &mut Context<Self>) -> AnyElement {
+        let line = self
+            .cat
+            .opened_error
+            .clone()
+            .unwrap_or_else(|| "Loading…".into());
         div()
-            .id("cat-artist-page")
             .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.artist_scroll)
-            .pb(px(40.) + self.foot_room())
-            .child(banner)
-            .children(top)
-            .children(albums)
-            .children(singles)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(meta(line, cx))
             .into_any_element()
     }
 
@@ -1407,6 +1433,59 @@ impl AppView {
         }
         out
     }
+}
+
+/// A source's album as the library's album tile shows one.
+fn group_of(album: &CatalogueAlbum) -> super::library::Group {
+    super::library::Group {
+        title: album.title.clone(),
+        subtitle: if album.year > 0 {
+            format!("{} · {}", album.artist, album.year)
+        } else {
+            album.artist.clone()
+        },
+        artwork: cover_path(&album.cover),
+        seed: seed(&album.title, &album.artist),
+        tracks: album.count.max(0) as usize,
+        year: album.year,
+        letter: String::new(),
+        page: Page::Catalogue {
+            source: album.source.id.clone(),
+            kind: CatKind::Album,
+            id: album.id.clone(),
+            title: album.title.clone(),
+        },
+    }
+}
+
+/// The id of the artist or album named `name` on a source: the first whose name is the same
+/// (in any case), else the first found.
+fn find_by_name(source: &dyn catalogue::Catalogue, kind: CatKind, name: &str) -> Option<String> {
+    let wanted = name.trim().to_lowercase();
+    if wanted.is_empty() {
+        return None;
+    }
+    let kinds = match kind {
+        CatKind::Artist => [Kind::Artist],
+        CatKind::Album => [Kind::Album],
+        CatKind::Playlist => [Kind::Playlist],
+    };
+    let found = source.search(name, &kinds, 0).ok()?;
+    let names: Vec<(String, String)> = match kind {
+        CatKind::Artist => found.artists.into_iter().map(|a| (a.id, a.name)).collect(),
+        CatKind::Album => found.albums.into_iter().map(|a| (a.id, a.title)).collect(),
+        CatKind::Playlist => found
+            .playlists
+            .into_iter()
+            .map(|p| (p.id, p.title))
+            .collect(),
+    };
+    names
+        .iter()
+        .find(|(_, n)| n.trim().to_lowercase() == wanted)
+        .or(names.first())
+        .map(|(id, _)| id.clone())
+        .filter(|id| !id.is_empty())
 }
 
 /// Whether a source may be asked anything for Search and Home now: a built-in source with a

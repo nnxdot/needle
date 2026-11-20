@@ -311,7 +311,7 @@ impl AppView {
                 faint(
                     current
                         .as_ref()
-                        .map(|i| format_duration(i.track.duration))
+                        .map(|i| super::widgets::length(i.track.duration))
                         .unwrap_or_else(|| "0:00".into()),
                     cx,
                 )

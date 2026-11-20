@@ -139,8 +139,8 @@ impl AppView {
                 key: "playlists",
             });
         }
-        let album = super::album_page(&track);
-        let artist = Page::Artist(track.artist.clone());
+        let album = self.album_target(&track);
+        let artist = self.artist_target(&track);
         let seed = track.clone();
         entries.extend([
             Entry::Separator,
@@ -407,8 +407,8 @@ impl AppView {
                 }
                 if !many && track.is_streamed() {
                     // A song on a music server: no file here to edit, split, or show.
-                    let album = super::album_page(&track);
-                    let artist = Page::Artist(track.artist.clone());
+                    let album = self.album_target(&track);
+                    let artist = self.artist_target(&track);
                     entries.extend([
                         Entry::Separator,
                         Entry::item("albums", "Go to album", None, move |this, window, cx| {
@@ -432,8 +432,8 @@ impl AppView {
                         },
                     ]);
                 } else if !many {
-                    let album = super::album_page(&track);
-                    let artist = Page::Artist(track.artist.clone());
+                    let album = self.album_target(&track);
+                    let artist = self.artist_target(&track);
                     let stem_track = track.clone();
                     let path = track.file_path().trim_start_matches("\\\\?\\").to_string();
                     let copy = path.clone();

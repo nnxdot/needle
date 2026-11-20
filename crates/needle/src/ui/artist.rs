@@ -12,10 +12,7 @@ use gpui_component::{
     button::{Button, ButtonVariants},
 };
 use needle_core::media::pictures::{self, ArtistPicture};
-use needle_core::{
-    media,
-    model::{Track, format_duration},
-};
+use needle_core::{media, model::Track};
 use std::path::{Path, PathBuf};
 
 /// What the artist page shows besides their albums, looked up when it opens.
@@ -264,6 +261,18 @@ impl AppView {
         .join(" · ");
         let (radio, blend) = (name.to_string(), name.to_string());
         let editing = view.is_some_and(|v| v.editing);
+        // A source's artist (Apple Music, a plugin): its source under the name; Radio only
+        // where the source has one; no Blend and no Pictures (both are the library's).
+        let source = self.artist_page_source();
+        let source_radio = source
+            .as_ref()
+            .is_some_and(|s| self.source_has_radio(&s.id));
+        let top_songs: Vec<needle_core::catalogue::CatalogueSong> = match &self.cat.opened {
+            Some((_, super::catalogue_ui::Opened::Artist(a))) if source.is_some() => {
+                a.songs.clone()
+            }
+            _ => vec![],
+        };
         div()
             .relative()
             .w_full()
@@ -335,6 +344,9 @@ impl AppView {
                             .into_any_element()
                         }
                     })
+                    .when_some(source.clone(), |el, source| {
+                        el.child(self.source_line(&source, cx))
+                    })
                     .when(!summary.is_empty(), |el| el.child(meta(summary, cx)))
                     .child(
                         div()
@@ -380,16 +392,41 @@ impl AppView {
                                             .text_color(p.accent_ink),
                                     ),
                             )
-                            .child(
-                                Button::new("artist-radio")
-                                    .icon(icon("radio"))
-                                    .label("Radio")
-                                    .on_click(cx.listener(move |this, _, _, _| {
-                                        this.start_artist_radio(radio.clone())
-                                    })),
-                            )
-                            .child(
-                                icon_button("artist-blend", "blend", "Blend with another artist")
+                            .when(source.is_none() || source_radio, |el| {
+                                el.child(
+                                    Button::new("artist-radio")
+                                        .icon(icon("radio"))
+                                        .label("Radio")
+                                        .on_click(cx.listener(move |this, _, _, _| {
+                                            if this.artist_page_source().is_some() {
+                                                this.source_artist_radio()
+                                            } else {
+                                                this.start_artist_radio(radio.clone())
+                                            }
+                                        })),
+                                )
+                            })
+                            .when(!top_songs.is_empty(), |el| {
+                                el.child(
+                                    icon_button(
+                                        "artist-add",
+                                        "plus",
+                                        "Add their top songs to your library",
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, _, _| {
+                                            this.add_catalogue(top_songs.clone())
+                                        },
+                                    )),
+                                )
+                            })
+                            .when(source.is_none(), |el| {
+                                el.child(
+                                    icon_button(
+                                        "artist-blend",
+                                        "blend",
+                                        "Blend with another artist",
+                                    )
                                     .on_click(cx.listener(
                                         move |this, _: &ClickEvent, window, cx| {
                                             // Below the button, clear of its tooltip.
@@ -398,10 +435,11 @@ impl AppView {
                                             this.open_blend_menu(blend.clone(), position, cx)
                                         },
                                     )),
-                            )
+                                )
+                            })
                             // Their photo, wide picture, and logo: the user's own, or another
                             // of fanart.tv's.
-                            .when(!placeholder(name), |el| {
+                            .when(!placeholder(name) && source.is_none(), |el| {
                                 el.child(
                                     Button::new("artist-pictures")
                                         .icon(icon("edit"))
@@ -462,7 +500,10 @@ impl AppView {
                                         .text_color(p.ink_2),
                                 )
                                 .child(display(album.title.clone(), 20.).line_clamp(3))
-                                .child(meta(plural(album.tracks, "song", "songs"), cx))
+                                // A source may not say how many songs an album has.
+                                .when(album.tracks > 0, |el| {
+                                    el.child(meta(plural(album.tracks, "song", "songs"), cx))
+                                })
                                 .child(
                                     div().pt_2().flex().child(
                                         Button::new("latest-play")
@@ -472,10 +513,14 @@ impl AppView {
                                             .label("Play")
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 cx.stop_propagation();
-                                                this.play_rule(
-                                                    play.base(),
-                                                    format!("From the album {title}"),
-                                                );
+                                                if matches!(play, super::Page::Catalogue { .. }) {
+                                                    this.play_source_page(play.clone());
+                                                } else {
+                                                    this.play_rule(
+                                                        play.base(),
+                                                        format!("From the album {title}"),
+                                                    );
+                                                }
                                             })),
                                     ),
                                 ),
@@ -548,15 +593,20 @@ impl AppView {
                         .child(meta(track.album.clone(), cx).truncate()),
                 )
                 .child(
-                    meta(format_duration(track.duration), cx)
+                    meta(super::widgets::length(track.duration), cx)
                         .text_color(p.ink_3)
                         .flex_shrink_0(),
                 )
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                        this.open_playing_menu(menu.clone(), event.position, cx)
-                    }),
+                .when(
+                    !menu.is_streamed() || self.artist_page_source().is_none(),
+                    |el| {
+                        el.on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                this.open_playing_menu(menu.clone(), event.position, cx)
+                            }),
+                        )
+                    },
                 )
                 .on_click(cx.listener(move |this, event: &ClickEvent, _, _| {
                     if event.click_count() == 2 {

@@ -381,8 +381,8 @@ impl AppView {
         ]);
         if let Some(current) = self.playback.current.as_ref().map(|c| c.track.clone()) {
             let (album, artist, stems) = (
-                super::album_page(&current),
-                Page::Artist(current.artist.clone()),
+                self.album_target(&current),
+                self.artist_target(&current),
                 current.clone(),
             );
             items.extend([

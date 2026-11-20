@@ -153,10 +153,17 @@ impl AppView {
             Page::Radio => self.radio_view(width, cx),
             Page::Search => self.search_view(width, cx),
             // A source's pages show also with no music of one's own.
+            // A source's artist: Needle's own artist page, filled from the source.
             Page::Catalogue {
                 kind: super::catalogue_ui::CatKind::Artist,
                 ..
-            } => self.catalogue_artist_page(width, cx),
+            } => match self.artist_page_source() {
+                Some(_) => {
+                    let name = self.artist_view.name.clone();
+                    self.artist_page(&name, width, window, cx)
+                }
+                None => self.catalogue_artist_page(width, cx),
+            },
             Page::Catalogue { .. } => self.collection(width, window, cx).into_any_element(),
             _ if self.total == 0 && self.scan.is_none() && !self.loading => {
                 self.onboarding(cx).into_any_element()
@@ -233,10 +240,29 @@ impl AppView {
         let count = self.matched_total;
         let duration: f64 = self.tracks.iter().map(|t| t.duration).sum();
         let search = self.search_text(cx);
+        // A source's album or playlist: its own cover, artist (or owner), year, and source.
+        let source_page = self.catalogue_header();
+        // A source's playlist shows as the library's playlists do: its cover, the "Playlist"
+        // crumb, its songs' count, and its owner in the place of a description.
+        let source_list =
+            source_page
+                .as_ref()
+                .filter(|s| s.playlist)
+                .map(|s| needle_core::model::Playlist {
+                    name: s.cover.album.clone(),
+                    cover: s.cover.artwork.clone(),
+                    description: if s.cover.artist.is_empty() {
+                        String::new()
+                    } else {
+                        format!("By {}", s.cover.artist)
+                    },
+                    ..Default::default()
+                });
+        let from_source = source_page.is_some();
         let playlist = if let Page::Playlist(id) = &self.page {
             self.playlists.iter().find(|p| &p.id == id).cloned()
         } else {
-            None
+            source_list
         };
         let title = match (&self.page, &playlist) {
             (_, Some(list)) => list.name.clone(),
@@ -280,12 +306,13 @@ impl AppView {
         let can_play = (!self.tracks.is_empty()
             || matches!(self.page, Page::Artist(_)) && !self.groups.is_empty())
             && self.query_error.is_none();
-        // A source's album or playlist: its own cover, artist (or owner), year, and source.
-        let source_page = self.catalogue_header();
         let album_art = if let Page::Album { .. } = &self.page {
             self.tracks.first().cloned()
         } else {
-            source_page.as_ref().map(|s| s.cover.clone())
+            source_page
+                .as_ref()
+                .filter(|s| !s.playlist)
+                .map(|s| s.cover.clone())
         };
         let artist = if let Page::Artist(name) = &self.page {
             Some(name.clone())
@@ -392,7 +419,9 @@ impl AppView {
                     },
                 )
                 .when_some(
-                    playlist.clone().filter(super::playlist_saves::takes_songs),
+                    playlist
+                        .clone()
+                        .filter(|l| !from_source && super::playlist_saves::takes_songs(l)),
                     |el, list| {
                         el.child(
                             Button::new("add-songs")
@@ -407,7 +436,9 @@ impl AppView {
                 // Read-only on its server: no Edit (its name and songs are the server's).
                 .when_some(
                     playlist.clone().filter(|l| {
-                        !super::playlist_saves::read_only(l) && !super::playlist_saves::locked(l)
+                        !from_source
+                            && !super::playlist_saves::read_only(l)
+                            && !super::playlist_saves::locked(l)
                     }),
                     |el, list| {
                         el.child(
