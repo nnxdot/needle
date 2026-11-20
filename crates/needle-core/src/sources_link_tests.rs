@@ -363,9 +363,11 @@ fn a_source_that_asks_for_a_rest_is_left_alone() {
     assert_eq!(asked.load(Ordering::SeqCst), 1, "asked once, not again");
 }
 
-/// A catalogue song's failed stream says the problem alone; a music server's says which song.
+/// A catalogue song's failed stream is not the source's own sentence: the detail (here the
+/// 403) is for the log, and the player says a plain line in its place. A music server's says
+/// which song, as before.
 #[test]
-fn a_sources_stream_error_is_its_sentence_alone() {
+fn a_failed_link_is_not_the_sources_own_sentence() {
     let mut how = Serve::new(bytes(1000), "audio/mp4");
     how.refuse = Arc::new(|_, _| true);
     let (base, _) = serve(how);
@@ -382,11 +384,35 @@ fn a_sources_stream_error_is_its_sentence_alone() {
         Ok(_) => panic!("it cannot play"),
     };
     let text = error.to_string();
-    assert!(
-        !text.contains("could not be streamed") && !text.contains("Song a"),
-        "{text}"
-    );
-    assert!(text.contains("403"), "{text}");
+    assert!(text.contains("403"), "the detail, for the log: {text}");
+    assert!(!text.contains("could not be streamed"), "{text}");
+    assert!(source_error(&error).is_none(), "not the source's own words");
+}
+
+/// The source's own "no" when it is asked again for a link part way stays its own sentence.
+#[test]
+fn the_sources_own_no_when_asked_again_stays_its_own() {
+    let mut how = Serve::new(bytes(1000), "audio/mp4");
+    how.refuse = Arc::new(|_, _| true);
+    let (base, _) = serve(how);
+    let links = links_for("words-again-test", move |_, failed| match failed {
+        None => Ok(Link {
+            url: format!("{base}/song"),
+            ..Default::default()
+        }),
+        Some(_) => Err(SourceError {
+            message: "This song was taken down.".into(),
+            retry_after: None,
+        }
+        .into()),
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let track = catalogue_track("words-again-test", "a", "m4a");
+    let error = match open_with_links(&track, dir.path(), &no_server, Some(&links)) {
+        Err(error) => error,
+        Ok(_) => panic!("it cannot play"),
+    };
+    assert_eq!(error.to_string(), "This song was taken down.");
     assert!(source_error(&error).is_some());
 }
 

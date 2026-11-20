@@ -875,6 +875,9 @@ struct Progress {
     /// Requests sent for this song, and how many were refused (403), for the log and checks.
     requests: usize,
     forbidden: usize,
+    /// The source's own sentence, when that is why the download failed (it was asked again
+    /// for a link and said no).
+    own: Option<SourceError>,
 }
 
 /// What a song's download did (see [`stream_stats_in`]).
@@ -1143,6 +1146,7 @@ fn download_with(
             match result {
                 Ok(()) => progress.done = true,
                 Err(error) => {
+                    progress.own = source_error(&error).cloned();
                     progress.error = Some(format!("{error:#}"));
                     let _ = std::fs::remove_file(&job.part);
                 }
@@ -2022,15 +2026,18 @@ impl Seek for Patched {
     }
 }
 
-/// Why a song's stream failed. A catalogue source's is its own sentence alone (the apps show
+/// Why a song's stream failed. (the apps show
 /// it as it is); a music server's says which song.
+///
+/// A catalogue source's: its own sentence when it said one (asked again for a link), else the
+/// technical detail, which the player puts in the log and replaces with a plain line naming the
+/// source (see `audio_links`).
 fn stream_error(job: &Download, track: &Track, error: io::Error) -> anyhow::Error {
     if job.source.is_some() {
-        return SourceError {
-            message: error.to_string(),
-            retry_after: None,
+        if let Some(own) = job.lock().own.clone() {
+            return own.into();
         }
-        .into();
+        return anyhow::anyhow!("{error}");
     }
     anyhow::anyhow!("{} could not be streamed: {error}", track.title)
 }

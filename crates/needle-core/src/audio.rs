@@ -2678,10 +2678,17 @@ impl Worker {
         // The place the song had reached at the last look (the output may have gone on to the
         // next song since).
         let position = self.state.lock().unwrap().position;
+        let catalogue = crate::catalogue::is_catalogue_track(&active.track);
+        let line = Self::cut_short_line(&active.track);
         let mut items = vec![active];
         items.extend(self.queue.tail());
         self.finish_listen();
         self.suspend(items, position);
+        // A catalogue source's song names its source, as the listener knows it.
+        if catalogue {
+            self.set_error(line, ErrorKind::Source);
+            return;
+        }
         self.state.lock().unwrap().error = Some(
             "The music server stopped answering, so the song paused here. Press Play to try again."
                 .into(),
