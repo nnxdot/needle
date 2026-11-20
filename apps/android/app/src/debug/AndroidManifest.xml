@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug builds only: the Apple Music test screen ("Needle AM test") and its foreground
+     service. Nothing of this is in a release build. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity
+            android:name="fyi.nnx.needle.amtest.AmTestActivity"
+            android:exported="true"
+            android:label="Needle AM test"
+            android:taskAffinity="${applicationId}.amtest"
+            android:theme="@style/Theme.Needle"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <service
+            android:name="fyi.nnx.needle.amtest.AmTestService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+    </application>
+</manifest>

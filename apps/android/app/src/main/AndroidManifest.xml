@@ -97,6 +97,17 @@
             </intent-filter>
         </activity>
 
+        <!-- Apple Music's sign-in (Apple's page in a window), opened only by the Apple Music
+             player (applemusic/AppleMusicWebPlayer); its own task, out of the recent apps. -->
+        <activity
+            android:name=".applemusic.AppleMusicSignInActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Material.NoActionBar"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|density|uiMode|fontScale|layoutDirection|locale"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- A Wear OS watch's presses (play, pause, skip, the heart, the volume). -->
         <service
             android:name=".NeedleWearService"

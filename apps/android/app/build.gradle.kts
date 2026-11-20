@@ -32,6 +32,12 @@ android {
             // -PneedleIdSuffix=.dev: a build that installs beside Needle from the website, which
             // has another signature.
             providers.gradleProperty("needleIdSuffix").orNull?.let { applicationIdSuffix = it }
+            // The Apple Music test screen's developer token (src/debug, debug builds only), from
+            // a private file outside the code; without the file the test screen says so. Never
+            // in a release build.
+            val amTestToken = File(System.getProperty("user.home"), ".needle-musickit/dev-token.txt")
+                .takeIf { it.isFile }?.readText()?.trim()?.takeIf { it.matches(Regex("[A-Za-z0-9._-]+")) } ?: ""
+            buildConfigField("String", "AM_TEST_TOKEN", "\"$amTestToken\"")
         }
         release {
             isMinifyEnabled = false
@@ -48,10 +54,14 @@ android {
 
     buildFeatures {
         compose = true
+        // For the debug build's Apple Music test token (see debug above).
+        buildConfig = true
     }
 
     // The website's Privacy and Help pages ship inside the app, read in its own pages.
     sourceSets["main"].assets.directories.add(layout.buildDirectory.dir("generated/site-assets").get().asFile.path)
+    // The Apple Music player page, from assets/apple-music-player (see copyAppleMusicPage).
+    sourceSets["main"].assets.directories.add(layout.buildDirectory.dir("generated/apple-music-player").get().asFile.path)
     // Needle's fonts and their licences, from assets/fonts (see copyFonts).
     sourceSets["main"].res.directories.add(layout.buildDirectory.dir("generated/needle-fonts-res").get().asFile.path)
     sourceSets["main"].assets.directories.add(layout.buildDirectory.dir("generated/font-licences").get().asFile.path)
@@ -64,6 +74,8 @@ android {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    // The real org.json for unit tests (Android's own is only a stub there).
+    testImplementation("org.json:json:20240303")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     val composeBom = platform("androidx.compose:compose-bom:2026.09.00")
@@ -87,6 +99,9 @@ dependencies {
     // Covers from Needle on a computer, over the home network.
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.6.3")
     implementation("androidx.media3:media3-session:1.11.1")
+    // The Apple Music player's hidden web view: its page from the APK at https://needle.localhost,
+    // and a message channel that only that page can use.
+    implementation("androidx.webkit:webkit:1.14.0")
     // The playing cover's colour for the full player.
     implementation("androidx.palette:palette-ktx:1.0.0")
     // A full Material colour scheme from one cover colour (Material's own colour maths).
@@ -140,3 +155,11 @@ val copySitePages by tasks.registering(Copy::class) {
     into(layout.buildDirectory.dir("generated/site-assets/site"))
 }
 tasks.named("preBuild") { dependsOn(copySitePages) }
+
+// The Apple Music player page (one page for every system, assets/apple-music-player), into the
+// APK's assets: served to the hidden web view at https://needle.localhost/.
+val copyAppleMusicPage by tasks.registering(Copy::class) {
+    from(rootProject.file("../../assets/apple-music-player")) { include("*.html", "*.js") }
+    into(layout.buildDirectory.dir("generated/apple-music-player/apple-music-player"))
+}
+tasks.named("preBuild") { dependsOn(copyAppleMusicPage) }
