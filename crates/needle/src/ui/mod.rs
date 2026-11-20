@@ -1127,6 +1127,12 @@ pub fn run(library: Library, files: Vec<std::path::PathBuf>) -> Result<()> {
             };
             let options = WindowOptions {
                 focus: !quiet,
+                // Quiet: no taskbar button either, so nobody opens the test copy by chance.
+                kind: if quiet {
+                    WindowKind::PopUp
+                } else {
+                    WindowKind::Normal
+                },
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
                 titlebar: Some(TitlebarOptions {
@@ -1849,8 +1855,8 @@ impl AppView {
         if playback.error != self.playback.error
             && let Some(error) = &playback.error
         {
-            let line = self.plain_playback_error(&playback, error);
-            self.fail(line);
+            // A source's error is its own sentence alone (`error_kind`), shown as it comes.
+            self.fail(error.clone());
         }
         if playback.output_notice != self.playback.output_notice
             && let Some(notice) = &playback.output_notice
