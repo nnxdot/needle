@@ -88,6 +88,46 @@ pub fn track_mark(track: &Track, size: f32, cx: &App) -> Option<AnyElement> {
     }
 }
 
+impl super::AppView {
+    /// The playing song's mark (beside the format chip), with its source's name as a tooltip.
+    pub(super) fn playing_mark(&self, cx: &App) -> Option<AnyElement> {
+        if !self.settings.server_mark {
+            return None;
+        }
+        let track = &self.playback.current.as_ref()?.track;
+        let mark = track_mark(track, 12., cx)?;
+        let name = track_source_name(track).unwrap_or_else(|| "a music server".into());
+        Some(
+            div()
+                .id("playing-source")
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .child(mark)
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(format!("From {name}")).build(window, cx)
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// A song's second line (the artist) with its mark before it, as rows show it.
+    pub(super) fn marked(&self, track: &Track, line: Div, cx: &App) -> Div {
+        let mark = self
+            .settings
+            .server_mark
+            .then(|| track_mark(track, 11., cx))
+            .flatten();
+        div()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_1()
+            .children(mark)
+            .child(line.min_w_0().truncate())
+    }
+}
+
 /// Where a song is from, in words ("Apple Music", a plugin's name, a server's name).
 pub fn track_source_name(track: &Track) -> Option<String> {
     catalogue::source_of(track).map(|s| s.name)

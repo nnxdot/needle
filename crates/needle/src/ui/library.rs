@@ -283,10 +283,12 @@ impl AppView {
         let can_play = (!self.tracks.is_empty()
             || matches!(self.page, Page::Artist(_)) && !self.groups.is_empty())
             && self.query_error.is_none();
+        // A source's album or playlist: its own cover, artist (or owner), year, and source.
+        let source_page = self.catalogue_header();
         let album_art = if let Page::Album { .. } = &self.page {
             self.tracks.first().cloned()
         } else {
-            None
+            source_page.as_ref().map(|s| s.cover.clone())
         };
         let artist = if let Page::Artist(name) = &self.page {
             Some(name.clone())
@@ -341,7 +343,10 @@ impl AppView {
                 .when(
                     matches!(self.page, Page::Album { .. })
                         && !self.tracks.is_empty()
-                        && self.tracks.iter().all(|t| t.is_streamed()),
+                        && self
+                            .tracks
+                            .iter()
+                            .all(|t| t.is_streamed() && !needle_core::sources::is_stream_only(t)),
                     |el| {
                         let kept = self.tracks.iter().all(needle_core::sources::is_kept);
                         let ids: Vec<String> = self.tracks.iter().map(|t| t.id.clone()).collect();
@@ -424,7 +429,19 @@ impl AppView {
                         )
                     },
                 )
-                .when(playlist.is_none(), |el| {
+                .when_some(source_page.as_ref().map(|s| s.songs.clone()), |el, songs| {
+                    el.child(
+                        Button::new("source-add")
+                            .icon(icon("plus"))
+                            .when(!tight, |b| b.label("Add to library"))
+                            .tooltip("Add these songs to your library. They still play from where they are.")
+                            .disabled(songs.is_empty())
+                            .on_click(cx.listener(move |this, _, _, _| {
+                                this.add_catalogue(songs.clone())
+                            })),
+                    )
+                })
+                .when(playlist.is_none() && source_page.is_none(), |el| {
                     el.child(
                         icon_button("save-view", "plus", "Save as a playlist").on_click(
                             cx.listener(|this, _, window, cx| {
@@ -528,23 +545,32 @@ impl AppView {
                         } else {
                             track.album_artist.clone()
                         };
-                        let page = Page::Artist(artist_name.clone());
+                        let page = source_page
+                            .as_ref()
+                            .map(|s| s.artist_page.clone())
+                            .unwrap_or_else(|| Some(Page::Artist(artist_name.clone())));
                         el.child(
                             div()
                                 .id("album-artist")
                                 .text_size(px(14.))
                                 .font_weight(FontWeight::MEDIUM)
-                                .cursor_pointer()
-                                .hover(|s| s.underline())
+                                .when(page.is_some(), |el| {
+                                    el.cursor_pointer().hover(|s| s.underline())
+                                })
                                 .child(if artist_name.is_empty() {
                                     "Unknown artist".into()
                                 } else {
                                     artist_name
                                 })
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.navigate(page.clone(), window, cx)
+                                    if let Some(page) = &page {
+                                        this.navigate(page.clone(), window, cx)
+                                    }
                                 })),
                         )
+                    })
+                    .when_some(source_page.as_ref().map(|s| s.source.clone()), |el, source| {
+                        el.child(self.source_line(&source, cx).mt_1())
                     })
                     .when(fold < 0.5, |el| {
                         el.child(
@@ -553,7 +579,7 @@ impl AppView {
                                     Some(track) => [
                                         (track.year > 0).then(|| track.year.to_string()),
                                         Some(summary.clone()),
-                                        Some(quality(track)),
+                                        Some(quality(track)).filter(|q| !q.is_empty()),
                                     ]
                                     .into_iter()
                                     .flatten()
@@ -1251,12 +1277,7 @@ impl AppView {
                                     .child(track.title.clone()),
                             )
                             .when(streamed && !artist_line, |el| {
-                                el.child(
-                                    glyph("server")
-                                        .flex_shrink_0()
-                                        .size(px(11.))
-                                        .text_color(p.ink_3),
-                                )
+                                el.children(super::marks::track_mark(track, 11., cx))
                             })
                             .when(track.missing, |el| {
                                 el.child(
@@ -1282,12 +1303,7 @@ impl AppView {
                                 .text_size(px(12.))
                                 .text_color(p.ink_2)
                                 .when(streamed, |el| {
-                                    el.child(
-                                        glyph("server")
-                                            .flex_shrink_0()
-                                            .size(px(11.))
-                                            .text_color(p.ink_3),
-                                    )
+                                    el.children(super::marks::track_mark(track, 11., cx))
                                 })
                                 .child(div().min_w_0().truncate().child(
                                     if show_album || album_view {

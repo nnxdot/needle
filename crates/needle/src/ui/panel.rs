@@ -206,6 +206,31 @@ impl AppView {
             )
     }
 
+    /// A fact with a source's mark before its value.
+    fn fact_marked(
+        &self,
+        key: &str,
+        value: impl Into<SharedString>,
+        mark: Option<AnyElement>,
+        cx: &App,
+    ) -> Div {
+        div()
+            .flex()
+            .gap_3()
+            .py(px(5.))
+            .child(meta(key.to_string(), cx).w(px(92.)).flex_shrink_0())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .children(mark)
+                    .child(div().min_w_0().text_size(px(12.5)).truncate().child(value.into())),
+            )
+    }
+
     /// The Details tab, `width` the width inside the pane.
     fn details(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
@@ -290,6 +315,11 @@ impl AppView {
         let (play, queue) = (track.clone(), track.clone());
         let path = track.file_path().trim_start_matches("\\\\?\\").to_string();
         let streamed_from = track.source().map(|(plugin, _)| {
+            if let Some(source) = needle_core::catalogue::source_of(&track)
+                .filter(|s| s.kind != needle_core::catalogue::SourceKind::Other)
+            {
+                return source.name;
+            }
             self.plugins
                 .plugins()
                 .into_iter()
@@ -490,7 +520,7 @@ impl AppView {
                     )
                     .map(|el| match streamed_from.clone() {
                         // A song on a music server: say where it comes from, not a made-up path.
-                        Some(server) => el.child(self.fact(
+                        Some(server) => el.child(self.fact_marked(
                             "From",
                             if needle_core::sources::is_kept(&track) {
                                 format!("{server} · kept on this computer")
@@ -499,6 +529,7 @@ impl AppView {
                             } else {
                                 server
                             },
+                            super::marks::track_mark(&track, 12., cx),
                             cx,
                         )),
                         None => el.child(
@@ -653,7 +684,11 @@ impl AppView {
                                         .truncate()
                                         .text_color(p.accent),
                                 )
-                                .child(meta(item.track.display_artist().to_string(), cx).truncate())
+                                .child(self.marked(
+                                    &item.track,
+                                    meta(item.track.display_artist().to_string(), cx),
+                                    cx,
+                                ))
                                 .child(faint(item.reason.clone(), cx).truncate()),
                         ),
                 )
@@ -742,10 +777,11 @@ impl AppView {
                                                     .truncate()
                                                     .child(item.track.title.clone()),
                                             )
-                                            .child(
-                                                meta(item.track.display_artist().to_string(), cx)
-                                                    .truncate(),
-                                            ),
+                                            .child(this.marked(
+                                                &item.track,
+                                                meta(item.track.display_artist().to_string(), cx),
+                                                cx,
+                                            )),
                                     )
                                     .child(
                                         div()

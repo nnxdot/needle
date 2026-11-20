@@ -710,6 +710,15 @@ impl AppView {
         };
         let track = &item.track;
         let source = quality(track);
+        // A song in an outside player: Needle's own output is closed while it plays.
+        if let Some(now) = &self.playback.outside {
+            let source = if source.is_empty() { "AAC".to_string() } else { source };
+            return (
+                source.clone(),
+                format!("{source} · plays in {}'s own player, outside Needle's sound engine", now.name),
+                false,
+            );
+        }
         if self.playback.output_rate == 0 {
             return (
                 source.clone(),
@@ -816,6 +825,8 @@ impl AppView {
         let current = self.playback.current.as_ref().map(|i| i.track.clone());
         let wide = width > px(1180.);
         let (path, path_detail, exclusive) = self.signal_path(cx);
+        // Where the playing song is from: its mark beside the format chip.
+        let source_mark = self.playing_mark(cx);
         let floating = self.on_glass();
         div()
             .h(px(match (floating, lyrics_under) {
@@ -1004,6 +1015,7 @@ impl AppView {
                     .gap(px(4.))
                     .when(!path.is_empty(), |el| {
                         el.child(
+                            div().flex().items_center().gap(px(6.)).children(source_mark).child(
                             div()
                                 .id("signal-path")
                                 .mr_1()
@@ -1031,7 +1043,7 @@ impl AppView {
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.navigate(Page::Settings, window, cx)
                                 })),
-                        )
+                        ))
                     })
                     .child(
                         div()

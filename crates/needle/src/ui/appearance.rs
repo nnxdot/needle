@@ -747,8 +747,8 @@ impl AppView {
             ))
             .child(self.switch_row(
                 "server-mark",
-                "Mark server songs",
-                "A small server icon beside the artist of a song from your music server.",
+                "Mark where songs are from",
+                "A small mark beside a song from a music server, Apple Music, or a plugin.",
                 s.server_mark,
                 |this, on, _| this.settings.server_mark = on,
                 cx,

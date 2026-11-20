@@ -1286,7 +1286,6 @@ impl AppView {
                     this.refresh(cx);
                     this.update_suggestions(cx);
                     this.search_servers(cx);
-                    this.search_catalogues(cx);
                 }
                 InputEvent::Focus => {
                     this.search_focused = true;

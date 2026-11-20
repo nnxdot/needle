@@ -184,6 +184,16 @@ pub fn track_of(song: &CatalogueSong) -> Track {
     track
 }
 
+/// What a source's album or playlist page shows in its header.
+pub struct SourceHeader {
+    /// A track that stands for the cover, the artist line, and the year.
+    pub cover: Track,
+    pub songs: Vec<CatalogueSong>,
+    pub source: catalogue::ItemSource,
+    /// Where the artist line goes (none for a playlist's owner).
+    pub artist_page: Option<Page>,
+}
+
 fn seed(title: &str, by: &str) -> String {
     format!("{title}{by}")
 }
@@ -354,7 +364,105 @@ impl AppView {
         catalogue::source(&self.plugins, source).is_some_and(|s| s.info().capabilities.radio)
     }
 
+    /// The menu of a song on a source's album or playlist page: play, queue, Add to library,
+    /// and radio where the source has one. Keep and Save are absent for stream-only sources.
+    pub(super) fn catalogue_menu(
+        &self,
+        index: usize,
+        selected: &[Track],
+    ) -> Vec<super::menus::Entry> {
+        use super::menus::Entry;
+        let ids: Vec<String> = selected.iter().map(|t| t.id.clone()).collect();
+        let songs = self.catalogue_songs_of(&ids);
+        let many = songs.len() > 1;
+        let mut entries = vec![
+            Entry::item("play", "Play", Some("Enter"), move |this, _, cx| {
+                this.play_view(index, false, cx)
+            }),
+            Entry::item("next", "Play next", Some("Shift+Enter"), |this, _, _| {
+                let selected = this.selected_tracks();
+                this.play_next(selected);
+            }),
+            Entry::item("queue", "Add to queue", Some("Ctrl+Enter"), |this, _, _| {
+                let selected = this.selected_tracks();
+                this.enqueue(selected);
+            }),
+            Entry::Separator,
+            Entry::item(
+                "plus",
+                if many {
+                    format!("Add {} to library", songs.len())
+                } else {
+                    "Add to library".into()
+                },
+                None,
+                {
+                    let songs = songs.clone();
+                    move |this, _, _| this.add_catalogue(songs.clone())
+                },
+            ),
+        ];
+        if let [song] = songs.as_slice()
+            && self.source_has_radio(&song.source.id)
+        {
+            let (source, id, name) = (song.source.id.clone(), song.id.clone(), song.title.clone());
+            entries.push(Entry::item("radio", "Start radio", None, move |this, _, _| {
+                this.catalogue_radio(source.clone(), id.clone(), name.clone())
+            }));
+        }
+        entries
+    }
+
     // ---- Pages ----
+
+    /// The header of the open source album or playlist page.
+    pub(super) fn catalogue_header(&self) -> Option<SourceHeader> {
+        let (page, opened) = self.cat.opened.as_ref()?;
+        if *page != self.page {
+            return None;
+        }
+        let first = opened.songs().first();
+        let mut cover = first.map(track_of).unwrap_or_default();
+        let (title, by, link, year, source, artist_page) = match opened {
+            Opened::Album(a) => (
+                &a.album.title,
+                a.album.artist.clone(),
+                &a.album.cover,
+                a.album.year,
+                a.album.source.clone(),
+                (!a.album.artist_id.is_empty()).then(|| Page::Catalogue {
+                    source: a.album.source.id.clone(),
+                    kind: CatKind::Artist,
+                    id: a.album.artist_id.clone(),
+                    title: a.album.artist.clone(),
+                }),
+            ),
+            Opened::Playlist(p) => (
+                &p.playlist.title,
+                p.playlist.owner.clone(),
+                &p.playlist.cover,
+                0,
+                p.playlist.source.clone(),
+                None,
+            ),
+            Opened::Artist(_) => return None,
+        };
+        cover.album = title.clone();
+        cover.album_artist = by.clone();
+        cover.artist = by;
+        cover.year = year;
+        if let Some(path) = cover_path(link) {
+            cover.artwork = Some(path);
+        } else if matches!(opened, Opened::Playlist(_)) {
+            cover.artwork = None;
+        }
+        Some(SourceHeader {
+            cover,
+            songs: opened.songs().to_vec(),
+            source,
+            artist_page,
+        })
+    }
 
     /// A source page opened: ask the source, on another thread.
     pub(super) fn load_catalogue_page(&mut self, cx: &mut Context<Self>) {
