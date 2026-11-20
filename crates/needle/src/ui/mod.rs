@@ -43,6 +43,7 @@ mod playlist_editor;
 mod playlist_saves;
 mod plugin_ask;
 mod plugin_ui;
+mod queue_drag;
 mod radio;
 mod radio_page;
 mod remote_ui;
@@ -609,6 +610,12 @@ pub struct AppView {
     panel_closing: Option<u64>,
     /// The last song moved up in the queue, for its rows' slide.
     queue_move: Option<panel::QueueMove>,
+    /// A song of Up next being dragged, and a drop the player has not answered yet.
+    queue_drag: Option<panel::QueueDrag>,
+    queue_drop: Option<panel::QueueDrop>,
+    queue_scroll: UniformListScrollHandle,
+    /// The width of Up next's rows, for the row lifted while it is dragged.
+    queue_width: std::rc::Rc<std::cell::Cell<f32>>,
     menu: Option<menus::TrackMenu>,
     playlist_menu: Option<menus::PlaylistMenu>,
     group_menu: Option<menus::GroupMenu>,
@@ -1401,6 +1408,10 @@ impl AppView {
             panel_opened: (0, Instant::now()),
             panel_closing: None,
             queue_move: None,
+            queue_drag: None,
+            queue_drop: None,
+            queue_scroll: UniformListScrollHandle::new(),
+            queue_width: std::rc::Rc::new(std::cell::Cell::new(260.)),
             menu: None,
             playlist_menu: None,
             group_menu: None,
@@ -1790,6 +1801,7 @@ impl AppView {
             || playback.current.as_ref().map(|i| &i.track.id)
                 != self.playback.current.as_ref().map(|i| &i.track.id);
         self.playback = playback;
+        self.settle_queue_drag(cx);
         self.watch_sleep_timer();
         #[cfg(windows)]
         self.update_taskbar();
@@ -3961,6 +3973,10 @@ impl Render for AppView {
             )
             .on_action(cx.listener(|this, _: &EscapePanel, window, cx| {
                 motion::key_started();
+                // A song of Up next held: it goes back to its place.
+                if this.cancel_queue_drag(window, cx) {
+                    return;
+                }
                 if this.immersive {
                     this.set_immersive(false, window, cx);
                     return;
