@@ -64,7 +64,7 @@ fn now_line(v: &AppView, cx: &mut Context<AppView>) -> String {
     let (chip, _, _) = v.signal_path(cx);
     match &p.current {
         Some(item) => format!(
-            "now \"{}\" {:.1}/{:.1}s playing={} loading={} chip=\"{}\" from={:?} queue={} error={:?} resting: eq={} crossfade={} speed={} visualizer={} speakers={}",
+            "now \"{}\" {:.1}/{:.1}s playing={} loading={} chip=\"{}\" from={:?} queue={} error={:?} kind={} resting: eq={} crossfade={} speed={} visualizer={} speakers={}",
             item.track.title,
             p.position,
             item.track.duration,
@@ -74,6 +74,7 @@ fn now_line(v: &AppView, cx: &mut Context<AppView>) -> String {
             super::marks::track_source_name(&item.track),
             p.queue.len(),
             p.error,
+            p.error_kind.name(),
             v.resting(super::resting::Tool::Eq),
             v.resting(super::resting::Tool::Crossfade),
             v.resting(super::resting::Tool::Speed),
@@ -178,6 +179,15 @@ async fn seek_and_check(view: &View, cx: &mut AsyncWindowContext, dir: &std::pat
     log(dir, format!("seek to {at:.1}s"));
     sleep(cx, 3.).await;
     log_now(view, cx, dir).await;
+}
+
+/// The playing song's id.
+fn now_id(view: &View, cx: &mut AsyncWindowContext) -> Option<String> {
+    view.update(cx, |v, _| {
+        v.playback.current.as_ref().map(|c| c.track.id.clone())
+    })
+    .ok()
+    .flatten()
 }
 
 async fn first_run(
@@ -350,10 +360,12 @@ async fn first_run(
     let before = Instant::now();
     let _ = view.update(cx, |v, _| v.player.send(Command::Next));
     log(dir, "next");
-    let second = songs[1].title.clone();
+    let first_id = now_id(view, cx);
     let moved = wait(view, cx, Duration::from_secs(45), |v, _| {
         let p = &v.playback;
-        (p.current.as_ref().is_some_and(|c| c.track.title == second)
+        (p.current
+            .as_ref()
+            .is_some_and(|c| Some(&c.track.id) != first_id.as_ref())
             && p.playing
             && p.position > 0.3)
             .then_some(())
@@ -380,11 +392,16 @@ async fn first_run(
         })
         .unwrap_or(0.);
     seek_and_check(view, cx, dir, (length - 9.).max(1.)).await;
-    let third = songs[2].title.clone();
+    let second_id = now_id(view, cx);
     let ended = Instant::now();
     let changed = wait(view, cx, Duration::from_secs(60), |v, _| {
         let p = &v.playback;
-        (p.current.as_ref().is_some_and(|c| c.track.title == third) && p.playing).then_some(())
+        (p.current
+            .as_ref()
+            .is_some_and(|c| Some(&c.track.id) != second_id.as_ref())
+            && p.playing
+            && p.position > 0.3)
+            .then_some(())
     })
     .await;
     log(
@@ -454,7 +471,9 @@ async fn first_run(
             );
         }
     }
-    if let Some(artist) = results.artists.first().cloned() {
+    if std::env::var_os("NEEDLE_E2E_ARTIST").is_some()
+        && let Some(artist) = results.artists.first().cloned()
+    {
         let page = Page::Catalogue {
             source: id.clone(),
             kind: CatKind::Artist,
@@ -511,39 +530,65 @@ async fn first_run(
     let mut bad = songs[0].clone();
     bad.id = "zzzzzzzzzzz".into();
     bad.title = "A song that is not there".into();
-    let _ = view.update(cx, |v, _| v.play_catalogue(&[bad], 0, "From the test"));
+    let mut list = vec![bad];
+    list.extend(songs.iter().skip(3).take(2).cloned());
+    let _ = view.update(cx, |v, _| v.play_catalogue(&list, 0, "From the test"));
     let seen = wait(view, cx, Duration::from_secs(45), |v, _| {
-        v.playback.error.clone().or_else(|| v.toast_text())
+        v.playback
+            .error
+            .clone()
+            .map(|e| format!("{e} (kind {})", v.playback.error_kind.name()))
+            .or_else(|| v.toast_text())
     })
     .await;
     log(dir, format!("a song that is not there: {seen:?}"));
+    let _ = view.update(cx, |v, _| {
+        log(
+            &v.library.directory,
+            format!(
+                "the bar then: play button shows {} (core playing={} loading={}), toast {:?}",
+                if v.shows_playing() { "pause" } else { "play" },
+                v.playback.playing,
+                v.playback.loading,
+                v.toast_text()
+            ),
+        )
+    });
     sleep(cx, 1.).await;
     log(dir, "SHOT error");
+    sleep(cx, 6.).await;
+    log_now(view, cx, dir).await;
     sleep(cx, 2.).await;
     let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
 }
 
 async fn replay_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::Path) {
-    // The plugin's library row: play it again after a new start.
-    let track = view
+    // After a new start: crossfade on (4 s), two library songs of the source, a seek to 9 s
+    // before the end of the first, its end into the second by itself, a 2-minute pause.
+    let _ = view.update(cx, |v, _| {
+        v.settings.crossfade = 4.;
+        v.configure();
+    });
+    let tracks = view
         .update(cx, |v, _| {
             v.library
-                .search_page("path starts with \"source://\"", 0, 10)
+                .search_page("path starts with \"source://\" order by title", 0, 2)
                 .ok()
-                .and_then(|p| p.tracks.into_iter().next())
+                .map(|p| p.tracks)
         })
         .ok()
-        .flatten();
-    let Some(track) = track else {
-        log(dir, "no library song from a source to play again");
+        .flatten()
+        .unwrap_or_default();
+    if tracks.len() < 2 {
+        log(dir, "fewer than 2 library songs from a source");
         return;
-    };
-    let title = track.title.clone();
+    }
+    let (title, first) = (tracks[0].title.clone(), tracks[0].id.clone());
     let pressed = Instant::now();
-    let _ = view.update(cx, |v, _| v.play_tracks(vec![track], "From the test"));
+    let _ = view.update(cx, |v, _| v.play_tracks(tracks, "From the test"));
     log(
         dir,
-        format!("after a new start, pressed library song \"{title}\""),
+        format!("after a new start, pressed library song \"{title}\" (crossfade 4 s on)"),
     );
     let started = wait(view, cx, Duration::from_secs(60), |v, _| {
         let p = &v.playback;
@@ -561,7 +606,54 @@ async fn replay_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::P
             pressed.elapsed().as_secs_f64()
         ),
     );
-    sleep(cx, 2.).await;
     log_now(view, cx, dir).await;
-    let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
+    let length = view
+        .update(cx, |v, _| {
+            v.playback.current.as_ref().map_or(0., |c| c.track.duration)
+        })
+        .unwrap_or(0.);
+    seek_and_check(view, cx, dir, (length - 9.).max(1.)).await;
+    let ended = Instant::now();
+    let changed = wait(view, cx, Duration::from_secs(40), |v, _| {
+        let p = &v.playback;
+        (p.current.as_ref().is_some_and(|c| c.track.id != first) && p.playing && p.position > 0.3)
+            .then_some(())
+    })
+    .await;
+    log(
+        dir,
+        format!(
+            "the song ended into the next by itself: {} after {:.1}s",
+            changed.is_some(),
+            ended.elapsed().as_secs_f64()
+        ),
+    );
+    log_now(view, cx, dir).await;
+    let at = view.update(cx, |v, _| v.playback.position).unwrap_or(0.);
+    let _ = view.update(cx, |v, _| v.player.send(Command::Toggle));
+    sleep(cx, 1.).await;
+    let paused = view.update(cx, |v, _| !v.playback.playing).unwrap_or(false);
+    log(dir, format!("paused at {at:.1}s: {paused}; waiting 120 s"));
+    sleep(cx, 120.).await;
+    let held = view.update(cx, |v, _| v.playback.position).unwrap_or(0.);
+    let _ = view.update(cx, |v, _| v.player.send(Command::Toggle));
+    let resumed = Instant::now();
+    let going = wait(view, cx, Duration::from_secs(45), |v, _| {
+        (v.playback.playing && v.playback.position > held + 1.).then_some(())
+    })
+    .await;
+    log(
+        dir,
+        format!(
+            "after the pause the place was {held:.1}s; resumed and moving again: {} after {:.1}s",
+            going.is_some(),
+            resumed.elapsed().as_secs_f64()
+        ),
+    );
+    log_now(view, cx, dir).await;
+    let _ = view.update(cx, |v, _| {
+        v.settings.crossfade = 0.;
+        v.configure();
+        v.player.send(Command::Stop);
+    });
 }

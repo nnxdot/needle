@@ -346,37 +346,6 @@ impl AppView {
 
     // ---- Playing and adding ----
 
-    /// A playback error as the listener reads it. For a song from a source (a server, a
-    /// plugin), the source's own sentence alone: the core's "Cannot decode <title>: " in front
-    /// is for a broken file. A file's error is as it was.
-    pub(super) fn plain_playback_error(
-        &self,
-        new: &needle_core::audio::PlaybackState,
-        error: &str,
-    ) -> String {
-        let Some(rest) = error.strip_prefix("Cannot decode ") else {
-            return error.to_string();
-        };
-        let candidates = [self.playback.current.as_ref(), new.current.as_ref()]
-            .into_iter()
-            .flatten()
-            .chain(self.playback.queue.iter().take(50))
-            .chain(new.queue.iter().take(50));
-        for item in candidates {
-            if !item.track.is_streamed() {
-                continue;
-            }
-            if let Some(sentence) = rest
-                .strip_prefix(item.track.title.as_str())
-                .and_then(|r| r.strip_prefix(": "))
-                .filter(|s| !s.is_empty())
-            {
-                return sentence.to_string();
-            }
-        }
-        error.to_string()
-    }
-
     /// The play button shows "pause" only while the song really plays: not while a catalogue
     /// source's song still connects (the core shows it as current then, and after a failed
     /// song the next one connects).
