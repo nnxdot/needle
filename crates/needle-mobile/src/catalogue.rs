@@ -18,7 +18,7 @@ fn failed(error: impl std::fmt::Display) -> NeedleError {
 /// Where an item is from. Draw `mark` (one-colour SVG path data, already checked) in the
 /// place and size of the Navidrome mark; without one, draw the mark for `kind`: "server" (the
 /// server mark of today), "catalogue" (the plain "plugin" mark), "built_in" (that source's own
-/// mark, such as Apple Music's), "other".
+/// mark), "other".
 #[derive(Clone, uniffi::Record)]
 pub struct SongSource {
     pub id: String,

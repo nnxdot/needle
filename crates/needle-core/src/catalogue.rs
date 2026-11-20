@@ -67,7 +67,7 @@ pub enum SourceKind {
     Server,
     /// A catalogue plugin: its own mark, or the plain "plugin" mark.
     Catalogue,
-    /// A catalogue source built into Needle (Apple Music): the apps draw its own mark.
+    /// A catalogue source built into Needle: the apps draw that source's own mark.
     BuiltIn,
     /// Anything else that is not a file on the device (songs from Needle on a computer).
     Other,
@@ -271,7 +271,7 @@ impl Capabilities {
 /// A catalogue source as the apps show it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CatalogueInfo {
-    /// The source's id: the plugin's, or a built-in source's (such as "apple-music").
+    /// The source's id: the plugin's, or a built-in source's.
     pub id: String,
     pub name: String,
     pub capabilities: Capabilities,
@@ -465,7 +465,7 @@ impl Seed {
 pub enum Stream {
     /// Needle's own engine plays this link.
     Link(Link),
-    /// Only a player outside the core can play it (copy protection), such as "apple-music".
+    /// Only a player outside the core can play it (copy protection); `player` names it.
     Outside { player: String, id: String },
 }
 
