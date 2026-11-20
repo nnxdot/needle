@@ -30,7 +30,9 @@ pub fn rest_line(from: &str) -> String {
 /// The line for a tool page the listener is working in (stems open, the timing editor): it
 /// waits, and never closes by itself.
 pub fn waiting_line(from: &str) -> String {
-    format!("This song is from {from}, so this waits. Your work stays; it goes on with the next song that can use it.")
+    format!(
+        "The song playing now is from {from}, so this waits. Your work stays, and it goes on with the next song that can use it."
+    )
 }
 
 impl AppView {
@@ -73,6 +75,18 @@ impl AppView {
                 .text_color(pal(cx).ink_3)
                 .child(rest_line(&self.playing_from()))
         })
+    }
+
+    /// A settings row for `tool`: greyed with the line under it while it rests, else as it is.
+    pub(super) fn rest_wrap(&self, tool: Tool, row: Div, cx: &App) -> Div {
+        match self.rest_note(tool, cx) {
+            Some(note) => div()
+                .flex()
+                .flex_col()
+                .child(row.opacity(0.5))
+                .child(note.px(px(14.)).pt_1()),
+            None => row,
+        }
     }
 
     /// The same as a tooltip text, for a greyed button.

@@ -1123,13 +1123,14 @@ impl AppView {
             .when(looping || self.loop_start.is_some(), |b| {
                 b.text_color(p.accent)
             })
-            .disabled(current.is_none())
-            .tooltip(if looping {
-                "A–B loop on · click to clear"
-            } else if self.loop_start.is_some() {
-                "Point A set · click again to set B and start looping"
-            } else {
-                "A–B loop · click to set point A"
+            .disabled(current.is_none() || self.resting(super::resting::Tool::AbLoop))
+            .tooltip(match self.rest_tip(super::resting::Tool::AbLoop) {
+                Some(line) => line,
+                None if looping => "A–B loop on · click to clear".into(),
+                None if self.loop_start.is_some() => {
+                    "Point A set · click again to set B and start looping".into()
+                }
+                None => "A–B loop · click to set point A".into(),
             })
             .on_click(cx.listener(|this, _, _, cx| {
                 this.step_loop();

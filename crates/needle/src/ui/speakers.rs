@@ -191,7 +191,12 @@ impl AppView {
                     .into_any_element(),
             );
         }
-        let mut entries = vec![
+        let mut entries = vec![];
+        // The playing song plays in another player (Apple Music): speakers rest for it.
+        if let Some(line) = self.rest_tip(super::resting::Tool::Speakers) {
+            entries.push(Entry::Label(line.into()));
+        }
+        entries.extend([
             Entry::Label("Play on".into()),
             Entry::item(
                 if current.is_none() && group.is_none() {
@@ -206,7 +211,7 @@ impl AppView {
                     this.play_on(None);
                 },
             ),
-        ];
+        ]);
         if let Some(group) = &group {
             entries.push(Entry::item("check", group.name(), None, |_, _, _| {}));
         }

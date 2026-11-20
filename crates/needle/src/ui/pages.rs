@@ -820,7 +820,7 @@ impl AppView {
                         el
                     .child(self.first_title("Sound output"))
                     // Exclusive output is WASAPI's, so Windows only.
-                    .when(cfg!(windows), |el| el.child(setting_row(
+                    .when(cfg!(windows), |el| el.child(self.rest_wrap(super::resting::Tool::Speakers, setting_row(
                         "Exclusive output",
                         "Each file at its own sample rate. Volume and ReplayGain are bypassed.",
                         Switch::new("exclusive").checked(self.settings.exclusive).on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -829,7 +829,7 @@ impl AppView {
                             cx.notify();
                         })),
                         cx,
-                    )))
+                    ), cx)))
                     .child(output_devices)
                     .children(self.speaker_timing_view(cx))
                     .child(self.section_title("Playing", "", cx))
@@ -855,7 +855,7 @@ impl AppView {
                             cx,
                         ))
                     })
-                    .child(setting_row(
+                    .child(self.rest_wrap(super::resting::Tool::Crossfade, setting_row(
                         "Crossfade",
                         "Songs overlap as one ends. Albums stay gapless.",
                         segmented(
@@ -875,7 +875,7 @@ impl AppView {
                             },
                         ),
                         cx,
-                    ))
+                    ), cx))
                     .when(self.settings.crossfade > 0., |el| {
                         el.child(setting_row(
                             "Smart mixes",
