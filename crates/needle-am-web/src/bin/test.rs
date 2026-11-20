@@ -246,7 +246,8 @@ mod app {
                     volume_applied,
                     ..
                 } if stop_sent_at.is_none()
-                    && volume_asked_at.is_some_and(|t| t.elapsed() >= Duration::from_millis(300)) =>
+                    && volume_asked_at
+                        .is_some_and(|t| t.elapsed() >= Duration::from_millis(300)) =>
                 {
                     volume_result = match (volume, volume_applied) {
                         (Some(v), Some(a)) => format!("volume in force {v:.3}, applied {a}"),

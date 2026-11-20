@@ -460,6 +460,97 @@ pub struct Link {
     pub expires_at: Option<i64>,
     pub format: Option<String>,
     pub headers: Vec<(String, String)>,
+    /// The source wants the song in one open request (`Range: bytes=N-`), not in bounded parts
+    /// of [`CHUNK`] (the default for a catalogue source's link).
+    #[serde(default)]
+    pub open_ended: bool,
+}
+
+/// The size of one request for a catalogue source's link: a service may slow down a request
+/// for the whole rest of a file to a crawl, and answer bounded parts at full speed. (Tests use
+/// small parts, so a small test file comes in several.)
+#[cfg(not(test))]
+pub const CHUNK: u64 = 512 * 1024;
+#[cfg(test)]
+pub const CHUNK: u64 = 16 * 1024;
+/// How far a catalogue link's download may run ahead of where its song is read.
+const AHEAD: u64 = 3 * CHUNK;
+
+/// A catalogue source's own sentence for why a song cannot play (shown as it is), and, when
+/// the source said so, how many seconds not to ask it again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceError {
+    pub message: String,
+    pub retry_after: Option<u64>,
+}
+
+impl std::fmt::Display for SourceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for SourceError {}
+
+/// The source's own error, when that is why a song could not play.
+pub fn source_error(error: &anyhow::Error) -> Option<&SourceError> {
+    error.chain().find_map(|e| e.downcast_ref::<SourceError>())
+}
+
+/// Sources that asked not to be asked again for a while: until when, and their sentence.
+static RESTING: LazyLock<Mutex<HashMap<String, (Instant, String)>>> =
+    LazyLock::new(Default::default);
+
+/// A source said "try again later": it is not asked again until then.
+fn note_rest(source: &str, error: &anyhow::Error) {
+    if let Some(error) = source_error(error)
+        && let Some(seconds) = error.retry_after.filter(|s| *s > 0)
+    {
+        RESTING.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            source.to_string(),
+            (
+                Instant::now() + Duration::from_secs(seconds.min(86_400)),
+                error.message.clone(),
+            ),
+        );
+    }
+}
+
+/// The source's sentence while it rests, with the seconds left.
+pub fn resting(source: &str) -> Option<SourceError> {
+    let mut all = RESTING.lock().unwrap_or_else(|e| e.into_inner());
+    let (until, message) = all.get(source)?.clone();
+    let left = until.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        all.remove(source);
+        return None;
+    }
+    Some(SourceError {
+        message,
+        retry_after: Some(left.as_secs().max(1)),
+    })
+}
+
+/// The file type each catalogue song's link said, by library id (for the player's chip).
+static LINK_FORMATS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
+
+/// The file type a catalogue song's link said, once its link came.
+pub fn link_format(track_id: &str) -> Option<String> {
+    LINK_FORMATS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(track_id)
+        .cloned()
+}
+
+/// How a link's file type reads on the player's chip: the codec people know.
+pub fn chip_format(format: &str) -> String {
+    match format.to_ascii_lowercase().as_str() {
+        "m4a" | "mp4" | "m4b" | "aac" | "adts" => "AAC".into(),
+        "webm" | "opus" => "OPUS".into(),
+        "oga" | "ogg" => "OGG".into(),
+        other => other.to_ascii_uppercase(),
+    }
 }
 
 /// How a catalogue source plays a song.
@@ -776,6 +867,47 @@ struct Progress {
     waiting: usize,
     /// The file type a catalogue source's link says, when it says one.
     format: Option<String>,
+    /// The furthest a reader has read: a catalogue link's download stays at most [`AHEAD`]
+    /// past it.
+    read_to: u64,
+    /// Someone waits for the whole song (Keep, a prefetch, a format read from its end).
+    want_all: bool,
+    /// Requests sent for this song, and how many were refused (403), for the log and checks.
+    requests: usize,
+    forbidden: usize,
+}
+
+/// What a song's download did (see [`stream_stats_in`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StreamStats {
+    pub requests: usize,
+    /// Answers that were 403 (a link that stopped working).
+    pub forbidden: usize,
+    pub received: u64,
+    pub total: Option<u64>,
+    /// Since the download began (to its end, once done).
+    pub seconds: f64,
+    pub done: bool,
+}
+
+/// Downloads that ended, by cache file: what they did.
+static ENDED: LazyLock<Mutex<HashMap<PathBuf, StreamStats>>> = LazyLock::new(Default::default);
+
+/// What the download of `track` into `cache` did (or does, while it runs).
+pub fn stream_stats_in(cache: &Path, track: &Track) -> Option<StreamStats> {
+    let target = cache_path_in(cache, track).ok()?;
+    if let Some(job) = ACTIVE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&target)
+    {
+        return Some(job.stats());
+    }
+    ENDED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&target)
+        .cloned()
 }
 
 impl Progress {
@@ -814,11 +946,25 @@ struct Download {
     target: PathBuf,
     progress: Mutex<Progress>,
     changed: Condvar,
+    /// A catalogue source's link (its id): its errors are the source's own.
+    source: Option<String>,
+    started: Instant,
 }
 
 impl Download {
     fn lock(&self) -> std::sync::MutexGuard<'_, Progress> {
         self.progress.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn stats(&self) -> StreamStats {
+        let progress = self.lock();
+        StreamStats {
+            requests: progress.requests,
+            forbidden: progress.forbidden,
+            received: progress.received,
+            total: progress.total,
+            seconds: self.started.elapsed().as_secs_f64(),
+            done: progress.done,
+        }
     }
     fn add_reader(&self) {
         self.lock().readers += 1;
@@ -862,6 +1008,8 @@ impl Download {
     }
     /// Wait for the whole song.
     fn finish(&self, limit: Duration) -> io::Result<()> {
+        self.lock().want_all = true;
+        self.changed.notify_all();
         self.wait(|_| false, limit)
     }
 }
@@ -879,9 +1027,16 @@ fn link_for(
     resolver: &Resolver,
     links: Option<&Arc<LinkResolver>>,
 ) -> Result<(Link, Option<AskAgain>)> {
+    // A source that asked not to be asked for a while is not asked.
+    if links.is_some()
+        && let Some(rest) = resting(plugin)
+    {
+        return Err(rest.into());
+    }
     if let Some(links) = links
         && let Some(answer) = links(plugin, id, None)
     {
+        let answer = answer.inspect_err(|error| note_rest(plugin, error));
         return match answer? {
             Resolved::Link(link) => {
                 let (links, plugin, id) = (links.clone(), plugin.to_string(), id.to_string());
@@ -890,7 +1045,10 @@ fn link_for(
                     Some(Ok(Resolved::Outside { player, id })) => {
                         Err(OutsideStream { player, id }.into())
                     }
-                    Some(Err(error)) => Err(error),
+                    Some(Err(error)) => {
+                        note_rest(&plugin, &error);
+                        Err(error)
+                    }
                     None => bail!("The music source is no longer on"),
                 });
                 Ok((link, Some(again)))
@@ -940,6 +1098,17 @@ fn download_with(
     let (plugin, id) = track.source().context("Not a streamed song")?;
     let (link, again) = link_for(plugin, &id, resolver, links)?;
     web_link(&link)?;
+    let format = link
+        .format
+        .clone()
+        .filter(|f| !f.is_empty() && f.chars().all(|c| c.is_ascii_alphanumeric()));
+    if let Some(format) = &format {
+        let mut formats = LINK_FORMATS.lock().unwrap_or_else(|e| e.into_inner());
+        if formats.len() > 10_000 {
+            formats.clear();
+        }
+        formats.insert(track.id.clone(), format.clone());
+    }
     if let Some(folder) = target.parent() {
         std::fs::create_dir_all(folder)?;
     }
@@ -952,13 +1121,12 @@ fn download_with(
         target: target.to_path_buf(),
         progress: Mutex::new(Progress {
             readers: 1,
-            format: link
-                .format
-                .clone()
-                .filter(|f| !f.is_empty() && f.chars().all(|c| c.is_ascii_alphanumeric())),
+            format,
             ..Default::default()
         }),
         changed: Condvar::new(),
+        source: again.is_some().then(|| plugin.to_string()),
+        started: Instant::now(),
     });
     active.insert(target.to_path_buf(), job.clone());
     drop(active);
@@ -968,6 +1136,9 @@ fn download_with(
         .spawn(move || {
             let job = thread_job;
             let result = fetch(&job, link, again);
+            if let (Err(error), Some(source)) = (&result, &job.source) {
+                note_rest(source, error);
+            }
             let mut progress = job.lock();
             match result {
                 Ok(()) => progress.done = true,
@@ -978,6 +1149,24 @@ fn download_with(
             }
             drop(progress);
             job.changed.notify_all();
+            let stats = job.stats();
+            if job.source.is_some() {
+                crate::logfile::info(format!(
+                    "A source's song came in {} requests ({} refused): {} KB in {:.1} s{}",
+                    stats.requests,
+                    stats.forbidden,
+                    stats.received / 1024,
+                    stats.seconds,
+                    if stats.done { "" } else { ", not whole" }
+                ));
+            }
+            {
+                let mut ended = ENDED.lock().unwrap_or_else(|e| e.into_inner());
+                if ended.len() > 1000 {
+                    ended.clear();
+                }
+                ended.insert(job.target.clone(), stats);
+            }
             ACTIVE
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1019,10 +1208,17 @@ fn may_retry(job: &Download, tries: &mut u32, quiet: Instant) -> bool {
 /// can send part of a file, then filling the gaps. Renames it to the cache file when whole.
 /// A dropped connection is asked again from where the song stopped (see `may_retry`), so a
 /// network that sleeps for a while does not end the song.
+///
+/// A catalogue source's link comes in bounded parts of [`CHUNK`] (`Range: bytes=a-b`), at most
+/// [`AHEAD`] past where the song is read (unless someone waits for the whole song), with the
+/// link's headers on every request. A server that answers the first part with the whole file
+/// (200) is read whole, as a music server's song is. A music server's link, or one whose source
+/// asked for `open_ended`, is one open request as before.
 fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> {
     // A catalogue source's link may stop working (it expires, or answers 403): the source is
     // asked for a new one once, and the song goes on from where it was.
     let could_ask = again.is_some();
+    let mut chunked = could_ask && !link.open_ended;
     let mut again = again;
     let mut ask_again = |status: Option<u16>, link: &mut Link| -> Result<bool> {
         let Some(ask) = again.take() else {
@@ -1077,9 +1273,12 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
                 request = request.header(key.as_str(), value.as_str());
             }
         }
-        if start > 0 {
+        if chunked {
+            request = request.header("Range", format!("bytes={start}-{}", start + CHUNK - 1));
+        } else if start > 0 {
             request = request.header("Range", format!("bytes={start}-"));
         }
+        job.lock().requests += 1;
         let mut response = match request.send() {
             Ok(response) => response,
             Err(error) => {
@@ -1095,6 +1294,9 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
             }
         };
         let status = response.status();
+        if status == reqwest::StatusCode::FORBIDDEN {
+            job.lock().forbidden += 1;
+        }
         if status == reqwest::StatusCode::FORBIDDEN && ask_again(Some(403), &mut link)? {
             continue;
         }
@@ -1134,9 +1336,10 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
                 progress.total = total;
             }
         } else {
-            // The whole file, from the start.
-            if start > 0 {
+            // The whole file, from the start: this server does not send parts.
+            if start > 0 || chunked {
                 ranged = false;
+                chunked = false;
                 start = 0;
             }
             let mut progress = job.lock();
@@ -1209,20 +1412,65 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
             bail!("The server sent an empty answer for this song");
         }
         let mut progress = job.lock();
-        if progress.total.is_none() && next.is_none() {
-            // No size was given: the end of the answer is the end of the song.
+        // No size was given: the end of the answer is the end of the song (a whole part of
+        // a bounded download says nothing yet).
+        if progress.total.is_none() && next.is_none() && !(chunked && at - start >= CHUNK) {
             progress.total = Some(at);
         }
-        let gap = next.or_else(|| if ranged { progress.first_gap() } else { None });
+        let gap = next.or_else(|| {
+            if !ranged {
+                None
+            } else if chunked
+                && progress.total.is_none_or(|total| at < total)
+                && progress.covered_until(at).is_none()
+            {
+                // The next part, where this one ended.
+                Some(at)
+            } else {
+                progress.first_gap()
+            }
+        });
         drop(progress);
         match gap {
-            Some(gap) => start = gap,
+            Some(gap) => {
+                start = gap;
+                if chunked {
+                    pace(job, &mut start)?;
+                }
+            }
             None => break,
         }
     }
     drop(file);
     std::fs::rename(&job.part, &job.target)?;
     Ok(())
+}
+
+/// Before a catalogue link's next part: wait while the download is [`AHEAD`] past where the
+/// song is read (unless someone waits for the whole song). A reader that jumps to a part not
+/// here yet is followed at once.
+fn pace(job: &Download, start: &mut u64) -> Result<()> {
+    let mut progress = job.lock();
+    loop {
+        if progress.readers == 0 {
+            bail!("Nobody is listening any more");
+        }
+        if let Some(want) = progress.want
+            && progress.covered_until(want).is_none()
+        {
+            progress.want = None;
+            *start = want;
+            return Ok(());
+        }
+        if progress.want_all || *start <= progress.read_to + AHEAD {
+            return Ok(());
+        }
+        progress = job
+            .changed
+            .wait_timeout(progress, Duration::from_millis(200))
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
+    }
 }
 
 /// Keep the cache under `limit` bytes, removing the files used longest ago.
@@ -1266,9 +1514,62 @@ struct Growing {
     job: Arc<Download>,
     file: Option<File>,
     position: u64,
+    /// While the decoder first looks through a fragmented MP4 (see [`Scan`]).
+    scan: Option<Scan>,
+    /// Bytes shown in place of the file's own, by where they start (see [`mp4_layout`]).
+    patches: Vec<(u64, Vec<u8>)>,
+}
+
+/// A fragmented MP4 (ftyp, moov, sidx, then moof + mdat pairs) as the decoder's first look
+/// sees it. That look walks every top-level part of the file, reading the end of each
+/// fragment to skip it, so it would wait for the whole download. From the first fragment on it
+/// sees one part to skip (a `skip` atom over the rest of the file, its bytes not waited for).
+/// The decoder then goes back to the start (a seek to 0) and reads the real fragments one after
+/// the other as they come, as it does anyway.
+struct Scan {
+    first_fragment: u64,
+    total: u64,
+    /// The pretend part was read: the next seek to the start ends the look.
+    shown: bool,
+}
+
+impl Scan {
+    /// The pretend bytes at `at` (at or past the first fragment): the `skip` atom's header,
+    /// then zeros to the end of the file.
+    fn fill(&mut self, at: u64, buffer: &mut [u8]) -> usize {
+        self.shown = true;
+        if at >= self.total {
+            return 0;
+        }
+        let size = self.total - self.first_fragment;
+        let header: Vec<u8> = match u32::try_from(size) {
+            Ok(small) => [small.to_be_bytes().as_slice(), b"skip"].concat(),
+            Err(_) => [
+                1u32.to_be_bytes().as_slice(),
+                b"skip",
+                size.to_be_bytes().as_slice(),
+            ]
+            .concat(),
+        };
+        let offset = (at - self.first_fragment) as usize;
+        let n = buffer.len().min((self.total - at) as usize);
+        for (i, byte) in buffer[..n].iter_mut().enumerate() {
+            *byte = header.get(offset + i).copied().unwrap_or(0);
+        }
+        n
+    }
 }
 
 impl Growing {
+    fn new(job: Arc<Download>) -> Self {
+        Self {
+            job,
+            file: None,
+            position: 0,
+            scan: None,
+            patches: vec![],
+        }
+    }
     fn file(&mut self) -> io::Result<&mut File> {
         if self.file.is_none() {
             // Finished downloads are renamed; an open file keeps working after that.
@@ -1285,6 +1586,18 @@ impl Read for Growing {
             return Ok(0);
         }
         let position = self.position;
+        let mut buffer = buffer;
+        if let Some(scan) = &mut self.scan {
+            if position >= scan.first_fragment {
+                let n = scan.fill(position, buffer);
+                self.position += n as u64;
+                return Ok(n);
+            }
+            // Before the first fragment: never past it while the decoder looks.
+            let room = (scan.first_fragment - position) as usize;
+            let room = room.min(buffer.len());
+            buffer = &mut buffer[..room];
+        }
         let missing = {
             let mut progress = self.job.lock();
             let missing = progress.covered_until(position).is_none() && !progress.done;
@@ -1321,13 +1634,30 @@ impl Read for Growing {
         let file = self.file()?;
         file.seek(SeekFrom::Start(position))?;
         let n = file.read(&mut buffer[..size])?;
+        for (at, bytes) in &self.patches {
+            for (i, byte) in bytes.iter().enumerate() {
+                let spot = at + i as u64;
+                if spot >= position && spot < position + n as u64 {
+                    buffer[(spot - position) as usize] = *byte;
+                }
+            }
+        }
         self.position += n as u64;
+        {
+            let mut progress = self.job.lock();
+            progress.read_to = progress.read_to.max(self.position);
+        }
+        self.job.changed.notify_all();
         Ok(n)
     }
 }
 
 impl Seek for Growing {
     fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        // Back to the start after the pretend part: the decoder's first look is over.
+        if to == SeekFrom::Start(0) && self.scan.as_ref().is_some_and(|s| s.shown) {
+            self.scan = None;
+        }
         self.position = match to {
             SeekFrom::Start(at) => at,
             SeekFrom::Current(by) => self
@@ -1351,6 +1681,177 @@ impl Drop for Growing {
     fn drop(&mut self) {
         self.job.release();
     }
+}
+
+/// What Needle reads of an MP4's top-level layout before the decoder opens it.
+#[derive(Debug, Default, PartialEq)]
+struct Mp4 {
+    /// Where the first fragment (`moof`) starts, for a fragmented file.
+    first_fragment: Option<u64>,
+    /// Bytes the decoder is shown in place of the file's own (see [`mp4_layout`]).
+    patches: Vec<(u64, Vec<u8>)>,
+}
+
+/// Read an MP4's layout as it arrives, one top-level header at a time: where its first
+/// fragment is, and, for a fragmented file whose header says it is 0 seconds long (common: the
+/// length is only known from its fragments), the real length from its segment index (`sidx`),
+/// or else `seconds`, written into each track's `mdhd` as the decoder reads it. Without a
+/// length a seek can only go to the start. `None` for a plain MP4 (its `mdat` first) or one
+/// that cannot be read so.
+fn mp4_layout<R: Read + Seek>(reader: &mut R, total: u64, seconds: f64) -> Option<Mp4> {
+    let mut at = 0u64;
+    let (mut moov, mut sidx) = (None, None);
+    let mut first_fragment = None;
+    for _ in 0..32 {
+        if at + 8 > total {
+            break;
+        }
+        let (size, kind, _) = atom_at(reader, at)?;
+        match &kind {
+            b"moof" => {
+                first_fragment = Some(at);
+                break;
+            }
+            b"mdat" => return None,
+            b"moov" => moov = Some((at, size)),
+            b"sidx" => sidx = Some((at, size)),
+            _ => {}
+        }
+        if size < 8 {
+            return None;
+        }
+        at += size;
+    }
+    let first_fragment = first_fragment?;
+    let mut mp4 = Mp4 {
+        first_fragment: Some(first_fragment),
+        patches: vec![],
+    };
+    let Some((moov_at, moov_size)) = moov.filter(|(_, size)| *size < 4 << 20) else {
+        return Some(mp4);
+    };
+    let moov_bytes = read_range(reader, moov_at, moov_size)?;
+    // The segment index: its timescale and the sum of its parts' lengths.
+    let indexed = sidx
+        .filter(|(_, size)| *size < 1 << 20)
+        .and_then(|(at, size)| read_range(reader, at, size))
+        .and_then(|bytes| sidx_length(&bytes));
+    for (offset, timescale, width) in mdhd_durations(&moov_bytes) {
+        let field = moov_at + offset as u64;
+        let now = &moov_bytes[offset..offset + width];
+        if now.iter().any(|b| *b != 0) || timescale == 0 {
+            continue;
+        }
+        let ticks = match indexed {
+            Some((ticks, scale)) if scale > 0 => {
+                (ticks as u128 * timescale as u128 / scale as u128) as u64
+            }
+            _ if seconds > 0. => (seconds * timescale as f64) as u64,
+            _ => continue,
+        };
+        let bytes = if width == 8 {
+            ticks.to_be_bytes().to_vec()
+        } else {
+            match u32::try_from(ticks) {
+                Ok(t) => t.to_be_bytes().to_vec(),
+                Err(_) => continue,
+            }
+        };
+        mp4.patches.push((field, bytes));
+    }
+    Some(mp4)
+}
+
+/// The size and kind of the atom at `at` (and its header's length).
+fn atom_at<R: Read + Seek>(reader: &mut R, at: u64) -> Option<(u64, [u8; 4], u64)> {
+    reader.seek(SeekFrom::Start(at)).ok()?;
+    let mut header = [0u8; 8];
+    reader.read_exact(&mut header).ok()?;
+    let kind: [u8; 4] = header[4..].try_into().ok()?;
+    let size = u64::from(u32::from_be_bytes(header[..4].try_into().ok()?));
+    if size == 1 {
+        let mut large = [0u8; 8];
+        reader.read_exact(&mut large).ok()?;
+        return Some((u64::from_be_bytes(large), kind, 16));
+    }
+    Some((size, kind, 8))
+}
+
+fn read_range<R: Read + Seek>(reader: &mut R, at: u64, size: u64) -> Option<Vec<u8>> {
+    reader.seek(SeekFrom::Start(at)).ok()?;
+    let mut bytes = vec![0u8; size as usize];
+    reader.read_exact(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+fn be(bytes: &[u8], at: usize, width: usize) -> Option<u64> {
+    let part = bytes.get(at..at + width)?;
+    Some(part.iter().fold(0u64, |n, b| (n << 8) | u64::from(*b)))
+}
+
+/// The children of an atom's payload `bytes[from..to]`: (start, size, kind).
+fn children(bytes: &[u8], from: usize, to: usize) -> Vec<(usize, usize, [u8; 4])> {
+    let mut out = vec![];
+    let mut at = from;
+    while at + 8 <= to {
+        let Some(size) = be(bytes, at, 4) else {
+            break;
+        };
+        let kind: [u8; 4] = bytes[at + 4..at + 8].try_into().unwrap_or_default();
+        let size = size as usize;
+        if size < 8 || at + size > to {
+            break;
+        }
+        out.push((at, size, kind));
+        at += size;
+    }
+    out
+}
+
+/// Each track's `mdhd` duration field in a `moov` atom's bytes: its offset, the track's
+/// timescale, and the field's width (4 or 8 bytes).
+fn mdhd_durations(moov: &[u8]) -> Vec<(usize, u32, usize)> {
+    let mut found = vec![];
+    for (trak, size, kind) in children(moov, 8, moov.len()) {
+        if &kind != b"trak" {
+            continue;
+        }
+        for (mdia, size, kind) in children(moov, trak + 8, trak + size) {
+            if &kind != b"mdia" {
+                continue;
+            }
+            for (mdhd, _, kind) in children(moov, mdia + 8, mdia + size) {
+                if &kind != b"mdhd" {
+                    continue;
+                }
+                let version = moov.get(mdhd + 8).copied().unwrap_or(0);
+                let (scale_at, width) = if version == 1 {
+                    (mdhd + 12 + 16, 8)
+                } else {
+                    (mdhd + 12 + 8, 4)
+                };
+                if let Some(scale) = be(moov, scale_at, 4)
+                    && moov.len() >= scale_at + 4 + width
+                {
+                    found.push((scale_at + 4, scale as u32, width));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// A segment index's whole length: the sum of its parts' durations, in its timescale.
+fn sidx_length(sidx: &[u8]) -> Option<(u64, u32)> {
+    let version = *sidx.get(8)?;
+    let timescale = be(sidx, 16, 4)? as u32;
+    let refs_at = if version == 0 { 20 + 8 } else { 20 + 16 };
+    let count = be(sidx, refs_at + 2, 2)? as usize;
+    let mut ticks = 0u64;
+    for n in 0..count {
+        ticks += be(sidx, refs_at + 4 + n * 12 + 4, 4)?;
+    }
+    Some((ticks, timescale))
 }
 
 /// Formats the stream decoder reads while they arrive; others wait for the whole song.
@@ -1398,6 +1899,10 @@ pub fn open_with_links(
             .append(true)
             .open(&target)
             .and_then(|f| f.set_modified(SystemTime::now()));
+        // A fragmented MP4 that says it is 0 seconds long gets its length (see `mp4_layout`).
+        if let Some(decoder) = open_fragmented(&target, track.duration) {
+            return Ok(decoder);
+        }
         return Ok(Box::new(crate::audio_file::decode(&target)?));
     }
     let job = download_with(track, &target, cache, resolver, links)?;
@@ -1408,14 +1913,27 @@ pub fn open_with_links(
         .unwrap_or_else(|| track.format.to_lowercase());
     if streams_as_it_comes(&format) {
         job.wait(|p| p.total.is_some() || !p.ranges.is_empty(), STALL)
-            .map_err(|e| anyhow::anyhow!("{} could not be streamed: {e}", track.title))?;
+            .map_err(|e| stream_error(&job, track, e))?;
         let total = job.lock().total;
-        job.add_reader();
-        let reader = Growing {
-            job: job.clone(),
-            file: None,
-            position: 0,
+        // A fragmented MP4 starts with its first fragments, not after the whole file, and
+        // knows its length, so a seek goes where it should.
+        let mp4 = match (format.as_str(), total) {
+            ("m4a" | "mp4" | "m4b", Some(total)) => {
+                job.add_reader();
+                mp4_layout(&mut Growing::new(job.clone()), total, track.duration)
+            }
+            _ => None,
         };
+        job.add_reader();
+        let mut reader = Growing::new(job.clone());
+        if let (Some(mp4), Some(total)) = (mp4, total) {
+            reader.scan = mp4.first_fragment.map(|first_fragment| Scan {
+                first_fragment,
+                total,
+                shown: false,
+            });
+            reader.patches = mp4.patches;
+        }
         let mut builder = rodio::Decoder::builder()
             .with_data(reader)
             .with_seekable(true)
@@ -1438,8 +1956,83 @@ pub fn open_with_links(
     // The whole song first (formats read from the end, and Dolby through FFmpeg).
     let waited = job.finish(Duration::from_secs(600));
     job.release();
-    waited.map_err(|e| anyhow::anyhow!("{} could not be streamed: {e}", track.title))?;
+    waited.map_err(|e| stream_error(&job, track, e))?;
     Ok(Box::new(crate::audio_file::decode(&target)?))
+}
+
+/// A cached fragmented MP4 whose header needs its length, with that length shown to the
+/// decoder; `None` for any other file (it opens as files do).
+fn open_fragmented(path: &Path, seconds: f64) -> Option<Box<dyn Source + Send>> {
+    let mut file = File::open(path).ok()?;
+    let total = file.metadata().ok()?.len();
+    let mut head = [0u8; 8];
+    file.read_exact(&mut head).ok()?;
+    if &head[4..] != b"ftyp" {
+        return None;
+    }
+    let mp4 = mp4_layout(&mut file, total, seconds)?;
+    if mp4.patches.is_empty() {
+        return None;
+    }
+    file.seek(SeekFrom::Start(0)).ok()?;
+    let reader = Patched {
+        file,
+        position: 0,
+        patches: mp4.patches,
+    };
+    let decoder = rodio::Decoder::builder()
+        .with_data(reader)
+        .with_byte_len(total)
+        .with_seekable(true)
+        .with_gapless(true)
+        .with_hint("m4a")
+        .build()
+        .ok()?;
+    Some(Box::new(decoder))
+}
+
+/// A file read with some bytes shown in place of its own.
+struct Patched {
+    file: File,
+    position: u64,
+    patches: Vec<(u64, Vec<u8>)>,
+}
+
+impl Read for Patched {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let n = self.file.read(buffer)?;
+        let start = self.position;
+        for (at, bytes) in &self.patches {
+            for (i, byte) in bytes.iter().enumerate() {
+                let spot = at + i as u64;
+                if spot >= start && spot < start + n as u64 {
+                    buffer[(spot - start) as usize] = *byte;
+                }
+            }
+        }
+        self.position += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for Patched {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.position = self.file.seek(to)?;
+        Ok(self.position)
+    }
+}
+
+/// Why a song's stream failed. A catalogue source's is its own sentence alone (the apps show
+/// it as it is); a music server's says which song.
+fn stream_error(job: &Download, track: &Track, error: io::Error) -> anyhow::Error {
+    if job.source.is_some() {
+        return SourceError {
+            message: error.to_string(),
+            retry_after: None,
+        }
+        .into();
+    }
+    anyhow::anyhow!("{} could not be streamed: {error}", track.title)
 }
 
 /// Make sure a source song is whole in the cache (downloading it if needed), and return
@@ -1601,6 +2194,10 @@ pub fn save_to(track: &Track, folder: &Path) -> Result<PathBuf> {
     }
     Ok(destination)
 }
+
+#[cfg(test)]
+#[path = "sources_link_tests.rs"]
+pub(crate) mod link_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1920,11 +2517,7 @@ mod tests {
 
     fn read_at(job: &Arc<Download>, at: u64, length: usize) -> Vec<u8> {
         job.add_reader();
-        let mut reader = Growing {
-            job: job.clone(),
-            file: None,
-            position: 0,
-        };
+        let mut reader = Growing::new(job.clone());
         reader.seek(SeekFrom::Start(at)).unwrap();
         let mut out = vec![0u8; length];
         reader.read_exact(&mut out).unwrap();
@@ -1981,6 +2574,8 @@ mod tests {
                 ..Default::default()
             }),
             changed: Condvar::new(),
+            source: None,
+            started: Instant::now(),
         });
         ACTIVE.lock().unwrap().insert(target.clone(), job.clone());
         assert!(!waiting_in(dir.path(), &track));
@@ -2024,14 +2619,13 @@ mod tests {
                 ..Default::default()
             }),
             changed: Condvar::new(),
+            source: None,
+            started: Instant::now(),
         });
         assert!(!cut_short_in(dir.path(), &track));
         job.add_reader();
-        let mut reader = Growing {
-            job: job.clone(),
-            file: None,
-            position: 500,
-        };
+        let mut reader = Growing::new(job.clone());
+        reader.position = 500;
         assert!(reader.read(&mut [0u8; 10]).is_err());
         assert!(cut_short_in(dir.path(), &track));
         assert!(!cut_short_in(dir.path(), &track), "reported once");

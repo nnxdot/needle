@@ -136,6 +136,10 @@ pub struct MacPlayback {
     pub loop_end: Option<f64>,
     /// The song playing from its stems.
     pub stems: Option<String>,
+    /// What kind `error` is: "source" (a music source's own sentence: show it as it is),
+    /// "file" (a file here that cannot be read), or "playback" (anything else).
+    #[uniffi(default = "playback")]
+    pub error_kind: String,
 }
 
 /// One song up next.
@@ -853,6 +857,7 @@ impl Needle {
             loop_start: s.loop_range.map(|r| r.0),
             loop_end: s.loop_range.map(|r| r.1),
             stems: s.stems.clone(),
+            error_kind: s.error_kind.name().into(),
         }
     }
 

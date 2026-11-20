@@ -66,28 +66,38 @@ impl Reply {
             cut_after: None,
         }
     }
-    /// Audio, or the part a `Range` header asks for.
+    /// Audio, or the part a `Range` header asks for (`bytes=a-` or `bytes=a-b`).
     fn audio(data: &[u8], hit: &Hit) -> Self {
-        let start = hit
-            .header("range")
-            .and_then(|r| r.strip_prefix("bytes="))
-            .and_then(|r| r.trim_end_matches('-').parse::<usize>().ok());
         let mut reply = Self {
             status: 200,
             headers: vec![("Content-Type".into(), "audio/wav".into())],
             body: data.to_vec(),
             cut_after: None,
         };
-        if let Some(start) = start {
+        if let Some(start) = range_start(hit) {
+            let start = start.min(data.len());
+            let end = hit
+                .header("range")
+                .and_then(|r| r.split('-').nth(1))
+                .and_then(|e| e.trim().parse::<usize>().ok())
+                .map_or(data.len(), |e| (e + 1).min(data.len()));
             reply.status = 206;
-            reply.body = data[start.min(data.len())..].to_vec();
+            reply.body = data[start..end].to_vec();
             reply.headers.push((
                 "Content-Range".into(),
-                format!("bytes {start}-{}/{}", data.len() - 1, data.len()),
+                format!("bytes {start}-{}/{}", end - 1, data.len()),
             ));
         }
         reply
     }
+}
+
+/// Where a `Range` header starts.
+fn range_start(hit: &Hit) -> Option<usize> {
+    hit.header("range")
+        .and_then(|r| r.strip_prefix("bytes="))
+        .and_then(|r| r.split('-').next())
+        .and_then(|r| r.trim().parse::<usize>().ok())
 }
 
 type Handler = Arc<dyn Fn(&Hit) -> Reply + Send + Sync>;
@@ -303,7 +313,7 @@ fn catalogue_server() -> Catalogue1 {
             return match token {
                 "fresh" => Reply::audio(&data, hit),
                 // The first answer stops part way; asked again, it is refused.
-                "dying" if hit.header("range").is_none() => Reply {
+                "dying" if range_start(hit).unwrap_or(0) == 0 => Reply {
                     cut_after: Some(64 * 1024),
                     ..Reply::audio(&data, hit)
                 },
@@ -540,12 +550,9 @@ fn a_javascript_catalogue_source_searches_streams_and_stays_stream_only() {
         .iter()
         .find(|h| h.path.ends_with("token=fresh"))
         .expect("a new link was used");
-    let from: usize = fresh
-        .header("range")
-        .and_then(|r| r.strip_prefix("bytes="))
-        .and_then(|r| r.trim_end_matches('-').parse().ok())
-        .expect("asked from where it stopped");
-    assert!(from >= 32 * 1024, "went on from {from}");
+    let from = range_start(fresh).expect("asked from where it stopped");
+    // The first part came whole; the next part, from the dying link, was refused.
+    assert!(from >= sources::CHUNK as usize, "went on from {from}");
     let told = wait(|| {
         crate::plugin_net::cache_get(
             &library.directory.join("plugins/test-catalogue"),
