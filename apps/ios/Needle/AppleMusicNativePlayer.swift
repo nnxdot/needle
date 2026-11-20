@@ -415,7 +415,7 @@ final class AppleMusicNativePlayer {
     /// path; on Needle's, Apple Music API through `MusicDataRequest` (Needle's provider), decoded
     /// as MusicKit's own `Song`. Library songs: MusicKit's library on the phone first, then the
     /// API's library on Needle's path. A refused developer token is asked again once.
-    private func find(_ id: String, _ kind: SongKind) async throws -> Song? {
+    private func find(_ id: String, _ kind: SongKind) async throws -> MusicKit.Song? {
         do {
             return try await findOnce(id, kind)
         } catch let e as MusicDataRequest.Error where e.status == 401 {
@@ -424,12 +424,12 @@ final class AppleMusicNativePlayer {
         }
     }
 
-    private func findOnce(_ id: String, _ kind: SongKind) async throws -> Song? {
+    private func findOnce(_ id: String, _ kind: SongKind) async throws -> MusicKit.Song? {
         let (_, _) = try await tokenProvider()
         let itemID = MusicItemID(id)
         switch kind {
         case .librarySong:
-            var request = MusicLibraryRequest<Song>()
+            var request = MusicLibraryRequest<MusicKit.Song>()
             request.filter(matching: \.id, equalTo: itemID)
             do {
                 if let song = try await request.response().items.first { return song }
@@ -446,16 +446,16 @@ final class AppleMusicNativePlayer {
                 let front = try await currentStorefront()
                 return try await apiSong("v1/catalog/\(front)/songs/\(id)")
             }
-            let request = MusicCatalogResourceRequest<Song>(matching: \.id, equalTo: itemID)
+            let request = MusicCatalogResourceRequest<MusicKit.Song>(matching: \.id, equalTo: itemID)
             return try await request.response().items.first
         }
     }
 
-    private func apiSong(_ path: String) async throws -> Song? {
+    private func apiSong(_ path: String) async throws -> MusicKit.Song? {
         guard let url = URL(string: "https://api.music.apple.com/\(path)") else { return nil }
         do {
             let response = try await MusicDataRequest(urlRequest: URLRequest(url: url)).response()
-            return try JSONDecoder().decode(MusicItemCollection<Song>.self, from: response.data).first
+            return try JSONDecoder().decode(MusicItemCollection<MusicKit.Song>.self, from: response.data).first
         } catch let e as MusicDataRequest.Error where e.status == 404 {
             return nil
         }
@@ -610,7 +610,7 @@ final class AppleMusicNativePlayer {
             default: return (.unknown, ErrorCode.unknown.plain, detail)
             }
         }
-        if error is URLError { return (.network, ErrorCode.network.plain, "URLError \((error as URLError).code.rawValue)") }
+        if let e = error as? URLError { return (.network, ErrorCode.network.plain, "URLError \(e.code.rawValue)") }
         if error is DecodingError { return (.unknown, ErrorCode.unknown.plain, "DecodingError") }
         let ns = error as NSError
         let detail = "\(ns.domain) \(ns.code)"

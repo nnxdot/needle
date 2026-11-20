@@ -90,7 +90,8 @@ final class AppleMusicTestModel {
 
     func configure() {
         let pasted = pastedToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        let source: (@Sendable (Bool) async throws -> String)? = pasted.isEmpty ? nil : { _ in pasted }
+        var source: (@Sendable (Bool) async throws -> String)?
+        if !pasted.isEmpty { source = { @Sendable _ in pasted } }
         player.configure(.init(needleToken: source, tokenChoice: choice))
         tokenPath = "not known yet"
         note("configure: \(choice.rawValue), Needle's token \(pasted.isEmpty ? "none" : "pasted")")
@@ -106,7 +107,7 @@ final class AppleMusicTestModel {
     func playLibrarySong() {
         Task {
             do {
-                var request = MusicLibraryRequest<Song>()
+                var request = MusicLibraryRequest<MusicKit.Song>()
                 request.limit = 1
                 guard let song = try await request.response().items.first else {
                     lastError = "The library has no songs."
