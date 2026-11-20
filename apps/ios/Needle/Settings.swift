@@ -1352,6 +1352,12 @@ struct AboutView: View {
             Section {
                 Link("needle.nnx.fyi", destination: URL(string: "https://needle.nnx.fyi")!)
             }
+            #if NEEDLE_AM_TEST
+            // Only in the one test build with NEEDLE_AM_TEST (AppleMusicTest.swift).
+            Section("Test") {
+                NavigationLink("Apple Music test") { AppleMusicTestView() }
+            }
+            #endif
         }
         .navigationTitle("About")
         .themed()
