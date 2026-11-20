@@ -38,6 +38,7 @@ mod mp4_trim;
 pub mod network;
 pub mod numbers;
 mod opus;
+pub mod outside;
 pub mod platform_output;
 pub mod plugin_api;
 pub mod plugin_link;

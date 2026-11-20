@@ -9,10 +9,12 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
 
 use raw_window_handle::{
-    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle,
+    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawWindowHandle,
+    Win32WindowHandle, WindowHandle,
 };
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS, ICoreWebView2, ICoreWebView2_3, ICoreWebView2_8,
+    COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS, ICoreWebView2, ICoreWebView2_3,
+    ICoreWebView2_8,
 };
 use webview2_com::{ProcessFailedEventHandler, WindowCloseRequestedEventHandler};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -20,16 +22,17 @@ use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, HBRUSH};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AdjustWindowRectEx, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GetMessageW, GetSystemMetrics, IDC_ARROW, LoadCursorW, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
-    SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, SetForegroundWindow, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_APP,
-    WM_CLOSE, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPED, WS_OVERLAPPEDWINDOW,
+    AdjustWindowRectEx, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
+    DispatchMessageW, GetMessageW, GetSystemMetrics, IDC_ARROW, LoadCursorW, MSG, PostMessageW,
+    PostQuitMessage, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, SetForegroundWindow,
+    ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WNDCLASSW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_OVERLAPPED, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{HSTRING, Interface, PCWSTR, w};
 use wry::http::Request;
 use wry::{
-    NewWindowFeatures, NewWindowResponse, PageLoadEvent, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
-    WebViewExtWindows,
+    NewWindowFeatures, NewWindowResponse, PageLoadEvent, WebContext, WebView, WebViewBuilder,
+    WebViewBuilderExtWindows, WebViewExtWindows,
 };
 
 use crate::protocol::{Command, Configure, Event, SongKind};
@@ -77,7 +80,10 @@ impl fmt::Display for StartError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             StartError::Files(e) => write!(f, "could not write the Apple Music page: {e}"),
-            StartError::WebView(e) => write!(f, "WebView2 did not start (is the WebView2 runtime installed?): {e}"),
+            StartError::WebView(e) => write!(
+                f,
+                "WebView2 did not start (is the WebView2 runtime installed?): {e}"
+            ),
             StartError::Thread(e) => write!(f, "the Apple Music player thread did not start: {e}"),
         }
     }
@@ -117,14 +123,23 @@ impl Player {
             })
             .map_err(|e| StartError::Thread(e.to_string()))?;
         match started_rx.recv() {
-            Ok(Ok(wake)) => Ok((Player { cmds: cmd_tx, wake, thread: Some(thread) }, event_rx)),
+            Ok(Ok(wake)) => Ok((
+                Player {
+                    cmds: cmd_tx,
+                    wake,
+                    thread: Some(thread),
+                },
+                event_rx,
+            )),
             Ok(Err(e)) => {
                 let _ = thread.join();
                 Err(e)
             }
             Err(_) => {
                 let _ = thread.join();
-                Err(StartError::Thread("it stopped before the web view was made".into()))
+                Err(StartError::Thread(
+                    "it stopped before the web view was made".into(),
+                ))
             }
         }
     }
@@ -156,13 +171,23 @@ impl Player {
 
     /// Loads one song, ready to play. `start_at` in seconds.
     pub fn load(&self, id: &str, kind: SongKind, start_at: Option<f64>) {
-        self.send(Command::Load { id: id.into(), kind, start_at, allow_preview: false });
+        self.send(Command::Load {
+            id: id.into(),
+            kind,
+            start_at,
+            allow_preview: false,
+        });
     }
 
     /// As [`load`](Self::load), but when the listener is not signed in, Apple may play a
     /// 30-second preview instead of failing with `not-signed-in`. For tests.
     pub fn load_allowing_preview(&self, id: &str, kind: SongKind, start_at: Option<f64>) {
-        self.send(Command::Load { id: id.into(), kind, start_at, allow_preview: true });
+        self.send(Command::Load {
+            id: id.into(),
+            kind,
+            start_at,
+            allow_preview: true,
+        });
     }
 
     pub fn play(&self) {
@@ -179,7 +204,9 @@ impl Player {
 
     /// 0.0 to 1.0.
     pub fn set_volume(&self, value: f64) {
-        self.send(Command::Volume { value: value.clamp(0.0, 1.0) });
+        self.send(Command::Volume {
+            value: value.clamp(0.0, 1.0),
+        });
     }
 
     pub fn stop(&self) {
@@ -237,11 +264,16 @@ struct Host {
 }
 
 impl Host {
-    fn new(options: &Options, events: Sender<Event>, cmds: Receiver<Cmd>) -> Result<Host, StartError> {
+    fn new(
+        options: &Options,
+        events: Sender<Event>,
+        cmds: Receiver<Cmd>,
+    ) -> Result<Host, StartError> {
         let page_dir = options.data_dir.join("page");
         std::fs::create_dir_all(&page_dir).map_err(|e| StartError::Files(e.to_string()))?;
         for (name, body) in PAGE_FILES {
-            std::fs::write(page_dir.join(name), body).map_err(|e| StartError::Files(e.to_string()))?;
+            std::fs::write(page_dir.join(name), body)
+                .map_err(|e| StartError::Files(e.to_string()))?;
         }
 
         register_classes();
@@ -315,7 +347,8 @@ impl Host {
         unsafe {
             let _ = core.add_ProcessFailed(
                 &ProcessFailedEventHandler::create(Box::new(move |_, _| {
-                    let _ = crash_events.send(Event::HostError("a WebView2 process stopped".into()));
+                    let _ =
+                        crash_events.send(Event::HostError("a WebView2 process stopped".into()));
                     Ok(())
                 })),
                 &mut token,
@@ -338,7 +371,9 @@ impl Host {
             }
             return Err(e);
         }
-        webview.load_url(PAGE_URL).map_err(|e| StartError::WebView(e.to_string()))?;
+        webview
+            .load_url(PAGE_URL)
+            .map_err(|e| StartError::WebView(e.to_string()))?;
 
         Ok(Host {
             hidden,
@@ -369,7 +404,12 @@ impl Host {
             }
         }
         // The web view goes first, then its window.
-        let Host { hidden, webview, _context, .. } = self;
+        let Host {
+            hidden,
+            webview,
+            _context,
+            ..
+        } = self;
         drop(webview);
         drop(_context);
         unsafe {
@@ -396,7 +436,9 @@ impl Host {
                     Ok(json) if self.loads_seen > 0 => self.to_page(&json),
                     Ok(json) => self.waiting.push(json),
                     Err(e) => {
-                        let _ = self.events.send(Event::HostError(format!("message not written: {e}")));
+                        let _ = self
+                            .events
+                            .send(Event::HostError(format!("message not written: {e}")));
                     }
                 },
                 Cmd::Shutdown => {
@@ -411,7 +453,9 @@ impl Host {
     fn to_page(&self, json: &str) {
         let script = format!("window.needleReceive&&window.needleReceive({json})");
         if let Err(e) = self.webview.evaluate_script(&script) {
-            let _ = self.events.send(Event::HostError(format!("message not delivered: {e}")));
+            let _ = self
+                .events
+                .send(Event::HostError(format!("message not delivered: {e}")));
         }
     }
 
@@ -448,7 +492,9 @@ fn mute(core: &ICoreWebView2) {
 
 /// Only Apple's own https pages may open (MusicKit opens authorize.music.apple.com).
 fn is_apple_sign_in(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("https://") else { return false };
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
     let host = rest.split(['/', '?', '#', ':']).next().unwrap_or("");
     let host = host.to_ascii_lowercase();
     host == "apple.com" || host.ends_with(".apple.com")
@@ -472,9 +518,17 @@ fn open_sign_in(
     }
 
     let scale = f64::from(unsafe { GetDpiForSystem() }.max(96)) / 96.0;
-    let (w, h) = features.size.map(|s| (s.width, s.height)).unwrap_or((650.0, 650.0));
+    let (w, h) = features
+        .size
+        .map(|s| (s.width, s.height))
+        .unwrap_or((650.0, 650.0));
     let (cw, ch) = ((w.max(400.0) * scale) as i32, (h.max(500.0) * scale) as i32);
-    let mut rect = RECT { left: 0, top: 0, right: cw, bottom: ch };
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: cw,
+        bottom: ch,
+    };
     unsafe {
         let _ = AdjustWindowRectEx(&mut rect, WS_OVERLAPPEDWINDOW, false, WINDOW_EX_STYLE(0));
     }
@@ -527,7 +581,12 @@ fn open_sign_in(
     unsafe {
         let _ = core.add_WindowCloseRequested(
             &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
-                let _ = PostMessageW(Some(HWND(hwnd_bits as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(
+                    Some(HWND(hwnd_bits as *mut _)),
+                    WM_CLOSE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
                 Ok(())
             })),
             &mut token,
@@ -535,7 +594,10 @@ fn open_sign_in(
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
     }
-    *slot.borrow_mut() = Some(SignIn { hwnd, webview: Some(webview) });
+    *slot.borrow_mut() = Some(SignIn {
+        hwnd,
+        webview: Some(webview),
+    });
     let _ = events.send(Event::SignInWindow(true));
     NewWindowResponse::Create { webview: core }
 }
@@ -568,7 +630,12 @@ fn register_classes() {
     });
 }
 
-unsafe extern "system" fn hidden_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+unsafe extern "system" fn hidden_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     match msg {
         // Only wakes the loop; the loop reads the commands after it.
         WM_WAKE => LRESULT(0),
@@ -578,7 +645,12 @@ unsafe extern "system" fn hidden_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
     }
 }
 
-unsafe extern "system" fn sign_in_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+unsafe extern "system" fn sign_in_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     match msg {
         WM_CLOSE => {
             SIGN_IN_CLOSE.set(true);
@@ -594,7 +666,9 @@ mod tests {
 
     #[test]
     fn only_apple_pages_open() {
-        assert!(is_apple_sign_in("https://authorize.music.apple.com/woa?a=1"));
+        assert!(is_apple_sign_in(
+            "https://authorize.music.apple.com/woa?a=1"
+        ));
         assert!(is_apple_sign_in("https://idmsa.apple.com/"));
         assert!(!is_apple_sign_in("http://authorize.music.apple.com/"));
         assert!(!is_apple_sign_in("https://apple.com.evil.example/"));

@@ -155,6 +155,15 @@ pub fn describe_sources(sources: impl IntoIterator<Item = ItemSource>) {
     }
 }
 
+/// What a source is called, when it is known (a plugin that has loaded, a built-in source).
+pub fn source_name(id: &str) -> Option<String> {
+    KNOWN
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(id)
+        .map(|s| s.name.clone())
+}
+
 /// The source of a library song (also one in the queue, or playing): `None` for a file on
 /// the device.
 pub fn source_of(track: &Track) -> Option<ItemSource> {
@@ -484,6 +493,49 @@ pub trait Catalogue: Send + Sync {
     /// playing (403), when this asks again.
     fn stream(&self, id: &str, failed: Option<u16>) -> Result<Stream>;
     fn library(&self, page: u32) -> Result<LibraryPage>;
+    /// When the source cannot make this change to the listener's own music on the service:
+    /// one plain line for the listener (ending in where to do it instead).
+    fn refuses(&self, _change: Change) -> Option<String> {
+        None
+    }
+}
+
+/// A change to the listener's own music on a service, which some services do not let other
+/// apps make (see [`Catalogue::refuses`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Change {
+    /// Take a song or an album out of the listener's library on the service.
+    RemoveFromLibrary,
+    DeletePlaylist,
+    RenamePlaylist,
+    /// Take songs out of a playlist on the service.
+    RemoveFromPlaylist,
+    ReorderPlaylist,
+    /// Take a song out of the favourites.
+    RemoveFavourite,
+}
+
+impl Change {
+    pub const ALL: [Change; 6] = [
+        Change::RemoveFromLibrary,
+        Change::DeletePlaylist,
+        Change::RenamePlaylist,
+        Change::RemoveFromPlaylist,
+        Change::ReorderPlaylist,
+        Change::RemoveFavourite,
+    ];
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "remove_from_library" => Change::RemoveFromLibrary,
+            "delete_playlist" => Change::DeletePlaylist,
+            "rename_playlist" => Change::RenamePlaylist,
+            "remove_from_playlist" => Change::RemoveFromPlaylist,
+            "reorder_playlist" => Change::ReorderPlaylist,
+            "remove_favourite" => Change::RemoveFavourite,
+            _ => return None,
+        })
+    }
 }
 
 // ---- Reading what a plugin gave -----------------------------------------------------------
@@ -801,6 +853,27 @@ pub fn register(source: Arc<dyn Catalogue>) {
     }
     describe_sources([info.item_source()]);
     all.push(source);
+}
+
+/// The built-in source with this id.
+pub fn built_in(id: &str) -> Option<Arc<dyn Catalogue>> {
+    BUILT_IN
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|s| s.info().id == id)
+        .cloned()
+}
+
+/// Whether the source `source` refuses `change` (see [`Catalogue::refuses`]): its plain line.
+pub fn refusal(host: &PluginHost, source: &str, change: Change) -> Option<String> {
+    self::source(host, source)?.refuses(change)
+}
+
+/// Whether a library song's source refuses `change` for it (a built-in source's song).
+pub fn refusal_for(track: &Track, change: Change) -> Option<String> {
+    let (source, _) = track.source()?;
+    built_in(source)?.refuses(change)
 }
 
 /// Every catalogue source that is on: the built-in ones first, then the turned-on plugins.

@@ -32,8 +32,11 @@ mod ios;
 mod mac;
 #[cfg(feature = "desktop")]
 mod mac_catalogue;
+#[cfg(feature = "desktop")]
+mod mac_outside;
 mod media;
 mod more;
+mod outside;
 #[cfg(test)]
 mod platform_output_tests;
 mod plugins;
@@ -109,6 +112,10 @@ pub struct Song {
     /// `None` for a file on the device.
     #[uniffi(default = None)]
     pub source: Option<catalogue::SongSource>,
+    /// What the song can do now (see `SongAbilities`): given with the playing song and the
+    /// songs up next; `None` in other lists (ask `song_abilities`).
+    #[uniffi(default = None)]
+    pub abilities: Option<outside::SongAbilities>,
 }
 
 impl From<&Track> for Song {
@@ -125,6 +132,7 @@ impl From<&Track> for Song {
             rating: track.rating,
             quality: track.quality(),
             source: needle_core::catalogue::source_of(track).map(Into::into),
+            abilities: None,
         }
     }
 }
@@ -305,6 +313,9 @@ pub struct Playback {
     /// (Android's Wi-Fi lock), as for a song from a server.
     #[uniffi(default = false)]
     pub network_output: bool,
+    /// The playing song is in an outside player (Apple Music): which, and what it does.
+    #[uniffi(default = None)]
+    pub outside: Option<outside::OutsideNow>,
 }
 
 #[derive(Clone, Default, uniffi::Record)]
@@ -957,7 +968,10 @@ impl Needle {
     pub fn playback(&self) -> Playback {
         let state = self.player.state();
         Playback {
-            current: state.current.as_ref().map(|q| Song::from(&q.track)),
+            current: state.current.as_ref().map(|q| Song {
+                abilities: Some(state.abilities.into()),
+                ..Song::from(&q.track)
+            }),
             playing: state.playing,
             position: state.position,
             volume: state.volume,
@@ -974,6 +988,7 @@ impl Needle {
             loop_start: state.loop_range.map(|r| r.0),
             loop_end: state.loop_range.map(|r| r.1),
             network_output: state.network_output,
+            outside: state.outside.clone().map(Into::into),
         }
     }
 
@@ -990,7 +1005,7 @@ impl Needle {
             .state()
             .queue
             .iter()
-            .map(|q| Song::from(&q.track))
+            .map(|q| with_abilities(&q.track))
             .collect()
     }
 
@@ -1002,7 +1017,7 @@ impl Needle {
             .queue
             .iter()
             .take(count as usize)
-            .map(|q| Song::from(&q.track))
+            .map(|q| with_abilities(&q.track))
             .collect()
     }
 
@@ -1015,6 +1030,14 @@ impl Needle {
     /// when the phone ends the app in the background.
     pub fn persist(&self) {
         self.player.send(needle_core::audio::Command::Persist);
+    }
+}
+
+/// A song up next, with what it can do.
+fn with_abilities(track: &Track) -> Song {
+    Song {
+        abilities: Some(needle_core::outside::abilities(track).into()),
+        ..Song::from(track)
     }
 }
 

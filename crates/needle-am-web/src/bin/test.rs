@@ -27,20 +27,26 @@ mod app {
     use std::sync::mpsc::{Receiver, RecvTimeoutError};
     use std::time::{Duration, Instant};
 
-    use needle_am_web::{Configure, ErrorCode, Event, Options, PlayState, Player, Secret, SongKind};
+    use needle_am_web::{
+        Configure, ErrorCode, Event, Options, PlayState, Player, Secret, SongKind,
+    };
     use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, HBRUSH};
     use windows::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
-    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ};
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
-        BS_PUSHBUTTON, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, HMENU,
-        IDC_ARROW, LoadCursorW, MSG, PostQuitMessage, RegisterClassW, SW_SHOW, SetTimer, SetWindowTextW,
-        ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND, WM_DESTROY, WM_TIMER, WNDCLASSW,
-        WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_VISIBLE,
+        BS_PUSHBUTTON, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DispatchMessageW,
+        GetMessageW, HMENU, IDC_ARROW, LoadCursorW, MSG, PostQuitMessage, RegisterClassW, SW_SHOW,
+        SetTimer, SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
+        WM_COMMAND, WM_DESTROY, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX,
+        WS_OVERLAPPED, WS_SYSMENU, WS_VISIBLE,
     };
     use windows::core::{HSTRING, PCWSTR, w};
 
@@ -48,36 +54,59 @@ mod app {
 
     pub fn main() -> i32 {
         let args: Vec<String> = std::env::args().collect();
-        let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+        let value = |name: &str| {
+            args.iter()
+                .position(|a| a == name)
+                .and_then(|i| args.get(i + 1))
+                .cloned()
+        };
         let song = value("--song").unwrap_or_else(|| DEFAULT_SONG.into());
-        let token_file = value("--token-file").map(PathBuf::from).unwrap_or_else(default_token_file);
+        let token_file = value("--token-file")
+            .map(PathBuf::from)
+            .unwrap_or_else(default_token_file);
         let check = args.iter().any(|a| a == "--check");
         let owner = args.iter().any(|a| a == "--owner");
         if check == owner {
-            eprintln!("Use one of: --check (no window, no sound) or --owner (window, sound, your sign-in).");
+            eprintln!(
+                "Use one of: --check (no window, no sound) or --owner (window, sound, your sign-in)."
+            );
             return 64;
         }
         let token = match std::fs::read_to_string(&token_file) {
             Ok(t) if !t.trim().is_empty() => Secret::new(t.trim()),
             Ok(_) => {
-                eprintln!("The developer token file is empty: {}. Stop.", token_file.display());
+                eprintln!(
+                    "The developer token file is empty: {}. Stop.",
+                    token_file.display()
+                );
                 return 1;
             }
             Err(_) => {
-                eprintln!("The developer token file is missing: {}. Stop.", token_file.display());
+                eprintln!(
+                    "The developer token file is missing: {}. Stop.",
+                    token_file.display()
+                );
                 return 1;
             }
         };
-        if check { run_check(token, &song) } else { run_owner(token, &song) }
+        if check {
+            run_check(token, &song)
+        } else {
+            run_owner(token, &song)
+        }
     }
 
     fn default_token_file() -> PathBuf {
-        let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
+        let home = std::env::var_os("USERPROFILE")
+            .map(PathBuf::from)
+            .unwrap_or_default();
         home.join(".needle-musickit").join("dev-token.txt")
     }
 
     fn data_dir(name: &str) -> PathBuf {
-        let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
         base.join("needle-am-web").join(name)
     }
 
@@ -94,7 +123,9 @@ mod app {
     /// Prints an event with no secret in it.
     fn describe(ev: &Event) -> String {
         match ev {
-            Event::Authorized { storefront, .. } => format!("authorized (storefront {storefront}; user token kept hidden)"),
+            Event::Authorized { storefront, .. } => {
+                format!("authorized (storefront {storefront}; user token kept hidden)")
+            }
             other => format!("{other:?}"),
         }
     }
@@ -107,7 +138,12 @@ mod app {
         let started = Instant::now();
         let ms = || started.elapsed().as_millis();
         println!("== needle-am-web --check: hidden, muted, no sign-in ==");
-        let options = Options { data_dir: data_dir("check"), muted: true, sign_in_window: false, devtools: false };
+        let options = Options {
+            data_dir: data_dir("check"),
+            muted: true,
+            sign_in_window: false,
+            devtools: false,
+        };
         println!("Data folder: {}", options.data_dir.display());
         let (player, events) = match Player::start(options) {
             Ok(p) => p,
@@ -116,7 +152,11 @@ mod app {
                 return 1;
             }
         };
-        println!("[{:>5} ms] web view made, page asked for ({})", ms(), needle_am_web::PAGE_URL);
+        println!(
+            "[{:>5} ms] web view made, page asked for ({})",
+            ms(),
+            needle_am_web::PAGE_URL
+        );
         player.configure(configure(token));
 
         // 1. The page loads and Apple's script configures.
@@ -124,17 +164,32 @@ mod app {
             println!("[{:>5} ms] {}", ms(), describe(ev));
             matches!(ev, Event::Ready { .. } | Event::Error { .. })
         });
-        let Some(Event::Ready { key_system, music_kit_version, .. }) = ready else {
+        let Some(Event::Ready {
+            key_system,
+            music_kit_version,
+            ..
+        }) = ready
+        else {
             println!("FAILED: no ready from the page");
             return 1;
         };
         println!("  Apple's script loaded from Apple's server: MusicKit {music_kit_version}");
-        println!("  key system MusicKit chose: {}", if key_system.is_empty() { "none" } else { &key_system });
+        println!(
+            "  key system MusicKit chose: {}",
+            if key_system.is_empty() {
+                "none"
+            } else {
+                &key_system
+            }
+        );
         print_memory("hidden player, page ready, nothing loaded");
 
         // 2. An unsigned load + play: the page refuses with not-signed-in.
         player.set_volume(0.0);
-        println!("\n[{:>5} ms] unsigned load + play of catalogue song {song}", ms());
+        println!(
+            "\n[{:>5} ms] unsigned load + play of catalogue song {song}",
+            ms()
+        );
         player.load(song, SongKind::Song, None);
         player.play();
         let mut errors = Vec::new();
@@ -146,11 +201,21 @@ mod app {
             errors.len() >= 2
         });
         let refused = errors.iter().all(|c| *c == ErrorCode::NotSignedIn) && !errors.is_empty();
-        println!("  result: {}", if refused { "not-signed-in (for the load and for the play)" } else { "NOT as expected" });
+        println!(
+            "  result: {}",
+            if refused {
+                "not-signed-in (for the load and for the play)"
+            } else {
+                "NOT as expected"
+            }
+        );
 
         // 3. What Apple itself does unsigned: allow a preview. Muted web view, volume 0, and a
         //    stop the moment it plays.
-        println!("\n[{:>5} ms] the same song with previews allowed (web view muted, volume 0)", ms());
+        println!(
+            "\n[{:>5} ms] the same song with previews allowed (web view muted, volume 0)",
+            ms()
+        );
         player.set_volume(0.0);
         player.load_allowing_preview(song, SongKind::Song, None);
         player.play();
@@ -159,10 +224,17 @@ mod app {
         let _ = wait(&events, Duration::from_secs(25), |ev| {
             println!("[{:>5} ms] {}", ms(), describe(ev));
             match ev {
-                Event::State { state: PlayState::Playing, preview, .. } => {
+                Event::State {
+                    state: PlayState::Playing,
+                    preview,
+                    ..
+                } => {
                     player.stop();
                     stop_sent_at = Some(ms());
-                    outcome = format!("Apple played it (preview flag {:?}); stop sent at once", preview);
+                    outcome = format!(
+                        "Apple played it (preview flag {:?}); stop sent at once",
+                        preview
+                    );
                     false
                 }
                 Event::Time { duration, .. } if stop_sent_at.is_some() => {
@@ -171,12 +243,23 @@ mod app {
                     }
                     true
                 }
-                Event::State { state: PlayState::Failed, reason, .. } => {
+                Event::State {
+                    state: PlayState::Failed,
+                    reason,
+                    ..
+                } => {
                     outcome = format!("failed: {reason:?}");
                     false
                 }
-                Event::Error { code, plain, detail } => {
-                    outcome = format!("error {code:?}: {plain} ({})", detail.as_deref().unwrap_or("-"));
+                Event::Error {
+                    code,
+                    plain,
+                    detail,
+                } => {
+                    outcome = format!(
+                        "error {code:?}: {plain} ({})",
+                        detail.as_deref().unwrap_or("-")
+                    );
                     true
                 }
                 _ => false,
@@ -188,18 +271,29 @@ mod app {
                 println!("[{:>5} ms] after stop: {}", ms(), describe(ev));
                 matches!(ev, Event::Time { .. })
             });
-            outcome.push_str(if quiet.is_none() { "; quiet after stop" } else { "; STILL SENDING TIME after stop" });
+            outcome.push_str(if quiet.is_none() {
+                "; quiet after stop"
+            } else {
+                "; STILL SENDING TIME after stop"
+            });
         }
         println!("  result: {outcome}");
         print_memory("hidden player, after the preview test");
 
         drop(player);
-        println!("\nDone in {:.1} s. Player closed.", started.elapsed().as_secs_f64());
+        println!(
+            "\nDone in {:.1} s. Player closed.",
+            started.elapsed().as_secs_f64()
+        );
         0
     }
 
     /// Reads events until `done` says so or the time is up. Returns the last event read.
-    fn wait(events: &Receiver<Event>, limit: Duration, mut done: impl FnMut(&Event) -> bool) -> Option<Event> {
+    fn wait(
+        events: &Receiver<Event>,
+        limit: Duration,
+        mut done: impl FnMut(&Event) -> bool,
+    ) -> Option<Event> {
         let end = Instant::now() + limit;
         loop {
             let left = end.saturating_duration_since(Instant::now());
@@ -209,7 +303,9 @@ mod app {
                         return Some(ev);
                     }
                 }
-                Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => return None,
+                Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => {
+                    return None;
+                }
             }
         }
     }
@@ -219,12 +315,21 @@ mod app {
         let me = std::process::id();
         let mut procs: Vec<(u32, u32, String)> = Vec::new();
         unsafe {
-            let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return };
-            let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+            let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+                return;
+            };
+            let mut e = PROCESSENTRY32W {
+                dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+                ..Default::default()
+            };
             if Process32FirstW(snap, &mut e).is_ok() {
                 loop {
                     let end = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(0);
-                    procs.push((e.th32ProcessID, e.th32ParentProcessID, String::from_utf16_lossy(&e.szExeFile[..end])));
+                    procs.push((
+                        e.th32ProcessID,
+                        e.th32ParentProcessID,
+                        String::from_utf16_lossy(&e.szExeFile[..end]),
+                    ));
                     if Process32NextW(snap, &mut e).is_err() {
                         break;
                     }
@@ -246,11 +351,19 @@ mod app {
         let (mut ws_all, mut private_all) = (0usize, 0usize);
         println!("\n[memory] {label}");
         for pid in &tree {
-            let name = procs.iter().find(|p| p.0 == *pid).map(|p| p.2.clone()).unwrap_or_default();
+            let name = procs
+                .iter()
+                .find(|p| p.0 == *pid)
+                .map(|p| p.2.clone())
+                .unwrap_or_default();
             let (ws, private) = memory_of(*pid);
             ws_all += ws;
             private_all += private;
-            println!("  {:>7.1} MB working set {:>7.1} MB private  {name}", mb(ws), mb(private));
+            println!(
+                "  {:>7.1} MB working set {:>7.1} MB private  {name}",
+                mb(ws),
+                mb(private)
+            );
         }
         println!(
             "  total: {} processes, {:.1} MB private bytes ({:.1} MB working set, which counts shared pages once per process)",
@@ -266,14 +379,24 @@ mod app {
 
     fn memory_of(pid: u32) -> (usize, usize) {
         unsafe {
-            let Ok(h): Result<HANDLE, _> = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, false, pid)
-            else {
+            let Ok(h): Result<HANDLE, _> = OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ,
+                false,
+                pid,
+            ) else {
                 return (0, 0);
             };
-            let mut c = PROCESS_MEMORY_COUNTERS { cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32, ..Default::default() };
+            let mut c = PROCESS_MEMORY_COUNTERS {
+                cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+                ..Default::default()
+            };
             let ok = K32GetProcessMemoryInfo(h, &mut c, c.cb).as_bool();
             let _ = CloseHandle(h);
-            if ok { (c.WorkingSetSize, c.PagefileUsage) } else { (0, 0) }
+            if ok {
+                (c.WorkingSetSize, c.PagefileUsage)
+            } else {
+                (0, 0)
+            }
         }
     }
 
@@ -312,11 +435,19 @@ mod app {
             };
             format!(
                 "Signed in: {signed}   State: {}{}   Time: {} / {}   Last error: {}",
-                if self.state.is_empty() { "-" } else { &self.state },
+                if self.state.is_empty() {
+                    "-"
+                } else {
+                    &self.state
+                },
                 if self.preview { " (PREVIEW)" } else { "" },
                 clock(self.position),
                 clock(self.duration),
-                if self.error.is_empty() { "none" } else { &self.error },
+                if self.error.is_empty() {
+                    "none"
+                } else {
+                    &self.error
+                },
             )
         }
     }
@@ -328,8 +459,16 @@ mod app {
 
     fn run_owner(token: Secret, song: &str) -> i32 {
         println!("== needle-am-web --owner: sound plays; sign in with your own Apple account ==");
-        let options = Options { data_dir: data_dir("owner"), muted: false, sign_in_window: true, devtools: true };
-        println!("Data folder (delete it to forget Apple's copy of the sign-in): {}", options.data_dir.display());
+        let options = Options {
+            data_dir: data_dir("owner"),
+            muted: false,
+            sign_in_window: true,
+            devtools: true,
+        };
+        println!(
+            "Data folder (delete it to forget Apple's copy of the sign-in): {}",
+            options.data_dir.display()
+        );
         println!("Song: {song}. Close the window to quit.");
         let (player, events) = match Player::start(options) {
             Ok(p) => p,
@@ -391,8 +530,13 @@ mod app {
                         shown.position = position;
                         shown.duration = duration;
                     }
-                    Event::Error { code, plain, detail } => {
-                        shown.error = format!("{plain} ({code:?}, {})", detail.as_deref().unwrap_or("-"));
+                    Event::Error {
+                        code,
+                        plain,
+                        detail,
+                    } => {
+                        shown.error =
+                            format!("{plain} ({code:?}, {})", detail.as_deref().unwrap_or("-"));
                     }
                     Event::HostError(e) => shown.error = format!("host: {e}"),
                     _ => {}
@@ -474,7 +618,12 @@ mod app {
         }
     }
 
-    unsafe extern "system" fn owner_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe extern "system" fn owner_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
         match msg {
             WM_COMMAND => {
                 let id = (wparam.0 & 0xffff) as i32;
