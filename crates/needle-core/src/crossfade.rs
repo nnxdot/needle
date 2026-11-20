@@ -21,6 +21,8 @@ const CLAIMED: u8 = 1;
 const PASSED: u8 = 2;
 /// The song was skipped before its end: the next one starts clean, without its ending.
 const SKIPPED: u8 = 3;
+/// A's head stopped at its ending, which the next song now plays.
+const HANDED: u8 = 4;
 
 /// Song A's decoder, shared by its head and the next song's blend.
 pub struct Ending {
@@ -39,6 +41,23 @@ impl Ending {
         self.state
             .compare_exchange(OPEN, CLAIMED, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
+    }
+    /// The next song is taken off the queue before it started: A plays its own ending
+    /// again, so another song may claim it. False when A's head has already stopped at the
+    /// ending and handed it to that song.
+    pub fn give_back(&self) -> bool {
+        match self
+            .state
+            .compare_exchange(CLAIMED, OPEN, Ordering::AcqRel, Ordering::Acquire)
+        {
+            Ok(_) => true,
+            Err(state) => state != HANDED,
+        }
+    }
+    /// A later song has claimed this ending (for tests).
+    #[cfg(test)]
+    pub fn claimed(&self) -> bool {
+        self.state.load(Ordering::Acquire) == CLAIMED
     }
     /// The song was skipped: whatever is left of it must not fade under the next one.
     pub fn skip(&self) {
@@ -80,18 +99,23 @@ impl Iterator for Head {
     type Item = f32;
     fn next(&mut self) -> Option<f32> {
         if self.sample == 0 && self.frame >= self.shared.fade_at {
-            // At the ending: stop if the next song took it; otherwise play on to the end.
-            let state = match self.shared.state.compare_exchange(
-                OPEN,
-                PASSED,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => PASSED,
-                Err(state) => state,
-            };
-            if state == CLAIMED {
-                return None;
+            // At the ending: stop if the next song took it (and say so, so it can no longer be
+            // given back); otherwise play on to the end.
+            let state = &self.shared.state;
+            loop {
+                match state.compare_exchange(OPEN, PASSED, Ordering::AcqRel, Ordering::Acquire) {
+                    Err(CLAIMED) => {
+                        if state
+                            .compare_exchange(CLAIMED, HANDED, Ordering::AcqRel, Ordering::Acquire)
+                            .is_ok()
+                        {
+                            return None;
+                        }
+                        // Given back meanwhile: look again.
+                    }
+                    Err(HANDED) => return None,
+                    _ => break,
+                }
             }
         }
         let value = self.shared.source.lock().ok()?.next()?;
@@ -356,6 +380,22 @@ mod tests {
         assert!((blended[0] - 1.).abs() < 0.01);
         assert!(blended[100] > 0.9 && blended[100] < 1.5);
         assert_eq!(blended[300], 1.);
+    }
+
+    #[test]
+    fn an_ending_given_back_plays_in_its_own_song() {
+        let (head, ending) = split(tone(1., 10.), 10., 2.);
+        assert!(ending.claim());
+        // The next song is taken off the queue before A's ending: A plays to its real end,
+        // and another song could have claimed the ending again.
+        assert!(ending.give_back());
+        assert!(ending.claim() && ending.give_back());
+        assert_eq!(head.count(), 1000, "A plays all ten seconds");
+        // Once A's head has stopped and handed its ending on, it cannot be given back.
+        let (head, ending) = split(tone(1., 10.), 10., 2.);
+        assert!(ending.claim());
+        assert_eq!(head.count(), 800);
+        assert!(!ending.give_back());
     }
 
     #[test]

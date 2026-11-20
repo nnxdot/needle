@@ -1962,7 +1962,7 @@ impl Worker {
                 if self.sink.is_none() && self.queue.active.is_none() {
                     self.play(items)?
                 } else if let Edit::Rebuild(tail) = self.queue.insert_next(items) {
-                    self.rebuild_tail(tail)?
+                    self.replace_tail(tail)?
                 } else {
                     self.fill()?
                 }
@@ -2311,16 +2311,16 @@ impl Worker {
                 self.queue.repeat_tail.clear();
                 self.queue.pending.clear();
                 self.queue.touch();
-                self.rebuild_tail(vec![])?;
+                self.replace_tail(vec![])?;
             }
             Command::Remove(index) => {
                 if let Edit::Rebuild(queue) = self.queue.remove(index) {
-                    self.rebuild_tail(queue)?;
+                    self.replace_tail(queue)?;
                 }
             }
             Command::Move(from, to) => {
                 if let Edit::Rebuild(queue) = self.queue.move_item(from, to) {
-                    self.rebuild_tail(queue)?;
+                    self.replace_tail(queue)?;
                 }
             }
             Command::Shuffle => {
@@ -2382,18 +2382,31 @@ impl Worker {
         Ok(true)
     }
     /// Up next becomes `queue`, and the song playing goes on as it is: the songs queued on the
-    /// output after it are taken back. A bit-perfect output (a USB DAC) is not opened again,
-    /// so the music does not stop for a moment. Rebuilds the output as before when they
-    /// cannot be taken back: nothing plays yet, or a crossfade holds the end of the playing
-    /// song inside the next one.
+    /// output after it are taken back (Play next, a move, a removal, a shuffle, Repeat). The
+    /// output is not opened again and the playing song is not decoded again, so the music
+    /// does not stop for a moment. With crossfade, the next song gives the playing song's
+    /// last seconds back to it, and the new next song may take them. Rebuilds the output as
+    /// before only when nothing plays yet, or in the last moment of a crossfade, when the
+    /// next song already plays the end of this one.
     fn replace_tail(&mut self, queue: Vec<QueueItem>) -> Result<()> {
-        let crossfading = self.active_ending.is_some() || !self.endings.is_empty();
         let Some(active) = self.queue.active.clone() else {
             return self.rebuild_tail(queue);
         };
-        if self.sink.is_none() || crossfading {
+        if self.sink.is_none() {
             return self.rebuild_tail(queue);
         }
+        if !self.staged_serials.is_empty()
+            && self.active_ending.as_ref().is_some_and(|e| !e.give_back())
+        {
+            return self.rebuild_tail(queue);
+        }
+        // The endings of the songs taken back go with them; the next one may blend over the
+        // playing song's.
+        self.endings.clear();
+        self.ending = self
+            .active_ending
+            .clone()
+            .map(|ending| (active.track.clone(), ending));
         if let Some(&(first, _)) = self.staged_serials.front() {
             use std::sync::atomic::Ordering::SeqCst;
             // The end first, so the output never sees a start without it. Songs taken back
@@ -4205,5 +4218,144 @@ mod tests {
             .append(tone.take_duration(Duration::from_millis(300)));
         output.sink.sleep_until_end();
         assert!(output.failure.lock().unwrap().is_none());
+    }
+
+    /// What a clocked output heard: 10 ms blocks pulled on time, as a sound card does.
+    #[derive(Default)]
+    struct Heard {
+        /// Counting starts once the song plays.
+        counting: bool,
+        blocks: u64,
+        /// Blocks with no sound in them (the output had nothing to play).
+        silent: u64,
+        /// Blocks that took longer to make than they last.
+        late: u64,
+        /// Blocks never asked for: the output was closed and opened again.
+        missed: u64,
+        last: Option<Instant>,
+    }
+    /// A fake output that pulls in real time, 10 ms at a time, and opens in 30 ms as a real
+    /// device about does. No sound goes anywhere.
+    #[derive(Clone, Default)]
+    struct ClockedOpener {
+        heard: Arc<Mutex<Heard>>,
+        opened: Arc<std::sync::atomic::AtomicUsize>,
+    }
+    impl OutputOpener for ClockedOpener {
+        fn open(&mut self, _device: Option<&str>) -> Result<Option<OpenOutput>> {
+            std::thread::sleep(Duration::from_millis(30));
+            self.opened.fetch_add(1, Ordering::SeqCst);
+            let (sink, mut source) = Sink::new();
+            let running = Arc::new(AtomicBool::new(true));
+            let (alive, heard) = (running.clone(), self.heard.clone());
+            std::thread::spawn(move || {
+                const BLOCK: Duration = Duration::from_millis(10);
+                let mut due = Instant::now();
+                while alive.load(Ordering::Relaxed) {
+                    let start = Instant::now();
+                    let n = source.sample_rate() as usize * source.channels() as usize / 100;
+                    let mut sound = false;
+                    for _ in 0..n {
+                        sound |= source.next().is_some_and(|x| x.abs() > 1e-4);
+                    }
+                    let took = start.elapsed();
+                    {
+                        let mut heard = heard.lock().unwrap();
+                        if heard.counting {
+                            if let Some(last) = heard.last {
+                                let gap = start.saturating_duration_since(last);
+                                heard.missed += (gap.as_millis() as u64 / 10).saturating_sub(1);
+                            }
+                            heard.blocks += 1;
+                            heard.silent += u64::from(!sound);
+                            heard.late += u64::from(took > BLOCK);
+                        }
+                        heard.last = Some(Instant::now());
+                    }
+                    due += BLOCK;
+                    match due.checked_duration_since(Instant::now()) {
+                        Some(wait) => std::thread::sleep(wait),
+                        None => due = Instant::now(),
+                    }
+                }
+            });
+            Ok(Some(OpenOutput {
+                sink: Arc::new(sink),
+                name: "Clocked".into(),
+                rate: 48000,
+                channels: 2,
+                failure: Arc::new(Mutex::new(None)),
+                _stream: Box::new(Running(running)),
+                network: None,
+            }))
+        }
+        fn default_name(&mut self) -> Option<String> {
+            Some("Clocked".into())
+        }
+    }
+
+    /// The tester's report: adding a large album as Play next, or moving a song to be the
+    /// very next one, made the music stutter. Twenty times: a 300-song album as Play next,
+    /// then a song moved to be next, with the worker ticking as it does in the app. The
+    /// playing song must not miss a block, and the output must not be opened again.
+    fn stutter_count(crossfade: f32) -> (u64, u64, u64, usize) {
+        let clocked = ClockedOpener::default();
+        let settings = Settings {
+            volume: 1.0,
+            crossfade,
+            ..Settings::default()
+        };
+        let mut rig = rig(FakeOpener::default(), settings);
+        rig.worker.opener = Box::new(clocked.clone());
+        let list = rig.items(&["a", "b", "c", "d", "e"]);
+        rig.run(Command::PlayAt(list, 0));
+        rig.until_active("a");
+        rig.until("the next song prepared", |w| !w.queue.staged.is_empty());
+        let tick = |rig: &mut Rig, ms: u64| {
+            let until = Instant::now() + Duration::from_millis(ms);
+            while Instant::now() < until {
+                rig.worker.tick().unwrap();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        tick(&mut rig, 100);
+        let opened = clocked.opened.load(Ordering::SeqCst);
+        clocked.heard.lock().unwrap().counting = true;
+        for round in 0..20 {
+            let album: Vec<String> = (0..300).map(|n| format!("r{round}-{n:03}")).collect();
+            let album = rig.items(&album.iter().map(String::as_str).collect::<Vec<_>>());
+            rig.worker.handle(Command::PlayNext(album)).unwrap();
+            tick(&mut rig, 60);
+            rig.worker.handle(Command::Move(10, 0)).unwrap();
+            tick(&mut rig, 60);
+        }
+        let heard = std::mem::take(&mut *clocked.heard.lock().unwrap());
+        assert_eq!(rig.active().as_deref(), Some("a"), "the song kept playing");
+        assert!(heard.blocks > 100, "{} blocks", heard.blocks);
+        if crossfade > 0. {
+            // The new next song blends over the playing song's ending, as before the changes.
+            assert!(
+                rig.worker
+                    .active_ending
+                    .as_ref()
+                    .is_some_and(|e| e.claimed())
+            );
+        }
+        let reopened = clocked.opened.load(Ordering::SeqCst) - opened;
+        eprintln!(
+            "crossfade {crossfade}: {} blocks, {} silent, {} late, {} missed, output opened again {reopened} times",
+            heard.blocks, heard.silent, heard.late, heard.missed
+        );
+        (heard.silent, heard.late, heard.missed, reopened)
+    }
+
+    #[test]
+    fn play_next_and_moves_never_stutter_the_playing_song() {
+        assert_eq!(stutter_count(0.), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn play_next_and_moves_never_stutter_the_playing_song_with_crossfade() {
+        assert_eq!(stutter_count(5.), (0, 0, 0, 0));
     }
 }
