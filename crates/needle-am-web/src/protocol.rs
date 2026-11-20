@@ -152,6 +152,13 @@ pub enum Event {
         key_system: String,
         #[serde(default)]
         music_kit_version: String,
+        /// The volume in force on the media element that makes the sound (0 to 1), when one
+        /// exists.
+        #[serde(default)]
+        volume: Option<f64>,
+        /// True when that is the volume asked for; false when the engine kept another one.
+        #[serde(default)]
+        volume_applied: Option<bool>,
     },
     /// The listener is signed in. The caller keeps `user_token`.
     Authorized {
@@ -168,11 +175,28 @@ pub enum Event {
         /// Only with `playing`: true when Apple plays a 30-second preview.
         #[serde(default)]
         preview: Option<bool>,
+        /// Only with `playing`, when known: the copy protection in use.
+        #[serde(default)]
+        key_system: Option<String>,
+        /// The volume in force on the media element that makes the sound (0 to 1), when one
+        /// exists.
+        #[serde(default)]
+        volume: Option<f64>,
+        /// True when that is the volume asked for; false when the engine kept another one.
+        #[serde(default)]
+        volume_applied: Option<bool>,
     },
     /// About 4 a second while playing. Seconds.
     Time {
         position: f64,
         duration: f64,
+        /// The volume in force on the media element that makes the sound (0 to 1), when one
+        /// exists.
+        #[serde(default)]
+        volume: Option<f64>,
+        /// True when that is the volume asked for; false when the engine kept another one.
+        #[serde(default)]
+        volume_applied: Option<bool>,
     },
     Error {
         code: ErrorCode,
@@ -243,7 +267,10 @@ mod tests {
                 state: PlayState::Failed,
                 id: "5".into(),
                 reason: Some(ErrorCode::NotSignedIn),
-                preview: None
+                preview: None,
+                key_system: None,
+                volume: None,
+                volume_applied: None,
             })
         );
         assert_eq!(
@@ -262,8 +289,25 @@ mod tests {
             Event::from_page(r#"{"type":"time","position":1.5,"duration":30}"#),
             Some(Event::Time {
                 position: 1.5,
-                duration: 30.0
+                duration: 30.0,
+                volume: None,
+                volume_applied: None,
             })
+        );
+        assert_eq!(
+            Event::from_page(
+                r#"{"type":"time","position":2,"duration":30,"volume":0.5,"volumeApplied":true}"#
+            ),
+            Some(Event::Time {
+                position: 2.0,
+                duration: 30.0,
+                volume: Some(0.5),
+                volume_applied: Some(true),
+            })
+        );
+        assert_eq!(
+            serde_json::to_string(&Command::Volume { value: 0.5 }).unwrap(),
+            r#"{"type":"volume","value":0.5}"#
         );
         assert_eq!(Event::from_page(r#"{"type":"nope"}"#), None);
         let Some(Event::Authorized { user_token, .. }) =
