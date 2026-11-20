@@ -153,8 +153,10 @@ impl AppView {
                             Err(e) => this.fail(format!("{e:#}")),
                         }
                         cx.notify();
-                    }))),
+                    })))
+                    .children(self.plugin_link_buttons(cx)),
             )
+            .children(self.plugin_link_part(cx))
             .when(list.is_empty(), |el| {
                 el.child(meta("No plugins yet. Add the examples, or put a plugin folder in the plugins folder and press Reload.", cx))
             })
@@ -251,6 +253,7 @@ impl AppView {
                     )
                     .when(plugin.manifest.permissions.is_empty(), |el| el.child(faint("Needs no permissions.", cx)))
                     .when(!enabled && !plugin.manifest.permissions.is_empty(), |el| el.child(faint("Turning it on allows everything listed above.", cx)))
+                    .when(!enabled && plugin.manifest.heavy, |el| el.child(faint(plugins::HEAVY_DESCRIPTION, cx).w_full()))
                     .when(enabled && !plugin.effects.is_empty(), |el| el.child(faint(format!("Adds to Sound › Effects: {}.", plugin.effects.join(", ")), cx).w_full()))
                     .when_some(plugin.error.clone(), |el, error| el.child(meta(error, cx).w_full().text_color(p.danger)))
                     .children(self.source_block(&plugin, cx))

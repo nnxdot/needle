@@ -138,7 +138,9 @@ impl AppView {
         .with_size(px(super::chrome::BAR_ICON))
         .when(changed, |b| b.text_color(p.accent))
         // Resting for this song (it cannot change speed): greyed; it still opens, to say why.
-        .when(self.resting(super::resting::Tool::Speed), |b| b.opacity(0.45))
+        .when(self.resting(super::resting::Tool::Speed), |b| {
+            b.opacity(0.45)
+        })
         .on_click(cx.listener(|this, _, window, cx| {
             let position = window.mouse_position() - point(px(0.), px(16.));
             this.open_tool(Tool::Speed, position, cx);

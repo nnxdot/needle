@@ -227,7 +227,13 @@ impl AppView {
                     .items_center()
                     .gap_1()
                     .children(mark)
-                    .child(div().min_w_0().text_size(px(12.5)).truncate().child(value.into())),
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_size(px(12.5))
+                            .truncate()
+                            .child(value.into()),
+                    ),
             )
     }
 

@@ -84,7 +84,12 @@ pub fn track_mark(track: &Track, size: f32, cx: &App) -> Option<AnyElement> {
     let source = catalogue::source_of(track);
     match source {
         Some(source) => mark(Some(&source), size, cx),
-        None => Some(glyph("server").size(px(size)).text_color(pal(cx).ink_3).into_any_element()),
+        None => Some(
+            glyph("server")
+                .size(px(size))
+                .text_color(pal(cx).ink_3)
+                .into_any_element(),
+        ),
     }
 }
 

@@ -569,9 +569,10 @@ impl AppView {
                                 })),
                         )
                     })
-                    .when_some(source_page.as_ref().map(|s| s.source.clone()), |el, source| {
-                        el.child(self.source_line(&source, cx).mt_1())
-                    })
+                    .when_some(
+                        source_page.as_ref().map(|s| s.source.clone()),
+                        |el, source| el.child(self.source_line(&source, cx).mt_1()),
+                    )
                     .when(fold < 0.5, |el| {
                         el.child(
                             meta(

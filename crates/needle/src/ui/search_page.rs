@@ -489,7 +489,10 @@ impl AppView {
             let shown = if Self::nothing(found) && sources.is_some() {
                 div()
                     .px_8()
-                    .child(meta(format!("Nothing in your library matches “{text}”."), cx))
+                    .child(meta(
+                        format!("Nothing in your library matches “{text}”."),
+                        cx,
+                    ))
                     .into_any_element()
             } else if Self::nothing(found) {
                 self.nothing_found(&text, content, cx)

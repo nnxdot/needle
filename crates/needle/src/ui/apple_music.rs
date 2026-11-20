@@ -212,9 +212,13 @@ mod host {
 
     /// Run `job` only when the player is running.
     pub fn if_running(job: impl FnOnce(&Player)) {
-        let player = LAZY
-            .get()
-            .and_then(|l| l.inner.lock().unwrap_or_else(|e| e.into_inner()).player.clone());
+        let player = LAZY.get().and_then(|l| {
+            l.inner
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .player
+                .clone()
+        });
         if let Some(player) = player {
             job(&player);
         }
@@ -223,7 +227,12 @@ mod host {
     pub fn shutdown() {
         outside::unregister(am::PLAYER);
         if let Some(lazy) = LAZY.get() {
-            let player = lazy.inner.lock().unwrap_or_else(|e| e.into_inner()).player.take();
+            let player = lazy
+                .inner
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .player
+                .take();
             // Dropping the last handle closes the web view and joins its thread.
             drop(player);
         }
@@ -288,8 +297,8 @@ mod host {
                 Ok(started) => started,
                 Err(error) => {
                     logfile::warn(format!("Apple Music player: {error}"));
-                    let plain =
-                        "Apple Music needs Microsoft Edge WebView2, which did not start.".to_string();
+                    let plain = "Apple Music needs Microsoft Edge WebView2, which did not start."
+                        .to_string();
                     return failed(Reason::Unknown(Some(plain.clone())), Some(plain));
                 }
             };
@@ -325,8 +334,12 @@ mod host {
                         if loads > 1
                             && let Ok(token) = super::am_token::developer_token(false)
                         {
-                            let player =
-                                self.inner.lock().unwrap_or_else(|e| e.into_inner()).player.clone();
+                            let player = self
+                                .inner
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .player
+                                .clone();
                             if let Some(player) = player {
                                 player.configure(configure(token));
                                 outside::register(am::PLAYER, Arc::new(Host(self.clone())));
@@ -367,7 +380,13 @@ mod host {
                                 last_plain.take(),
                             )),
                         };
-                        outside::event(am::PLAYER, Event::State { id: Some(id), state });
+                        outside::event(
+                            am::PLAYER,
+                            Event::State {
+                                id: Some(id),
+                                state,
+                            },
+                        );
                     }
                     PageEvent::Time { position, duration } => {
                         outside::event(am::PLAYER, Event::Time { position, duration });

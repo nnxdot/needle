@@ -137,8 +137,7 @@ pub fn start_covers(directory: &std::path::Path, sender: crossbeam_channel::Send
                     continue;
                 }
                 let part = file.with_extension("part");
-                if std::fs::write(&part, &bytes).is_ok() && std::fs::rename(&part, &file).is_ok()
-                {
+                if std::fs::write(&part, &bytes).is_ok() && std::fs::rename(&part, &file).is_ok() {
                     let _ = sender.send(Event::Catalogue(Msg::Art));
                 }
             }
@@ -233,7 +232,12 @@ impl AppView {
         .detach();
     }
 
-    pub(super) fn catalogue_message(&mut self, msg: Msg, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn catalogue_message(
+        &mut self,
+        msg: Msg,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match msg {
             Msg::Search(generation, found) => {
                 if generation == self.cat.search_gen {
@@ -247,7 +251,13 @@ impl AppView {
                 match result {
                     Ok(opened) => {
                         self.cat.opened_error = None;
-                        if !matches!(&page, Page::Catalogue { kind: CatKind::Artist, .. }) {
+                        if !matches!(
+                            &page,
+                            Page::Catalogue {
+                                kind: CatKind::Artist,
+                                ..
+                            }
+                        ) {
                             self.tracks = opened.songs().iter().map(track_of).collect();
                             self.matched_total = self.tracks.len();
                         }
@@ -356,9 +366,7 @@ impl AppView {
         self.notify("Tuning in…");
         std::thread::spawn(move || {
             let result = match catalogue::source(&host, &source) {
-                Some(s) => s
-                    .radio(&Seed::Song(id))
-                    .map_err(|e| format!("{e:#}")),
+                Some(s) => s.radio(&Seed::Song(id)).map_err(|e| format!("{e:#}")),
                 None => Err("That source is turned off.".into()),
             };
             let _ = sender.send(Event::Catalogue(Msg::Radio(result, name)));
@@ -412,9 +420,12 @@ impl AppView {
             && self.source_has_radio(&song.source.id)
         {
             let (source, id, name) = (song.source.id.clone(), song.id.clone(), song.title.clone());
-            entries.push(Entry::item("radio", "Start radio", None, move |this, _, _| {
-                this.catalogue_radio(source.clone(), id.clone(), name.clone())
-            }));
+            entries.push(Entry::item(
+                "radio",
+                "Start radio",
+                None,
+                move |this, _, _| this.catalogue_radio(source.clone(), id.clone(), name.clone()),
+            ));
         }
         entries
     }
@@ -472,7 +483,10 @@ impl AppView {
 
     /// A source page opened: ask the source, on another thread.
     pub(super) fn load_catalogue_page(&mut self, cx: &mut Context<Self>) {
-        let Page::Catalogue { source, kind, id, .. } = self.page.clone() else {
+        let Page::Catalogue {
+            source, kind, id, ..
+        } = self.page.clone()
+        else {
             return;
         };
         if self
@@ -534,7 +548,11 @@ impl AppView {
 
     /// A source's own library (its albums and playlists).
     pub(super) fn load_source_library(&mut self, source: &str) {
-        let (host, sender, source) = (self.plugins.clone(), self.sender.clone(), source.to_string());
+        let (host, sender, source) = (
+            self.plugins.clone(),
+            self.sender.clone(),
+            source.to_string(),
+        );
         std::thread::spawn(move || {
             let result = match catalogue::source(&host, &source) {
                 Some(s) => s.library(0).map(Box::new).map_err(|e| format!("{e:#}")),
@@ -547,7 +565,11 @@ impl AppView {
     // ---- Drawing ----
 
     /// The source line under a source page's title: its mark and name.
-    pub(super) fn source_line(&self, source: &catalogue::ItemSource, cx: &mut Context<Self>) -> Div {
+    pub(super) fn source_line(
+        &self,
+        source: &catalogue::ItemSource,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let p = pal(cx);
         div()
             .flex()
@@ -609,11 +631,7 @@ impl AppView {
                 return Some(
                     div()
                         .child(head)
-                        .child(
-                            div()
-                                .px_8()
-                                .child(meta(plain_error(&info.name, error), cx)),
-                        )
+                        .child(div().px_8().child(meta(plain_error(&info.name, error), cx)))
                         .into_any_element(),
                 );
             }
@@ -627,74 +645,84 @@ impl AppView {
             return Some(
                 div()
                     .child(head)
-                    .child(div().px_8().child(meta(format!("{} found nothing.", info.name), cx)))
+                    .child(
+                        div()
+                            .px_8()
+                            .child(meta(format!("{} found nothing.", info.name), cx)),
+                    )
                     .into_any_element(),
             );
         }
         let songs = results.songs.clone();
-        let rows = results.songs.iter().take(SONGS).enumerate().map(|(i, song)| {
-            let (list, add) = (songs.clone(), song.clone());
-            let reason = format!("From {}", info.name);
-            let track = track_of(song);
-            div()
-                .id(("cat-song", g * 1000 + i))
-                .group("cat-song")
-                .flex()
-                .items_center()
-                .gap_3()
-                .px_2()
-                .py(px(5.))
-                .rounded(px(9.))
-                .cursor_pointer()
-                .hover(|s| s.bg(p.raised.opacity(0.6)))
-                .active(|s| s.bg(p.raised))
-                .child(super::widgets::artwork(Some(&track), 38., cx))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_size(px(13.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .truncate()
-                                .child(song.title.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(p.ink_2)
-                                .truncate()
-                                .child(if song.album.is_empty() {
-                                    song.artist.clone()
-                                } else {
-                                    format!("{} · {}", song.artist, song.album)
-                                }),
-                        ),
-                )
-                .child(
-                    div()
-                        .id(("cat-add", g * 1000 + i))
-                        .opacity(0.)
-                        .group_hover("cat-song", |s| s.opacity(1.))
-                        .p_1()
-                        .rounded(px(5.))
-                        .hover(|s| s.bg(p.raised))
-                        .child(glyph("plus").size(px(15.)).text_color(p.ink_2))
-                        .tooltip(|window, cx| {
-                            gpui_component::tooltip::Tooltip::new("Add to library").build(window, cx)
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.add_catalogue(vec![add.clone()]);
-                        })),
-                )
-                .child(faint(format_duration(song.duration), cx))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.play_catalogue(&list, i, &reason);
-                    cx.notify();
-                }))
-        });
+        let rows = results
+            .songs
+            .iter()
+            .take(SONGS)
+            .enumerate()
+            .map(|(i, song)| {
+                let (list, add) = (songs.clone(), song.clone());
+                let reason = format!("From {}", info.name);
+                let track = track_of(song);
+                div()
+                    .id(("cat-song", g * 1000 + i))
+                    .group("cat-song")
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_2()
+                    .py(px(5.))
+                    .rounded(px(9.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.raised.opacity(0.6)))
+                    .active(|s| s.bg(p.raised))
+                    .child(super::widgets::artwork(Some(&track), 38., cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_size(px(13.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .truncate()
+                                    .child(song.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(p.ink_2)
+                                    .truncate()
+                                    .child(if song.album.is_empty() {
+                                        song.artist.clone()
+                                    } else {
+                                        format!("{} · {}", song.artist, song.album)
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id(("cat-add", g * 1000 + i))
+                            .opacity(0.)
+                            .group_hover("cat-song", |s| s.opacity(1.))
+                            .p_1()
+                            .rounded(px(5.))
+                            .hover(|s| s.bg(p.raised))
+                            .child(glyph("plus").size(px(15.)).text_color(p.ink_2))
+                            .tooltip(|window, cx| {
+                                gpui_component::tooltip::Tooltip::new("Add to library")
+                                    .build(window, cx)
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.add_catalogue(vec![add.clone()]);
+                            })),
+                    )
+                    .child(faint(format_duration(song.duration), cx))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.play_catalogue(&list, i, &reason);
+                        cx.notify();
+                    }))
+            });
         let songs_part = (!results.songs.is_empty()).then(|| {
             div()
                 .px_8()
@@ -722,7 +750,10 @@ impl AppView {
                 .iter()
                 .take(TILES)
                 .enumerate()
-                .map(|(j, a)| self.artist_tile(g * 1000 + 300 + j, a, 104., cx).into_any_element())
+                .map(|(j, a)| {
+                    self.artist_tile(g * 1000 + 300 + j, a, 104., cx)
+                        .into_any_element()
+                })
                 .collect();
             div()
                 .pt_4()
@@ -735,7 +766,10 @@ impl AppView {
                 .iter()
                 .take(TILES)
                 .enumerate()
-                .map(|(j, l)| self.playlist_tile(g * 1000 + 600 + j, l, cx).into_any_element())
+                .map(|(j, l)| {
+                    self.playlist_tile(g * 1000 + 600 + j, l, cx)
+                        .into_any_element()
+                })
                 .collect();
             div()
                 .pt_4()
@@ -755,6 +789,7 @@ impl AppView {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn cat_tile(
         &self,
         index: usize,
@@ -793,7 +828,11 @@ impl AppView {
                     .child(title),
             )
             .when(!subtitle.is_empty(), |el| {
-                el.child(meta(subtitle, cx).truncate().when(round, |el| el.text_center()))
+                el.child(
+                    meta(subtitle, cx)
+                        .truncate()
+                        .when(round, |el| el.text_center()),
+                )
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.navigate(open.clone(), window, cx);
@@ -834,7 +873,16 @@ impl AppView {
             id: a.id.clone(),
             title: a.name.clone(),
         };
-        self.cat_tile(index, a.name.clone(), String::new(), &a.cover, true, size, page, cx)
+        self.cat_tile(
+            index,
+            a.name.clone(),
+            String::new(),
+            &a.cover,
+            true,
+            size,
+            page,
+            cx,
+        )
     }
 
     pub(super) fn playlist_tile(
@@ -902,7 +950,10 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(display(artist.name.clone(), if width < 760. { 34. } else { 46. }).truncate())
+                    .child(
+                        display(artist.name.clone(), if width < 760. { 34. } else { 46. })
+                            .truncate(),
+                    )
                     .child(self.source_line(&artist.source, cx))
                     .child(
                         div()
@@ -952,14 +1003,32 @@ impl AppView {
                         .rounded(px(8.))
                         .cursor_pointer()
                         .hover(|s| s.bg(p.raised.opacity(0.6)))
-                        .child(div().w(px(18.)).text_size(px(12.)).text_color(p.ink_3).child((i + 1).to_string()))
+                        .child(
+                            div()
+                                .w(px(18.))
+                                .text_size(px(12.))
+                                .text_color(p.ink_3)
+                                .child((i + 1).to_string()),
+                        )
                         .child(super::widgets::artwork(Some(&track), 38., cx))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).truncate().child(song.title.clone()))
-                                .child(div().text_size(px(12.)).text_color(p.ink_2).truncate().child(song.album.clone())),
+                                .child(
+                                    div()
+                                        .text_size(px(13.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .truncate()
+                                        .child(song.title.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(p.ink_2)
+                                        .truncate()
+                                        .child(song.album.clone()),
+                                ),
                         )
                         .child(faint(format_duration(song.duration), cx))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -968,7 +1037,10 @@ impl AppView {
                         }))
                 }))
         });
-        let shelf_of = |title: &'static str, albums: &[CatalogueAlbum], base: usize, cx: &mut Context<Self>| {
+        let shelf_of = |title: &'static str,
+                        albums: &[CatalogueAlbum],
+                        base: usize,
+                        cx: &mut Context<Self>| {
             (!albums.is_empty()).then(|| {
                 let tiles = albums
                     .iter()
@@ -1032,9 +1104,20 @@ impl AppView {
                                     .rounded(px(8.))
                                     .overflow_hidden()
                                     .shadow_md()
-                                    .child(cover(path.as_deref(), &seed(&song.album, &song.artist), TILE, cx)),
+                                    .child(cover(
+                                        path.as_deref(),
+                                        &seed(&song.album, &song.artist),
+                                        TILE,
+                                        cx,
+                                    )),
                             )
-                            .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).truncate().child(song.title.clone()))
+                            .child(
+                                div()
+                                    .text_size(px(13.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .truncate()
+                                    .child(song.title.clone()),
+                            )
                             .child(meta(song.artist.clone(), cx).truncate())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.play_catalogue(&list, j, &reason);
@@ -1043,15 +1126,33 @@ impl AppView {
                             .into_any_element(),
                     );
                 }
-                tiles.extend(shelf_data.albums.iter().take(TILES).enumerate().map(|(j, a)| {
-                    self.album_tile(base + 20 + j, a, cx).into_any_element()
-                }));
-                tiles.extend(shelf_data.playlists.iter().take(TILES).enumerate().map(|(j, l)| {
-                    self.playlist_tile(base + 40 + j, l, cx).into_any_element()
-                }));
-                tiles.extend(shelf_data.artists.iter().take(TILES).enumerate().map(|(j, a)| {
-                    self.artist_tile(base + 60 + j, a, TILE, cx).into_any_element()
-                }));
+                tiles.extend(
+                    shelf_data
+                        .albums
+                        .iter()
+                        .take(TILES)
+                        .enumerate()
+                        .map(|(j, a)| self.album_tile(base + 20 + j, a, cx).into_any_element()),
+                );
+                tiles.extend(
+                    shelf_data
+                        .playlists
+                        .iter()
+                        .take(TILES)
+                        .enumerate()
+                        .map(|(j, l)| self.playlist_tile(base + 40 + j, l, cx).into_any_element()),
+                );
+                tiles.extend(
+                    shelf_data
+                        .artists
+                        .iter()
+                        .take(TILES)
+                        .enumerate()
+                        .map(|(j, a)| {
+                            self.artist_tile(base + 60 + j, a, TILE, cx)
+                                .into_any_element()
+                        }),
+                );
                 if tiles.is_empty() {
                     continue;
                 }

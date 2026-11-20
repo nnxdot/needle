@@ -14,8 +14,8 @@ use needle_core::{
     apple_music::source::{self as am, Status},
     catalogue::{
         self, AlbumPage, ArtistPage, Capabilities, Catalogue, CatalogueAlbum, CatalogueArtist,
-        CatalogueInfo, CataloguePlaylist, CatalogueSong, HomePage, Kind, LibraryPage,
-        PlaylistPage, SearchResults, Seed, Shelf, SignIn, Stream,
+        CatalogueInfo, CataloguePlaylist, CatalogueSong, HomePage, Kind, LibraryPage, PlaylistPage,
+        SearchResults, Seed, Shelf, SignIn, Stream,
     },
     database::Library,
     outside::{self, Event, LoadRequest, OutsidePlayer, PlayerCan, PlayerState},
@@ -164,7 +164,12 @@ fn album(n: usize) -> CatalogueAlbum {
 }
 
 fn playlist(n: usize) -> CataloguePlaylist {
-    let names = ["Morning Commute", "Rainy Afternoon", "Long Drive Home", "Quiet Hours"];
+    let names = [
+        "Morning Commute",
+        "Rainy Afternoon",
+        "Long Drive Home",
+        "Quiet Hours",
+    ];
     CataloguePlaylist {
         source: source(),
         id: format!("p.demo{n}"),
@@ -211,7 +216,10 @@ impl Catalogue for Fake {
     fn search(&self, query: &str, _kinds: &[Kind], _page: u32) -> Result<SearchResults> {
         let q = query.to_lowercase();
         let hit = |s: &str| s.to_lowercase().contains(&q) || q.len() < 2;
-        let mut songs: Vec<_> = (0..18).map(song).filter(|s| hit(&s.title) || hit(&s.artist) || hit(&s.album)).collect();
+        let mut songs: Vec<_> = (0..18)
+            .map(song)
+            .filter(|s| hit(&s.title) || hit(&s.artist) || hit(&s.album))
+            .collect();
         if songs.is_empty() {
             songs = (0..5).map(song).collect();
         }
@@ -229,7 +237,10 @@ impl Catalogue for Fake {
             .map(song)
             .filter(|s| s.album == ALBUMS[n].0)
             .collect();
-        Ok(AlbumPage { album: album(n), songs })
+        Ok(AlbumPage {
+            album: album(n),
+            songs,
+        })
     }
     fn artist(&self, id: &str) -> Result<ArtistPage> {
         let name = ALBUMS
@@ -274,7 +285,11 @@ impl Catalogue for Fake {
         anyhow::bail!("Apple Music radio is not in Needle")
     }
     fn song(&self, id: &str) -> Result<CatalogueSong> {
-        let n: usize = id.trim_start_matches("demo").parse::<usize>().unwrap_or(1000) - 1000;
+        let n: usize = id
+            .trim_start_matches("demo")
+            .parse::<usize>()
+            .unwrap_or(1000)
+            - 1000;
         Ok(song(n))
     }
     fn stream(&self, id: &str, _failed: Option<u16>) -> Result<Stream> {
@@ -298,10 +313,13 @@ impl Catalogue for Fake {
     }
 }
 
+/// The loaded song's id, where it was started or paused, and since when it plays.
+type Now = Option<(String, f64, Option<Instant>)>;
+
 /// A player that plays nothing: it says it plays, and counts the time.
 #[derive(Default)]
 struct SilentPlayer {
-    now: Arc<Mutex<Option<(String, f64, Option<Instant>)>>>,
+    now: Arc<Mutex<Now>>,
     ticking: AtomicBool,
 }
 
@@ -311,17 +329,19 @@ impl SilentPlayer {
             return;
         }
         let now = self.now.clone();
-        std::thread::spawn(move || loop {
-            std::thread::sleep(Duration::from_millis(250));
-            let at = now.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            if let Some((_, from, Some(since))) = at {
-                outside::event(
-                    am::PLAYER,
-                    Event::Time {
-                        position: from + since.elapsed().as_secs_f64(),
-                        duration: 240.,
-                    },
-                );
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_millis(250));
+                let at = now.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if let Some((_, from, Some(since))) = at {
+                    outside::event(
+                        am::PLAYER,
+                        Event::Time {
+                            position: from + since.elapsed().as_secs_f64(),
+                            duration: 240.,
+                        },
+                    );
+                }
             }
         });
     }
@@ -332,8 +352,20 @@ impl OutsidePlayer for SilentPlayer {
         *self.now.lock().unwrap_or_else(|e| e.into_inner()) =
             Some((request.id.clone(), request.start_at, None));
         let id = Some(request.id);
-        outside::event(am::PLAYER, Event::State { id: id.clone(), state: PlayerState::Loading });
-        outside::event(am::PLAYER, Event::State { id, state: PlayerState::Paused });
+        outside::event(
+            am::PLAYER,
+            Event::State {
+                id: id.clone(),
+                state: PlayerState::Loading,
+            },
+        );
+        outside::event(
+            am::PLAYER,
+            Event::State {
+                id,
+                state: PlayerState::Paused,
+            },
+        );
         self.tick();
     }
     fn play(&self) {

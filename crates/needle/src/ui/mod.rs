@@ -1,16 +1,16 @@
-mod am_token;
 #[cfg(debug_assertions)]
 mod am_demo;
+mod am_token;
 mod ambient;
+mod appearance;
 mod apple_music;
 mod apple_music_ui;
-mod appearance;
 mod artist;
 mod artists_ui;
 mod assets;
 mod bench;
-mod catalogue_ui;
 mod big_looks;
+mod catalogue_ui;
 mod chrome;
 mod columns;
 mod crate_view;
@@ -48,11 +48,12 @@ mod playlist_art;
 mod playlist_editor;
 mod playlist_saves;
 mod plugin_ask;
+mod plugin_link_ui;
 mod plugin_ui;
 mod radio;
-mod resting;
 mod radio_page;
 mod remote_ui;
+mod resting;
 mod search_page;
 mod server_search;
 mod shortcuts_ui;
@@ -544,6 +545,8 @@ enum Event {
     LastfmSignedIn(String),
     /// Catalogue sources: search, pages, covers, home, Add to library.
     Catalogue(catalogue_ui::Msg),
+    /// Settings › Plugins: a plugin from a link.
+    PluginLink(plugin_link_ui::LinkMsg),
 }
 
 pub struct AppView {
@@ -572,6 +575,8 @@ pub struct AppView {
     search_browse: Option<std::rc::Rc<search_page::BrowseTiles>>,
     /// Catalogue sources: what Search found in each, the open source page, home shelves.
     cat: catalogue_ui::CatState,
+    /// Settings › Plugins › Add a plugin from a link.
+    links: plugin_link_ui::LinkState,
     /// An arrow key moved to another song found: its row scrolls into view at the next draw.
     search_reveal: std::rc::Rc<std::cell::Cell<bool>>,
     /// Browse shows decades in place of genres (kept in the library, see
@@ -1366,6 +1371,7 @@ impl AppView {
             search_recent: vec![],
             search_browse: None,
             cat: Default::default(),
+            links: Default::default(),
             search_reveal: Default::default(),
             browse_decades: search_page::saved_browse_decades(&library),
             browse_switched: (0, None),
@@ -1835,6 +1841,7 @@ impl AppView {
         self.update_now_playing();
         self.check_themes(cx);
         self.ensure_source_inputs(window, cx);
+        self.ensure_link_input(window, cx);
         self.refresh_kept_usage();
         self.update_media_keys();
         self.follow_output();
@@ -2123,6 +2130,7 @@ impl AppView {
                 }
                 Event::KeptUsage(usage) => self.kept_usage = usage,
                 Event::Catalogue(msg) => self.catalogue_message(msg, window, cx),
+                Event::PluginLink(msg) => self.plugin_link_message(msg, cx),
                 Event::ArtFetched => {
                     if let Some(item) = self.playback.current.as_ref()
                         && let Ok(Some(track)) = self.library.track(&item.track.id)

@@ -69,7 +69,9 @@ impl Cache {
         {
             return Ok(token.clone());
         }
-        let may_ask = self.asked.is_none_or(|at| clock.duration_since(at) >= ASK_EVERY);
+        let may_ask = self
+            .asked
+            .is_none_or(|at| clock.duration_since(at) >= ASK_EVERY);
         if may_ask {
             self.asked = Some(clock);
             match ask() {
@@ -77,7 +79,9 @@ impl Cache {
                     self.token = Some((token.trim().to_string(), expires));
                     self.state = TokenState::Ready;
                 }
-                Answer::Token(..) => self.state = TokenState::Failed("the service gave an empty key".into()),
+                Answer::Token(..) => {
+                    self.state = TokenState::Failed("the service gave an empty key".into())
+                }
                 Answer::NotSetUp => self.state = TokenState::NotSetUp,
                 Answer::NoNetwork => self.state = TokenState::NoNetwork,
                 Answer::Failed(why) => self.state = TokenState::Failed(why),
@@ -90,9 +94,9 @@ impl Cache {
                 TokenState::NoNetwork => {
                     AppleMusicError::NoNetwork("Needle's key service cannot be reached".into())
                 }
-                TokenState::NotSetUp => {
-                    AppleMusicError::NoDeveloperToken("Apple Music is not set up in this build".into())
-                }
+                TokenState::NotSetUp => AppleMusicError::NoDeveloperToken(
+                    "Apple Music is not set up in this build".into(),
+                ),
                 TokenState::Failed(why) => AppleMusicError::NoDeveloperToken(why.clone()),
                 TokenState::Ready | TokenState::Unknown => {
                     AppleMusicError::NoDeveloperToken("asked a moment ago; try again soon".into())
@@ -207,7 +211,9 @@ mod tests {
         // Under 30 minutes left: asked again.
         let late = 6 * 3600 - 20 * 60;
         let at = start + Duration::from_secs(late as u64);
-        let t = cache.get(false, late, at, || ask(Answer::Token("c".into(), late + 6 * 3600)));
+        let t = cache.get(false, late, at, || {
+            ask(Answer::Token("c".into(), late + 6 * 3600))
+        });
         assert_eq!((t.unwrap().as_str(), asks.get()), ("c", 2));
         // Refused: asked again, but not twice in one minute.
         let soon = at + Duration::from_secs(10);
@@ -234,8 +240,12 @@ mod tests {
         assert!(matches!(error, AppleMusicError::NoNetwork(_)));
         // A token near its end is still used while the service cannot be reached.
         let mut cache = Cache::default();
-        cache.get(false, 0, now, || Answer::Token("a".into(), 1000)).unwrap();
-        let t = cache.get(false, 900, now + Duration::from_secs(120), || Answer::NoNetwork);
+        cache
+            .get(false, 0, now, || Answer::Token("a".into(), 1000))
+            .unwrap();
+        let t = cache.get(false, 900, now + Duration::from_secs(120), || {
+            Answer::NoNetwork
+        });
         assert_eq!(t.unwrap(), "a");
         assert_eq!(cache.state, TokenState::NoNetwork);
     }

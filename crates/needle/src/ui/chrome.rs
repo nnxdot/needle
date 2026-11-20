@@ -712,10 +712,17 @@ impl AppView {
         let source = quality(track);
         // A song in an outside player: Needle's own output is closed while it plays.
         if let Some(now) = &self.playback.outside {
-            let source = if source.is_empty() { "AAC".to_string() } else { source };
+            let source = if source.is_empty() {
+                "AAC".to_string()
+            } else {
+                source
+            };
             return (
                 source.clone(),
-                format!("{source} · plays in {}'s own player, outside Needle's sound engine", now.name),
+                format!(
+                    "{source} · plays in {}'s own player, outside Needle's sound engine",
+                    now.name
+                ),
                 false,
             );
         }
@@ -1015,35 +1022,43 @@ impl AppView {
                     .gap(px(4.))
                     .when(!path.is_empty(), |el| {
                         el.child(
-                            div().flex().items_center().gap(px(6.)).children(source_mark).child(
                             div()
-                                .id("signal-path")
-                                .mr_1()
-                                .px_2()
-                                .py(px(1.))
-                                .rounded(px(5.))
                                 .flex()
                                 .items_center()
-                                .gap(px(5.))
-                                .max_w_full()
-                                .text_size(px(11.))
-                                .text_color(if exclusive { p.accent } else { p.ink_2 })
-                                .bg(if exclusive { p.accent_soft } else { p.raised })
-                                .cursor_pointer()
-                                .child(glyph("signal").size(px(12.)).text_color(if exclusive {
-                                    p.accent
-                                } else {
-                                    p.ink_2
-                                }))
-                                .child(div().truncate().child(path.clone()))
-                                .tooltip(move |window, cx| {
-                                    gpui_component::tooltip::Tooltip::new(path_detail.clone())
-                                        .build(window, cx)
-                                })
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.navigate(Page::Settings, window, cx)
-                                })),
-                        ))
+                                .gap(px(6.))
+                                .children(source_mark)
+                                .child(
+                                    div()
+                                        .id("signal-path")
+                                        .mr_1()
+                                        .px_2()
+                                        .py(px(1.))
+                                        .rounded(px(5.))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.))
+                                        .max_w_full()
+                                        .text_size(px(11.))
+                                        .text_color(if exclusive { p.accent } else { p.ink_2 })
+                                        .bg(if exclusive { p.accent_soft } else { p.raised })
+                                        .cursor_pointer()
+                                        .child(
+                                            glyph("signal").size(px(12.)).text_color(
+                                                if exclusive { p.accent } else { p.ink_2 },
+                                            ),
+                                        )
+                                        .child(div().truncate().child(path.clone()))
+                                        .tooltip(move |window, cx| {
+                                            gpui_component::tooltip::Tooltip::new(
+                                                path_detail.clone(),
+                                            )
+                                            .build(window, cx)
+                                        })
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.navigate(Page::Settings, window, cx)
+                                        })),
+                                ),
+                        )
                     })
                     .child(
                         div()

@@ -39,10 +39,12 @@ impl AppView {
         if let Some(line) = view.blocked() {
             let again = (view.on_system && view.token == super::am_token::TokenState::NoNetwork)
                 .then(|| {
-                    small_button("am-try-again", "Try again").on_click(cx.listener(|_, _, _, cx| {
-                        super::apple_music::check_again();
-                        cx.notify();
-                    }))
+                    small_button("am-try-again", "Try again").on_click(cx.listener(
+                        |_, _, _, cx| {
+                            super::apple_music::check_again();
+                            cx.notify();
+                        },
+                    ))
                 });
             return super::widgets::setting_row("Apple Music", line, div().children(again), cx)
                 .into_any_element();
@@ -84,13 +86,20 @@ impl AppView {
                                 .child(meta(detail, cx)),
                         )
                         .child(
-                            small_button("am-sign-in", if view.signing_in { "Signing in…" } else { "Sign in" })
-                                .primary()
-                                .disabled(view.signing_in)
-                                .on_click(cx.listener(|_, _, _, cx| {
-                                    super::apple_music::sign_in();
-                                    cx.notify();
-                                })),
+                            small_button(
+                                "am-sign-in",
+                                if view.signing_in {
+                                    "Signing in…"
+                                } else {
+                                    "Sign in"
+                                },
+                            )
+                            .primary()
+                            .disabled(view.signing_in)
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                super::apple_music::sign_in();
+                                cx.notify();
+                            })),
                         ),
                 )
                 .when_some(view.problem.clone(), |el, problem| {
@@ -244,7 +253,13 @@ impl AppView {
                 .into_iter()
                 .collect();
             let body = if shelves.is_empty() {
-                div().px_6().child(meta("Nothing here yet. Play some music in Apple Music.", cx)).into_any_element()
+                div()
+                    .px_6()
+                    .child(meta(
+                        "Nothing here yet. Play some music in Apple Music.",
+                        cx,
+                    ))
+                    .into_any_element()
             } else {
                 div().children(shelves).into_any_element()
             };

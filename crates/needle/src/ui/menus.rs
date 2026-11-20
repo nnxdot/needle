@@ -276,7 +276,9 @@ impl AppView {
                 })
                 .collect(),
             // A source's album or playlist: its songs are not in the library yet.
-            _ if matches!(self.page, Page::Catalogue { .. }) => self.catalogue_menu(index, &selected),
+            _ if matches!(self.page, Page::Catalogue { .. }) => {
+                self.catalogue_menu(index, &selected)
+            }
             _ => {
                 let favorite = selected.iter().all(|t| t.rating >= 4);
                 let mut entries = vec![

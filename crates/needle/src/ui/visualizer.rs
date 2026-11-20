@@ -33,9 +33,7 @@ impl AppView {
             .map(|i| {
                 let x = i as f32 / BARS as f32;
                 let low = (1. - x).powf(1.6);
-                let wave = 0.5
-                    + 0.3 * (t * 2.1 + x * 9.).sin()
-                    + 0.2 * (t * 3.7 + x * 23.).sin();
+                let wave = 0.5 + 0.3 * (t * 2.1 + x * 9.).sin() + 0.2 * (t * 3.7 + x * 23.).sin();
                 (low * wave * 0.85).clamp(0., 1.)
             })
             .collect()

@@ -11,8 +11,8 @@ pub enum Tool {
     /// The equalizer and the sound effects.
     Eq,
     Crossfade,
+    /// Speed and pitch (one tool pane).
     Speed,
-    Pitch,
     Stems,
     /// The visualizer drawn from the sound (the drawn one takes its place).
     RealVisualizer,
@@ -45,8 +45,7 @@ impl AppView {
         !match tool {
             Tool::Eq => a.eq_and_effects,
             Tool::Crossfade => a.crossfade,
-            Tool::Speed => a.speed,
-            Tool::Pitch => a.pitch,
+            Tool::Speed => a.speed && a.pitch,
             Tool::Stems => a.stems,
             Tool::RealVisualizer => a.real_visualizer,
             Tool::AbLoop => a.ab_loop,
