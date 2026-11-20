@@ -155,7 +155,24 @@ pub struct PlaybackState {
     pub tempo_song_only: bool,
     /// Speed and pitch can change: not on bit-perfect or exclusive output.
     pub tempo_available: bool,
+    /// The playing song plays in an outside player (see `crate::outside`).
+    pub outside: Option<OutsideNow>,
+    /// What the playing song can do: the tools that cannot work for it rest for it.
+    pub abilities: crate::outside::Abilities,
 }
+
+/// An outside player's song, as it plays.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutsideNow {
+    /// The player's name (such as a built-in source's player).
+    pub player: String,
+    /// What the listener calls it.
+    pub name: String,
+    pub state: crate::outside::PlayerState,
+}
+
+#[path = "audio_outside.rs"]
+mod outside_run;
 
 /// A song from a server that a helper thread is opening, for the output of `epoch`.
 struct Opening {
@@ -1077,6 +1094,8 @@ struct Worker {
     /// albums, in order.
     serial: u64,
     staged_serials: VecDeque<(u64, String)>,
+    /// A song an outside player plays, or one waiting for the song before it to end.
+    outside: outside_run::Outside,
 }
 
 /// The sleep timer as it runs.
@@ -1187,6 +1206,7 @@ impl Worker {
             gate: Arc::default(),
             serial: 0,
             staged_serials: VecDeque::new(),
+            outside: outside_run::Outside::default(),
             stem_mix: Arc::default(),
             stems: None,
             ending: None,
@@ -1238,6 +1258,9 @@ impl Worker {
             .unwrap_or_else(|| sink.get_pos().as_secs_f64())
     }
     fn position(&self) -> f64 {
+        if let Some(position) = self.outside_position() {
+            return position;
+        }
         let now = self
             .sink
             .as_ref()
@@ -1250,6 +1273,7 @@ impl Worker {
     }
     fn save_session(&mut self) -> Result<()> {
         let position = match (self.pending_seek, &self.sink) {
+            _ if self.outside.run.is_some() => self.position(),
             (Some(_), Some(_)) => self.position(),
             (None, Some(s)) if !s.empty() => self.sink_position(s),
             (None, Some(_)) => 0.,
@@ -1330,6 +1354,21 @@ impl Worker {
             {
                 self.staged_serials.pop_front();
             }
+            // This song's ending (the first one queued for it) is now the playing one's.
+            self.active_ending = self
+                .endings
+                .iter()
+                .position(|(id, _)| *id == item.track.id)
+                .map(|i| self.endings.remove(i).1);
+            // A song that plays ends a run of outside songs that failed.
+            self.outside.failures = 0;
+            self.song_started(item);
+        }
+    }
+    /// A song has started (on the output, or in an outside player): the speed, the listen, the
+    /// speaker's details, and the queue.
+    fn song_started(&mut self, item: QueueItem) {
+        {
             // "Only for this song": the next song plays at the kept speed again.
             if self
                 .tempo_song
@@ -1340,12 +1379,6 @@ impl Worker {
                 self.tempo
                     .set(self.library.settings().unwrap_or_default().tempo());
             }
-            // This song's ending (the first one queued for it) is now the playing one's.
-            self.active_ending = self
-                .endings
-                .iter()
-                .position(|(id, _)| *id == item.track.id)
-                .map(|i| self.endings.remove(i).1);
             let continuing = self
                 .listen
                 .as_ref()
@@ -1378,13 +1411,17 @@ impl Worker {
             self.queue.started(item);
             // The next song is already loading for a gapless start; fetch the one after it
             // too if it is on a server, so skipping ahead does not wait for the network.
-            if let Some(after) = self.queue.pending.front().filter(|i| i.track.is_streamed()) {
+            if let Some(after) = self.queue.pending.front().filter(|i| {
+                i.track.is_streamed()
+                    && crate::outside::kind_of(&i.track) == crate::outside::StreamKind::Link
+            }) {
                 crate::sources::prefetch(&after.track);
             }
         }
     }
     fn close(&mut self) {
         self.finish_listen();
+        self.stop_outside();
         self.release();
         self.queue.clear_playing();
         self.playing = false;
@@ -1394,6 +1431,7 @@ impl Worker {
     /// Keeps `items` as a paused queue at `position` with no output open.
     /// Toggle resumes from there.
     fn suspend(&mut self, items: Vec<QueueItem>, position: f64) {
+        self.stop_outside();
         self.release();
         self.queue.hold(items);
         self.resume_position = position;
@@ -1492,6 +1530,15 @@ impl Worker {
         if self.queue.pending.is_empty() {
             return Ok(());
         }
+        // A song an outside player plays: no output of Needle's own is opened for it.
+        if let Some(item) = self.queue.pending.front().cloned()
+            && let Some(stream) = crate::outside::direct(&item.track)
+        {
+            self.playing = true;
+            self.state.lock().unwrap().error = None;
+            self.start_outside(item, stream, None);
+            return Ok(());
+        }
         if let Err(error) = self.open() {
             // Keep the request as a paused queue so Toggle can retry it.
             let items = self.queue.pending.drain(..).collect();
@@ -1507,7 +1554,11 @@ impl Worker {
     /// current listening session. If no output opens, the queue is kept paused.
     fn restart(&mut self, items: Vec<QueueItem>, position: f64, playing: bool) -> Result<()> {
         let listen = self.listen.take();
-        if let Err(error) = self.play(items.clone()) {
+        // An outside song that starts at once starts there, playing or paused.
+        self.outside.resume = Some((position, playing));
+        let played = self.play(items.clone());
+        self.outside.resume = None;
+        if let Err(error) = played {
             self.listen = listen;
             self.suspend(items, position);
             return Err(error);
@@ -1578,6 +1629,15 @@ impl Worker {
             let Some(front) = self.queue.pending.front() else {
                 break;
             };
+            // An outside song waits for the song before it to end; nothing is queued after it.
+            if self.outside.waiting.is_some() {
+                break;
+            }
+            if let Some(stream) = crate::outside::direct(&front.track) {
+                let item = front.clone();
+                self.outside_ready(item, stream, None);
+                break;
+            }
             // A song on a server and not kept here yet: connecting can take a while (half a
             // minute, when the server does not answer), so it opens on a helper thread, and
             // the worker goes on answering Play, Pause, and Next. It stays first in line
@@ -1665,6 +1725,14 @@ impl Worker {
                 {
                     self.loading = None;
                 }
+                continue;
+            }
+            // Its source says an outside player plays it.
+            if let Err(error) = &opened.source
+                && let Some(stream) = crate::sources::outside_player(error).cloned()
+            {
+                let item = self.queue.pending.front().cloned().unwrap();
+                self.outside_ready(item, stream, opening.seek);
                 continue;
             }
             let item = self.queue.pending.pop_front().unwrap();
@@ -1839,6 +1907,7 @@ impl Worker {
         if let Some(output) = self.platform_output() {
             output.set_volume(volume);
         }
+        self.outside_apply_volume();
     }
     /// The sleep timer has stopped the music (or found it stopped).
     fn sleep_done(&mut self) {
@@ -1884,6 +1953,7 @@ impl Worker {
                 if let Some(sink) = &self.sink {
                     sink.pause();
                 }
+                self.pause_outside();
                 self.playing = false;
             }
             self.sleep_done();
@@ -1900,6 +1970,15 @@ impl Worker {
         }
     }
     fn handle(&mut self, command: Command) -> Result<bool> {
+        // While an outside player plays, it takes what is its to do.
+        let command = if self.outside.run.is_some() {
+            match self.outside_command(command)? {
+                Some(command) => command,
+                None => return Ok(true),
+            }
+        } else {
+            command
+        };
         match command {
             Command::Persist => {
                 // Paused: what was heard counts now (the app may not come back to finish it).
@@ -2417,6 +2496,13 @@ impl Worker {
         self.fill()
     }
     fn rebuild_tail(&mut self, queue: Vec<QueueItem>) -> Result<()> {
+        // An outside song plays on; only what comes after it changes.
+        if self.outside.run.is_some() {
+            self.queue.staged.clear();
+            self.queue.pending = queue.into();
+            self.queue.touch();
+            return Ok(());
+        }
         let position = self.sink.as_ref().map_or(0., |s| self.sink_position(s));
         let mut items = vec![];
         items.extend(self.queue.active.clone());
@@ -2643,7 +2729,9 @@ impl Worker {
         } else {
             self.tempo.get().speed as f64
         };
+        // An outside song counts what its player reports (see `outside_run`).
         if self.playing
+            && self.outside.run.is_none()
             && let Some(listen) = &mut self.listen
         {
             listen.listened_seconds += elapsed * speed;
@@ -2666,38 +2754,11 @@ impl Worker {
             }
             let sink = self.sink.as_ref().unwrap();
             if sink.empty() && self.queue.pending.is_empty() && self.queue.staged.is_empty() {
-                self.finish_listen();
-                let next = self.queue.after_end();
-                if self.playing && self.sleep.as_ref().is_some_and(|s| s.deadline.is_none()) {
-                    // The sleep timer was waiting for this end: no Repeat, no Autoplay.
-                    self.playing = false;
-                    if !next.is_empty() {
-                        self.suspend(next, 0.);
-                    }
-                    self.sleep_done();
-                } else if !next.is_empty() {
-                    self.play(next)?;
-                } else if self.playing {
-                    self.playing = false;
-                    if !self.settings.autoplay_query.trim().is_empty() {
-                        let tracks = self.library.search(&self.settings.autoplay_query)?;
-                        let items = tracks
-                            .into_iter()
-                            .filter(|t| !t.missing)
-                            .take(100)
-                            .map(|track| QueueItem {
-                                track,
-                                reason: format!("Autoplay: {}", self.settings.autoplay_query),
-                            })
-                            .collect::<Vec<_>>();
-                        if !items.is_empty() {
-                            self.play(items)?;
-                        }
-                    }
-                }
+                self.played_to_end()?;
             }
         }
         self.take_opened()?;
+        self.outside_tick()?;
         if self.last_session_save.elapsed() > Duration::from_secs(10) {
             self.save_session()?;
             self.last_session_save = Instant::now();
@@ -2717,7 +2778,13 @@ impl Worker {
         let mut state = self.state.lock().unwrap();
         state.output_device = self.settings.output_device.clone();
         state.current = self.loading.clone().or_else(|| self.queue.active.clone());
-        state.loading = self.loading.is_some();
+        state.loading = self.loading.is_some() || self.outside_loading();
+        state.outside = self.outside_now();
+        state.abilities = state
+            .current
+            .as_ref()
+            .map(|c| crate::outside::abilities(&c.track))
+            .unwrap_or_default();
         if let Some(queue) = queue {
             state.queue = queue;
             state.queue_version = self.queue.version;
@@ -2743,6 +2810,39 @@ impl Worker {
         state.tempo = self.tempo.get();
         state.tempo_song_only = self.tempo_song.is_some();
         state.tempo_available = !self.exclusive();
+        Ok(())
+    }
+    /// Everything has played: Repeat, the sleep timer that waited for this end, or Autoplay.
+    fn played_to_end(&mut self) -> Result<()> {
+        self.finish_listen();
+        let next = self.queue.after_end();
+        if self.playing && self.sleep.as_ref().is_some_and(|s| s.deadline.is_none()) {
+            // The sleep timer was waiting for this end: no Repeat, no Autoplay.
+            self.playing = false;
+            if !next.is_empty() {
+                self.suspend(next, 0.);
+            }
+            self.sleep_done();
+        } else if !next.is_empty() {
+            self.play(next)?;
+        } else if self.playing {
+            self.playing = false;
+            if !self.settings.autoplay_query.trim().is_empty() {
+                let tracks = self.library.search(&self.settings.autoplay_query)?;
+                let items = tracks
+                    .into_iter()
+                    .filter(|t| !t.missing)
+                    .take(100)
+                    .map(|track| QueueItem {
+                        track,
+                        reason: format!("Autoplay: {}", self.settings.autoplay_query),
+                    })
+                    .collect::<Vec<_>>();
+                if !items.is_empty() {
+                    self.play(items)?;
+                }
+            }
+        }
         Ok(())
     }
     fn run(mut self, rx: Receiver<Command>) {
@@ -2878,7 +2978,7 @@ mod tests {
         sync::atomic::{AtomicBool, Ordering},
     };
 
-    fn item(id: &str) -> QueueItem {
+    pub(super) fn item(id: &str) -> QueueItem {
         QueueItem {
             track: Track {
                 id: id.into(),
@@ -2892,7 +2992,7 @@ mod tests {
     fn items(ids: &[&str]) -> Vec<QueueItem> {
         ids.iter().map(|id| item(id)).collect()
     }
-    fn ids<'a>(items: impl IntoIterator<Item = &'a QueueItem>) -> Vec<String> {
+    pub(super) fn ids<'a>(items: impl IntoIterator<Item = &'a QueueItem>) -> Vec<String> {
         items.into_iter().map(|i| i.track.id.clone()).collect()
     }
     fn queue(active: &str, staged: &[&str], pending: &[&str]) -> Queue {
@@ -3193,7 +3293,7 @@ mod tests {
         devices: Vec<FakeDevice>,
     }
     #[derive(Clone, Default)]
-    struct FakeOpener(Arc<Mutex<Hardware>>);
+    pub(super) struct FakeOpener(Arc<Mutex<Hardware>>);
     struct Running(Arc<AtomicBool>);
     impl Drop for Running {
         fn drop(&mut self) {
@@ -3247,7 +3347,7 @@ mod tests {
         }
     }
     impl FakeOpener {
-        fn with(names: &[&str], default: Option<&str>) -> Self {
+        pub(super) fn with(names: &[&str], default: Option<&str>) -> Self {
             let opener = Self::default();
             opener.set(names, default);
             opener
@@ -3290,12 +3390,12 @@ mod tests {
         assert!(library.settings().unwrap().eq_presets.is_empty());
     }
 
-    struct Rig {
-        worker: Worker,
+    pub(super) struct Rig {
+        pub(super) worker: Worker,
         _dir: tempfile::TempDir,
         fixture: String,
     }
-    fn rig(opener: FakeOpener, settings: Settings) -> Rig {
+    pub(super) fn rig(opener: FakeOpener, settings: Settings) -> Rig {
         let dir = tempfile::tempdir().unwrap();
         let library = Library::open(dir.path().join("library")).unwrap();
         let fixture = dir.path().join("tone.wav");
@@ -3331,7 +3431,7 @@ mod tests {
         }
     }
     impl Rig {
-        fn items(&self, ids: &[&str]) -> Vec<QueueItem> {
+        pub(super) fn items(&self, ids: &[&str]) -> Vec<QueueItem> {
             items(ids)
                 .into_iter()
                 .map(|mut i| {
@@ -3340,11 +3440,11 @@ mod tests {
                 })
                 .collect()
         }
-        fn run(&mut self, command: Command) {
+        pub(super) fn run(&mut self, command: Command) {
             self.worker.handle(command).unwrap();
             self.worker.tick().unwrap();
         }
-        fn until(&mut self, what: &str, done: impl Fn(&Worker) -> bool) {
+        pub(super) fn until(&mut self, what: &str, done: impl Fn(&Worker) -> bool) {
             let start = Instant::now();
             while !done(&self.worker) {
                 assert!(
@@ -3355,15 +3455,15 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(2));
             }
         }
-        fn until_active(&mut self, id: &str) {
+        pub(super) fn until_active(&mut self, id: &str) {
             self.until(id, |w| {
                 w.queue.active.as_ref().is_some_and(|i| i.track.id == id)
             });
         }
-        fn state(&self) -> PlaybackState {
+        pub(super) fn state(&self) -> PlaybackState {
             self.worker.state.lock().unwrap().clone()
         }
-        fn active(&self) -> Option<String> {
+        pub(super) fn active(&self) -> Option<String> {
             self.worker
                 .queue
                 .active

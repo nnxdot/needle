@@ -155,6 +155,15 @@ pub fn describe_sources(sources: impl IntoIterator<Item = ItemSource>) {
     }
 }
 
+/// What a source is called, when it is known (a plugin that has loaded, a built-in source).
+pub fn source_name(id: &str) -> Option<String> {
+    KNOWN
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(id)
+        .map(|s| s.name.clone())
+}
+
 /// The source of a library song (also one in the queue, or playing): `None` for a file on
 /// the device.
 pub fn source_of(track: &Track) -> Option<ItemSource> {
