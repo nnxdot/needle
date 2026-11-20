@@ -1,9 +1,6 @@
 use super::{
     AppView, Page, Sort, motion, pal,
-    widgets::{
-        artwork, count as thousands, cover, faint, glyph, icon, icon_button, meta, page_title,
-        quality,
-    },
+    widgets::{artwork, count as thousands, cover, faint, glyph, icon, icon_button, meta, quality},
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -505,17 +502,25 @@ impl AppView {
                     .gap_1()
                     // Folded, only the name, its artist, and the buttons stay.
                     .when(fold < 0.5, |el| el.children(self.breadcrumbs(cx)))
-                    .child(
-                        if album_art.is_some() || artist.is_some() || playlist.is_some() {
-                            super::widgets::display(title, {
-                                let full = if narrow { 34. } else { 46. };
-                                full + (26. - full) * fold
-                            })
-                            .truncate()
+                    // A long name ends in "…": the pointer on it then shows it whole.
+                    .child({
+                        let size = if album_art.is_some() || artist.is_some() || playlist.is_some()
+                        {
+                            let full = if narrow { 34. } else { 46. };
+                            full + (26. - full) * fold
                         } else {
-                            page_title(title)
-                        },
-                    )
+                            34.
+                        };
+                        let text = SharedString::from(title);
+                        super::widgets::whole_on_hover(
+                            "page-title",
+                            super::widgets::display(text.clone(), size).truncate(),
+                            text,
+                            size,
+                            1,
+                            self.title_cut.clone(),
+                        )
+                    })
                     .when_some(album_art.clone(), |el, track| {
                         let artist_name = if track.album_artist.is_empty() {
                             track.artist.clone()
@@ -1413,6 +1418,14 @@ impl AppView {
             "group-grid",
             rows,
             cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                if artists {
+                    // The photos of the rows drawn (those on screen) first.
+                    let names: Vec<String> = (range.start * columns
+                        ..(range.end * columns).min(this.groups.len()))
+                        .map(|i| this.groups[i].title.clone())
+                        .collect();
+                    this.photos_now(names);
+                }
                 range
                     .map(|row| {
                         div().px_6().pb(px(26.)).flex().gap(px(gap)).children(

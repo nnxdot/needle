@@ -255,6 +255,52 @@ pub fn folder_picture(library: &Library, name: &str, kind: ArtistPicture) -> Opt
     found
 }
 
+/// The photo already kept on this device for an artist, as [`artist_image`] would choose it
+/// offline, read without searching folders or the network: for grids of many artists.
+pub struct SavedPhoto {
+    pub path: Option<PathBuf>,
+    /// The artist's folders were not looked in lately: [`artist_image`] (offline) may still
+    /// find a picture there, which would come before `path`.
+    pub folder_unknown: bool,
+}
+
+/// See [`SavedPhoto`]. A chosen photo, then a folder picture found earlier (the day's answer
+/// of [`folder_picture`]), then the one fetched online and kept.
+pub fn saved_photo(library: &Library, name: &str) -> SavedPhoto {
+    if name.trim().is_empty() {
+        return SavedPhoto {
+            path: None,
+            folder_unknown: false,
+        };
+    }
+    if let Some(own) = own_picture(library, name, ArtistPicture::Photo) {
+        return SavedPhoto {
+            path: Some(own),
+            folder_unknown: false,
+        };
+    }
+    let key = format!(
+        "artist-folder:{}:{}",
+        ArtistPicture::Photo.extension(),
+        name.to_lowercase()
+    );
+    let folder = cached::<Option<String>>(library, &key).ok().flatten();
+    if let Some(Some(found)) = &folder {
+        let found = PathBuf::from(found);
+        if found.is_file() {
+            return SavedPhoto {
+                path: Some(found),
+                folder_unknown: false,
+            };
+        }
+    }
+    let kept = kept_file(library, name, ArtistPicture::Photo);
+    SavedPhoto {
+        path: kept.is_file().then_some(kept),
+        folder_unknown: folder.is_none(),
+    }
+}
+
 fn find_in_folders(library: &Library, name: &str, kind: ArtistPicture) -> Option<PathBuf> {
     let songs = library.credited(name).ok()?;
     let db = library.connection().ok()?;
@@ -636,5 +682,51 @@ mod tests {
         let own = set_own_picture(&library, "Night Owls", ArtistPicture::Banner, &chosen).unwrap();
         assert_eq!(banner(true), Some(own.clone()));
         assert_eq!(banner(false), Some(own));
+    }
+
+    #[test]
+    fn saved_photo_reads_the_disk_as_artist_image_chooses() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path().join("data")).unwrap();
+        let folder = dir.path().join("Music").join("Night Owls");
+        std::fs::create_dir_all(folder.join("First Album")).unwrap();
+        library
+            .upsert(&crate::model::Track {
+                id: "s1".into(),
+                path: folder
+                    .join("First Album")
+                    .join("01.flac")
+                    .to_string_lossy()
+                    .into(),
+                title: "One".into(),
+                artist: "Night Owls".into(),
+                album_artist: "Night Owls".into(),
+                album: "First Album".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let photo = |name: &str| artist_image(&library, name, false).unwrap();
+        // Nothing kept, the folders never looked in.
+        let saved = saved_photo(&library, "Night Owls");
+        assert_eq!((saved.path, saved.folder_unknown), (None, true));
+        // The one fetched online and kept.
+        let kept = kept_file(&library, "Night Owls", ArtistPicture::Photo);
+        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        std::fs::write(&kept, [0xFF, 0xD8, 0xFF, 0]).unwrap();
+        assert_eq!(saved_photo(&library, "night owls").path, Some(kept.clone()));
+        // Once the folders were looked in (no picture there), the answer is settled.
+        assert_eq!(photo("Night Owls"), Some(kept.clone()));
+        let saved = saved_photo(&library, "Night Owls");
+        assert_eq!(
+            (saved.path, saved.folder_unknown),
+            (Some(kept.clone()), false)
+        );
+        // A chosen photo comes first.
+        let chosen = dir.path().join("me.png");
+        std::fs::write(&chosen, b"\x89PNG\r\n\x1a\nrest").unwrap();
+        let own = set_own_picture(&library, "Night Owls", ArtistPicture::Photo, &chosen).unwrap();
+        assert_eq!(saved_photo(&library, "Night Owls").path, Some(own.clone()));
+        assert_eq!(photo("Night Owls"), Some(own));
+        assert_eq!(saved_photo(&library, " ").path, None);
     }
 }

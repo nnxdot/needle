@@ -1,6 +1,7 @@
 mod ambient;
 mod appearance;
 mod artist;
+mod artist_photos;
 mod artists_ui;
 mod assets;
 mod bench;
@@ -42,6 +43,7 @@ mod playlist_editor;
 mod playlist_saves;
 mod plugin_ask;
 mod plugin_ui;
+mod queue_drag;
 mod radio;
 mod radio_page;
 mod remote_ui;
@@ -608,6 +610,12 @@ pub struct AppView {
     panel_closing: Option<u64>,
     /// The last song moved up in the queue, for its rows' slide.
     queue_move: Option<panel::QueueMove>,
+    /// A song of Up next being dragged, and a drop the player has not answered yet.
+    queue_drag: Option<panel::QueueDrag>,
+    queue_drop: Option<panel::QueueDrop>,
+    queue_scroll: UniformListScrollHandle,
+    /// The width of Up next's rows, for the row lifted while it is dragged.
+    queue_width: std::rc::Rc<std::cell::Cell<f32>>,
     menu: Option<menus::TrackMenu>,
     playlist_menu: Option<menus::PlaylistMenu>,
     group_menu: Option<menus::GroupMenu>,
@@ -669,6 +677,8 @@ pub struct AppView {
     /// The height of the grid beside the A–Z bar, as last drawn (0 before), so the bar holds
     /// as many letters as fit on the sheet.
     letter_room: std::rc::Rc<std::cell::Cell<f32>>,
+    /// The big title of the page is cut short ("…"): it then has a tooltip.
+    title_cut: std::rc::Rc<std::cell::Cell<bool>>,
     /// The sidebar's folds (Ctrl+B) so far, and the width the last one moves from, since when.
     sidebar_fold: (u64, f32, Instant),
     /// The sidebar's width as last drawn.
@@ -820,6 +830,10 @@ pub struct AppView {
     /// Whether the big (or full screen) lyrics and the side panel's were on screen.
     lyrics_shown: (bool, bool),
     artist_images: std::collections::HashMap<String, Option<String>>,
+    /// The Artists page's photos, read from the disk in the background (artist_photos.rs).
+    photo_loader: artist_photos::PhotoLoader,
+    /// Artists asked of `photo_loader` and not answered yet: `true` when asked as on screen.
+    photo_asked: std::collections::HashMap<String, bool>,
     artist_view: artist::ArtistView,
     artist_scroll: ScrollHandle,
     /// The scroll of the pages that keep no handle of their own (Home, Search, Sound, and
@@ -1189,6 +1203,29 @@ impl AppView {
         let focus = cx.focus_handle();
         window.focus(&focus);
         let (sender, events) = crossbeam_channel::unbounded();
+        // The Artists page's photos (artist_photos.rs).
+        let photo_loader = {
+            let (fast, slow) = (library.clone(), library.clone());
+            let sender = sender.clone();
+            artist_photos::PhotoLoader::start(
+                move |name| {
+                    let saved = needle_core::media::pictures::saved_photo(&fast, name);
+                    (
+                        saved.path.map(|p| p.to_string_lossy().into()),
+                        saved.folder_unknown,
+                    )
+                },
+                move |name| {
+                    needle_core::media::artist_image(&slow, name, false)
+                        .ok()
+                        .flatten()
+                        .map(|p| p.to_string_lossy().into())
+                },
+                move |answers| {
+                    let _ = sender.send(Event::ArtistImages(answers));
+                },
+            )
+        };
         let media_keys = media_keys::MediaKeys::new(window, sender.clone(), &library.directory);
         let hotkeys = {
             let sender = sender.clone();
@@ -1373,6 +1410,10 @@ impl AppView {
             panel_opened: (0, Instant::now()),
             panel_closing: None,
             queue_move: None,
+            queue_drag: None,
+            queue_drop: None,
+            queue_scroll: UniformListScrollHandle::new(),
+            queue_width: std::rc::Rc::new(std::cell::Cell::new(260.)),
             menu: None,
             playlist_menu: None,
             group_menu: None,
@@ -1427,6 +1468,7 @@ impl AppView {
             list_scroll: UniformListScrollHandle::new(),
             header_fold: std::cell::Cell::new(0.),
             letter_room: Default::default(),
+            title_cut: Default::default(),
             sidebar_fold: (0, 0., Instant::now()),
             sidebar_drawn: std::cell::Cell::new(0.),
             window_height: 800.,
@@ -1519,6 +1561,8 @@ impl AppView {
             lyrics_hand: None,
             lyrics_shown: (false, false),
             artist_images: Default::default(),
+            photo_loader,
+            photo_asked: Default::default(),
             artist_view: Default::default(),
             artist_scroll: ScrollHandle::new(),
             page_scroll: ScrollHandle::new(),
@@ -1760,6 +1804,7 @@ impl AppView {
             || playback.current.as_ref().map(|i| &i.track.id)
                 != self.playback.current.as_ref().map(|i| &i.track.id);
         self.playback = playback;
+        self.settle_queue_drag(cx);
         self.watch_sleep_timer();
         #[cfg(windows)]
         self.update_taskbar();
@@ -2038,7 +2083,11 @@ impl AppView {
                 Event::ArtistImage(name, path) => {
                     self.artist_images.insert(name, path);
                 }
-                Event::ArtistImages(found) => self.artist_images.extend(found),
+                Event::ArtistImages(found) => artist_photos::take_answers(
+                    &mut self.artist_images,
+                    &mut self.photo_asked,
+                    found,
+                ),
                 Event::ArtistTop(name, top) if name == self.artist_view.name => {
                     self.artist_view.top = top
                 }
@@ -2107,9 +2156,7 @@ impl AppView {
                 Event::Groups(generation, groups) => {
                     if generation == self.generation {
                         if self.page == Page::Artists {
-                            self.cached_artist_images(
-                                groups.iter().map(|g| g.title.clone()).collect(),
-                            );
+                            self.photos_later(groups.iter().map(|g| g.title.clone()).collect());
                         }
                         self.groups = groups;
                         self.loading = false;
@@ -3929,6 +3976,10 @@ impl Render for AppView {
             )
             .on_action(cx.listener(|this, _: &EscapePanel, window, cx| {
                 motion::key_started();
+                // A song of Up next held: it goes back to its place.
+                if this.cancel_queue_drag(window, cx) {
+                    return;
+                }
                 if this.immersive {
                     this.set_immersive(false, window, cx);
                     return;
@@ -4104,23 +4155,27 @@ impl Render for AppView {
                                 (None, foot)
                             };
                             // With the player in the title bar, the line being sung sits right
-                            // under it (at the foot, it is in the floating player).
+                            // under it (at the foot, it is in the floating player): across the
+                            // window, above the sidebar and the page, so both start at the same
+                            // height, and on the title bar's own back layer, drawn once (in the
+                            // page's column it was drawn over the row's: a darker band with
+                            // glass and Ambient, whose back layer is see-through). Its line
+                            // stays centred over the page.
                             let sung_top = if player_foot {
                                 None
                             } else {
-                                self.player_lyrics(cx)
+                                self.player_lyrics(sidebar, cx)
                             };
                             // On glass the sheet is inset, and the panel and the player keep
                             // to it.
                             let inset = if glass_sheet { PAGE_INSET } else { 0. };
-                            el.child(
+                            el.children(sung_top).child(
                                 row.child(
                                     div()
                                         .flex_1()
                                         .min_w_0()
                                         .flex()
                                         .flex_col()
-                                        .children(sung_top)
                                         .child(
                                             div()
                                                 .flex_1()
@@ -4220,7 +4275,7 @@ impl Render for AppView {
                         } else {
                             // Lyrics under the player: at the foot, under it; with the player in
                             // the title bar, right under that.
-                            let lyrics = self.player_lyrics(cx);
+                            let lyrics = self.player_lyrics(0., cx);
                             let (above, under) = if player_foot {
                                 (None, lyrics)
                             } else {
