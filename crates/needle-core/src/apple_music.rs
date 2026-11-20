@@ -1342,6 +1342,10 @@ fn item(v: &Value, cx: &Cx) -> Option<AmItem> {
     }
 }
 
+/// Apple Music as one of Needle's catalogue sources, with the listener's sign-in and library.
+#[path = "apple_music_source.rs"]
+pub mod source;
+
 #[cfg(test)]
 impl AppleMusic {
     /// The same client against a fake server, at its own pace.
@@ -1377,25 +1381,25 @@ mod tests {
 
     /// What the fake server was asked.
     #[derive(Clone, Debug)]
-    struct Seen {
-        method: String,
-        target: String,
-        bearer: String,
-        user_token: Option<String>,
-        body: String,
+    pub(super) struct Seen {
+        pub(super) method: String,
+        pub(super) target: String,
+        pub(super) bearer: String,
+        pub(super) user_token: Option<String>,
+        pub(super) body: String,
     }
 
-    struct Reply {
+    pub(super) struct Reply {
         status: u16,
         headers: Vec<(&'static str, String)>,
         body: String,
     }
 
-    fn ok(body: &str) -> Reply {
+    pub(super) fn ok(body: &str) -> Reply {
         status(200, body)
     }
 
-    fn status(status: u16, body: &str) -> Reply {
+    pub(super) fn status(status: u16, body: &str) -> Reply {
         Reply {
             status,
             headers: vec![],
@@ -1403,11 +1407,11 @@ mod tests {
         }
     }
 
-    type Log = Arc<Mutex<Vec<Seen>>>;
+    pub(super) type Log = Arc<Mutex<Vec<Seen>>>;
 
     /// A fake Apple Music API on this computer: it gives `replies` in order (then 500s), and
     /// writes down each request.
-    fn fake(replies: Vec<Reply>) -> (String, Log) {
+    pub(super) fn fake(replies: Vec<Reply>) -> (String, Log) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let log: Log = Arc::default();
@@ -1475,7 +1479,7 @@ mod tests {
         am
     }
 
-    fn seen(log: &Log) -> Vec<Seen> {
+    pub(super) fn seen(log: &Log) -> Vec<Seen> {
         log.lock().unwrap().clone()
     }
 
