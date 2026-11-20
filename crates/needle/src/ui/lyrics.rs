@@ -131,27 +131,41 @@ impl AppView {
         });
     }
 
-    /// Photos already saved on this computer, for a whole grid at once. Never goes online.
-    pub(super) fn cached_artist_images(&mut self, names: Vec<String>) {
+    /// The Artists page's photos kept on this computer, for every artist of the page, after
+    /// those on screen. Never goes online. An artist with none kept is asked again (the
+    /// background sweep may have found one since); one known or being asked is not.
+    pub(super) fn photos_later(&mut self, names: Vec<String>) {
         let names: Vec<String> = names
             .into_iter()
-            .filter(|n| !self.artist_images.contains_key(n))
+            .filter(|n| {
+                !n.is_empty()
+                    && !self.photo_asked.contains_key(n)
+                    && !matches!(self.artist_images.get(n), Some(Some(_)))
+            })
+            .collect();
+        for name in &names {
+            self.photo_asked.insert(name.clone(), false);
+        }
+        self.photo_loader.later(names);
+    }
+
+    /// The photos of the artists on screen, before any other: those never looked up yet.
+    pub(super) fn photos_now(&mut self, names: impl IntoIterator<Item = String>) {
+        let names: Vec<String> = names
+            .into_iter()
+            .filter(|n| {
+                !n.is_empty()
+                    && !self.artist_images.contains_key(n)
+                    && self.photo_asked.get(n) != Some(&true)
+            })
             .collect();
         if names.is_empty() {
             return;
         }
-        let library = self.library.clone();
-        let sender = self.sender.clone();
-        std::thread::spawn(move || {
-            let found = names
-                .into_iter()
-                .map(|name| {
-                    let path = media::artist_image(&library, &name, false).ok().flatten();
-                    (name, path.map(|p| p.to_string_lossy().into()))
-                })
-                .collect();
-            let _ = sender.send(Event::ArtistImages(found));
-        });
+        for name in &names {
+            self.photo_asked.insert(name.clone(), true);
+        }
+        self.photo_loader.now(names);
     }
 
     /// Keep the sung line in view as playback moves.

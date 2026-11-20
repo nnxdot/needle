@@ -1413,6 +1413,14 @@ impl AppView {
             "group-grid",
             rows,
             cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                if artists {
+                    // The photos of the rows drawn (those on screen) first.
+                    let names: Vec<String> = (range.start * columns
+                        ..(range.end * columns).min(this.groups.len()))
+                        .map(|i| this.groups[i].title.clone())
+                        .collect();
+                    this.photos_now(names);
+                }
                 range
                     .map(|row| {
                         div().px_6().pb(px(26.)).flex().gap(px(gap)).children(

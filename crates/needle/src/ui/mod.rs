@@ -1,6 +1,7 @@
 mod ambient;
 mod appearance;
 mod artist;
+mod artist_photos;
 mod artists_ui;
 mod assets;
 mod bench;
@@ -820,6 +821,10 @@ pub struct AppView {
     /// Whether the big (or full screen) lyrics and the side panel's were on screen.
     lyrics_shown: (bool, bool),
     artist_images: std::collections::HashMap<String, Option<String>>,
+    /// The Artists page's photos, read from the disk in the background (artist_photos.rs).
+    photo_loader: artist_photos::PhotoLoader,
+    /// Artists asked of `photo_loader` and not answered yet: `true` when asked as on screen.
+    photo_asked: std::collections::HashMap<String, bool>,
     artist_view: artist::ArtistView,
     artist_scroll: ScrollHandle,
     /// The scroll of the pages that keep no handle of their own (Home, Search, Sound, and
@@ -1189,6 +1194,29 @@ impl AppView {
         let focus = cx.focus_handle();
         window.focus(&focus);
         let (sender, events) = crossbeam_channel::unbounded();
+        // The Artists page's photos (artist_photos.rs).
+        let photo_loader = {
+            let (fast, slow) = (library.clone(), library.clone());
+            let sender = sender.clone();
+            artist_photos::PhotoLoader::start(
+                move |name| {
+                    let saved = needle_core::media::pictures::saved_photo(&fast, name);
+                    (
+                        saved.path.map(|p| p.to_string_lossy().into()),
+                        saved.folder_unknown,
+                    )
+                },
+                move |name| {
+                    needle_core::media::artist_image(&slow, name, false)
+                        .ok()
+                        .flatten()
+                        .map(|p| p.to_string_lossy().into())
+                },
+                move |answers| {
+                    let _ = sender.send(Event::ArtistImages(answers));
+                },
+            )
+        };
         let media_keys = media_keys::MediaKeys::new(window, sender.clone(), &library.directory);
         let hotkeys = {
             let sender = sender.clone();
@@ -1519,6 +1547,8 @@ impl AppView {
             lyrics_hand: None,
             lyrics_shown: (false, false),
             artist_images: Default::default(),
+            photo_loader,
+            photo_asked: Default::default(),
             artist_view: Default::default(),
             artist_scroll: ScrollHandle::new(),
             page_scroll: ScrollHandle::new(),
@@ -2038,7 +2068,11 @@ impl AppView {
                 Event::ArtistImage(name, path) => {
                     self.artist_images.insert(name, path);
                 }
-                Event::ArtistImages(found) => self.artist_images.extend(found),
+                Event::ArtistImages(found) => artist_photos::take_answers(
+                    &mut self.artist_images,
+                    &mut self.photo_asked,
+                    found,
+                ),
                 Event::ArtistTop(name, top) if name == self.artist_view.name => {
                     self.artist_view.top = top
                 }
@@ -2107,9 +2141,7 @@ impl AppView {
                 Event::Groups(generation, groups) => {
                     if generation == self.generation {
                         if self.page == Page::Artists {
-                            self.cached_artist_images(
-                                groups.iter().map(|g| g.title.clone()).collect(),
-                            );
+                            self.photos_later(groups.iter().map(|g| g.title.clone()).collect());
                         }
                         self.groups = groups;
                         self.loading = false;
