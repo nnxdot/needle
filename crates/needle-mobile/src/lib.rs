@@ -105,6 +105,10 @@ pub struct Song {
     /// the app itself (one on the computer).
     #[uniffi(default = "")]
     pub quality: String,
+    /// Where the song is from (a music server, a catalogue source): the apps draw its mark.
+    /// `None` for a file on the device.
+    #[uniffi(default = None)]
+    pub source: Option<catalogue::SongSource>,
 }
 
 impl From<&Track> for Song {
@@ -120,6 +124,7 @@ impl From<&Track> for Song {
             artwork: track.artwork.clone(),
             rating: track.rating,
             quality: track.quality(),
+            source: needle_core::catalogue::source_of(track).map(Into::into),
         }
     }
 }

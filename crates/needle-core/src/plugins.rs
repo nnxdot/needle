@@ -97,6 +97,10 @@ pub struct Manifest {
     /// 15 s (`run_heavy`). Shown to the listener when they turn the plugin on.
     #[serde(default)]
     pub heavy: bool,
+    /// The plugin's mark, shown beside its songs, albums and playlists: one-colour SVG path
+    /// data (see [`crate::catalogue::valid_mark`]). A mark that is not valid is left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<String>,
 }
 
 /// What `heavy = true` lets a plugin do, as the listener reads it.
@@ -773,6 +777,7 @@ fn run(
             }
         };
     let publish = |loaded: &Vec<Loaded>| {
+        crate::catalogue::describe_sources(loaded.iter().filter_map(item_source));
         *infos.lock().unwrap_or_else(|p| p.into_inner()) =
             loaded.iter().map(|l| l.info.clone()).collect();
     };
@@ -1541,6 +1546,31 @@ fn refresh_source(plugin: &mut Loaded, library: &Library) {
     });
 }
 
+/// Where a plugin's songs are from, for the apps' source marks: catalogue sources and music
+/// servers (a plugin turned off keeps what it was last seen as).
+fn item_source(plugin: &Loaded) -> Option<crate::catalogue::ItemSource> {
+    use crate::catalogue::{ItemSource, SourceKind};
+    let kind = if plugin.info.catalogue.is_some() {
+        SourceKind::Catalogue
+    } else if plugin.info.source.is_some() || plugin.info.builtin {
+        SourceKind::Server
+    } else {
+        return None;
+    };
+    Some(ItemSource {
+        id: plugin.info.manifest.id.clone(),
+        name: plugin
+            .info
+            .catalogue
+            .as_ref()
+            .map(|c| c.name.clone())
+            .or_else(|| plugin.info.source.as_ref().map(|s| s.name.clone()))
+            .unwrap_or_else(|| plugin.info.manifest.name.clone()),
+        mark: plugin.info.manifest.mark.clone(),
+        kind,
+    })
+}
+
 /// Read whether a plugin is a catalogue source (it defines `catalogue()` and may use the
 /// network, as a music source must), and what it can do.
 fn refresh_catalogue(plugin: &mut Loaded, library: &Library) {
@@ -1561,7 +1591,9 @@ fn refresh_catalogue(plugin: &mut Loaded, library: &Library) {
         .and_then(|d| serde_json::to_value(&d).ok())
         .unwrap_or_default();
     let id = plugin.info.manifest.id.clone();
-    let info = crate::catalogue::CatalogueInfo::from_value(&id, &plugin.info.manifest.name, &about);
+    let mut info =
+        crate::catalogue::CatalogueInfo::from_value(&id, &plugin.info.manifest.name, &about);
+    info.mark = plugin.info.manifest.mark.clone();
     // Kept, so its songs stay stream-only while the plugin is off.
     let mut stream_only: BTreeSet<String> = library
         .get_json(STREAM_ONLY_KEY)
@@ -1787,6 +1819,7 @@ fn built_in_subsonic(library: &Library) -> Loaded {
                 permissions: [Permission::Network].into(),
                 opens: vec![],
                 heavy: false,
+                mark: None,
             },
             folder: PathBuf::new(),
             enabled: true,
@@ -1887,6 +1920,7 @@ fn load_all(
                             permissions: BTreeSet::new(),
                             opens: vec![],
                             heavy: false,
+                            mark: None,
                         },
                         folder: dir,
                         enabled: false,
@@ -2131,6 +2165,16 @@ pub fn read_manifest(dir: &Path) -> Result<Manifest> {
     }
     if manifest.entry.contains("..") || Path::new(&manifest.entry).is_absolute() {
         bail!("The entry script must be inside the plugin folder");
+    }
+    let mut manifest = manifest;
+    if let Some(mark) = &manifest.mark
+        && let Err(why) = crate::catalogue::valid_mark(mark)
+    {
+        crate::logfile::warn(format!(
+            "Plugin {}: its mark is left out: {why}",
+            manifest.id
+        ));
+        manifest.mark = None;
     }
     Ok(manifest)
 }

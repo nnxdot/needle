@@ -193,6 +193,7 @@ name = "Test catalogue"
 version = "1.0.0"
 entry = "main.js"
 permissions = ["network"]
+mark = "M2 2h12v12H2z"
 "#;
 
 const CATALOGUE_JS: &str = r#"
@@ -377,7 +378,24 @@ fn a_javascript_catalogue_source_searches_streams_and_stays_stream_only() {
     let results = found[0].results.as_ref().unwrap();
     assert_eq!(results.songs.len(), 2);
     assert_eq!(results.albums[0].id, "a1");
-    assert_eq!(results.songs[0].source, "test-catalogue");
+    // Every item says where it is from, with the plugin's mark.
+    let origin = &results.songs[0].source;
+    assert_eq!(
+        (
+            origin.id.as_str(),
+            origin.name.as_str(),
+            origin.mark.as_deref(),
+            origin.kind
+        ),
+        (
+            "test-catalogue",
+            "Test catalogue",
+            Some("M2 2h12v12H2z"),
+            catalogue::SourceKind::Catalogue
+        )
+    );
+    assert!(results.albums.iter().all(|a| a.source == *origin));
+    assert!(results.artists.iter().all(|a| a.source == *origin));
     let asked = server.hits.lock().unwrap()[0].clone();
     assert!(asked.path.contains("q=first%20song"), "{asked:?}");
     assert!(asked.path.contains("kinds=song,album,artist,playlist"));
@@ -407,6 +425,47 @@ fn a_javascript_catalogue_source_searches_streams_and_stays_stream_only() {
     let ids = catalogue::add_to_library(&library, &results.songs).unwrap();
     let track = library.track(&ids[0]).unwrap().unwrap();
     assert_eq!(track.source(), Some(("test-catalogue", "s1".to_string())));
+    // The added row says where it is from too (as the queue and the playing song do).
+    assert_eq!(catalogue::source_of(&track).as_ref(), Some(origin));
+    let file = crate::model::Track {
+        path: "C:/Music/x.flac".into(),
+        ..Default::default()
+    };
+    assert_eq!(catalogue::source_of(&file), None);
+    // A playlist that lives on a server holds only that server's songs.
+    library
+        .upsert(&crate::model::Track {
+            id: "file-1".into(),
+            path: "C:/Music/x.flac".into(),
+            title: "A file".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let on_server = crate::model::Playlist {
+        id: "srv-1".into(),
+        name: "Road trip".into(),
+        server: Some(crate::model::ServerPlaylist {
+            plugin: "subsonic".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let refused = catalogue::may_add_to_playlist(&library, &on_server, &ids[..1])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("Road trip") && refused.contains("Make a Needle playlist"),
+        "{refused}"
+    );
+    assert!(catalogue::may_add_to_playlist(&library, &on_server, &["file-1".to_string()]).is_err());
+    let own = crate::model::Playlist {
+        name: "Mine".into(),
+        ..Default::default()
+    };
+    assert!(
+        catalogue::may_add_to_playlist(&library, &own, &ids).is_ok(),
+        "Needle playlists mix"
+    );
     library.rate(&ids[0], 4).unwrap();
     catalogue::add_to_library(&library, &results.songs[..1]).unwrap();
     assert_eq!(
@@ -502,7 +561,7 @@ fn a_javascript_catalogue_source_searches_streams_and_stays_stream_only() {
 
     // A link that fails again after asking once: the failure is shown.
     let dead = CatalogueSong {
-        source: "test-catalogue".into(),
+        source: origin.clone(),
         id: "s4".into(),
         title: "Dead".into(),
         format: "wav".into(),
@@ -525,7 +584,7 @@ fn a_javascript_catalogue_source_searches_streams_and_stays_stream_only() {
 
     // A song only an outside player can play: a clear result, no decoding.
     let outside = CatalogueSong {
-        source: "test-catalogue".into(),
+        source: origin.clone(),
         id: "s3".into(),
         title: "Elsewhere".into(),
         ..Default::default()

@@ -117,6 +117,8 @@ pub struct Offer {
     pub new_permissions: Vec<String>,
     /// It needs the listener's yes: a new plugin, or an update that may do more.
     pub needs_yes: bool,
+    /// Its mark (SVG path data), when it brings a valid one.
+    pub mark: Option<String>,
 }
 
 /// A plugin's files: (path in its folder, contents).
@@ -304,6 +306,10 @@ pub fn look(folder: &Path, link: &str) -> Result<Offer> {
         heavy: list.heavy,
         installed_version: installed.as_ref().map(|r| r.version.clone()),
         needs_yes: installed.is_none() || !new_permissions.is_empty(),
+        mark: manifest
+            .mark
+            .clone()
+            .filter(|m| crate::catalogue::valid_mark(m).is_ok()),
         new_permissions,
     };
     PENDING

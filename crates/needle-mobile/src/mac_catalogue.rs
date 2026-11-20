@@ -84,6 +84,22 @@ impl Needle {
         Ok(())
     }
 
+    /// Where songs are from, by library id, as JSON: `[ItemSource | null]` in the order of
+    /// `ids` (null for a file on the device). For the queue and the playing song too.
+    pub fn song_sources_json(&self, ids: Vec<String>) -> Result<String> {
+        let tracks = self.library.tracks_by_ids(&ids)?;
+        let sources: Vec<Option<core::ItemSource>> = ids
+            .iter()
+            .map(|id| {
+                tracks
+                    .iter()
+                    .find(|t| t.id == *id)
+                    .and_then(core::source_of)
+            })
+            .collect();
+        to_json(&sources)
+    }
+
     /// A plugin from a link, as JSON (`plugin_link::Offer`). Nothing is installed yet.
     pub fn look_at_plugin_link_json(&self, link: String) -> Result<String> {
         let folder = self.library.directory.join("plugins");

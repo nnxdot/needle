@@ -494,6 +494,7 @@ mod tests {
             permissions: [crate::plugins::Permission::Files].into(),
             opens: vec![],
             heavy,
+            mark: None,
         };
         let said: Arc<Mutex<Vec<String>>> = Arc::default();
         let sink = said.clone();

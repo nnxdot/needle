@@ -6,13 +6,47 @@
 use crate::{Needle, NeedleError, Result};
 use needle_core::{
     audio::{Command, QueueItem},
-    catalogue::{self as core, Kind, Seed, SignIn},
+    catalogue::{self as core, ItemSource, Kind, Seed, SignIn, SourceKind},
     plugin_link,
     plugins::PluginEvent,
 };
 
 fn failed(error: impl std::fmt::Display) -> NeedleError {
     NeedleError::Failed(error.to_string())
+}
+
+/// Where an item is from. Draw `mark` (one-colour SVG path data, already checked) in the
+/// place and size of the Navidrome mark; without one, draw the mark for `kind`: "server" (the
+/// server mark of today), "catalogue" (the plain "plugin" mark), "built_in" (that source's own
+/// mark, such as Apple Music's), "other".
+#[derive(Clone, uniffi::Record)]
+pub struct SongSource {
+    pub id: String,
+    pub name: String,
+    pub mark: Option<String>,
+    pub kind: String,
+}
+
+impl From<ItemSource> for SongSource {
+    fn from(source: ItemSource) -> Self {
+        Self {
+            id: source.id,
+            name: source.name,
+            mark: source.mark,
+            kind: source.kind.name().into(),
+        }
+    }
+}
+
+impl SongSource {
+    fn to_core(&self) -> ItemSource {
+        ItemSource {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            mark: self.mark.clone(),
+            kind: SourceKind::from_name(&self.kind),
+        }
+    }
 }
 
 /// A catalogue source as Settings and Search show it.
@@ -35,12 +69,15 @@ pub struct CatalogueSource {
     pub can_library: bool,
     /// Built into Needle, not a plugin.
     pub built_in: bool,
+    /// What its items carry as their source (its name and mark).
+    pub source: SongSource,
 }
 
 impl From<core::CatalogueInfo> for CatalogueSource {
     fn from(info: core::CatalogueInfo) -> Self {
         let c = info.capabilities;
         Self {
+            source: info.item_source().into(),
             sign_in: match info.sign_in {
                 SignIn::None => "none",
                 SignIn::Form => "form",
@@ -70,7 +107,7 @@ impl From<core::CatalogueInfo> for CatalogueSource {
 pub struct CatalogueSong {
     /// `<source id>:<service id>`.
     pub key: String,
-    pub source: String,
+    pub source: SongSource,
     pub id: String,
     pub title: String,
     pub artist: String,
@@ -91,7 +128,7 @@ pub struct CatalogueSong {
 impl CatalogueSong {
     fn to_core(&self) -> core::CatalogueSong {
         core::CatalogueSong {
-            source: self.source.clone(),
+            source: self.source.to_core(),
             id: self.id.clone(),
             title: self.title.clone(),
             artist: self.artist.clone(),
@@ -112,7 +149,8 @@ impl CatalogueSong {
 #[derive(Clone, uniffi::Record)]
 pub struct CatalogueAlbum {
     pub key: String,
-    pub source: String,
+    /// Where it is from.
+    pub source: SongSource,
     pub id: String,
     pub title: String,
     pub artist: String,
@@ -125,7 +163,8 @@ pub struct CatalogueAlbum {
 #[derive(Clone, uniffi::Record)]
 pub struct CatalogueArtist {
     pub key: String,
-    pub source: String,
+    /// Where it is from.
+    pub source: SongSource,
     pub id: String,
     pub name: String,
     pub cover: String,
@@ -134,7 +173,8 @@ pub struct CatalogueArtist {
 #[derive(Clone, uniffi::Record)]
 pub struct CataloguePlaylist {
     pub key: String,
-    pub source: String,
+    /// Where it is from.
+    pub source: SongSource,
     pub id: String,
     pub title: String,
     pub owner: String,
@@ -221,6 +261,8 @@ pub struct PluginOffer {
     pub new_permissions: Vec<String>,
     /// Ask before installing: a new plugin, or an update that may do more.
     pub needs_yes: bool,
+    /// The mark it brings (SVG path data), to show with its name.
+    pub mark: Option<String>,
 }
 
 impl From<plugin_link::Offer> for PluginOffer {
@@ -241,6 +283,7 @@ impl From<plugin_link::Offer> for PluginOffer {
             installed_version: offer.installed_version,
             new_permissions: offer.new_permissions,
             needs_yes: offer.needs_yes,
+            mark: offer.mark,
         }
     }
 }
@@ -281,8 +324,8 @@ impl Needle {
             .filter(|t| !t.missing)
             .map(|t| t.id);
         CatalogueSong {
-            key: core::catalogue_id(&song.source, &song.id),
-            source: song.source,
+            key: core::catalogue_id(&song.source.id, &song.id),
+            source: song.source.into(),
             id: song.id,
             title: song.title,
             artist: song.artist,
@@ -312,8 +355,8 @@ impl Needle {
 
 fn album(a: core::CatalogueAlbum) -> CatalogueAlbum {
     CatalogueAlbum {
-        key: core::catalogue_id(&a.source, &a.id),
-        source: a.source,
+        key: core::catalogue_id(&a.source.id, &a.id),
+        source: a.source.into(),
         id: a.id,
         title: a.title,
         artist: a.artist,
@@ -326,8 +369,8 @@ fn album(a: core::CatalogueAlbum) -> CatalogueAlbum {
 
 fn artist(a: core::CatalogueArtist) -> CatalogueArtist {
     CatalogueArtist {
-        key: core::catalogue_id(&a.source, &a.id),
-        source: a.source,
+        key: core::catalogue_id(&a.source.id, &a.id),
+        source: a.source.into(),
         id: a.id,
         name: a.name,
         cover: a.cover,
@@ -336,8 +379,8 @@ fn artist(a: core::CatalogueArtist) -> CatalogueArtist {
 
 fn playlist(p: core::CataloguePlaylist) -> CataloguePlaylist {
     CataloguePlaylist {
-        key: core::catalogue_id(&p.source, &p.id),
-        source: p.source,
+        key: core::catalogue_id(&p.source.id, &p.id),
+        source: p.source.into(),
         id: p.id,
         title: p.title,
         owner: p.owner,
@@ -557,6 +600,36 @@ impl Needle {
             link_version: record.as_ref().map(|r| r.version.clone()),
             link: record.map(|r| r.link),
         })
+    }
+
+    /// Where songs are from, by library id (`None` for a file on the device, or an id not in
+    /// the library), for lists that do not carry `Song::source`.
+    pub fn song_sources(&self, ids: Vec<String>) -> Vec<Option<SongSource>> {
+        let tracks = self.library.tracks_by_ids(&ids).unwrap_or_default();
+        ids.iter()
+            .map(|id| {
+                tracks
+                    .iter()
+                    .find(|t| t.id == *id)
+                    .and_then(core::source_of)
+                    .map(Into::into)
+            })
+            .collect()
+    }
+
+    /// Whether these songs may go into this playlist: `None` when they may, else one plain
+    /// line (a playlist that lives on a server holds only that server's songs; offer "Make a
+    /// Needle playlist" in its place).
+    pub fn playlist_refuses(&self, playlist_id: String, song_ids: Vec<String>) -> Option<String> {
+        let playlist = self
+            .library
+            .playlists()
+            .ok()?
+            .into_iter()
+            .find(|p| p.id == playlist_id)?;
+        core::may_add_to_playlist(&self.library, &playlist, &song_ids)
+            .err()
+            .map(|e| e.to_string())
     }
 
     /// Tell the plugins how much memory this device has, in bytes (at start). Heavy work is
