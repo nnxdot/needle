@@ -753,9 +753,11 @@ impl AppView {
         }
     }
 
-    /// Settings > Appearance > Lyrics under the player: the line being sung, in a strip at the
-    /// window's foot. Only for a song with timed lyrics; a note while no line is sung.
-    pub(super) fn player_lyrics(&self, cx: &App) -> Option<AnyElement> {
+    /// Settings > Appearance > Lyrics under the player: the line being sung, in a strip across
+    /// the window (at its foot, or under the title bar), on the back layer as the title bar
+    /// is; the line is centred in the room right of `indent`. Only for a song with timed
+    /// lyrics; a note while no line is sung.
+    pub(super) fn player_lyrics(&self, indent: f32, cx: &App) -> Option<AnyElement> {
         let p = pal(cx);
         let line = self.sung_line()?;
         let text = div()
@@ -774,6 +776,7 @@ impl AppView {
                 .id("player-lyrics")
                 .h(px(LYRIC_STRIP))
                 .flex_shrink_0()
+                .pl(px(indent))
                 .flex()
                 .items_center()
                 .bg(p.back)
@@ -812,7 +815,7 @@ impl AppView {
     pub(super) fn player_bar(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
         // With the sung line under it, the bar gives up the room under its controls.
-        let lyrics_under = !self.settings.layout.player_on_top && self.player_lyrics(cx).is_some();
+        let lyrics_under = !self.settings.layout.player_on_top && self.sung_line().is_some();
         let current = self.playback.current.as_ref().map(|i| i.track.clone());
         let wide = width > px(1180.);
         let (path, path_detail, exclusive) = self.signal_path(cx);

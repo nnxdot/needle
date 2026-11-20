@@ -4155,23 +4155,27 @@ impl Render for AppView {
                                 (None, foot)
                             };
                             // With the player in the title bar, the line being sung sits right
-                            // under it (at the foot, it is in the floating player).
+                            // under it (at the foot, it is in the floating player): across the
+                            // window, above the sidebar and the page, so both start at the same
+                            // height, and on the title bar's own back layer, drawn once (in the
+                            // page's column it was drawn over the row's: a darker band with
+                            // glass and Ambient, whose back layer is see-through). Its line
+                            // stays centred over the page.
                             let sung_top = if player_foot {
                                 None
                             } else {
-                                self.player_lyrics(cx)
+                                self.player_lyrics(sidebar, cx)
                             };
                             // On glass the sheet is inset, and the panel and the player keep
                             // to it.
                             let inset = if glass_sheet { PAGE_INSET } else { 0. };
-                            el.child(
+                            el.children(sung_top).child(
                                 row.child(
                                     div()
                                         .flex_1()
                                         .min_w_0()
                                         .flex()
                                         .flex_col()
-                                        .children(sung_top)
                                         .child(
                                             div()
                                                 .flex_1()
@@ -4271,7 +4275,7 @@ impl Render for AppView {
                         } else {
                             // Lyrics under the player: at the foot, under it; with the player in
                             // the title bar, right under that.
-                            let lyrics = self.player_lyrics(cx);
+                            let lyrics = self.player_lyrics(0., cx);
                             let (above, under) = if player_foot {
                                 (None, lyrics)
                             } else {
