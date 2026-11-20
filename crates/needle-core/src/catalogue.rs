@@ -155,6 +155,15 @@ pub fn describe_sources(sources: impl IntoIterator<Item = ItemSource>) {
     }
 }
 
+/// A source as it is described (a plugin that has loaded, a built-in source), when it is.
+pub fn known_source(id: &str) -> Option<ItemSource> {
+    KNOWN
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(id)
+        .cloned()
+}
+
 /// What a source is called, when it is known (a plugin that has loaded, a built-in source).
 pub fn source_name(id: &str) -> Option<String> {
     KNOWN
@@ -192,21 +201,20 @@ pub fn may_add_to_playlist(
     let Some(home) = playlist.server.as_ref().map(|s| s.plugin.as_str()) else {
         return Ok(());
     };
-    let name = KNOWN
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(home)
-        .map(|s| s.name.clone())
-        .unwrap_or_else(|| home.to_string());
     for track in library.tracks_by_ids(track_ids)? {
         if track.source().is_none_or(|(owner, _)| owner != home) {
-            bail!(
-                "“{}” lives on {name} and holds only songs from {name}. Make a Needle playlist for songs from other places.",
-                playlist.name
-            );
+            bail!(only_its_own(&playlist.name, home));
         }
     }
     Ok(())
+}
+
+/// The plain line for a song from elsewhere added to a playlist that lives on `home`.
+pub fn only_its_own(playlist: &str, home: &str) -> String {
+    let name = source_name(home).unwrap_or_else(|| home.to_string());
+    format!(
+        "“{playlist}” lives on {name} and holds only songs from {name}. Make a Needle playlist for songs from other places."
+    )
 }
 /// The most shelves a home page may have.
 pub const MAX_SHELVES: usize = 30;

@@ -204,6 +204,24 @@ pub struct Playlist {
     /// playlist of the person's own (see `PlaylistSaved`).
     #[uniffi(default = false)]
     pub read_only: bool,
+    /// Where it lives, for the mark (the same as a song's): `None` for Needle's own and for a
+    /// music server not described yet.
+    #[uniffi(default = None)]
+    pub source: Option<catalogue::SongSource>,
+    /// What can be done to it here. All true for Needle's own playlists. A read-only server
+    /// playlist: all false (an edit is saved as a copy). A playlist on Apple Music: only songs
+    /// can be added (`can_add_songs`); leave out rename, reorder, remove a song and delete (they
+    /// are refused with a line that ends "Do this in Apple Music.").
+    #[uniffi(default = true)]
+    pub can_rename: bool,
+    #[uniffi(default = true)]
+    pub can_reorder: bool,
+    #[uniffi(default = true)]
+    pub can_remove_songs: bool,
+    #[uniffi(default = true)]
+    pub can_delete: bool,
+    #[uniffi(default = true)]
+    pub can_add_songs: bool,
 }
 
 /// Where a playlist save went. When `note` is set, tell the person: the save did not go just
@@ -252,6 +270,37 @@ impl PlaylistSaved {
 /// Whether a playlist lives on a music server that lets this person only read it.
 pub(crate) fn read_only(playlist: &needle_core::model::Playlist) -> bool {
     playlist.server.as_ref().is_some_and(|s| s.read_only)
+}
+
+/// What can be done to a playlist here (see `Playlist::can_rename`).
+#[derive(Clone, Copy)]
+pub(crate) struct PlaylistCan {
+    pub rename: bool,
+    pub reorder: bool,
+    pub remove_songs: bool,
+    pub delete: bool,
+    pub add_songs: bool,
+}
+
+pub(crate) fn playlist_can(playlist: &needle_core::model::Playlist) -> PlaylistCan {
+    let read_only = read_only(playlist);
+    let append_only = playlist.server.as_ref().is_some_and(|s| s.append_only);
+    let edit = !read_only && !append_only;
+    PlaylistCan {
+        rename: edit,
+        reorder: edit,
+        remove_songs: edit,
+        delete: edit,
+        add_songs: !read_only,
+    }
+}
+
+/// Where a playlist lives, for its mark.
+pub(crate) fn playlist_source(
+    playlist: &needle_core::model::Playlist,
+) -> Option<catalogue::SongSource> {
+    let plugin = playlist.server.as_ref()?.plugin.as_str();
+    needle_core::catalogue::known_source(plugin).map(Into::into)
 }
 
 /// A decade that has songs, for Search's Browse: `year` is its first year (2020), `label` what
@@ -635,7 +684,14 @@ impl Needle {
                     }
                 }
             }
+            let can = playlist_can(&playlist);
             out.push(Playlist {
+                source: playlist_source(&playlist),
+                can_rename: can.rename,
+                can_reorder: can.reorder,
+                can_remove_songs: can.remove_songs,
+                can_delete: can.delete,
+                can_add_songs: can.add_songs,
                 server: playlist.server.is_some(),
                 read_only: read_only(&playlist),
                 mosaic,
@@ -864,7 +920,14 @@ impl Needle {
                         .artwork
                         .clone()
                 });
+                let can = playlist_can(&p);
                 Ok(Playlist {
+                    source: playlist_source(&p),
+                    can_rename: can.rename,
+                    can_reorder: can.reorder,
+                    can_remove_songs: can.remove_songs,
+                    can_delete: can.delete,
+                    can_add_songs: can.add_songs,
                     server: p.server.is_some(),
                     read_only: read_only(&p),
                     id: p.id,
