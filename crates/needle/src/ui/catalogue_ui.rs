@@ -105,6 +105,10 @@ pub struct CatState {
     /// Each source's home shelves (for Home).
     pub home: Vec<(catalogue::CatalogueInfo, HomePage)>,
     pub home_asked: Option<std::time::Instant>,
+    /// Search's source groups opened with "All N": (source, "songs" | "albums" | ...).
+    pub expanded: HashSet<(String, &'static str)>,
+    /// The Search page's width when last drawn, for how many tiles fit in one row.
+    pub search_width: std::cell::Cell<f32>,
 }
 
 // ---- Covers ---------------------------------------------------------------------------
@@ -228,6 +232,7 @@ impl AppView {
             return;
         }
         self.cat.search_gen += 1;
+        self.cat.expanded.clear();
         if query.is_empty() {
             self.cat.search.clear();
             self.cat.searched.clear();
@@ -565,6 +570,57 @@ impl AppView {
 
     // ---- Drawing ----
 
+    /// A part's small title in a source's group, with "All N ›" when it shows fewer than it
+    /// found (a press shows them all, here; a second press shows fewer again).
+    #[allow(clippy::too_many_arguments)]
+    fn source_part_head(
+        &self,
+        g: usize,
+        source: &str,
+        title: &'static str,
+        kind: &'static str,
+        total: usize,
+        shown: usize,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = pal(cx);
+        let key = (source.to_string(), kind);
+        let open = self.cat.expanded.contains(&key);
+        div()
+            .pb_2()
+            .flex()
+            .items_end()
+            .justify_between()
+            .gap_4()
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .when(total > shown || open, |el| {
+                el.child(
+                    div()
+                        .id(SharedString::from(format!("cat-all-{g}-{kind}")))
+                        .text_size(px(12.5))
+                        .text_color(p.ink_2)
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(p.ink))
+                        .child(if open {
+                            "Fewer ›".to_string()
+                        } else {
+                            format!("All {} ›", super::widgets::count(total))
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.cat.expanded.remove(&key) {
+                                this.cat.expanded.insert(key.clone());
+                            }
+                            cx.notify();
+                        })),
+                )
+            })
+    }
+
     /// The source line under a source page's title: its mark and name.
     pub(super) fn source_line(
         &self,
@@ -655,10 +711,12 @@ impl AppView {
             );
         }
         let songs = results.songs.clone();
+        let id = info.id.clone();
+        let all = |kind: &'static str| self.cat.expanded.contains(&(id.clone(), kind));
         let rows = results
             .songs
             .iter()
-            .take(SONGS)
+            .take(if all("songs") { usize::MAX } else { SONGS })
             .enumerate()
             .map(|(i, song)| {
                 let (list, add) = (songs.clone(), song.clone());
@@ -724,78 +782,106 @@ impl AppView {
                         cx.notify();
                     }))
             });
+        let rows: Vec<_> = rows.collect();
         let songs_part = (!results.songs.is_empty()).then(|| {
             div()
                 .px_8()
                 .flex()
                 .flex_col()
-                .child(part_title("Songs"))
+                .child(self.source_part_head(
+                    g,
+                    &id,
+                    "Songs",
+                    "songs",
+                    results.songs.len(),
+                    SONGS,
+                    cx,
+                ))
                 .children(rows)
         });
-        // One shelf for the rest, so each source stays short: albums, then playlists, then
-        // artists (round).
-        let mut tiles: Vec<AnyElement> = vec![];
-        tiles.extend(
-            results
-                .albums
-                .iter()
-                .take(TILES)
-                .enumerate()
-                .map(|(j, a)| self.album_tile(g * 1000 + j, a, TILE, cx).into_any_element()),
-        );
-        tiles.extend(
-            results
-                .playlists
-                .iter()
-                .take(TILES)
-                .enumerate()
-                .map(|(j, l)| {
-                    self.playlist_tile(g * 1000 + 600 + j, l, TILE, cx)
+        // Albums, artists and playlists, each under its own small title as the library's part
+        // has them, each one short row (or all of them, wrapped, after "All N").
+        let part = |title: &'static str,
+                    kind: &'static str,
+                    tiles: Vec<AnyElement>,
+                    width: f32,
+                    this: &Self,
+                    cx: &mut Context<Self>| {
+            (!tiles.is_empty()).then(|| {
+                let total = tiles.len();
+                let open = all(kind);
+                let body = if open {
+                    div()
+                        .px_8()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(20.))
+                        .children(tiles)
                         .into_any_element()
-                }),
-        );
-        tiles.extend(
-            results
-                .artists
-                .iter()
-                .take(TILES)
-                .enumerate()
-                .map(|(j, a)| {
-                    self.artist_tile(g * 1000 + 300 + j, a, TILE, cx)
+                } else {
+                    let fit = (((width - 64.) + 20.) / (TILE + 20.)).floor().max(1.) as usize;
+                    div()
+                        .px_8()
+                        .flex()
+                        .gap(px(20.))
+                        .overflow_hidden()
+                        .children(tiles.into_iter().take(fit))
                         .into_any_element()
-                }),
-        );
-        let kinds: Vec<&str> = [
-            (!results.albums.is_empty()).then_some("albums"),
-            (!results.playlists.is_empty()).then_some("playlists"),
-            (!results.artists.is_empty()).then_some("artists"),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        let shelf_title = match kinds.as_slice() {
-            [one] => one.to_string(),
-            [first, second] => format!("{first} and {second}"),
-            [first, second, third] => format!("{first}, {second} and {third}"),
-            _ => String::new(),
+                };
+                let fit = (((width - 64.) + 20.) / (TILE + 20.)).floor().max(1.) as usize;
+                div()
+                    .pt_4()
+                    .child(
+                        div()
+                            .px_8()
+                            .child(this.source_part_head(g, &id, title, kind, total, fit, cx)),
+                    )
+                    .child(body)
+            })
         };
-        let mut shelf_title = shelf_title;
-        if let Some(first) = shelf_title.get(..1) {
-            shelf_title = first.to_uppercase() + &shelf_title[1..];
-        }
-        let rest = (!tiles.is_empty()).then(|| {
-            div()
-                .pt_4()
-                .child(div().px_8().child(part_title(shelf_title)))
-                .child(shelf(("cat-shelf", g), tiles))
-        });
+        let width = self.cat.search_width.get();
+        let albums: Vec<AnyElement> = results
+            .albums
+            .iter()
+            .take(TILES)
+            .enumerate()
+            .map(|(j, a)| {
+                self.album_tile(g * 1000 + j, a, TILE, cx)
+                    .into_any_element()
+            })
+            .collect();
+        let artists: Vec<AnyElement> = results
+            .artists
+            .iter()
+            .take(TILES)
+            .enumerate()
+            .map(|(j, a)| {
+                self.artist_tile(g * 1000 + 300 + j, a, TILE, cx)
+                    .into_any_element()
+            })
+            .collect();
+        let playlists: Vec<AnyElement> = results
+            .playlists
+            .iter()
+            .take(TILES)
+            .enumerate()
+            .map(|(j, l)| {
+                self.playlist_tile(g * 1000 + 600 + j, l, TILE, cx)
+                    .into_any_element()
+            })
+            .collect();
+        let albums = part("Albums", "albums", albums, width, self, cx);
+        let artists = part("Artists", "artists", artists, width, self, cx);
+        let playlists = part("Playlists", "playlists", playlists, width, self, cx);
         Some(
             div()
                 .flex()
                 .flex_col()
                 .child(head)
                 .children(songs_part)
-                .children(rest)
+                .children(albums)
+                .children(artists)
+                .children(playlists)
                 .into_any_element(),
         )
     }
@@ -1247,7 +1333,10 @@ impl AppView {
                         .iter()
                         .take(TILES)
                         .enumerate()
-                        .map(|(j, a)| self.album_tile(base + 20 + j, a, HOME_TILE, cx).into_any_element()),
+                        .map(|(j, a)| {
+                            self.album_tile(base + 20 + j, a, HOME_TILE, cx)
+                                .into_any_element()
+                        }),
                 );
                 tiles.extend(
                     shelf_data
@@ -1255,7 +1344,10 @@ impl AppView {
                         .iter()
                         .take(TILES)
                         .enumerate()
-                        .map(|(j, l)| self.playlist_tile(base + 40 + j, l, HOME_TILE, cx).into_any_element()),
+                        .map(|(j, l)| {
+                            self.playlist_tile(base + 40 + j, l, HOME_TILE, cx)
+                                .into_any_element()
+                        }),
                 );
                 tiles.extend(
                     shelf_data
@@ -1303,14 +1395,6 @@ pub fn plain_error(name: &str, error: &str) -> String {
     } else {
         format!("{name} could not search: {error}")
     }
-}
-
-fn part_title(text: impl Into<SharedString>) -> Div {
-    div()
-        .pb_2()
-        .text_size(px(15.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(text.into())
 }
 
 fn shelf(id: impl Into<ElementId>, tiles: Vec<AnyElement>) -> Stateful<Div> {

@@ -29,10 +29,12 @@ impl AppView {
         if let Some(line) = view.blocked() {
             let again = (view.on_system && view.token == super::am_token::TokenState::NoNetwork)
                 .then(|| {
-                    small_button("am-try-again", "Try again").on_click(cx.listener(|_, _, _, cx| {
-                        super::apple_music::check_again();
-                        cx.notify();
-                    }))
+                    small_button("am-try-again", "Try again").on_click(cx.listener(
+                        |_, _, _, cx| {
+                            super::apple_music::check_again();
+                            cx.notify();
+                        },
+                    ))
                 });
             return super::widgets::setting_row("Apple Music", line, div().children(again), cx)
                 .into_any_element();

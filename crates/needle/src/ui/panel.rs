@@ -640,7 +640,10 @@ impl AppView {
                         ),
                     }),
             )
-            .child(
+            // A song from a stream-only source (Apple Music): its tags are the service's, not
+            // Needle's to fix.
+            .when(!needle_core::sources::is_stream_only(&track), |el| {
+                el.child(
                 div()
                     .pt_2()
                     .border_t_1()
@@ -747,6 +750,7 @@ impl AppView {
                             )
                     })),
             )
+            })
             .into_any_element()
     }
 

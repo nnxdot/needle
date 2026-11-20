@@ -454,6 +454,7 @@ impl AppView {
 
     pub(super) fn search_view(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
+        self.cat.search_width.set(width);
         let text = self.search_text(cx);
         let typing = !text.is_empty();
         let content = (width - 64.).max(200.);
