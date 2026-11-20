@@ -43,6 +43,11 @@ for p in packages:
             if upper.startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE", "UNLICENSE", "COPYRIGHT")) and os.path.isfile(os.path.join(folder, entry)):
                 with open(os.path.join(folder, entry), encoding="utf-8", errors="replace") as f:
                     texts.append("=" * 72 + f"\n{name}-{version} / {entry}\n" + "=" * 72 + "\n" + f.read().strip() + "\n\n")
+    # rquickjs-sys keeps the licence of the C engine it builds (QuickJS-ng) in its folder.
+    vendored = os.path.join(folder or "", "quickjs", "LICENSE")
+    if name == "rquickjs-sys" and os.path.isfile(vendored):
+        with open(vendored, encoding="utf-8", errors="replace") as f:
+            texts.append("=" * 72 + f"\n{name}-{version} / quickjs/LICENSE (QuickJS-ng)\n" + "=" * 72 + "\n" + f.read().strip() + "\n\n")
     if "MPL" in license:
         mpl.append((name, version))
 
@@ -58,6 +63,8 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 - **HT-Demucs** stem-separation model (MIT License, Copyright (c) Meta Platforms, Inc. and affiliates; Rouard, Massa and Défossez, "Hybrid Transformers for Music Source Separation", ICASSP 2023), in the ONNX export published by StemSplit at huggingface.co/StemSplitio/htdemucs-onnx (MIT). It is not included in the package; Needle downloads it when you first split a song.
 - **Fraunces** typeface (72pt Soft SemiBold and Bold; SIL Open Font License 1.1, Copyright 2018 The Fraunces Project Authors, github.com/undercasetype/Fraunces) is built into Needle for titles. Its license text is at the end of `third-party/licenses.txt`.
 - **FFmpeg** 7.1.1 (GNU LGPL 2.1 or later; Copyright the FFmpeg developers, ffmpeg.org) is shipped as `needle-ffmpeg.exe`, a separate program Needle runs to decode Dolby Digital and Dolby Digital Plus (Atmos) music. It is built with only the MP4 reader, the AC-3 and E-AC-3 decoders, and audio resampling, and with no GPL or version-3 parts, by `scripts/build-ffmpeg.sh` from the unmodified release `ffmpeg-7.1.1.tar.xz` (SHA-256 733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1, from ffmpeg.org/releases). Its license is `third-party/ffmpeg/COPYING.LGPLv2.1`; the source release is also published with each Needle release. Dolby, Dolby Atmos, and Dolby Digital Plus are trademarks of Dolby Laboratories.
+- **Title and text fonts** built into Needle 2.0, each under the SIL Open Font License 1.1, from Google Fonts (`scripts/fetch-fonts.py`): Roboto Condensed (shown as Poster), Instrument Serif, DM Serif Display, Space Grotesk, Bricolage Grotesque, Outfit, Inter, Atkinson Hyperlegible, Lexend, and IBM Plex Mono. Each family's license text, with its copyright, is in `assets/fonts/<name>-OFL.txt`.
+- **QuickJS-ng** (MIT License, Copyright the QuickJS-ng authors, Fabrice Bellard and Charlie Gordon; github.com/quickjs-ng/quickjs) is the JavaScript engine for plugins, built into Needle from the C source vendored in the `rquickjs-sys` crate. Its license text is in `third-party/licenses.txt` under rquickjs-sys.
 - **Online services** used only when you turn them on: MusicBrainz, the Cover Art Archive, AcoustID, LRCLIB (lyrics), Wikidata and Wikimedia Commons (artist photos; each image keeps its own Commons license), Last.fm, and ListenBrainz.
 
 | Package | License | Source release |
