@@ -56,7 +56,11 @@ pub enum SongKind {
 /// Host to page. Serialized as `{"type": "...", ...fields}`. Public so that a host on another
 /// system can write the same messages.
 #[derive(Clone, Debug, Serialize)]
-#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum Command {
     Configure {
         developer_token: Secret,
@@ -128,7 +132,11 @@ pub enum ErrorCode {
 /// What the player tells the caller. Most are the page's messages; the ones marked
 /// "host" come from the web view itself.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum Event {
     /// Host: the page finished loading. Commands sent before this wait and go now.
     /// If it comes again, the page was loaded again and needs `configure` again.
@@ -162,7 +170,10 @@ pub enum Event {
         preview: Option<bool>,
     },
     /// About 4 a second while playing. Seconds.
-    Time { position: f64, duration: f64 },
+    Time {
+        position: f64,
+        duration: f64,
+    },
     Error {
         code: ErrorCode,
         plain: String,
@@ -202,26 +213,62 @@ mod tests {
             serde_json::to_string(&c).unwrap(),
             r#"{"type":"configure","developerToken":"dev","storefront":"us","appName":"Needle","appBuild":"1"}"#
         );
-        let l = Command::Load { id: "1".into(), kind: SongKind::LibrarySong, start_at: Some(3.0), allow_preview: false };
-        assert_eq!(serde_json::to_string(&l).unwrap(), r#"{"type":"load","id":"1","kind":"library-song","startAt":3.0}"#);
-        assert_eq!(serde_json::to_string(&Command::Seek { seconds: 60.0 }).unwrap(), r#"{"type":"seek","seconds":60.0}"#);
-        assert_eq!(serde_json::to_string(&Command::Stop).unwrap(), r#"{"type":"stop"}"#);
+        let l = Command::Load {
+            id: "1".into(),
+            kind: SongKind::LibrarySong,
+            start_at: Some(3.0),
+            allow_preview: false,
+        };
+        assert_eq!(
+            serde_json::to_string(&l).unwrap(),
+            r#"{"type":"load","id":"1","kind":"library-song","startAt":3.0}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&Command::Seek { seconds: 60.0 }).unwrap(),
+            r#"{"type":"seek","seconds":60.0}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&Command::Stop).unwrap(),
+            r#"{"type":"stop"}"#
+        );
     }
 
     #[test]
     fn page_messages_parse() {
         assert_eq!(
-            Event::from_page(r#"{"type":"state","state":"failed","id":"5","reason":"not-signed-in"}"#),
-            Some(Event::State { state: PlayState::Failed, id: "5".into(), reason: Some(ErrorCode::NotSignedIn), preview: None })
+            Event::from_page(
+                r#"{"type":"state","state":"failed","id":"5","reason":"not-signed-in"}"#
+            ),
+            Some(Event::State {
+                state: PlayState::Failed,
+                id: "5".into(),
+                reason: Some(ErrorCode::NotSignedIn),
+                preview: None
+            })
         );
         assert_eq!(
             Event::from_page(r#"{"type":"error","code":"something-new","plain":"x"}"#),
-            Some(Event::Error { code: ErrorCode::Unknown, plain: "x".into(), detail: None })
+            Some(Event::Error {
+                code: ErrorCode::Unknown,
+                plain: "x".into(),
+                detail: None
+            })
         );
-        assert_eq!(Event::from_page(r#"{"type":"signedOut"}"#), Some(Event::SignedOut));
-        assert_eq!(Event::from_page(r#"{"type":"time","position":1.5,"duration":30}"#), Some(Event::Time { position: 1.5, duration: 30.0 }));
+        assert_eq!(
+            Event::from_page(r#"{"type":"signedOut"}"#),
+            Some(Event::SignedOut)
+        );
+        assert_eq!(
+            Event::from_page(r#"{"type":"time","position":1.5,"duration":30}"#),
+            Some(Event::Time {
+                position: 1.5,
+                duration: 30.0
+            })
+        );
         assert_eq!(Event::from_page(r#"{"type":"nope"}"#), None);
-        let Some(Event::Authorized { user_token, .. }) = Event::from_page(r#"{"type":"authorized","userToken":"abc","storefront":"us"}"#) else {
+        let Some(Event::Authorized { user_token, .. }) =
+            Event::from_page(r#"{"type":"authorized","userToken":"abc","storefront":"us"}"#)
+        else {
             panic!("authorized")
         };
         assert_eq!(format!("{user_token:?}"), "Secret(3 bytes)");

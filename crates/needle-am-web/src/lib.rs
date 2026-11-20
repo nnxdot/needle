@@ -28,6 +28,12 @@ pub const PAGE_URL: &str = "https://needle.localhost/index.html";
 /// The page's files, built into the program: (file name, contents).
 /// The host writes them to a folder and maps that folder to [`PAGE_HOST`].
 pub const PAGE_FILES: &[(&str, &str)] = &[
-    ("index.html", include_str!("../../../assets/apple-music-player/index.html")),
-    ("player.js", include_str!("../../../assets/apple-music-player/player.js")),
+    (
+        "index.html",
+        include_str!("../../../assets/apple-music-player/index.html"),
+    ),
+    (
+        "player.js",
+        include_str!("../../../assets/apple-music-player/player.js"),
+    ),
 ];

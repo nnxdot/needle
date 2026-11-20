@@ -99,6 +99,11 @@ pub fn current() -> Option<Arc<AppleMusicSource>> {
     CURRENT.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// The kept Music User Token, for the app's player (its page's `configure`). Never log it.
+pub fn kept_user_token() -> Option<String> {
+    kept(USER_TOKEN)
+}
+
 fn kept(key: &str) -> Option<String> {
     crate::secret_store::get(SECRETS, key)
         .ok()
