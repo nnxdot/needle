@@ -63,5 +63,24 @@ webViewDidClose for the popup
 page: {"code":"not-signed-in","detail":"AUTHORIZATION_ERROR","plain":"Sign-in did not finish.","type":"error"}
 ```
 
-No entitlement and no Info.plist key was needed (not sandboxed). In the sandbox it needs
-`com.apple.security.network.client` (WebKit's loads), which the sandbox build has.
+No entitlement and no Info.plist key was needed (not sandboxed). The sandboxed copy had
+`com.apple.security.network.client` and `network.server` (as Needle-Sandbox.entitlements); it
+was not tried without them.
+
+## `check/`: the Mac app's real player class, without the rest of Needle
+
+`check/main.swift` drives `apps/macos/Needle/AppleMusicWebPlayer.swift` with no window (sign-in
+window off), no sound, a data store that is not kept. 2026-11-20 on the mini:
+
+```
+1. configure sent at once, before the page loaded (it must wait in the queue)
+event: pageLoaded
+event: ready(authorized: false, storefront: "us", keySystem: "", musicKitVersion: "3.2526.0-prerelease.x")
+2. volume 0, unsigned load + play of catalogue song 6781024437
+event: state(loading) / error(notSignedIn) / state(failed, notSignedIn) / error(notSignedIn)
+3. authorize with the sign-in window turned off: no answer in 15 s, no window shown
+4. stop, then shut down: the events ended
+```
+
+Step 3: when the popup is refused, MusicKit's `authorize()` never settles, so the page sends
+nothing. With the sign-in window on (the normal case) this does not happen.

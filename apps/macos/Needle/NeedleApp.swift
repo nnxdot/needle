@@ -53,7 +53,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Siri and Spotlight learn the playlists' names for "Play <playlist> in Needle".
         NeedleShortcuts.updateAppShortcutParameters()
         #if DEBUG
-        MainActor.assumeIsolated { TestRenders.start() }
+        MainActor.assumeIsolated {
+            TestRenders.start()
+            AppleMusicTest.startIfAsked()
+        }
         #endif
     }
 
