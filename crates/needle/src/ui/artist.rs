@@ -316,18 +316,24 @@ impl AppView {
                                 .flex_shrink_0()
                                 .into_any_element()
                         }
-                        None => display(
-                            if name.is_empty() {
-                                "Unknown artist"
+                        // Two lines at most; cut, the pointer on it shows it whole.
+                        None => {
+                            let text = SharedString::from(if name.is_empty() {
+                                "Unknown artist".to_string()
                             } else {
-                                name
-                            }
-                            .to_string(),
-                            if width < 760. { 44. } else { 60. },
-                        )
-                        .text_center()
-                        .line_clamp(2)
-                        .into_any_element(),
+                                name.to_string()
+                            });
+                            let size = if width < 760. { 44. } else { 60. };
+                            super::widgets::whole_on_hover(
+                                "artist-title",
+                                display(text.clone(), size).text_center().line_clamp(2),
+                                text,
+                                size,
+                                2,
+                                self.title_cut.clone(),
+                            )
+                            .into_any_element()
+                        }
                     })
                     .when(!summary.is_empty(), |el| el.child(meta(summary, cx)))
                     .child(

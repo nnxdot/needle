@@ -677,6 +677,8 @@ pub struct AppView {
     /// The height of the grid beside the A–Z bar, as last drawn (0 before), so the bar holds
     /// as many letters as fit on the sheet.
     letter_room: std::rc::Rc<std::cell::Cell<f32>>,
+    /// The big title of the page is cut short ("…"): it then has a tooltip.
+    title_cut: std::rc::Rc<std::cell::Cell<bool>>,
     /// The sidebar's folds (Ctrl+B) so far, and the width the last one moves from, since when.
     sidebar_fold: (u64, f32, Instant),
     /// The sidebar's width as last drawn.
@@ -1466,6 +1468,7 @@ impl AppView {
             list_scroll: UniformListScrollHandle::new(),
             header_fold: std::cell::Cell::new(0.),
             letter_room: Default::default(),
+            title_cut: Default::default(),
             sidebar_fold: (0, 0., Instant::now()),
             sidebar_drawn: std::cell::Cell::new(0.),
             window_height: 800.,
