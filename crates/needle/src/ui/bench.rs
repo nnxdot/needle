@@ -458,23 +458,6 @@ impl AppView {
                             .detach();
                         }
                     }
-                    // "apple-music:1": the Apple Music page, on its Albums choice (0 songs, 1
-                    // albums, 2 playlists, 3 for you).
-                    Some(("apple-music", tab)) => {
-                        v.cat.source_tab = tab.parse().unwrap_or(0);
-                        if matches!(v.cat.source_tab, 1 | 2) {
-                            v.load_source_library(needle_core::apple_music::source::ID);
-                        }
-                        if v.cat.source_tab == 3 {
-                            v.cat.home_asked = None;
-                            v.load_catalogue_home();
-                        }
-                        let page = Page::Source {
-                            plugin: needle_core::apple_music::source::ID.into(),
-                            name: needle_core::apple_music::source::NAME.into(),
-                        };
-                        open(v, page, window, cx)
-                    }
                     // "source:sample-catalogue/album/sa1/Sample Sessions": a source's page.
                     Some(("source", what)) => {
                         let parts: Vec<&str> = what.splitn(4, '/').collect();

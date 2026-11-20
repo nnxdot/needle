@@ -202,7 +202,7 @@ impl AppView {
                 },
             ))
             // Each catalogue source's own shelves (Recently played, its picks), with its mark.
-            .children(self.catalogue_home_shelves(None, cx))
+            .children(self.catalogue_home_shelves(cx))
     }
 
     /// December's card: the year in music is ready.

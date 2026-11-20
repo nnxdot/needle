@@ -12,12 +12,12 @@ use gpui_component::{Disableable, button::ButtonVariants};
 use needle_core::{
     catalogue::{
         self, AlbumPage, ArtistPage, CatalogueAlbum, CatalogueArtist, CataloguePlaylist,
-        CatalogueSong, HomePage, Kind, LibraryPage, PlaylistPage, Seed, SourceResults,
+        CatalogueSong, HomePage, Kind, PlaylistPage, Seed, SourceResults,
     },
     model::{Track, format_duration},
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     path::PathBuf,
     sync::{Mutex, OnceLock, mpsc},
     time::Duration,
@@ -28,7 +28,11 @@ const WAIT: Duration = Duration::from_millis(450);
 /// What Search shows of each source.
 const SONGS: usize = 4;
 const TILES: usize = 12;
+/// Search's tile (as the library's own in Search), and Home's.
 const TILE: f32 = 150.;
+const HOME_TILE: f32 = 164.;
+/// A source's shelves on Home: its recently played and its first picks.
+const HOME_SHELVES: usize = 3;
 
 /// Which page of a source.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -56,15 +60,37 @@ impl Opened {
     }
 }
 
+/// What a source's tile shows and does.
+struct Tile {
+    title: String,
+    subtitle: String,
+    cover: String,
+    round: bool,
+    size: f32,
+    /// Where a press goes (none: the press plays, as a song's tile does).
+    open: Option<Page>,
+    play: TilePlay,
+}
+
+/// What a tile's play button plays.
+#[derive(Clone)]
+enum TilePlay {
+    /// A source's album, playlist, or artist: asked for its songs, then played.
+    Page(Page),
+    /// These songs, from this one.
+    Songs(Vec<CatalogueSong>, usize, String),
+}
+
 pub enum Msg {
     Search(u64, Vec<SourceResults>),
     Opened(Page, Result<Box<Opened>, String>),
     /// A cover came: draw again.
     Art,
     Home(Vec<(catalogue::CatalogueInfo, HomePage)>),
-    Library(String, Result<Box<LibraryPage>, String>),
     Added(Result<usize, String>),
     Radio(Result<Vec<CatalogueSong>, String>, String),
+    /// A tile's play button: its songs, and why they play.
+    Play(Result<Vec<CatalogueSong>, String>, String),
 }
 
 /// The app's catalogue state.
@@ -79,11 +105,6 @@ pub struct CatState {
     /// Each source's home shelves (for Home).
     pub home: Vec<(catalogue::CatalogueInfo, HomePage)>,
     pub home_asked: Option<std::time::Instant>,
-    /// A source's own library (albums and playlists), by source id.
-    pub library: HashMap<String, LibraryPage>,
-    pub library_error: HashMap<String, String>,
-    /// The Apple Music page's choice: songs, albums, playlists, for you.
-    pub source_tab: usize,
 }
 
 // ---- Covers ---------------------------------------------------------------------------
@@ -289,18 +310,14 @@ impl AppView {
                 }
                 self.cat.home = home;
             }
-            Msg::Library(source, result) => match result {
-                Ok(page) => {
-                    self.cat.library_error.remove(&source);
-                    self.cat.library.insert(source, *page);
-                }
-                Err(error) => {
-                    self.cat.library_error.insert(source, error);
-                }
-            },
             Msg::Added(result) => match result {
                 Ok(1) => self.notify("Added 1 song to your library."),
                 Ok(n) => self.notify(format!("Added {n} songs to your library.")),
+                Err(error) => self.fail(error),
+            },
+            Msg::Play(result, reason) => match result {
+                Ok(songs) if !songs.is_empty() => self.play_catalogue(&songs, 0, &reason),
+                Ok(_) => self.fail("There is nothing to play there."),
                 Err(error) => self.fail(error),
             },
             Msg::Radio(result, name) => match result {
@@ -546,22 +563,6 @@ impl AppView {
         });
     }
 
-    /// A source's own library (its albums and playlists).
-    pub(super) fn load_source_library(&mut self, source: &str) {
-        let (host, sender, source) = (
-            self.plugins.clone(),
-            self.sender.clone(),
-            source.to_string(),
-        );
-        std::thread::spawn(move || {
-            let result = match catalogue::source(&host, &source) {
-                Some(s) => s.library(0).map(Box::new).map_err(|e| format!("{e:#}")),
-                None => Err("That source is turned off.".into()),
-            };
-            let _ = sender.send(Event::Catalogue(Msg::Library(source, result)));
-        });
-    }
-
     // ---- Drawing ----
 
     /// The source line under a source page's title: its mark and name.
@@ -740,7 +741,7 @@ impl AppView {
                 .iter()
                 .take(TILES)
                 .enumerate()
-                .map(|(j, a)| self.album_tile(g * 1000 + j, a, cx).into_any_element()),
+                .map(|(j, a)| self.album_tile(g * 1000 + j, a, TILE, cx).into_any_element()),
         );
         tiles.extend(
             results
@@ -749,7 +750,7 @@ impl AppView {
                 .take(TILES)
                 .enumerate()
                 .map(|(j, l)| {
-                    self.playlist_tile(g * 1000 + 600 + j, l, cx)
+                    self.playlist_tile(g * 1000 + 600 + j, l, TILE, cx)
                         .into_any_element()
                 }),
         );
@@ -799,22 +800,24 @@ impl AppView {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn cat_tile(
-        &self,
-        index: usize,
-        title: String,
-        subtitle: String,
-        cover_link: &str,
-        round: bool,
-        size: f32,
-        open: Page,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let path = cover_path(cover_link);
+    /// A source's tile: Needle's own tile (the Home and Search one) at the size asked, its
+    /// cover lifting on hover, with the play button on it.
+    fn cat_tile(&self, index: usize, tile: Tile, cx: &mut Context<Self>) -> Stateful<Div> {
+        let Tile {
+            title,
+            subtitle,
+            cover: link,
+            round,
+            size,
+            open,
+            play,
+        } = tile;
+        let path = cover_path(&link);
         let art = cover(path.as_deref(), &seed(&title, &subtitle), size, cx);
+        let glow = super::motion::enabled(cx).then(|| self.cover_glow(path.as_deref(), cx));
         div()
             .id(("cat-tile", index))
+            .group("tile")
             .w(px(size))
             .flex_shrink_0()
             .flex()
@@ -823,11 +826,22 @@ impl AppView {
             .cursor_pointer()
             .child(
                 div()
+                    .relative()
                     .mb_2()
                     .rounded(if round { px(size) } else { px(8.) })
-                    .overflow_hidden()
                     .shadow_md()
-                    .child(art),
+                    .when_some(glow, |el, glow| {
+                        el.group_hover("tile", move |s| s.top(px(-2.)).shadow(glow.clone()))
+                    })
+                    .child(
+                        div()
+                            .rounded(if round { px(size) } else { px(8.) })
+                            .overflow_hidden()
+                            .child(art),
+                    )
+                    .when(size >= TILE, |el| {
+                        el.child(self.source_play_button(index, size, play, cx))
+                    }),
             )
             .child(
                 div()
@@ -844,15 +858,88 @@ impl AppView {
                         .when(round, |el| el.text_center()),
                 )
             })
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.navigate(open.clone(), window, cx);
+            .on_click(cx.listener(move |this, _, window, cx| match &open {
+                Some(page) => this.navigate(page.clone(), window, cx),
+                None => {}
             }))
+    }
+
+    /// The play button on a source's tile, as Needle's own tiles have it.
+    fn source_play_button(
+        &self,
+        index: usize,
+        size: f32,
+        play: TilePlay,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = pal(cx);
+        let button = (size * 0.22).clamp(34., 46.);
+        div()
+            .id(("cat-tile-play", index))
+            .absolute()
+            .right(px(10.))
+            .bottom(px(10.))
+            .size(px(button))
+            .rounded_full()
+            .bg(p.accent)
+            .shadow_lg()
+            .flex()
+            .items_center()
+            .justify_center()
+            .opacity(0.)
+            .group_hover("tile", |s| s.opacity(1.))
+            .hover(|s| s.bg(p.accent.opacity(0.88)))
+            .active(|s| s.bg(p.accent.opacity(0.7)))
+            .child(
+                glyph("play")
+                    .size(px(button * 0.42))
+                    .text_color(p.accent_ink),
+            )
+            .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new("Play").build(window, cx))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                match &play {
+                    TilePlay::Page(page) => this.play_source_page(page.clone()),
+                    TilePlay::Songs(songs, start, reason) => {
+                        this.play_catalogue(songs, *start, reason)
+                    }
+                }
+                cx.notify();
+            }))
+    }
+
+    /// Play a source's album, playlist or artist (its top songs) from its tile.
+    pub(super) fn play_source_page(&mut self, page: Page) {
+        let Page::Catalogue {
+            source,
+            kind,
+            id,
+            title,
+        } = page
+        else {
+            return;
+        };
+        let (host, sender) = (self.plugins.clone(), self.sender.clone());
+        std::thread::spawn(move || {
+            let result = (|| -> Result<Vec<CatalogueSong>, String> {
+                let s = catalogue::source(&host, &source)
+                    .ok_or_else(|| "That source is turned off.".to_string())?;
+                let err = |e: anyhow::Error| format!("{e:#}");
+                Ok(match kind {
+                    CatKind::Album => s.album(&id).map_err(err)?.songs,
+                    CatKind::Playlist => s.playlist(&id, 0).map_err(err)?.songs,
+                    CatKind::Artist => s.artist(&id).map_err(err)?.songs,
+                })
+            })();
+            let _ = sender.send(Event::Catalogue(Msg::Play(result, format!("From {title}"))));
+        });
     }
 
     pub(super) fn album_tile(
         &self,
         index: usize,
         a: &CatalogueAlbum,
+        size: f32,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let sub = match (a.artist.is_empty(), a.year > 0) {
@@ -867,7 +954,19 @@ impl AppView {
             id: a.id.clone(),
             title: a.title.clone(),
         };
-        self.cat_tile(index, a.title.clone(), sub, &a.cover, false, TILE, page, cx)
+        self.cat_tile(
+            index,
+            Tile {
+                title: a.title.clone(),
+                subtitle: sub,
+                cover: a.cover.clone(),
+                round: false,
+                size,
+                open: Some(page.clone()),
+                play: TilePlay::Page(page),
+            },
+            cx,
+        )
     }
 
     pub(super) fn artist_tile(
@@ -885,12 +984,15 @@ impl AppView {
         };
         self.cat_tile(
             index,
-            a.name.clone(),
-            String::new(),
-            &a.cover,
-            true,
-            size,
-            page,
+            Tile {
+                title: a.name.clone(),
+                subtitle: String::new(),
+                cover: a.cover.clone(),
+                round: true,
+                size,
+                open: Some(page.clone()),
+                play: TilePlay::Page(page),
+            },
             cx,
         )
     }
@@ -899,6 +1001,7 @@ impl AppView {
         &self,
         index: usize,
         l: &CataloguePlaylist,
+        size: f32,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let sub = match (l.owner.is_empty(), l.count > 0) {
@@ -913,7 +1016,50 @@ impl AppView {
             id: l.id.clone(),
             title: l.title.clone(),
         };
-        self.cat_tile(index, l.title.clone(), sub, &l.cover, false, TILE, page, cx)
+        self.cat_tile(
+            index,
+            Tile {
+                title: l.title.clone(),
+                subtitle: sub,
+                cover: l.cover.clone(),
+                round: false,
+                size,
+                open: Some(page.clone()),
+                play: TilePlay::Page(page),
+            },
+            cx,
+        )
+    }
+
+    /// A source's song as a tile (a Home shelf of songs): a press plays it and the songs after.
+    fn song_tile(
+        &self,
+        index: usize,
+        songs: &[CatalogueSong],
+        at: usize,
+        reason: String,
+        size: f32,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let song = &songs[at];
+        let (list, again) = (songs.to_vec(), reason.clone());
+        self.cat_tile(
+            index,
+            Tile {
+                title: song.title.clone(),
+                subtitle: song.artist.clone(),
+                cover: song.cover.clone(),
+                round: false,
+                size,
+                open: None,
+                play: TilePlay::Songs(songs.to_vec(), at, reason),
+            },
+            cx,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.play_catalogue(&list, at, &again);
+            cx.notify();
+        }))
     }
 
     /// A source's artist: their photo and name across the top as on Needle's artist page, top
@@ -1055,7 +1201,7 @@ impl AppView {
                 let tiles = albums
                     .iter()
                     .enumerate()
-                    .map(|(j, a)| self.album_tile(base + j, a, cx).into_any_element())
+                    .map(|(j, a)| self.album_tile(base + j, a, TILE, cx).into_any_element())
                     .collect();
                 div()
                     .pt_6()
@@ -1078,61 +1224,20 @@ impl AppView {
             .into_any_element()
     }
 
-    /// Home: each source's shelves (its first two), each with the source's mark. `only`: one
-    /// source's, all of them (its page's For you).
-    pub(super) fn catalogue_home_shelves(
-        &self,
-        only: Option<&str>,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    /// Home: each source's shelves (its recently played and its first picks), each titled with
+    /// the source's mark, at the end of Home.
+    pub(super) fn catalogue_home_shelves(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = vec![];
         for (s, (info, home)) in self.cat.home.iter().enumerate() {
-            if only.is_some_and(|id| id != info.id) {
-                continue;
-            }
             let source = info.item_source();
-            let take = if only.is_some() { usize::MAX } else { 2 };
-            for (k, shelf_data) in home.shelves.iter().take(take).enumerate() {
+            for (k, shelf_data) in home.shelves.iter().take(HOME_SHELVES).enumerate() {
                 let base = 20_000 + s * 1000 + k * 100;
                 let mut tiles: Vec<AnyElement> = vec![];
                 let songs = shelf_data.songs.clone();
-                for (j, song) in shelf_data.songs.iter().take(TILES).enumerate() {
-                    let (list, reason) = (songs.clone(), format!("From {}", info.name));
-                    let path = cover_path(&song.cover);
+                let reason = format!("From {}", info.name);
+                for j in 0..songs.len().min(TILES) {
                     tiles.push(
-                        div()
-                            .id(("cat-home-song", base + j))
-                            .w(px(TILE))
-                            .flex_shrink_0()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .cursor_pointer()
-                            .child(
-                                div()
-                                    .mb_2()
-                                    .rounded(px(8.))
-                                    .overflow_hidden()
-                                    .shadow_md()
-                                    .child(cover(
-                                        path.as_deref(),
-                                        &seed(&song.album, &song.artist),
-                                        TILE,
-                                        cx,
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(13.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .truncate()
-                                    .child(song.title.clone()),
-                            )
-                            .child(meta(song.artist.clone(), cx).truncate())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.play_catalogue(&list, j, &reason);
-                                cx.notify();
-                            }))
+                        self.song_tile(base + j, &songs, j, reason.clone(), HOME_TILE, cx)
                             .into_any_element(),
                     );
                 }
@@ -1142,7 +1247,7 @@ impl AppView {
                         .iter()
                         .take(TILES)
                         .enumerate()
-                        .map(|(j, a)| self.album_tile(base + 20 + j, a, cx).into_any_element()),
+                        .map(|(j, a)| self.album_tile(base + 20 + j, a, HOME_TILE, cx).into_any_element()),
                 );
                 tiles.extend(
                     shelf_data
@@ -1150,7 +1255,7 @@ impl AppView {
                         .iter()
                         .take(TILES)
                         .enumerate()
-                        .map(|(j, l)| self.playlist_tile(base + 40 + j, l, cx).into_any_element()),
+                        .map(|(j, l)| self.playlist_tile(base + 40 + j, l, HOME_TILE, cx).into_any_element()),
                 );
                 tiles.extend(
                     shelf_data
@@ -1159,7 +1264,7 @@ impl AppView {
                         .take(TILES)
                         .enumerate()
                         .map(|(j, a)| {
-                            self.artist_tile(base + 60 + j, a, TILE, cx)
+                            self.artist_tile(base + 60 + j, a, HOME_TILE, cx)
                                 .into_any_element()
                         }),
                 );
