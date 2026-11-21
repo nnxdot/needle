@@ -1011,6 +1011,214 @@ async fn until_switched(
     );
 }
 
+/// Opens a page in the test window and waits a little.
+async fn open_page(view: &View, cx: &mut AsyncWindowContext, page: Page, wait: f64) {
+    let _ = view.update_in(cx, |v, window, cx| {
+        v.big = false;
+        v.navigate(page, window, cx)
+    });
+    sleep(cx, wait).await;
+}
+
+fn source_page(kind: CatKind, id: &str, title: &str) -> Page {
+    Page::Catalogue {
+        source: "sample-catalogue".into(),
+        kind,
+        id: id.into(),
+        title: title.into(),
+    }
+}
+
+/// DESIGN part 13: a song (a red cover) and its video (a blue picture) wear the song's
+/// colours, before, during and after a switch both ways; a video with no song its own (blue).
+/// The colours go to the video dump each frame of a switch.
+async fn colours_run(
+    view: &View,
+    cx: &mut AsyncWindowContext,
+    dir: &std::path::Path,
+    songs: &[CatalogueSong],
+    videos: &[catalogue::CatalogueVideo],
+) {
+    let Some(song) = songs.iter().find(|s| s.video_id == "v1").cloned() else {
+        log(dir, "no song with v1");
+        return;
+    };
+    let _ = view.update(cx, |v, cx| {
+        v.big = true;
+        cx.notify();
+    });
+    let _ = view.update(cx, |v, _| {
+        v.play_catalogue(std::slice::from_ref(&song), 0, "From the test")
+    });
+    let _ = wait(view, cx, Duration::from_secs(20), |v, _| {
+        (v.playback.playing && v.playback.position > 1.5).then_some(())
+    })
+    .await;
+    sleep(cx, 1.).await;
+    log_switch(view, cx, dir, "the song").await;
+    shot(cx, dir, "colours-as-song").await;
+    let pressed = Instant::now();
+    press(view, cx, dir, true).await;
+    until_switched(view, cx, dir, true, pressed).await;
+    sleep(cx, 1.5).await;
+    log_switch(view, cx, dir, "the video").await;
+    shot(cx, dir, "colours-as-video").await;
+    let pressed = Instant::now();
+    press(view, cx, dir, false).await;
+    until_switched(view, cx, dir, false, pressed).await;
+    sleep(cx, 1.).await;
+    log_switch(view, cx, dir, "the song again").await;
+    // A video with no song: its own picture.
+    if let Some(v4) = videos.iter().position(|v| v.id == "v4") {
+        let list = videos.to_vec();
+        let _ = view.update(cx, |v, _| v.play_videos(&list[v4..=v4], 0, "From the test"));
+        let _ = wait(view, cx, Duration::from_secs(20), |v, _| {
+            (v.playback.playing && v.playback.position > 1.).then_some(())
+        })
+        .await;
+        sleep(cx, 1.).await;
+        log_switch(view, cx, dir, "a video with no song").await;
+        shot(cx, dir, "colours-no-song").await;
+        // The player bar: a video with neither a song nor an album, its picture cut square.
+        let _ = view.update(cx, |v, cx| {
+            v.big = false;
+            cx.notify();
+        });
+        sleep(cx, 1.5).await;
+        shot(cx, dir, "bar-video-neither").await;
+    }
+    let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
+}
+
+/// A source's pages: loading (after 300 ms), arrived, no songs, failed; the bar for a video
+/// played from an album page; a source artist with everything; a library artist.
+async fn pages_run(
+    view: &View,
+    cx: &mut AsyncWindowContext,
+    dir: &std::path::Path,
+    videos: &[catalogue::CatalogueVideo],
+) {
+    // The lists a listener's tiles come from (Search's), as the app keeps them.
+    let host = view.update(cx, |v, _| v.plugins.clone()).ok();
+    if let Some(source) = host.and_then(|h| catalogue::source(&h, "sample-catalogue"))
+        && let Ok(found) = source.search("o", &catalogue::Kind::ALL, 0)
+    {
+        super::catalogue_ui::remember_previews(&found.albums, &found.playlists);
+    }
+    // The slow album (4 s): the header from its tile, the placeholder rows after 300 ms.
+    open_page(
+        view,
+        cx,
+        source_page(CatKind::Album, "sa7", "Slow Tide"),
+        0.7,
+    )
+    .await;
+    shot(cx, dir, "album-loading").await;
+    let came = wait(view, cx, Duration::from_secs(10), |v, _| {
+        (!v.loading).then_some(())
+    })
+    .await;
+    log(dir, format!("the slow album came: {}", came.is_some()));
+    sleep(cx, 0.8).await;
+    shot(cx, dir, "album-arrived").await;
+    open_page(
+        view,
+        cx,
+        source_page(CatKind::Album, "sa5", "Quiet Room"),
+        2.,
+    )
+    .await;
+    shot(cx, dir, "album-no-songs").await;
+    open_page(
+        view,
+        cx,
+        source_page(CatKind::Album, "sa6", "Broken Wire"),
+        2.,
+    )
+    .await;
+    shot(cx, dir, "album-failed").await;
+    // Back to an album already opened: its rows again (the owner's "0 tracks").
+    open_page(
+        view,
+        cx,
+        source_page(CatKind::Album, "sa1", "Sample Sessions"),
+        2.,
+    )
+    .await;
+    let first = view.update(cx, |v, _| v.tracks.len()).unwrap_or(0);
+    open_page(view, cx, Page::Songs, 1.).await;
+    let _ = view.update_in(cx, |v, window, cx| v.go_back(window, cx));
+    sleep(cx, 1.).await;
+    let again = view.update(cx, |v, _| v.tracks.len()).unwrap_or(0);
+    log(
+        dir,
+        format!("an album opened again: {first} rows, then {again} rows"),
+    );
+    // A video played from an album page: the album's cover in the bar.
+    open_page(
+        view,
+        cx,
+        source_page(CatKind::Album, "sa2", "Harbour Static"),
+        2.,
+    )
+    .await;
+    let _ = videos;
+    let album_videos = view
+        .update(cx, |v, _| match &v.cat.opened {
+            Some((_, super::catalogue_ui::Opened::Album(a))) => a.videos.clone(),
+            _ => vec![],
+        })
+        .unwrap_or_default();
+    log(
+        dir,
+        format!("the album's own videos: {}", album_videos.len()),
+    );
+    if !album_videos.is_empty() {
+        let _ = view.update(cx, |v, _| v.play_videos(&album_videos, 0, "From the test"));
+        sleep(cx, 3.).await;
+        shot(cx, dir, "bar-video-album").await;
+        let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
+    }
+    // A source's artist with everything, and back to it (its albums must stay).
+    open_page(
+        view,
+        cx,
+        source_page(CatKind::Artist, "ar0", "Field Choir"),
+        2.5,
+    )
+    .await;
+    let line = view
+        .update(cx, |v, _| {
+            format!(
+                "source artist: {} albums tiles, {} top songs, can play: {}",
+                v.groups.len(),
+                v.tracks.len(),
+                !v.groups.is_empty() || !v.tracks.is_empty()
+            )
+        })
+        .unwrap_or_default();
+    log(dir, line);
+    shot(cx, dir, "artist-source").await;
+    let _ = view.update(cx, |v, cx| {
+        v.artist_scroll
+            .set_offset(gpui::point(gpui::px(0.), gpui::px(-560.)));
+        cx.notify();
+    });
+    sleep(cx, 0.8).await;
+    shot(cx, dir, "artist-source-lower").await;
+    open_page(view, cx, Page::Songs, 1.).await;
+    let _ = view.update_in(cx, |v, window, cx| v.go_back(window, cx));
+    sleep(cx, 1.5).await;
+    let back = view.update(cx, |v, _| v.groups.len()).unwrap_or(0);
+    log(
+        dir,
+        format!("back to the source artist: {back} album tiles"),
+    );
+    // A library artist, the same sections.
+    open_page(view, cx, Page::Artist("Mara Quinn".into()), 3.).await;
+    shot(cx, dir, "artist-library").await;
+}
+
 /// The switch's checks (made-up plugin): `NEEDLE_E2E_SWITCH` = "made-up" (the same length,
 /// another length, a second press before and in the blend, a refused other version) or
 /// "real:<words>" (one song that has a video: to Video and back, once each).
@@ -1018,12 +1226,10 @@ async fn switch_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::P
     let host = view.update(cx, |v, _| v.plugins.clone()).ok();
     let Some(host) = host else { return };
     let real = plan.strip_prefix("real:").map(str::to_string);
-    let words = real.clone().unwrap_or_else(|| {
-        if plan == "pictures" {
-            "harbour lights".into()
-        } else {
-            "field choir".into()
-        }
+    let words = real.clone().unwrap_or_else(|| match plan {
+        "pictures" => "harbour lights".into(),
+        "colours" => "o".into(),
+        _ => "field choir".into(),
     });
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -1104,6 +1310,14 @@ async fn switch_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::P
         log_switch(view, cx, dir, "as the song").await;
         shot(cx, dir, "switch-real-song").await;
         let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
+        return;
+    }
+    if plan == "colours" {
+        colours_run(view, cx, dir, &songs, &videos).await;
+        return;
+    }
+    if plan == "pages" {
+        pages_run(view, cx, dir, &videos).await;
         return;
     }
     if plan == "pictures" {

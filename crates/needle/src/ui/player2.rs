@@ -301,6 +301,10 @@ impl AppView {
                             // row while it is sung (between lines, the artist again).
                             let sung = self.sung_line().flatten();
                             let serial = self.lyric_line.map_or(0, |i| i as u64 + 1);
+                            // A music video says so beside its name (its cover is its song's).
+                            let sign = (super::video_ui::offered()
+                                && needle_core::video::is_video(track))
+                            .then(|| super::video_ui::video_sign(cx));
                             div()
                                 .flex()
                                 .flex_col()
@@ -308,18 +312,34 @@ impl AppView {
                                 .px(px(2.))
                                 .child(
                                     div()
-                                        .id("now-title")
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .min_w_0()
                                         .max_w_full()
-                                        .text_size(px(12.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .truncate()
-                                        .map(|el| super::chrome::full_text(el, track.title.clone()))
-                                        .cursor_pointer()
-                                        .hover(|s| s.underline())
-                                        .child(track.title.clone())
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.navigate(album.clone(), window, cx)
-                                        })),
+                                        .children(sign)
+                                        .child(
+                                            div()
+                                                .id("now-title")
+                                                .max_w_full()
+                                                .text_size(px(12.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .truncate()
+                                                .map(|el| {
+                                                    super::chrome::full_text(
+                                                        el,
+                                                        track.title.clone(),
+                                                    )
+                                                })
+                                                .cursor_pointer()
+                                                .hover(|s| s.underline())
+                                                .child(track.title.clone())
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.navigate(album.clone(), window, cx)
+                                                    },
+                                                )),
+                                        ),
                                 )
                                 .child(match sung {
                                     Some(line) => super::motion::fade(

@@ -255,15 +255,34 @@ impl AppView {
         let logo = view.and_then(|v| v.logo.clone());
         let albums = self.groups.len();
         let tracks: usize = self.groups.iter().map(|g| g.tracks).sum();
-        let can_play = !self.groups.is_empty();
-        let summary = [
-            (albums > 0).then(|| plural(albums, "album", "albums")),
-            (tracks > 0).then(|| plural(tracks, "track", "tracks")),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ");
+        // A source's artist: what its source gave (its albums, its singles and EPs); Play and
+        // Shuffle play its top songs (the songs the page has; a library artist's play all of
+        // theirs).
+        let given = match &self.cat.opened {
+            Some((page, super::catalogue_ui::Opened::Artist(a))) if *page == self.page => {
+                Some((a.albums.len(), a.singles.len()))
+            }
+            _ => None,
+        };
+        let can_play = !self.groups.is_empty() || (given.is_some() && !self.tracks.is_empty());
+        let summary = match given {
+            Some((albums, singles)) => [
+                (albums > 0).then(|| plural(albums, "album", "albums")),
+                (singles > 0).then(|| plural(singles, "single", "singles")),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · "),
+            None => [
+                (albums > 0).then(|| plural(albums, "album", "albums")),
+                (tracks > 0).then(|| plural(tracks, "track", "tracks")),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · "),
+        };
         let (radio, blend) = (name.to_string(), name.to_string());
         let editing = view.is_some_and(|v| v.editing);
         // A source's artist (Apple Music, a plugin): its source under the name; Radio only

@@ -279,8 +279,12 @@ impl AppView {
         } else {
             count
         };
+        // A source page whose source gave no songs (or failed): no "0 tracks".
+        let source_empty = self.source_page_state().is_some();
         let mut summary = if self.loading && self.tracks.is_empty() {
             "Loading…".to_string()
+        } else if source_empty {
+            String::new()
         } else if shown == 1 {
             format!("1 {}", noun.trim_end_matches('s'))
         } else {
@@ -349,21 +353,25 @@ impl AppView {
                 .flex()
                 .flex_shrink_0()
                 .gap_2()
-                .child(
-                    Button::new("play-view")
-                        .primary()
-                        .icon(icon("play"))
-                        .label("Play")
-                        .disabled(!can_play)
-                        .on_click(cx.listener(|this, _, _, cx| this.play_view(0, false, cx))),
-                )
-                .child(
-                    Button::new("shuffle-view")
-                        .icon(icon("shuffle"))
-                        .when(!tight, |b| b.label("Shuffle"))
-                        .disabled(!can_play)
-                        .on_click(cx.listener(|this, _, _, cx| this.play_view(0, true, cx))),
-                )
+                // A source page whose source gave no songs: no Play or Shuffle (greyed only
+                // while it loads).
+                .when(!source_empty, |el| {
+                    el.child(
+                        Button::new("play-view")
+                            .primary()
+                            .icon(icon("play"))
+                            .label("Play")
+                            .disabled(!can_play)
+                            .on_click(cx.listener(|this, _, _, cx| this.play_view(0, false, cx))),
+                    )
+                    .child(
+                        Button::new("shuffle-view")
+                            .icon(icon("shuffle"))
+                            .when(!tight, |b| b.label("Shuffle"))
+                            .disabled(!can_play)
+                            .on_click(cx.listener(|this, _, _, cx| this.play_view(0, true, cx))),
+                    )
+                })
                 .when(
                     matches!(self.page, Page::Album { .. })
                         && !self.tracks.is_empty()
@@ -484,7 +492,12 @@ impl AppView {
                         )
                     },
                 )
-                .when_some(source_page.as_ref().map(|s| s.songs.clone()), |el, songs| {
+                .when_some(
+                    source_page
+                        .as_ref()
+                        .filter(|s| s.loading || !s.songs.is_empty())
+                        .map(|s| s.songs.clone()),
+                    |el, songs| {
                     el.child(
                         Button::new("source-add")
                             .icon(icon("plus"))
@@ -495,7 +508,8 @@ impl AppView {
                                 this.add_catalogue(songs.clone())
                             })),
                     )
-                })
+                },
+                )
                 .when(playlist.is_none() && source_page.is_none(), |el| {
                     el.child(
                         icon_button("save-view", "plus", "Save as a playlist").on_click(
@@ -642,7 +656,7 @@ impl AppView {
                                 match &album_art {
                                     Some(track) => [
                                         (track.year > 0).then(|| track.year.to_string()),
-                                        Some(summary.clone()),
+                                        Some(summary.clone()).filter(|s| !s.is_empty()),
                                         Some(quality(track)).filter(|q| !q.is_empty()),
                                     ]
                                     .into_iter()
@@ -842,6 +856,15 @@ impl AppView {
             // The playlist left the library: the page is about to go (`leave_gone_playlist`).
             // It is not empty, so it does not say so.
             div().into_any_element()
+        } else if let Some(state) = self.source_page_state() {
+            self.source_page_line(state, cx)
+        } else if self.album_held() {
+            // A library album waiting for its other songs: drawn once, whole.
+            if self.loading_since_hold() >= super::SKELETON_AFTER {
+                self.skeleton(cx).into_any_element()
+            } else {
+                div().into_any_element()
+            }
         } else if self.tracks.is_empty() {
             let search = self.search_text(cx);
             let (title, detail, steps): (String, String, &[Step]) = match &self.page {
@@ -884,7 +907,40 @@ impl AppView {
             };
             self.problem(title, detail, steps, cx).into_any_element()
         } else {
-            self.table(width, window, cx).into_any_element()
+            let table = self.table(width, window, cx).into_any_element();
+            // A source's answer (or an album's other songs) just came: the rows fade in once,
+            // together (a plain short fade with Reduce motion).
+            match self.cat.arrived.as_ref().filter(|(p, at)| {
+                *p == self.page && at.elapsed() < std::time::Duration::from_millis(600)
+            }) {
+                Some(_) => motion::fade(
+                    div().flex_1().min_h_0().flex().flex_col().child(table),
+                    ("rows-arrive", self.generation as usize),
+                    180,
+                    cx,
+                    |el, t, _| el.opacity(t),
+                ),
+                None => table,
+            }
+        };
+        // A library album that still waits for its other songs after 1.5 s: its rows show, with
+        // a quiet line until the rest comes (or does not).
+        let body = if self.album_waiting_line() {
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .px_6()
+                        .pb_2()
+                        .child(super::widgets::faint("Getting the rest of this album…", cx)),
+                )
+                .child(body)
+                .into_any_element()
+        } else {
+            body
         };
         div()
             .flex_1()
@@ -993,7 +1049,7 @@ impl AppView {
             )
     }
 
-    fn skeleton(&self, cx: &App) -> AnyElement {
+    pub(super) fn skeleton(&self, cx: &App) -> AnyElement {
         let p = pal(cx);
         let rows = div()
             .flex_1()

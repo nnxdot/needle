@@ -484,10 +484,24 @@ impl AppView {
                 ),
             );
 
+        // Into the song: the video's last frame fades out over the cover, as in the big player
+        // (over the immersive cover too: the window's side).
+        let fade_out = (!video && !light)
+            .then(|| match cover_side {
+                Some(side) => self.fade_out_frame(side, h, 0., window, cx),
+                None => self.fade_out_frame(art, art, 12., window, cx),
+            })
+            .flatten();
+        let (fade_over_side, fade_out) = if cover_side.is_some() {
+            (fade_out, None)
+        } else {
+            (None, fade_out)
+        };
         let cover = if light {
             div().child(self.visualizer_light(art * 1.15, cx))
         } else {
             div()
+                .relative()
                 .rounded(px(12.))
                 .shadow(vec![BoxShadow {
                     color: gpui::black().opacity(0.5),
@@ -503,6 +517,7 @@ impl AppView {
                         .and_then(|path| super::widgets::moving_cover("full-cover", path, art))
                         .unwrap_or_else(|| artwork(current.as_ref().map(|i| &i.track), art, cx)),
                 )
+                .children(fade_out)
         };
 
         let left = div()
@@ -553,6 +568,7 @@ impl AppView {
             .when(video && !shown, |el| el.cursor(CursorStyle::None))
             .children(backdrop)
             .children(cover_layer)
+            .children(fade_over_side)
             // Calm the backdrop so text stays readable over any cover.
             .when(cover_side.is_none(), |el| {
                 el.child(div().absolute().inset_0().bg(p.canvas.opacity(if p.dark {
