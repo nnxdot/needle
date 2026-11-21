@@ -216,7 +216,8 @@ fun SourceAlbumScreen(route: Route.SourceAlbum, open: (Route) -> Unit) {
                 DetailHeader(
                     art, title, artist.ifBlank { null },
                     listOfNotNull(
-                        album?.release?.let(::releaseLabel) ?: if (songs.size in 2..6) "EP" else "Album",
+                        // What it is, as its tile said, so the header does not change when it comes.
+                        (album ?: SourceItems.album(SourceRowPrefix + "${route.source}:${route.id}"))?.release?.let(::releaseLabel) ?: "Album",
                         year.takeIf { it > 0 }?.toString(),
                         rows.takeIf { it.isNotEmpty() }?.let { sourceLength(it) },
                     ),
