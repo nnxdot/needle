@@ -1,0 +1,390 @@
+//! The phone and Mac bridge calls the streaming screens need: Play next / Add to queue for
+//! source songs, one source's search on its own, one song of a source, the source's ids on the
+//! playing song and the songs up next, and a song's phone-timed lyrics on its video moved by the
+//! shift found by sound. Fake sources only (no network); nothing is played (no sound).
+use crate::{Needle, catalogue::queue_command};
+use needle_core::{
+    audio::{Command, QueueItem},
+    catalogue::{
+        self as core, AlbumPage, ArtistPage, Capabilities, Catalogue, CatalogueInfo, CatalogueSong,
+        CatalogueVideo, HomePage, ItemSource, Kind, LibraryPage, PlaylistPage, SearchResults, Seed,
+        SourceKind, Stream,
+    },
+};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+fn tag(id: &str) -> ItemSource {
+    ItemSource {
+        id: id.into(),
+        name: format!("Pretend {id}"),
+        mark: None,
+        kind: SourceKind::BuiltIn,
+    }
+}
+
+/// A source that answers after `wait`, or fails with its own sentence.
+struct Fake {
+    id: &'static str,
+    wait: Duration,
+    fails: bool,
+}
+
+impl Fake {
+    fn song(&self, id: &str) -> CatalogueSong {
+        CatalogueSong {
+            source: tag(self.id),
+            id: id.into(),
+            title: format!("Song {id}"),
+            artist: "Band".into(),
+            artist_id: "ar1".into(),
+            album: "Record".into(),
+            album_id: "al1".into(),
+            duration: 200.,
+            ..Default::default()
+        }
+    }
+}
+
+impl Catalogue for Fake {
+    fn info(&self) -> CatalogueInfo {
+        CatalogueInfo {
+            id: self.id.into(),
+            name: format!("Pretend {}", self.id),
+            built_in: true,
+            capabilities: Capabilities {
+                search: true,
+                song: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+    fn search(&self, query: &str, _: &[Kind], _: u32) -> anyhow::Result<SearchResults> {
+        std::thread::sleep(self.wait);
+        if self.fails {
+            anyhow::bail!("The service said no.");
+        }
+        Ok(SearchResults {
+            songs: vec![self.song(query)],
+            ..Default::default()
+        })
+    }
+    fn album(&self, _: &str) -> anyhow::Result<AlbumPage> {
+        anyhow::bail!("no")
+    }
+    fn artist(&self, _: &str) -> anyhow::Result<ArtistPage> {
+        anyhow::bail!("no")
+    }
+    fn playlist(&self, _: &str, _: u32) -> anyhow::Result<PlaylistPage> {
+        anyhow::bail!("no")
+    }
+    fn home(&self) -> anyhow::Result<HomePage> {
+        anyhow::bail!("no")
+    }
+    fn radio(&self, _: &Seed) -> anyhow::Result<Vec<CatalogueSong>> {
+        anyhow::bail!("no")
+    }
+    fn song(&self, id: &str) -> anyhow::Result<CatalogueSong> {
+        Ok(Fake::song(self, id))
+    }
+    fn stream(&self, _: &str, _: Option<u16>) -> anyhow::Result<Stream> {
+        anyhow::bail!("no")
+    }
+    fn library(&self, _: u32) -> anyhow::Result<LibraryPage> {
+        anyhow::bail!("no")
+    }
+}
+
+fn needle(dir: &tempfile::TempDir) -> Arc<Needle> {
+    Needle::new(dir.path().to_string_lossy().into()).unwrap()
+}
+
+/// Play next and Add to queue: each source song as its track, with the Windows app's reasons
+/// for the same rows; nothing for an empty list.
+#[test]
+fn source_songs_queue_as_on_windows() {
+    let fake = Fake {
+        id: "bridge-queue-test",
+        wait: Duration::ZERO,
+        fails: false,
+    };
+    let songs = [fake.song("q1"), fake.song("q2")];
+    let ids = |items: &[QueueItem]| items.iter().map(|i| i.track.id.clone()).collect::<Vec<_>>();
+    let expected: Vec<String> = songs.iter().map(|s| core::song_track(s).id).collect();
+    match queue_command(&songs, true) {
+        Some(Command::PlayNext(items)) => {
+            assert_eq!(ids(&items), expected);
+            assert!(
+                items
+                    .iter()
+                    .all(|i| i.reason == "Chosen to play next by you")
+            );
+            // The same track the Windows app queues (its ids, its link, its length).
+            assert_eq!(
+                items[0].track.catalogue,
+                core::song_track(&songs[0]).catalogue
+            );
+        }
+        _ => panic!("Play next"),
+    }
+    match queue_command(&songs, false) {
+        Some(Command::Enqueue(items)) => {
+            assert_eq!(ids(&items), expected);
+            assert!(
+                items
+                    .iter()
+                    .all(|i| i.reason == "Added to the queue by you")
+            );
+        }
+        _ => panic!("Add to queue"),
+    }
+    assert!(queue_command(&[], true).is_none());
+    // The calls themselves: nothing given, nothing queued (no song is sent to the player here,
+    // so the test makes no sound).
+    let dir = tempfile::tempdir().unwrap();
+    let needle = needle(&dir);
+    assert_eq!(needle.queue_catalogue_songs(vec![], true), 0);
+    #[cfg(feature = "desktop")]
+    {
+        assert_eq!(needle.queue_catalogue_json("[]".into(), false).unwrap(), 0);
+        assert!(
+            needle
+                .queue_catalogue_json("not json".into(), true)
+                .is_err()
+        );
+    }
+    needle.shutdown();
+}
+
+/// One source's search answers on its own: two sources asked at once from two threads, the
+/// fast one is back before the slow one, a failing one gives its own sentence, and a source that
+/// is not on is an error (no group). The Mac's JSON twin gives the same.
+#[test]
+fn one_source_answers_on_its_own() {
+    core::register(Arc::new(Fake {
+        id: "bridge-search-slow",
+        wait: Duration::from_millis(600),
+        fails: false,
+    }));
+    core::register(Arc::new(Fake {
+        id: "bridge-search-broken",
+        wait: Duration::from_millis(50),
+        fails: true,
+    }));
+    let dir = tempfile::tempdir().unwrap();
+    let needle = needle(&dir);
+    let start = Instant::now();
+    let (slow, broken) = std::thread::scope(|scope| {
+        let slow = scope.spawn(|| {
+            let group = needle
+                .catalogue_search_source("bridge-search-slow".into(), "s9".into(), 0)
+                .unwrap();
+            (group, start.elapsed())
+        });
+        let broken = scope.spawn(|| {
+            let group = needle
+                .catalogue_search_source("bridge-search-broken".into(), "x".into(), 0)
+                .unwrap();
+            (group, start.elapsed())
+        });
+        (slow.join().unwrap(), broken.join().unwrap())
+    });
+    assert!(
+        broken.1 < slow.1,
+        "the fast one does not wait for the slow one"
+    );
+    assert!(
+        slow.1 < Duration::from_millis(1100),
+        "both at once: {:?}",
+        slow.1
+    );
+    assert_eq!(slow.0.source.id, "bridge-search-slow");
+    assert_eq!(slow.0.songs.len(), 1);
+    assert_eq!(slow.0.songs[0].artist_id, "ar1");
+    assert!(slow.0.error.is_none());
+    assert_eq!(broken.0.error.as_deref(), Some("The service said no."));
+    assert!(broken.0.songs.is_empty());
+    assert!(
+        needle
+            .catalogue_search_source("bridge-search-none".into(), "x".into(), 0)
+            .is_err()
+    );
+    #[cfg(feature = "desktop")]
+    {
+        // The Mac's twin.
+        let json: serde_json::Value = serde_json::from_str(
+            &needle
+                .catalogue_search_source_json("bridge-search-slow".into(), "s8".into(), 0)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(json["source"]["id"], "bridge-search-slow");
+        assert_eq!(json["results"]["Ok"]["songs"][0]["id"], "s8");
+        let json: serde_json::Value = serde_json::from_str(
+            &needle
+                .catalogue_search_source_json("bridge-search-broken".into(), "x".into(), 0)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(json["results"]["Err"], "The service said no.");
+        assert!(
+            needle
+                .catalogue_search_source_json("bridge-search-none".into(), "x".into(), 0)
+                .is_err()
+        );
+    }
+    // One song of a source, with its artist's and album's ids.
+    let song = needle
+        .catalogue_song("bridge-search-slow".into(), "s7".into())
+        .unwrap();
+    assert_eq!(
+        (
+            song.id.as_str(),
+            song.artist_id.as_str(),
+            song.album_id.as_str()
+        ),
+        ("s7", "ar1", "al1")
+    );
+    needle.shutdown();
+}
+
+/// The source's ids reach the phones' `Song` (a source song, a library row from a source, a
+/// music video) and the Mac's song up next; a file has none.
+#[test]
+fn songs_carry_their_source_ids() {
+    let fake = Fake {
+        id: "bridge-ids-test",
+        wait: Duration::ZERO,
+        fails: false,
+    };
+    let track = core::song_track(&fake.song("i1"));
+    let song = crate::Song::from(&track);
+    assert_eq!(
+        (
+            song.source_item_id.as_str(),
+            song.source_artist_id.as_str(),
+            song.source_album_id.as_str()
+        ),
+        ("i1", "ar1", "al1")
+    );
+    // Added to the library: the row keeps them.
+    let dir = tempfile::tempdir().unwrap();
+    let needle = needle(&dir);
+    let ids = core::add_to_library(&needle.library, &[fake.song("i2")]).unwrap();
+    let row = needle.library.track(&ids[0]).unwrap().unwrap();
+    let song = crate::Song::from(&row);
+    assert_eq!(
+        (
+            song.source_artist_id.as_str(),
+            song.source_album_id.as_str()
+        ),
+        ("ar1", "al1")
+    );
+    assert_eq!(song.source_item_id, "i2");
+    // A music video: its own id (as `catalogue_radio` takes it), its artist, no album.
+    let video = core::video_track(&CatalogueVideo {
+        source: tag("bridge-ids-test"),
+        id: "v1".into(),
+        title: "Song i1 (Official Video)".into(),
+        artist: "Band".into(),
+        artist_id: "ar1".into(),
+        song_id: "i1".into(),
+        duration: 210.,
+        ..Default::default()
+    });
+    let song = crate::Song::from(&video);
+    assert_eq!(song.source_item_id, "video:v1");
+    assert_eq!(song.source_artist_id, "ar1");
+    assert_eq!(song.source_album_id, "");
+    #[cfg(feature = "desktop")]
+    {
+        // The Mac's song up next: the same ids, the video sign, the song's title to show.
+        let entry = crate::mac::queue_entry(&QueueItem {
+            track: video.clone(),
+            reason: String::new(),
+        });
+        assert!(entry.is_video);
+        assert_eq!(entry.source_item_id, "video:v1");
+        assert_eq!(entry.source_artist_id, "ar1");
+        assert_eq!(entry.shown_title, needle_core::video::shown_title(&video));
+        assert!(
+            !entry.shown_title.contains("Official"),
+            "{}",
+            entry.shown_title
+        );
+        let entry = crate::mac::queue_entry(&QueueItem {
+            track: track.clone(),
+            reason: String::new(),
+        });
+        assert!(!entry.is_video);
+        assert_eq!(entry.shown_title, "");
+        assert_eq!(entry.source_album_id, "al1");
+    }
+    // A file: none.
+    let file = needle_core::model::Track {
+        id: "file".into(),
+        path: dir.path().join("a.flac").to_string_lossy().into(),
+        ..Default::default()
+    };
+    let song = crate::Song::from(&file);
+    assert!(song.source_item_id.is_empty() && song.source_artist_id.is_empty());
+    needle.shutdown();
+}
+
+/// A song's lyrics timed on this phone, shown on its music video of another length: moved by
+/// the shift found by sound (still timed); with no shift, plain lines.
+#[test]
+fn phone_timed_lyrics_follow_the_shift_on_the_video() {
+    let fake = Fake {
+        id: "bridge-lyrics-test",
+        wait: Duration::ZERO,
+        fails: false,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let needle = needle(&dir);
+    let ids = core::add_to_library(&needle.library, &[fake.song("l1")]).unwrap();
+    let song_id = ids[0].clone();
+    let mut video = core::video_track(&CatalogueVideo {
+        source: tag("bridge-lyrics-test"),
+        id: "lv1".into(),
+        title: "Song l1 (Official Video)".into(),
+        artist: "Band".into(),
+        song_id: "l1".into(),
+        song_duration: 200.,
+        // 10 s of picture before the song starts.
+        duration: 210.,
+        ..Default::default()
+    });
+    needle.library.upsert(&video).unwrap();
+    needle
+        .save_timed_lyrics(
+            song_id.clone(),
+            vec![crate::media::LyricLine {
+                time: 5.,
+                text: "The first line".into(),
+                words: vec![],
+            }],
+        )
+        .unwrap();
+    // No shift known: plain lines (an intro would light the wrong line).
+    let plain = needle.lyrics(video.id.clone()).unwrap().unwrap();
+    assert!(!plain.timed && plain.lines.is_empty(), "plain");
+    assert_eq!(plain.plain, "The first line");
+    // The shift found by sound: the song's place is the video's minus 10 s.
+    let ids = video.catalogue.as_mut().unwrap();
+    ids.other_shift = Some(-10.);
+    ids.shift_lengths = Some((210., 200.));
+    needle.library.upsert(&video).unwrap();
+    let timed = needle.lyrics(video.id.clone()).unwrap().unwrap();
+    assert!(timed.timed);
+    assert_eq!(timed.belongs_to, song_id);
+    assert!(
+        (timed.lines[0].time - 15.).abs() < 1e-9,
+        "{}",
+        timed.lines[0].time
+    );
+    needle.shutdown();
+}

@@ -40,6 +40,8 @@ mod media;
 mod more;
 mod outside;
 #[cfg(test)]
+mod phone_bridge_tests;
+#[cfg(test)]
 mod platform_output_tests;
 mod plugins;
 mod settings;
@@ -131,10 +133,30 @@ pub struct Song {
     /// `title`).
     #[uniffi(default = "")]
     pub shown_title: String,
+    /// Its own id on its source (with `source`; "" for a file on the device). A music video's
+    /// id starts with "video:": give it as it is to `catalogue_radio` ("song").
+    #[uniffi(default = "")]
+    pub source_item_id: String,
+    /// Its artist's id on its source: open the artist's page with `catalogue_artist(source.id,
+    /// this)` ("" when not known: an older library row; ask `catalogue_song` once).
+    #[uniffi(default = "")]
+    pub source_artist_id: String,
+    /// Its album's id on its source: `catalogue_album(source.id, this)` ("" when not known; a
+    /// music video has none).
+    #[uniffi(default = "")]
+    pub source_album_id: String,
+}
+
+/// A track's ids on its source: its own, its artist's, its album's ("" when not known).
+pub(crate) fn source_ids(track: &Track) -> (String, String, String) {
+    let item = track.source().map(|(_, id)| id).unwrap_or_default();
+    let ids = track.catalogue.clone().unwrap_or_default();
+    (item, ids.artist_id, ids.album_id)
 }
 
 impl From<&Track> for Song {
     fn from(track: &Track) -> Self {
+        let (source_item_id, source_artist_id, source_album_id) = source_ids(track);
         Self {
             id: track.id.clone(),
             title: track.title.clone(),
@@ -157,6 +179,9 @@ impl From<&Track> for Song {
             shown_title: needle_core::video::song_id_of(track)
                 .map(|_| needle_core::video::shown_title(track))
                 .unwrap_or_default(),
+            source_item_id,
+            source_artist_id,
+            source_album_id,
         }
     }
 }
