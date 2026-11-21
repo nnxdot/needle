@@ -1090,6 +1090,61 @@ async fn colours_run(
     let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
 }
 
+/// The owner's bar case: a song whose video is not in the same answer (its length unknown to
+/// the core until it opens). Song at 0:05, then Video: every 100 ms for 3 s, what the app draws
+/// as the time text (`format_duration(playback.position)`, the one expression the bar, the big
+/// player, full screen and the floating player use), beside the core's position, its clock,
+/// and the length.
+async fn time_text_run(
+    view: &View,
+    cx: &mut AsyncWindowContext,
+    dir: &std::path::Path,
+    songs: &[CatalogueSong],
+) {
+    let Some(song) = songs.iter().find(|s| s.video_id == "v13").cloned() else {
+        log(dir, "no song with v13");
+        return;
+    };
+    let _ = view.update(cx, |v, cx| {
+        v.big = true;
+        cx.notify();
+    });
+    let _ = view.update(cx, |v, _| {
+        v.play_catalogue(std::slice::from_ref(&song), 0, "From the test")
+    });
+    let _ = wait(view, cx, Duration::from_secs(20), |v, _| {
+        (v.playback.playing && v.playback.position > 5.).then_some(())
+    })
+    .await;
+    let line = |v: &AppView| {
+        let p = &v.playback;
+        format!(
+            "text \"{}\" position {:.2} clock {:.2} length {:.1} video {} switch {} knob shown {}",
+            needle_core::model::format_duration(p.position),
+            p.position,
+            p.clock.at(needle_core::video::host_now_ns()),
+            p.current.as_ref().map_or(0., |c| c.track.duration),
+            p.current
+                .as_ref()
+                .is_some_and(|c| needle_core::video::is_video(&c.track)),
+            p.switch.name(),
+            !v.length_unknown(),
+        )
+    };
+    if let Ok(l) = view.update(cx, |v, _| line(v)) {
+        log(dir, format!("before: {l}"));
+    }
+    press(view, cx, dir, true).await;
+    for n in 0..30 {
+        sleep(cx, 0.1).await;
+        if let Ok(l) = view.update(cx, |v, _| line(v)) {
+            log(dir, format!("{:.1}s: {l}", (n + 1) as f64 / 10.));
+        }
+    }
+    shot(cx, dir, "time-text-after-switch").await;
+    let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
+}
+
 /// The video glow (Settings › Appearance › Video glow), `mode` "on" or "off" (pictures over
 /// time of a clip whose colours turn, a white and a black clip, full screen, a switch), or
 /// "cost-on" / "cost-off" (the 1080p clip for 20 s between two marks, for the processor time).
@@ -1130,6 +1185,49 @@ async fn glow_run(
         log(dir, "CPU MARK end");
         let frames = view.update(cx, |v, _| v.video.frames_shown).unwrap_or(0);
         log(dir, format!("frames shown: {frames}"));
+        let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
+        return;
+    }
+    if mode == "settings-on" {
+        // Settings › Appearance, at "While music plays", the switch on.
+        let _ = view.update_in(cx, |v, window, cx| {
+            v.big = false;
+            v.settings_tab = 3;
+            v.navigate(Page::Settings, window, cx);
+        });
+        sleep(cx, 1.).await;
+        let down = std::env::var("NEEDLE_E2E_SEARCH_SCROLL")
+            .ok()
+            .and_then(|s| s.parse::<f32>().ok())
+            .unwrap_or(1500.);
+        let _ = view.update(cx, |v, cx| {
+            v.settings_scroll
+                .set_offset(gpui::point(gpui::px(0.), gpui::px(-down)));
+            cx.notify();
+        });
+        sleep(cx, 1.).await;
+        shot(cx, dir, "video-glow-setting").await;
+        return;
+    }
+    if mode == "pictures-on" {
+        // The owner's pictures: the 4:3 clip (the glow fills the sides), big player and full
+        // screen.
+        if let Some(list) = play("v9") {
+            let _ = view.update(cx, |v, _| v.play_videos(&list, 0, "From the test"));
+            let _ = wait(view, cx, Duration::from_secs(20), |v, _| {
+                (v.video.frames_shown > 20).then_some(())
+            })
+            .await;
+            sleep(cx, 3.).await;
+            shot(cx, dir, "video-glow-big-player").await;
+            let _ = view.update(cx, |v, cx| {
+                v.immersive = true;
+                v.immersive_moved = Instant::now();
+                cx.notify();
+            });
+            sleep(cx, 1.).await;
+            shot(cx, dir, "video-glow-full-screen").await;
+        }
         let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
         return;
     }
@@ -1330,6 +1428,7 @@ async fn switch_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::P
         "pictures" => "harbour lights".into(),
         "colours" => "o".into(),
         p if p.starts_with("glow") => "o".into(),
+        "time-text" => "low lantern".into(),
         _ => "field choir".into(),
     });
     let (tx, rx) = std::sync::mpsc::channel();
@@ -1415,6 +1514,10 @@ async fn switch_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::P
     }
     if plan == "colours" {
         colours_run(view, cx, dir, &songs, &videos).await;
+        return;
+    }
+    if plan == "time-text" {
+        time_text_run(view, cx, dir, &songs).await;
         return;
     }
     if let Some(mode) = plan.strip_prefix("glow-") {

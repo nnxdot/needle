@@ -409,6 +409,7 @@ pub fn row_icon(title: &str) -> Option<&'static str> {
         "Window glass" | "See-through" | "Glass behind the page" | "Liquid Glass" => "panel",
         "Immersive cover" => "fullscreen",
         "Moving covers" => "play",
+        "Video glow" => "video",
         "Lyrics under the player" => "lyrics",
         "Mark where songs are from" => "server",
         "Reduce motion" => "pause",

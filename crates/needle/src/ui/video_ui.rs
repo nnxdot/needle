@@ -1148,7 +1148,7 @@ impl AppView {
         if let Some(bytes) = glow.as_bytes(0) {
             let n = (bytes.len() / 4).max(1) as u64;
             let mut sum = [0u64; 3];
-            for p in bytes.chunks_exact(4) {
+            for p in bytes.as_chunks::<4>().0 {
                 sum[0] += p[0] as u64;
                 sum[1] += p[1] as u64;
                 sum[2] += p[2] as u64;

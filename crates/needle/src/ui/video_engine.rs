@@ -126,7 +126,7 @@ fn glow_of(bgra: &[u8], width: usize, height: usize) -> Option<Arc<gpui::RenderI
             let mut count = 0u64;
             for y in (y0..y1).step_by(2) {
                 let row = &bgra[(y * width + x0) * 4..(y * width + x1) * 4];
-                for p in row.chunks_exact(8) {
+                for p in row.as_chunks::<8>().0 {
                     sum[0] += p[0] as u64;
                     sum[1] += p[1] as u64;
                     sum[2] += p[2] as u64;
