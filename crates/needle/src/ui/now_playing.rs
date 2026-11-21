@@ -324,7 +324,8 @@ impl AppView {
         };
         // The picture's place: the pane (a window too narrow for both), the video, the look's
         // stage, the card; on an immersive cover, room (the cover is behind).
-        let picture: AnyElement = if side != Side::None && !pane_beside {
+        let pane_in_picture = side != Side::None && !pane_beside;
+        let picture: AnyElement = if pane_in_picture {
             // The picture's room, as wide as the column.
             let room = (h - title_h - below - 16.).max(150.);
             self.big_pane(side, col, room, cx)
@@ -387,7 +388,9 @@ impl AppView {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .overflow_hidden()
+                    // The pane in the picture's place stays in its room (the card's shadow is
+                    // not cut).
+                    .when(pane_in_picture, |el| el.overflow_hidden())
                     .flex()
                     .items_center()
                     .justify_center()
