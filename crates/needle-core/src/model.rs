@@ -369,6 +369,9 @@ pub struct Listen {
     pub title: String,
     pub artist: String,
     pub album: String,
+    /// The album's artist (Last.fm's `albumArtist`), when the song has one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub album_artist: String,
     pub started_at: i64,
     pub listened_seconds: f64,
     pub duration: f64,

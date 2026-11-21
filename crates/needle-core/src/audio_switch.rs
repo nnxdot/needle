@@ -391,6 +391,7 @@ impl Worker {
                 title,
                 artist,
                 album,
+                album_artist: other.track.album_artist.clone(),
                 started_at: chrono::Utc::now().timestamp(),
                 listened_seconds: 0.0,
                 duration: other.track.duration,

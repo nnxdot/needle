@@ -1025,6 +1025,89 @@ mod tests {
         assert_eq!(rig.state().current.unwrap().track.duration, 200.);
     }
 
+    /// What the outside player really played counts, not the clock: a pause, a buffer wait,
+    /// Apple's 30 s preview of a 4-minute song, a song it refuses, a sign-out in the middle:
+    /// no false play that counts.
+    #[test]
+    fn an_outside_play_counts_only_what_played() {
+        let (mut rig, fake, src) = outside_rig("heard", Settings::default());
+        let heard = |rig: &Rig| {
+            rig.worker
+                .listen
+                .as_ref()
+                .map_or(0., |l| l.listened_seconds)
+        };
+        let mut item = rig.outside_item(&src, "o-1");
+        item.track.duration = 240.;
+        rig.run(Command::PlayAt(vec![item.clone()], 0));
+        rig.until_outside(&fake, "o-1");
+        for _ in 0..10 {
+            fake.advance(1., 240.);
+            rig.worker.tick().unwrap();
+        }
+        let before = heard(&rig);
+        // Paused, and a buffer wait: time passes, nothing plays.
+        rig.run(Command::Toggle);
+        std::thread::sleep(Duration::from_millis(50));
+        rig.worker.tick().unwrap();
+        rig.run(Command::Toggle);
+        fake.state("o-1", PlayerState::Loading);
+        std::thread::sleep(Duration::from_millis(50));
+        rig.worker.tick().unwrap();
+        assert!(
+            (heard(&rig) - before).abs() < 0.01,
+            "nothing heard meanwhile"
+        );
+        // Apple's preview: it stops at 30 s of the 240.
+        fake.state("o-1", PlayerState::Playing);
+        for _ in 0..20 {
+            fake.advance(1., 30.);
+            rig.worker.tick().unwrap();
+        }
+        rig.worker.tick().unwrap();
+        let qualified: i64 = rig
+            .worker
+            .library
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM listens WHERE track_id=?1 AND qualified=1",
+                [&item.track.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            qualified, 0,
+            "a 30 s preview of a 4-minute song: no scrobble"
+        );
+        // A song it refuses (or a sign-out in the middle): it fails; no play that counts.
+        let refused = rig.outside_item(&src, "o-2");
+        rig.run(Command::PlayAt(vec![refused.clone()], 0));
+        rig.until_outside(&fake, "o-2");
+        fake.advance(2., 60.);
+        rig.worker.tick().unwrap();
+        fake.state(
+            "o-2",
+            PlayerState::Failed(crate::outside::Reason::NotSignedIn),
+        );
+        for _ in 0..5 {
+            rig.worker.tick().unwrap();
+        }
+        rig.run(Command::Stop);
+        let counted: i64 = rig
+            .worker
+            .library
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM listens WHERE track_id=?1 AND qualified=1",
+                [&refused.track.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(counted, 0);
+    }
+
     #[test]
     fn a_play_is_counted_once_from_what_the_player_reports() {
         let (mut rig, fake, src) = outside_rig("count", Settings::default());
