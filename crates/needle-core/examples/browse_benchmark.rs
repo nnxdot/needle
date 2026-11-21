@@ -74,6 +74,7 @@ fn main() -> Result<()> {
             let track = (index * 7919) % tracks.min(50_000);
             let listen = Listen {
                 album_artist: Default::default(),
+                cover: Default::default(),
                 id: format!("listen-{index:08}"),
                 track_id: format!("bench-{track:07}"),
                 title: format!("Track {track:07}"),

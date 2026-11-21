@@ -103,6 +103,10 @@ pub struct CatalogueIds {
     pub other_shift: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shift_lengths: Option<(f64, f64)>,
+    /// A music video's song's cover link (the video's small cover, DESIGN part 13), kept on the
+    /// video so a restored queue or a later run still shows it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub song_cover: String,
 }
 
 impl CatalogueIds {
@@ -117,6 +121,7 @@ impl CatalogueIds {
             (&mut self.picture, &newer.picture),
             (&mut self.web_url, &newer.web_url),
             (&mut self.song_title, &newer.song_title),
+            (&mut self.song_cover, &newer.song_cover),
         ] {
             if !new.is_empty() {
                 own.clone_from(new);
@@ -383,6 +388,10 @@ pub struct Listen {
     /// The album's artist (Last.fm's `albumArtist`), when the song has one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub album_artist: String,
+    /// The played item's small cover link (`video::small_cover_link`), for a history row of a
+    /// song that is not in the library.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cover: String,
     pub started_at: i64,
     pub listened_seconds: f64,
     pub duration: f64,
