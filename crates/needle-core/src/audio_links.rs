@@ -145,6 +145,29 @@ impl Worker {
             && self.sink.as_ref().is_some_and(|s| !s.empty())
     }
 
+    /// A song that came with no length (0) gets the one its opened stream knows, before it is
+    /// put on the output (so crossfade, the seek bar, the listen and the sleep timer have it):
+    /// on the queue's copy, the one playing, and its library row when that has none.
+    pub(super) fn note_length(&self, item: &mut QueueItem, source: &dyn Source) {
+        if item.track.duration > 0. {
+            return;
+        }
+        let Some(length) = source
+            .total_duration()
+            .map(|d| d.as_secs_f64())
+            .filter(|d| d.is_finite() && *d > 0.)
+        else {
+            return;
+        };
+        item.track.duration = length;
+        if let Ok(Some(mut row)) = self.library.track(&item.track.id)
+            && row.duration <= 0.
+        {
+            row.duration = length;
+            let _ = self.library.upsert(&row);
+        }
+    }
+
     /// The file type a catalogue song's link gave, on the song (the queue's copy and the one
     /// playing), and on its library row when that has none. For the player's chip.
     pub(super) fn note_format(&self, item: &mut QueueItem) {

@@ -568,6 +568,23 @@ impl Worker {
                 listen.duration = duration;
             }
         }
+        // A song that came with no length gets the one its player reports (the seek bar, the
+        // sleep timer), and so does an empty library row.
+        if duration > 0.
+            && let Some(active) = self.queue.active.as_mut()
+            && active.track.duration <= 0.
+        {
+            active.track.duration = duration;
+            if let Some(run) = self.outside.run.as_mut() {
+                run.item.track.duration = duration;
+            }
+            if let Ok(Some(mut row)) = self.library.track(&active.track.id)
+                && row.duration <= 0.
+            {
+                row.duration = duration;
+                let _ = self.library.upsert(&row);
+            }
+        }
         self.outside_apply_volume();
         // The speed follows Needle's (when the player can change it).
         let speed = self.tempo.get().speed;
@@ -949,6 +966,19 @@ mod tests {
         }
         heard.sort();
         assert_eq!(heard, ["a", "b", "o-1", "o-2"]);
+    }
+
+    /// An outside song that came with no length gets the one its player reports.
+    #[test]
+    fn an_outside_song_with_no_length_gets_the_players() {
+        let (mut rig, fake, src) = outside_rig("nolength", Settings::default());
+        let mut item = rig.outside_item(&src, "o-1");
+        item.track.duration = 0.;
+        rig.run(Command::PlayAt(vec![item], 0));
+        rig.until_outside(&fake, "o-1");
+        fake.advance(1., 200.);
+        rig.worker.tick().unwrap();
+        assert_eq!(rig.state().current.unwrap().track.duration, 200.);
     }
 
     #[test]
