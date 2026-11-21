@@ -1228,4 +1228,43 @@ mod tests {
         assert_eq!(listen.track_id, video.track.id);
         assert_eq!(listen.title, "Solo (Official Video)");
     }
+
+    /// The song's ROW gets the play: a video of a song played on its own is one play of the
+    /// song (its row's count, one history line), and so is a song switched to its video and
+    /// back in one listen.
+    #[test]
+    fn the_songs_row_counts_one_play() {
+        for (n, back_and_forth) in [("96", false), ("97", true)] {
+            let mut s = setup();
+            let (song, video) = pair_items_as(n, 30.);
+            s.rig.worker.library.upsert(&song.track).unwrap();
+            let first = if back_and_forth {
+                song.clone()
+            } else {
+                video.clone()
+            };
+            let mut list = vec![first.clone()];
+            list.extend(s.rig.items(&["next"]));
+            s.rig.run(Command::PlayAt(list, 0));
+            until_active(&mut s, &first.track.id);
+            if back_and_forth {
+                s.rig.run(Command::SwitchVersion);
+                until_active(&mut s, &video.track.id);
+                s.rig.run(Command::SwitchVersion);
+                until_active(&mut s, &song.track.id);
+            }
+            // Heard enough to count (half of it).
+            s.rig.worker.listen.as_mut().unwrap().listened_seconds = 20.;
+            s.rig.until("the next song", |w| {
+                w.queue
+                    .active
+                    .as_ref()
+                    .is_some_and(|i| i.track.id == "next")
+            });
+            let row = s.rig.worker.library.track(&song.track.id).unwrap().unwrap();
+            assert_eq!(row.play_count, 1, "one play of the song's row ({n})");
+            assert_eq!(listens_of(&s, &song.track.id).len(), 1, "one history line");
+            assert!(listens_of(&s, &video.track.id).is_empty());
+        }
+    }
 }
