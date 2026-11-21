@@ -160,7 +160,19 @@ impl Needle {
             && let Some(song) = video::song_of(&self.library, &track)
             && let Some(mut theirs) = self.phone_lyrics(&song.id)
         {
-            if !video::same_length(track.duration, song.duration) {
+            // Timed by the shift found by sound (DESIGN part 16), as the core does for the
+            // song's other lyrics; else plain lines when the lengths differ.
+            if let Some(shift) = (!video::same_length(track.duration, song.duration))
+                .then(|| media::video_shift(&track, &song))
+                .flatten()
+            {
+                for line in &mut theirs.lines {
+                    line.time += shift;
+                    for word in &mut line.words {
+                        word.time += shift;
+                    }
+                }
+            } else if !video::same_length(track.duration, song.duration) {
                 theirs.plain = theirs
                     .lines
                     .iter()

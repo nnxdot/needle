@@ -439,7 +439,8 @@ fn video_lyrics(
 
 /// How far the video's time is from its song's (seconds to add to a song's time), when a
 /// shift found by sound is kept for the pair and the lengths are still those it was found for.
-fn video_shift(video: &Track, song: &Track) -> Option<f64> {
+/// The bridges use it for lyrics timed on a phone (the song's, shown on its video).
+pub fn video_shift(video: &Track, song: &Track) -> Option<f64> {
     let fits = |track: &Track| {
         let ids = track.catalogue.as_ref()?;
         let (this, _) = ids.shift_lengths?;
