@@ -44,7 +44,8 @@ opus-decoder = { path = "third-party/patched/opus-decoder-0.1.1" }
 cpal = { path = "third-party/patched/cpal-0.16.0" }
 # Blends soft edges correctly on see-through (glass) windows; see third-party/patched/gpui-0.2.2.
 gpui = { path = "third-party/patched/gpui-0.2.2" }
-# The text input no longer asks for a new frame on every frame, and Linux resize
-# hit testing uses the current viewport and respects tiled edges; see
+# The text input no longer asks for a new frame on every frame, Linux resize
+# hit testing uses the current viewport and respects tiled edges, and the title bar
+# takes the app's own window buttons (the big player's pill); see
 # third-party/patched/gpui-component-0.5.1.
 gpui-component = { path = "third-party/patched/gpui-component-0.5.1" }
