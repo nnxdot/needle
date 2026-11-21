@@ -205,7 +205,13 @@ pub fn send(request: &Request) -> Result<Response, String> {
     if let Some(body) = &request.body {
         builder = builder.body(body.clone());
     }
-    let response = builder.send().map_err(|e| crate::sources::http_error(&e))?;
+    // Debug test runs: the hard stop for requests to a real service.
+    let number = crate::request_cap::ask("page", &request.url)?;
+    let asked_at = std::time::Instant::now();
+    let response = builder.send().map_err(|e| {
+        crate::request_cap::answered(number, "page", &request.url, "", None, 0, asked_at);
+        crate::sources::http_error(&e)
+    })?;
     let status = response.status().as_u16();
     let host = response
         .url()
@@ -228,6 +234,21 @@ pub fn send(request: &Request) -> Result<Response, String> {
         .take(MAX_REPLY as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| format!("The connection to {host} failed"))?;
+    let range = request
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("range"))
+        .map(|(_, v)| v.as_str())
+        .unwrap_or("");
+    crate::request_cap::answered(
+        number,
+        "page",
+        &request.url,
+        range,
+        Some(status),
+        bytes.len() as u64,
+        asked_at,
+    );
     if bytes.len() > MAX_REPLY {
         return Err(format!(
             "The answer from {host} is over {} MB, too big for a plugin",

@@ -172,9 +172,26 @@ pub fn start_covers(directory: &std::path::Path, sender: crossbeam_channel::Send
                 if file.is_file() {
                     continue;
                 }
-                let Ok(response) = client.get(&url).send() else {
+                // Debug test runs: the hard stop for requests to a real service.
+                let Ok(number) = needle_core::request_cap::ask("cover", &url) else {
                     continue;
                 };
+                let asked_at = std::time::Instant::now();
+                let Ok(response) = client.get(&url).send() else {
+                    needle_core::request_cap::answered(
+                        number, "cover", &url, "", None, 0, asked_at,
+                    );
+                    continue;
+                };
+                needle_core::request_cap::answered(
+                    number,
+                    "cover",
+                    &url,
+                    "",
+                    Some(response.status().as_u16()),
+                    response.content_length().unwrap_or(0),
+                    asked_at,
+                );
                 if !response.status().is_success() {
                     continue;
                 }

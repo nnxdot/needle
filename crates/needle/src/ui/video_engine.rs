@@ -3,14 +3,20 @@
 //! in software when the card cannot), and hands BGRA frames to the window, in time with
 //! Needle's playback clock (`video_ui.rs` chooses which frame shows).
 //!
-//! - Reading: 1 MB parts, asked for as Media Foundation reads, and the next three ahead on two
-//!   connections; at most 32 parts kept; a part being fetched is never asked for twice; a
-//!   failed part stops the reader (no storm of requests); at most twice the file's parts (the farthest from where it reads go first). A part refused (401/403/410) or
-//!   a link past its time: a fresh link from the core; the core gives one after a refusal, and a
-//!   second refusal ends the picture in its words (the sound plays on).
-//! - Time: Media Foundation gives each frame the file's own time and applies neither the edit
-//!   list nor the B-frame delay, so every frame would come 1 to 3 frames late; the offset is read
-//!   from the file (`start_offset`) and taken off.
+//! - Reading: 2 MB parts (about 5 s of a 1080p picture), asked for as Media Foundation reads,
+//!   and the next one ahead on two connections; a seek asks for its fragment's parts at once on
+//!   connections of its own. At most 16 parts kept (the farthest from where it reads go first),
+//!   and kept for the next start of the same video. A part being fetched is never asked for
+//!   twice. A failed part stops the reader: Media Foundation reads again and again after a
+//!   failed read, and each read must not become a request. At most twice the file's parts.
+//! - A part refused (401/403/410) or a link past its time: a fresh link from the core; the core
+//!   gives one after a refusal, and a second refusal ends the picture in its words (the sound
+//!   plays on).
+//! - The index: a streaming service's files have none at their end, and Media Foundation then
+//!   finds a place by reading every fragment up to it; one is made from the file's segment list
+//!   (`made_index`).
+//! - Time: with an edit list Media Foundation applies it; without one its times carry the
+//!   B-frame delay, which is taken off (`start_offset`).
 //! - Decoding runs on a thread of its own, a few frames ahead (a queue of 4); it never touches
 //!   the sound. A seek drops what was queued; the window holds the last frame until a right one
 //!   comes.
@@ -46,18 +52,21 @@ use windows::{
 };
 use windows_core::{HRESULT, Ref, implement};
 
-/// One part of the file (one request): about 2 s of a 1080p picture. A streaming service sends
-/// each answer at little more than the picture's own rate: a larger part makes the start and a
-/// seek wait longer.
-const PART: u64 = 1024 * 1024;
+/// One part of the file (one request): about 5 s of a 1080p picture, one of its fragments.
+/// Fewer, larger requests: a streaming service counts them; a seek fetches its fragment's parts
+/// at once (see `prefetch`).
+const PART: u64 = 2 * 1024 * 1024;
 /// Parts kept (32 MB).
-const KEPT: usize = 32;
+const KEPT: usize = 16;
+/// Room before the made index at the end: Media Foundation reads the last 64 KB block of a file
+/// to look for an index, and that block then lies in the made part, not on the server.
+const TAIL_ROOM: usize = 128 * 1024;
 /// Read-ahead connections, each one part at a time (together faster than one).
 const AHEAD_READERS: usize = 2;
 /// Requests for picture parts since the app started (for the test run's count).
 pub static REQUESTS: AtomicU64 = AtomicU64::new(0);
 /// Parts read ahead of the one Media Foundation asks for.
-const AHEAD: u64 = 3;
+const AHEAD: u64 = 1;
 /// Decoded frames waiting for their time.
 const QUEUE: usize = 4;
 /// The most lines a frame keeps (a larger picture is scaled down to this).
@@ -128,7 +137,15 @@ impl Drop for Engine {
 
 impl Engine {
     /// Start reading `link` and decoding from `start_at` seconds.
-    pub fn start(link: PictureLink, refresh: Refresh, start_at: f64, generation: u64) -> Self {
+    /// `key` names the video: its parts are kept when it stops, for the next start of the same
+    /// video (the switch to its song and back).
+    pub fn start(
+        link: PictureLink,
+        refresh: Refresh,
+        start_at: f64,
+        generation: u64,
+        key: String,
+    ) -> Self {
         let (commands, command_rx) = mpsc::channel();
         let (frame_tx, frames) = mpsc::sync_channel(QUEUE);
         let (note_tx, notes) = mpsc::channel();
@@ -141,6 +158,7 @@ impl Engine {
                     run(
                         link,
                         refresh,
+                        key,
                         start_at,
                         generation,
                         &frame_tx,
@@ -182,23 +200,34 @@ impl Seeker {
 
 // ---- Reading the link in parts -----------------------------------------------------------
 
+/// The parts of the last video that stopped: its key, its length, its parts.
+type Kept = (String, u64, HashMap<u64, Arc<Vec<u8>>>);
+static KEPT_PARTS: Mutex<Option<Kept>> = Mutex::new(None);
+
 struct Ranged {
     client: reqwest::blocking::Client,
     link: Mutex<PictureLink>,
     refresh: Refresh,
     /// Refusals told to the core.
     refreshed: AtomicU64,
+    /// The video it is (for `KEPT_PARTS`).
+    key: String,
     /// The file's own length on the server.
     length: u64,
     /// An index made from the file's segment list, read after its end (see `made_index`).
     tail: Vec<u8>,
+    /// The file's fragments: (seconds, place, size), from its segment list.
+    segments: Vec<(f64, u64, u64)>,
     parts: Mutex<HashMap<u64, Arc<Vec<u8>>>>,
     /// Parts being fetched now: another reader waits for them instead of asking again.
     fetching: Mutex<std::collections::HashSet<u64>>,
     fetched: std::sync::Condvar,
     /// The part last asked for (what to keep near).
     near: AtomicU64,
-    ahead: Mutex<Option<SyncSender<u64>>>,
+    /// The read-ahead queue: (the seek it is for, a part).
+    ahead: Mutex<Option<SyncSender<(u64, u64)>>>,
+    /// Grows at each seek: parts queued for an older place are not fetched.
+    place: AtomicU64,
     /// Once set, nothing more is asked: every read fails at once (Media Foundation may read
     /// again and again after a failed read).
     failed: Mutex<Option<Failure>>,
@@ -212,6 +241,7 @@ impl Ranged {
         link: PictureLink,
         refresh: Refresh,
         stop: Arc<AtomicBool>,
+        key: String,
     ) -> Result<Arc<Self>, Failure> {
         let client = reqwest::blocking::Client::builder()
             .connect_timeout(Duration::from_secs(15))
@@ -223,24 +253,60 @@ impl Ranged {
             link: Mutex::new(link),
             refresh,
             refreshed: AtomicU64::new(0),
+            key: String::new(),
             length: 0,
             tail: vec![],
+            segments: vec![],
             parts: Mutex::new(HashMap::new()),
             fetching: Mutex::new(Default::default()),
             fetched: std::sync::Condvar::new(),
             near: AtomicU64::new(0),
             ahead: Mutex::new(None),
+            place: AtomicU64::new(0),
             failed: Mutex::new(None),
             asked: AtomicU64::new(0),
             stop,
         };
-        let (first, length) = this.fetch(0)?;
-        this.length = length.max(first.len() as u64);
-        this.tail = made_index(&first, this.length).unwrap_or_default();
-        this.parts.lock().unwrap().insert(0, Arc::new(first));
+        // The same video again (its song and back): the parts it had.
+        let kept = KEPT_PARTS
+            .lock()
+            .unwrap()
+            .take()
+            .filter(|(k, _, parts)| *k == key && parts.contains_key(&0));
+        let first = match kept {
+            Some((_, length, parts)) => {
+                this.length = length;
+                let first = parts[&0].to_vec();
+                *this.parts.lock().unwrap() = parts;
+                first
+            }
+            None => {
+                let (first, length) = this.fetch(0)?;
+                this.length = length.max(first.len() as u64);
+                first
+            }
+        };
+        this.key = key;
+        if let Some(list) = segment_list(&first, this.length) {
+            this.segments = list
+                .entries
+                .iter()
+                .map(|(time, at, size)| (*time as f64 / list.scale as f64, *at, *size))
+                .collect();
+            let mut tail = (8 + TAIL_ROOM as u32).to_be_bytes().to_vec();
+            tail.extend_from_slice(b"free");
+            tail.resize(8 + TAIL_ROOM, 0);
+            tail.extend(made_index(&first, this.length).unwrap_or_default());
+            this.tail = tail;
+        }
+        this.parts
+            .lock()
+            .unwrap()
+            .entry(0)
+            .or_insert_with(|| Arc::new(first));
         let this = Arc::new(this);
         // The read-ahead: each reader one part at a time, on a thread of its own.
-        let (tx, rx) = mpsc::sync_channel::<u64>(8);
+        let (tx, rx) = mpsc::sync_channel::<(u64, u64)>(8);
         *this.ahead.lock().unwrap() = Some(tx);
         let rx = Arc::new(Mutex::new(rx));
         for _ in 0..AHEAD_READERS {
@@ -249,7 +315,7 @@ impl Ranged {
                 .name("video-ahead".into())
                 .spawn(move || {
                     loop {
-                        let Ok(index) = rx.lock().unwrap().recv() else {
+                        let Ok((place, index)) = rx.lock().unwrap().recv() else {
                             return;
                         };
                         let Some(file) = weak.upgrade() else { return };
@@ -257,7 +323,8 @@ impl Ranged {
                             return;
                         }
                         // One another reader has, or has asked for: the next one instead.
-                        let free = !file.parts.lock().unwrap().contains_key(&index)
+                        let free = place == file.place.load(Ordering::SeqCst)
+                            && !file.parts.lock().unwrap().contains_key(&index)
                             && !file.fetching.lock().unwrap().contains(&index);
                         if free {
                             let _ = file.part(index);
@@ -348,10 +415,18 @@ impl Ranged {
                     request = request.header(name.as_str(), value.as_str());
                 }
             }
+            // Debug test runs: the hard stop for requests to a real service.
+            let number =
+                needle_core::request_cap::ask("picture", &link.url).map_err(Failure::Refused)?;
+            let range = format!("bytes={from}-{end}");
+            let asked_at = Instant::now();
             REQUESTS.fetch_add(1, Ordering::Relaxed);
             let response = match request.send() {
                 Ok(response) => response,
                 Err(error) => {
+                    needle_core::request_cap::answered(
+                        number, "picture", &link.url, &range, None, 0, asked_at,
+                    );
                     needle_core::logfile::info(format!(
                         "A video's picture part: the connection failed ({})",
                         if error.is_timeout() {
@@ -392,7 +467,27 @@ impl Ranged {
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| v.rsplit('/').next())
                 .and_then(|t| t.parse::<u64>().ok());
-            let Ok(bytes) = response.bytes() else {
+            let kind = response
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let answer = response.bytes();
+            needle_core::request_cap::answered(
+                number,
+                "picture",
+                &link.url,
+                &range,
+                Some(status),
+                answer.as_ref().map_or(0, |b| b.len() as u64),
+                asked_at,
+            );
+            needle_core::request_cap::note(&format!(
+                "   picture answer: type {kind}, content-range total {}",
+                total.map_or("none".to_string(), |t| t.to_string())
+            ));
+            let Ok(bytes) = answer else {
                 needle_core::logfile::info("A video's picture part: the answer broke off");
                 if tries < 3 {
                     continue;
@@ -472,6 +567,40 @@ impl Ranged {
         Ok(bytes)
     }
 
+    /// Before a seek to `seconds`: the parts of the fragment it lands in, asked for at once on
+    /// the read-ahead connections (Media Foundation would ask for them one after another).
+    fn prefetch(self: &Arc<Self>, seconds: f64) {
+        // What was queued for the old place is not fetched any more.
+        self.place.fetch_add(1, Ordering::SeqCst);
+        // The fragment the place is in, and the one before it: Media Foundation starts a seek
+        // from the fragment before (measured: a seek to 90 s read the one from 85 s first).
+        let mut wanted = vec![];
+        if let Some(i) = self
+            .segments
+            .iter()
+            .rposition(|(s, _, _)| *s <= seconds + 0.001)
+        {
+            for &(_, at, size) in &self.segments[i.saturating_sub(1)..=i] {
+                wanted.extend(at / PART..=(at + size.max(1) - 1) / PART);
+            }
+        }
+        wanted.dedup();
+        // On connections of their own: the read-ahead ones may still be busy with the old place.
+        for index in wanted.into_iter().take(3) {
+            if !self.parts.lock().unwrap().contains_key(&index)
+                && !self.fetching.lock().unwrap().contains(&index)
+            {
+                let file = self.clone();
+                std::thread::Builder::new()
+                    .name("video-seek".into())
+                    .spawn(move || {
+                        let _ = file.part(index);
+                    })
+                    .ok();
+            }
+        }
+    }
+
     /// The length the decoder sees: the file and the index after it.
     fn total(&self) -> u64 {
         self.length + self.tail.len() as u64
@@ -508,7 +637,7 @@ impl Ranged {
                     if !self.parts.lock().unwrap().contains_key(&next)
                         && !self.fetching.lock().unwrap().contains(&next)
                     {
-                        let _ = ahead.try_send(next);
+                        let _ = ahead.try_send((self.place.load(Ordering::SeqCst), next));
                     }
                 }
             }
@@ -517,10 +646,34 @@ impl Ranged {
     }
 }
 
+impl Drop for Ranged {
+    fn drop(&mut self) {
+        // Kept for the next start of the same video.
+        if !self.key.is_empty() {
+            let parts = std::mem::take(&mut *self.parts.lock().unwrap());
+            *KEPT_PARTS.lock().unwrap() = Some((std::mem::take(&mut self.key), self.length, parts));
+        }
+    }
+}
+
 #[implement(IStream)]
 struct HttpStream {
     file: Arc<Ranged>,
     at: Mutex<u64>,
+    /// Calls written to the test trace (the first ones only).
+    traced: std::sync::atomic::AtomicU32,
+}
+
+/// A line in a debug test run's request log (`needle_core::request_cap`); nothing in release.
+fn trace(line: impl AsRef<str>) {
+    needle_core::request_cap::note(&format!("   decoder: {}", line.as_ref()));
+}
+
+impl HttpStream {
+    /// Whether this call is one of the first 300, which the trace shows.
+    fn tracing(&self) -> bool {
+        self.traced.fetch_add(1, Ordering::Relaxed) < 300
+    }
 }
 
 impl ISequentialStream_Impl for HttpStream_Impl {
@@ -528,7 +681,18 @@ impl ISequentialStream_Impl for HttpStream_Impl {
         let mut at = self.at.lock().unwrap();
         // SAFETY: Media Foundation gives a buffer of `cb` bytes.
         let out = unsafe { std::slice::from_raw_parts_mut(pv as *mut u8, cb as usize) };
-        match self.file.read_at(*at, out) {
+        let from = *at;
+        let result = self.file.read_at(*at, out);
+        if self.tracing() {
+            trace(format!(
+                "Read at {from} for {cb} -> {}",
+                match &result {
+                    Ok(n) => n.to_string(),
+                    Err(failure) => format!("{failure:?}"),
+                }
+            ));
+        }
+        match result {
             Ok(n) => {
                 *at += n as u64;
                 if !pcbread.is_null() {
@@ -559,6 +723,9 @@ impl IStream_Impl for HttpStream_Impl {
             _ => return Err(E_FAIL.into()),
         };
         *at = (base + mv).max(0) as u64;
+        if self.tracing() {
+            trace(format!("Seek {mv} from {} -> {}", origin.0, *at));
+        }
         if !new.is_null() {
             // SAFETY: a pointer to a u64 it gave.
             unsafe { *new = *at };
@@ -590,6 +757,9 @@ impl IStream_Impl for HttpStream_Impl {
         Err(E_NOTIMPL.into())
     }
     fn Stat(&self, stat: *mut STATSTG, _: &STATFLAG) -> windows_core::Result<()> {
+        if self.tracing() {
+            trace(format!("Stat -> {} bytes", self.file.total()));
+        }
         // SAFETY: a pointer to a STATSTG it gave.
         unsafe {
             *stat = STATSTG {
@@ -645,14 +815,15 @@ fn child<'a>(data: &'a [u8], name: &[u8; 4]) -> Option<&'a [u8]> {
         .map(|(_, b)| b)
 }
 
-/// Where the picture's own time 0 is, in seconds of the file's time: Media Foundation gives each
-/// frame the file's time and applies neither of these, so every frame would come 1 to 3 frames
-/// late.
-/// - The edit list (`moov/trak/edts/elst`): the media time its first entry starts at.
-/// - Without one: the first fragment's B-frame delay (`moof/traf`: the earliest time a frame
-///   of its first run is shown, from `tfdt` and the run's composition offsets).
+/// How far Media Foundation's frame times are from the picture's own (seconds to take off):
+/// - With an edit list (`moov/trak/edts/elst`), Media Foundation applies it: 0. (Measured on a
+///   1440x1080 High 4.0 file with a 2-frame edit list: its first frame came at 0.000 s.)
+/// - Without one, it gives the file's own times: the first fragment's B-frame delay
+///   (`moof/traf`: the earliest time a frame of its first run is shown, from the run's
+///   composition offsets), or every frame would come 1 to 3 frames late.
 ///
-/// 0 when the file says neither.
+/// 0 when the file says neither. A picture read from its start takes its first frame's time
+/// as 0 instead (see `run`).
 pub fn start_offset(bytes: &[u8]) -> f64 {
     let Some(moov) = child(bytes, b"moov") else {
         return 0.;
@@ -669,17 +840,11 @@ pub fn start_offset(bytes: &[u8]) -> f64 {
     }) else {
         return 0.;
     };
-    if let Some(elst) = child(trak, b"edts").and_then(|e| child(e, b"elst"))
-        && be32(elst, 4).unwrap_or(0) > 0
+    if child(trak, b"edts")
+        .and_then(|e| child(e, b"elst"))
+        .is_some_and(|elst| be32(elst, 4).unwrap_or(0) > 0)
     {
-        let media_time = if elst.first() == Some(&1) {
-            be64(elst, 16).map(|t| t as i64)
-        } else {
-            be32(elst, 12).map(|t| t as i32 as i64)
-        };
-        return media_time
-            .filter(|t| *t > 0)
-            .map_or(0., |t| t as f64 / scale);
+        return 0.;
     }
     first_fragment_delay(bytes).map_or(0., |ticks| ticks as f64 / scale)
 }
@@ -740,11 +905,69 @@ fn first_fragment_delay(bytes: &[u8]) -> Option<i64> {
     (earliest != i64::MAX && earliest > 0).then_some(earliest)
 }
 
+/// A file's segment list (`sidx`): its track, time scale, and each fragment's time, place and
+/// size.
+struct SegmentList {
+    track: u32,
+    scale: u64,
+    entries: Vec<(u64, u64, u64)>,
+}
+
 /// An index for a fragmented file that has none at its end (`mfra`, as a streaming service's
 /// files have none), made from its segment list (`sidx`, near the start). Without one, Media
 /// Foundation finds a place by reading every fragment up to it: a seek on a slow server waits
 /// for all of them. `None` when the file has no plain segment list in its first part.
 pub fn made_index(first: &[u8], length: u64) -> Option<Vec<u8>> {
+    let list = segment_list(first, length)?;
+    let (track, entries) = (list.track, list.entries);
+    let mut tfra = vec![1, 0, 0, 0];
+    tfra.extend_from_slice(&track.to_be_bytes());
+    // One byte each for the fragment's track, run and sample number.
+    tfra.extend_from_slice(&0u32.to_be_bytes());
+    tfra.extend_from_slice(&(entries.len() as u32).to_be_bytes());
+    for (time, offset, _) in &entries {
+        tfra.extend_from_slice(&time.to_be_bytes());
+        tfra.extend_from_slice(&offset.to_be_bytes());
+        tfra.extend_from_slice(&[1, 1, 1]);
+    }
+    let boxed = |kind: &[u8; 4], body: &[u8]| {
+        let mut out = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(body);
+        out
+    };
+    let tfra = boxed(b"tfra", &tfra);
+    let whole = (8 + tfra.len() + 16) as u32;
+    let mut mfro = vec![0, 0, 0, 0];
+    mfro.extend_from_slice(&whole.to_be_bytes());
+    Some(boxed(b"mfra", &[tfra, boxed(b"mfro", &mfro)].concat()))
+}
+
+/// The media time the picture track's edit list starts at (its ticks), when it has one.
+fn edit_start(bytes: &[u8]) -> Option<u64> {
+    let moov = child(bytes, b"moov")?;
+    boxes(moov).into_iter().find_map(|(kind, trak)| {
+        if &kind != b"trak" {
+            return None;
+        }
+        let hdlr = child(child(trak, b"mdia")?, b"hdlr")?;
+        if hdlr.get(8..12) != Some(b"vide") {
+            return None;
+        }
+        let elst = child(child(trak, b"edts")?, b"elst")?;
+        if be32(elst, 4)? == 0 {
+            return None;
+        }
+        let start = if elst.first() == Some(&1) {
+            be64(elst, 16)? as i64
+        } else {
+            be32(elst, 12)? as i32 as i64
+        };
+        (start > 0).then_some(start as u64)
+    })
+}
+
+fn segment_list(first: &[u8], length: u64) -> Option<SegmentList> {
     // The segment list's place in the file (its end is where its offsets start).
     let mut at = 0usize;
     let mut found = None;
@@ -778,6 +1001,8 @@ pub fn made_index(first: &[u8], length: u64) -> Option<Vec<u8>> {
         return None;
     }
     let mut offset = (at + size) as u64 + first_offset;
+    // Times as shown: less the edit list's start (Media Foundation applies it).
+    time = time.saturating_sub(edit_start(first).unwrap_or(0));
     let mut entries = Vec::with_capacity(count);
     for _ in 0..count {
         let reference = be32(sidx, pos)?;
@@ -790,31 +1015,16 @@ pub fn made_index(first: &[u8], length: u64) -> Option<Vec<u8>> {
         if offset >= length {
             break;
         }
-        entries.push((time, offset));
+        let size = (reference & 0x7FFF_FFFF) as u64;
+        entries.push((time, offset, size));
         time += duration;
-        offset += (reference & 0x7FFF_FFFF) as u64;
+        offset += size;
     }
-    let mut tfra = vec![1, 0, 0, 0];
-    tfra.extend_from_slice(&track.to_be_bytes());
-    // One byte each for the fragment's track, run and sample number.
-    tfra.extend_from_slice(&0u32.to_be_bytes());
-    tfra.extend_from_slice(&(entries.len() as u32).to_be_bytes());
-    for (time, offset) in &entries {
-        tfra.extend_from_slice(&time.to_be_bytes());
-        tfra.extend_from_slice(&offset.to_be_bytes());
-        tfra.extend_from_slice(&[1, 1, 1]);
-    }
-    let boxed = |kind: &[u8; 4], body: &[u8]| {
-        let mut out = ((body.len() + 8) as u32).to_be_bytes().to_vec();
-        out.extend_from_slice(kind);
-        out.extend_from_slice(body);
-        out
-    };
-    let tfra = boxed(b"tfra", &tfra);
-    let whole = (8 + tfra.len() + 16) as u32;
-    let mut mfro = vec![0, 0, 0, 0];
-    mfro.extend_from_slice(&whole.to_be_bytes());
-    Some(boxed(b"mfra", &[tfra, boxed(b"mfro", &mfro)].concat()))
+    Some(SegmentList {
+        track,
+        scale,
+        entries,
+    })
 }
 
 // ---- Decoding ------------------------------------------------------------------------------
@@ -883,6 +1093,18 @@ unsafe fn reader(
                 )?;
             }
         }
+        if let Ok(native) = reader.GetNativeMediaType(video, 0) {
+            let subtype = native.GetGUID(&MF_MT_SUBTYPE).unwrap_or_default();
+            let size = native.GetUINT64(&MF_MT_FRAME_SIZE).unwrap_or(0);
+            let rate = native.GetUINT64(&MF_MT_FRAME_RATE).unwrap_or(0);
+            trace(format!(
+                "native picture {subtype:?}, {}x{}, {}/{} fps (hardware {hardware})",
+                size >> 32,
+                size as u32,
+                rate >> 32,
+                rate as u32
+            ));
+        }
         reader.SetCurrentMediaType(video, None, &wanted)?;
         let current = reader.GetCurrentMediaType(video)?;
         let size = current.GetUINT64(&MF_MT_FRAME_SIZE)?;
@@ -894,6 +1116,7 @@ unsafe fn reader(
 unsafe fn run(
     link: PictureLink,
     refresh: Refresh,
+    key: String,
     start_at: f64,
     first_generation: u64,
     frames: &SyncSender<Frame>,
@@ -907,17 +1130,25 @@ unsafe fn run(
             .ok()
             .map_err(|_| Failure::NoDecoder)?;
         MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(|_| Failure::NoDecoder)?;
-        let file = Ranged::open(link, refresh, stop.clone())?;
-        let offset = file
-            .parts
-            .lock()
-            .unwrap()
-            .get(&0)
-            .map(|first| start_offset(first))
-            .unwrap_or(0.);
+        let file = Ranged::open(link, refresh, stop.clone(), key)?;
+        let offset = std::cell::Cell::new(
+            file.parts
+                .lock()
+                .unwrap()
+                .get(&0)
+                .map(|first| start_offset(first))
+                .unwrap_or(0.),
+        );
+        trace(format!(
+            "file {} bytes, made index {} bytes, start offset {:.4} s",
+            file.length,
+            file.tail.len(),
+            offset.get()
+        ));
         let istream: IStream = HttpStream {
             file: file.clone(),
             at: Mutex::new(0),
+            traced: Default::default(),
         }
         .into();
         let stream = MFCreateMFByteStreamOnStream(&istream).map_err(|_| Failure::NoDecoder)?;
@@ -929,14 +1160,22 @@ unsafe fn run(
         // The graphics card first; software when it cannot.
         let (reader, width, height, hardware) = match reader(&stream, true) {
             Ok((r, w, h)) => (r, w, h, true),
-            Err(_) => {
+            Err(error) => {
+                trace(format!("the graphics card's reader failed: {error}"));
                 let _ = stream.SetCurrentPosition(0);
                 match reader(&stream, false) {
                     Ok((r, w, h)) => (r, w, h, false),
-                    Err(_) => return Err(network_or(Failure::NoDecoder)),
+                    Err(error) => {
+                        trace(format!("the software reader failed: {error}"));
+                        return Err(network_or(Failure::NoDecoder));
+                    }
                 }
             }
         };
+        trace(format!(
+            "reader made: {width}x{height}, hardware {hardware}, after {} ms",
+            began.elapsed().as_millis()
+        ));
         let video = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
         let mut generation = first_generation;
         // Frames before this are decoded only to reach it (a seek lands on the keyframe before).
@@ -945,8 +1184,11 @@ unsafe fn run(
         // fails only when the file could not be read.
         let seek = |at: f64, skip: &mut f64| -> Result<bool, Failure> {
             *skip = at - 0.02;
-            let media = ((at + offset).max(0.) * 1e7) as i64;
-            match reader.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(media)) {
+            file.prefetch(at + offset.get());
+            let media = ((at + offset.get()).max(0.) * 1e7) as i64;
+            let done = reader.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(media));
+            trace(format!("seek to {at:.3} s: {done:?}"));
+            match done {
                 Ok(()) => Ok(true),
                 Err(_) => match file.failed.lock().unwrap().clone() {
                     Some(failure) => Err(failure),
@@ -954,6 +1196,7 @@ unsafe fn run(
                 },
             }
         };
+        let mut zeroed = false;
         let mut at_end = false;
         if start_at > 0.1 {
             at_end = !seek(start_at, &mut skip_before)?;
@@ -990,17 +1233,22 @@ unsafe fn run(
             let mut flags = 0u32;
             let mut stamp = 0i64;
             let mut sample: Option<IMFSample> = None;
-            if reader
-                .ReadSample(
-                    video,
-                    0,
-                    None,
-                    Some(&mut flags),
-                    Some(&mut stamp),
-                    Some(&mut sample),
-                )
-                .is_err()
-            {
+            let read = reader.ReadSample(
+                video,
+                0,
+                None,
+                Some(&mut flags),
+                Some(&mut stamp),
+                Some(&mut sample),
+            );
+            if !opened || read.is_err() {
+                trace(format!(
+                    "ReadSample: {read:?}, flags {flags:#x}, time {:.3} s, a sample {}",
+                    stamp as f64 / 1e7,
+                    sample.is_some()
+                ));
+            }
+            if read.is_err() {
                 return Err(network_or(Failure::NoDecoder));
             }
             if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
@@ -1008,7 +1256,16 @@ unsafe fn run(
                 continue;
             }
             let Some(sample) = sample else { continue };
-            let pts = stamp as f64 / 1e7 - offset;
+            // Read from its start (no seek yet): its first frame is the picture's time 0, what
+            // ever the file says (a delay within half a second).
+            if !zeroed && skip_before < 0. {
+                zeroed = true;
+                let first = stamp as f64 / 1e7;
+                if (first - offset.get()).abs() < 0.5 && first.abs() < 0.5 {
+                    offset.set(first);
+                }
+            }
+            let pts = stamp as f64 / 1e7 - offset.get();
             if pts < skip_before {
                 continue;
             }
@@ -1040,6 +1297,10 @@ unsafe fn run(
             let image = Arc::new(gpui::RenderImage::new(vec![image::Frame::new(picture)]));
             if !opened {
                 opened = true;
+                trace(format!(
+                    "FIRST FRAME at {pts:.3} s, {} ms after the start",
+                    began.elapsed().as_millis()
+                ));
                 let _ = notes.send(Note::Opened {
                     width,
                     height,
@@ -1081,7 +1342,7 @@ unsafe fn run(
 mod tests {
     /// A `moov` with one video track whose edit list cuts 1024 of 15360 (2 frames at 30 fps).
     #[test]
-    fn reads_the_edit_list_offset() {
+    fn an_edit_list_leaves_nothing_to_take_off() {
         fn boxed(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
             let mut out = ((body.len() + 8) as u32).to_be_bytes().to_vec();
             out.extend_from_slice(kind);
@@ -1106,8 +1367,8 @@ mod tests {
             boxed(b"moov", &boxed(b"trak", &trak)),
         ]
         .concat();
-        let offset = super::start_offset(&file);
-        assert!((offset - 1024. / 15360.).abs() < 1e-9, "{offset}");
+        // Media Foundation applies an edit list itself: nothing to take off.
+        assert_eq!(super::start_offset(&file), 0.);
         assert_eq!(super::start_offset(b"nothing here"), 0.);
     }
 

@@ -113,6 +113,10 @@ impl AppView {
             } else if let Some(link) = link {
                 first_run(&view, cx, &dir, &link, &query, pause).await;
             }
+            let count = needle_core::request_cap::count();
+            let line = format!("REQUESTS to other hosts in this run: {count}");
+            needle_core::request_cap::note(&line);
+            log(&dir, line);
             log(&dir, "END");
         })
         .detach();
@@ -648,7 +652,25 @@ async fn video_run(
     let words = query.to_string();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(super::catalogue_ui::search_sources(&host, &words));
+        // The real run asks for songs and videos only (fewer requests); the made-up one for all.
+        let found = if all {
+            super::catalogue_ui::search_sources(&host, &words)
+        } else {
+            catalogue::all(&host)
+                .into_iter()
+                .filter(|s| {
+                    let info = s.info();
+                    info.capabilities.search && super::catalogue_ui::may_ask(&info)
+                })
+                .map(|s| catalogue::SourceResults {
+                    source: s.info(),
+                    results: s
+                        .search(&words, &[catalogue::Kind::Song, catalogue::Kind::Video], 0)
+                        .map_err(|e| format!("{e:#}")),
+                })
+                .collect()
+        };
+        let _ = tx.send(found);
     });
     let found = loop {
         if let Ok(found) = rx.try_recv() {
@@ -702,7 +724,12 @@ async fn video_run(
         cx.notify();
     });
     let pressed = Instant::now();
-    let list = videos.clone();
+    // The real run plays one video (one cover, one picture); the made-up one all of them.
+    let list = if all {
+        videos.clone()
+    } else {
+        videos[..1].to_vec()
+    };
     let _ = view.update(cx, |v, _| v.play_videos(&list, 0, "From the test"));
     log(dir, format!("pressed video \"{}\"", videos[0].title));
     let first = wait(view, cx, Duration::from_secs(60), |v, _| {
@@ -731,6 +758,15 @@ async fn video_run(
     );
     log_video(view, cx, dir, "playing").await;
     shot(cx, dir, "video-look").await;
+    if view
+        .update(cx, |v, _| v.video.frames_shown == 0)
+        .unwrap_or(true)
+    {
+        // No picture within the wait (or the cap): the run ends here.
+        log(dir, "no first frame: the run ends");
+        let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
+        return;
+    }
     if all {
         sleep(cx, 4.).await;
         let _ = view.update(cx, |v, _| v.player.send(Command::Toggle));
@@ -771,7 +807,8 @@ async fn video_run(
                 v.playback.current.as_ref().map_or(0., |c| c.track.duration)
             })
             .unwrap_or(0.);
-        let at = (length * 0.5).clamp(35., 90.);
+        // Back to 10 s: a seek into parts already here (no request for it).
+        let at = 10f64.min(length * 0.5);
         let _ = view.update(cx, |v, _| v.player.send(Command::Seek(at)));
         log(dir, format!("seek to {at:.1}s"));
         sleep(cx, 5.).await;
