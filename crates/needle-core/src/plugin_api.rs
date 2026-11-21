@@ -97,6 +97,8 @@ pub const FUNCTIONS: &[&str] = &[
     "md5",
     "random_text",
     "url_encode",
+    "same_title",
+    "same_artist",
     "secret",
     "set_secret",
     "delete_secret",
@@ -460,6 +462,11 @@ impl HostApi {
             "md5" => Ok(json!(md5_text(&text(0)?))),
             "random_text" => Ok(json!(random_text(number(0)? as i64))),
             "url_encode" => Ok(json!(url_encode(&text(0)?))),
+            "same_title" => Ok(json!(crate::lyrics_match::same_title(&text(0)?, &text(1)?))),
+            "same_artist" => Ok(json!(crate::lyrics_match::same_artist(
+                &text(0)?,
+                &text(1)?
+            ))),
             "secret" => Ok(some(self.secret(&text(0)?)?.map(Value::String))),
             "set_secret" => unit(self.set_secret(&text(0)?, &text(1)?)),
             "delete_secret" => unit(self.delete_secret(&text(0)?)),

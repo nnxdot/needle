@@ -29,6 +29,7 @@ pub mod instance;
 pub mod integrations;
 pub mod js;
 pub mod logfile;
+pub mod lyrics_match;
 pub mod mcp;
 pub mod media;
 #[cfg(windows)]

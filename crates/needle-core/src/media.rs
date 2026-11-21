@@ -321,6 +321,15 @@ fn remember<T: Serialize>(library: &Library, key: &str, value: &T, seconds: i64)
     Ok(())
 }
 
+/// Whether LRCLIB's answer is for `track`: its `trackName` the same title and its
+/// `artistName` the same artist (each only when it says one).
+fn lrclib_fits(value: &Value, track: &Track) -> bool {
+    let title = value["trackName"].as_str().unwrap_or_default();
+    let artist = value["artistName"].as_str().unwrap_or_default();
+    (title.is_empty() || crate::lyrics_match::same_title(&track.title, title))
+        && (artist.is_empty() || crate::lyrics_match::same_artist(&track.artist, artist))
+}
+
 fn lrclib_parse(value: &Value) -> Option<Lyrics> {
     if value["instrumental"].as_bool() == Some(true) {
         return Some(Lyrics {
@@ -480,16 +489,43 @@ fn find_lyrics(
     }
 }
 
+/// Answers kept before the lyrics plugins' versions were part of the key: let go, once a run.
+/// The listener's own lyrics (files, timed or edited lyrics) are never in this table.
+fn forget_unversioned_plugin_lyrics(library: &Library) {
+    static DONE: std::sync::Once = std::sync::Once::new();
+    DONE.call_once(|| {
+        if let Ok(n) = forget_old_plugin_lyrics(library)
+            && n > 0
+        {
+            crate::logfile::info(format!(
+                "Let go of {n} lyrics kept from older lyrics plugins"
+            ));
+        }
+    });
+}
+
+/// Let go of the lyrics plugins' answers kept without the plugins' versions in their key; how
+/// many there were.
+pub(crate) fn forget_old_plugin_lyrics(library: &Library) -> Result<usize> {
+    Ok(library.connection()?.execute(
+        "DELETE FROM cache WHERE key LIKE 'plugin-lyrics:%' AND key NOT LIKE '%@%'",
+        [],
+    )?)
+}
+
 /// The lyrics plugins' answer, kept a month (a day when none had any).
 fn plugin_lyrics(
     library: &Library,
     host: &crate::plugins::PluginHost,
     track: &Track,
 ) -> Result<Option<Lyrics>> {
-    let providers = host.lyrics_plugins();
+    // By id and version: a new version of a plugin asks again, and what an old one gave (the
+    // NetEase plugin before 1.1.0 took another song's lyrics) is never used again.
+    let providers = host.lyrics_plugin_versions();
     if providers.is_empty() {
         return Ok(None);
     }
+    forget_unversioned_plugin_lyrics(library);
     // Each part in JSON, so no two songs share a key ("a:b" + "c" is not "a" + "b:c").
     let key = format!(
         "plugin-lyrics:{}",
@@ -561,7 +597,13 @@ fn lrclib(library: &Library, track: &Track) -> Result<Option<Lyrics>> {
     let found = if response.status() == reqwest::StatusCode::NOT_FOUND {
         None
     } else {
-        lrclib_parse(&response.error_for_status()?.json::<Value>()?)
+        let value = response.error_for_status()?.json::<Value>()?;
+        // LRCLIB's `get` looks the song up by its names: what it gives must be that song.
+        if lrclib_fits(&value, track) {
+            lrclib_parse(&value)
+        } else {
+            None
+        }
     };
     remember(
         library,
