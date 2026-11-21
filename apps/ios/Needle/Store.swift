@@ -323,7 +323,9 @@ final class Store {
         startTicking(every: 0.25)
         followComputer()
 
+        core.logInfo(message: "Streaming: starting")
         streaming.start()
+        core.logInfo(message: "Streaming: started")
         refreshPlugins()
         #if DEBUG
         // Test builds: -demo-library makes the core's three short demo songs in Needle's folder
@@ -353,6 +355,7 @@ final class Store {
         }
         #endif
         Task { await updateWidgets(library: true) }
+        core.logInfo(message: "The app is ready")
     }
 
     // MARK: - Following the core

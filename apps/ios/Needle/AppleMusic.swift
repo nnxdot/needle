@@ -180,29 +180,52 @@ final class AppleMusicLink {
     /// its outside player. No request to Apple and no pass asked unless the listener signed in
     /// before (the core then brings the library up to date, at most every 30 minutes).
     func start(_ core: Needle, register: Bool = true) {
-        pass.setOpen(core.appleMusicUserToken() != nil)
-        core.appleMusicStart(tokens: pass)
-        if register {
-            core.registerOutsidePlayer(name: Self.player, player: AppleMusicHost(self))
+        // Off the main thread: the kept sign-in is read from the system's store, and the source
+        // starts (both may wait). Each step says so in the log.
+        let (pass, host) = (pass, register ? AppleMusicHost(self) : nil)
+        Task.detached {
+            core.logInfo(message: "Apple Music: starting")
+            pass.setOpen(core.appleMusicUserToken() != nil)
+            core.appleMusicStart(tokens: pass)
+            if let host { core.registerOutsidePlayer(name: AppleMusicLink.player, player: host) }
+            let status = core.appleMusicStatus()
+            core.logInfo(message: "Apple Music: started (signed in: \(status.signedIn))")
+            await MainActor.run {
+                self.started = true
+                self.apply(status)
+                if status.signedIn { self.configure() }
+                self.store?.streaming.refresh()
+            }
         }
-        refresh()
-        if status.signedIn { configure() }
     }
+
+    /// Started (`start` is done).
+    @ObservationIgnored private var started = false
 
     #if DEBUG
     /// Test builds (`-fake-apple`): a made-up signed-in state; the real pass stays closed.
     @ObservationIgnored var testStatus: AppleMusicStatus?
     #endif
 
+    /// The core's word on the sign-in again, read off the main thread.
     func refresh() {
-        guard let core = store?.core else { return }
+        guard let core = store?.core, started else { return }
         #if DEBUG
         if let testStatus {
             if testStatus != status { status = testStatus }
             return
         }
         #endif
-        let next = core.appleMusicStatus()
+        Task {
+            let next = await Task.detached { core.appleMusicStatus() }.value
+            apply(next)
+        }
+    }
+
+    private func apply(_ next: AppleMusicStatus) {
+        #if DEBUG
+        if let testStatus { if testStatus != status { status = testStatus }; return }
+        #endif
         if next != status { status = next }
         // The pass follows the sign-in (signed out elsewhere: closed).
         if !signingIn { pass.setOpen(next.signedIn) }
