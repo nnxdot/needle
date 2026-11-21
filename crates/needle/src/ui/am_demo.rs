@@ -135,6 +135,7 @@ const TITLES: [&str; 18] = [
 fn song(n: usize) -> CatalogueSong {
     let (album, artist, year) = ALBUMS[n % ALBUMS.len()];
     CatalogueSong {
+        web_url: String::new(),
         video_id: String::new(),
         video_duration: 0.,
         source: source(),
@@ -228,6 +229,7 @@ fn library_songs() -> Vec<CatalogueSong> {
 fn album(n: usize) -> CatalogueAlbum {
     let (title, artist, year) = ALBUMS[n % ALBUMS.len()];
     CatalogueAlbum {
+        web_url: String::new(),
         source: source(),
         id: format!("album-{n}"),
         title: title.into(),
@@ -247,6 +249,7 @@ fn playlist(n: usize) -> CataloguePlaylist {
         "Quiet Hours",
     ];
     CataloguePlaylist {
+        web_url: String::new(),
         source: source(),
         id: format!("p.demo{n}"),
         title: names[n % names.len()].into(),
@@ -258,6 +261,7 @@ fn playlist(n: usize) -> CataloguePlaylist {
 
 fn artist(name: &str, n: usize) -> CatalogueArtist {
     CatalogueArtist {
+        web_url: String::new(),
         source: source(),
         id: format!("artist-{}", name.len()),
         name: name.into(),

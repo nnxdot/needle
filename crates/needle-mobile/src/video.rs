@@ -37,6 +37,10 @@ pub struct CatalogueVideo {
     /// The source's word for it ("omv" for an official video), when it says one.
     pub kind: String,
     pub explicit: bool,
+    /// Its own page on the service (https; "" when there is none): show "Open in <source
+    /// name>" and open it in the system's browser.
+    #[uniffi(default = "")]
+    pub web_url: String,
 }
 
 impl From<core::CatalogueVideo> for CatalogueVideo {
@@ -54,6 +58,7 @@ impl From<core::CatalogueVideo> for CatalogueVideo {
             song_duration: v.song_duration,
             kind: v.kind,
             explicit: v.explicit,
+            web_url: v.web_url,
         }
     }
 }
@@ -72,6 +77,7 @@ impl CatalogueVideo {
             song_duration: self.song_duration,
             kind: self.kind.clone(),
             explicit: self.explicit,
+            web_url: core::web_url(&self.web_url),
         }
     }
 }
@@ -340,6 +346,7 @@ mod tests {
                     title: "Girls".into(),
                     video_id: "v1".into(),
                     video_duration: 200.,
+                    web_url: "https://videos.example.com/s1".into(),
                     ..Default::default()
                 }],
                 videos: vec![core::CatalogueVideo {
@@ -348,6 +355,7 @@ mod tests {
                     title: "Girls".into(),
                     song_id: "s1".into(),
                     duration: 200.,
+                    web_url: "https://videos.example.com/v1".into(),
                     ..Default::default()
                 }],
                 ..Default::default()
@@ -400,6 +408,23 @@ mod tests {
         assert_eq!(group.videos.len(), 1);
         assert_eq!(group.videos[0].key, "bridge-video-test:v1");
         assert_eq!(group.videos[0].song_id, "s1");
+        // Each item's own page reaches the app, and the playing (or queued) song's too.
+        assert_eq!(group.songs[0].web_url, "https://videos.example.com/s1");
+        assert_eq!(group.videos[0].web_url, "https://videos.example.com/v1");
+        let track = core::song_track(&group.songs[0].to_core());
+        assert_eq!(
+            crate::Song::from(&track).web_url,
+            "https://videos.example.com/s1"
+        );
+        let video = core::video_track(&group.videos[0].to_core());
+        assert_eq!(
+            crate::Song::from(&video).web_url,
+            "https://videos.example.com/v1"
+        );
+        // A link an app hands back that is not a plain https one is dropped.
+        let mut bad = group.songs[0].clone();
+        bad.web_url = "javascript:alert(1)".into();
+        assert_eq!(bad.to_core().web_url, "");
         // A page's own sentence comes back as it is.
         let error = needle
             .catalogue_artist("bridge-video-test".into(), "r1".into())

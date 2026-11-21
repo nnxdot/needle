@@ -135,10 +135,14 @@ pub struct CatalogueSong {
     pub video_id: String,
     #[uniffi(default = 0.0)]
     pub video_duration: f64,
+    /// Its own page on the service (https; "" when there is none): show "Open in <source
+    /// name>" and open it in the system's browser.
+    #[uniffi(default = "")]
+    pub web_url: String,
 }
 
 impl CatalogueSong {
-    fn to_core(&self) -> core::CatalogueSong {
+    pub(crate) fn to_core(&self) -> core::CatalogueSong {
         core::CatalogueSong {
             source: self.source.to_core(),
             id: self.id.clone(),
@@ -156,6 +160,7 @@ impl CatalogueSong {
             explicit: self.explicit,
             video_id: self.video_id.clone(),
             video_duration: self.video_duration,
+            web_url: core::web_url(&self.web_url),
         }
     }
 }
@@ -172,6 +177,10 @@ pub struct CatalogueAlbum {
     pub cover: String,
     pub year: i64,
     pub count: i64,
+    /// Its own page on the service (https; "" when there is none): show "Open in <source
+    /// name>" and open it in the system's browser.
+    #[uniffi(default = "")]
+    pub web_url: String,
 }
 
 #[derive(Clone, uniffi::Record)]
@@ -182,6 +191,10 @@ pub struct CatalogueArtist {
     pub id: String,
     pub name: String,
     pub cover: String,
+    /// Its own page on the service (https; "" when there is none): show "Open in <source
+    /// name>" and open it in the system's browser.
+    #[uniffi(default = "")]
+    pub web_url: String,
 }
 
 #[derive(Clone, uniffi::Record)]
@@ -194,6 +207,10 @@ pub struct CataloguePlaylist {
     pub owner: String,
     pub cover: String,
     pub count: i64,
+    /// Its own page on the service (https; "" when there is none): show "Open in <source
+    /// name>" and open it in the system's browser.
+    #[uniffi(default = "")]
+    pub web_url: String,
 }
 
 /// One source's part of a search (Search shows one group per source, beside "On your
@@ -371,6 +388,7 @@ impl Needle {
             library_id,
             video_id: song.video_id,
             video_duration: song.video_duration,
+            web_url: song.web_url,
         }
     }
 
@@ -395,6 +413,7 @@ fn album(a: core::CatalogueAlbum) -> CatalogueAlbum {
         cover: a.cover,
         year: a.year,
         count: a.count,
+        web_url: a.web_url,
     }
 }
 
@@ -405,6 +424,7 @@ fn artist(a: core::CatalogueArtist) -> CatalogueArtist {
         id: a.id,
         name: a.name,
         cover: a.cover,
+        web_url: a.web_url,
     }
 }
 
@@ -417,6 +437,7 @@ fn playlist(p: core::CataloguePlaylist) -> CataloguePlaylist {
         owner: p.owner,
         cover: p.cover,
         count: p.count,
+        web_url: p.web_url,
     }
 }
 
