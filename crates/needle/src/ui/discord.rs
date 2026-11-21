@@ -3,6 +3,24 @@
 use super::AppView;
 use needle_core::discord::{Activity, Layout, Presence};
 
+/// What "now playing" is sent once for: one play (a song and its music video are one play,
+/// so a Song | Video switch sends nothing again).
+fn now_playing_key(track: &needle_core::model::Track) -> String {
+    needle_core::video::listen_key(track)
+}
+
+/// The names Discord shows: the song's (a video of a song shows its song's title, artist and
+/// album, so a switch does not flicker to the upload's title and back).
+fn told_names(track: &needle_core::model::Track) -> (String, String, String) {
+    let (title, artist, album) = needle_core::video::told_names(track);
+    let artist = if artist.trim().is_empty() {
+        track.display_artist().to_string()
+    } else {
+        artist
+    };
+    (title, artist, album)
+}
+
 /// The Discord application Needle appears as (discord.com/developers/applications).
 pub const APP_ID: &str = "1552097597454295110";
 
@@ -22,7 +40,7 @@ impl AppView {
             .as_ref()
             .filter(|_| enabled && self.playback.playing)
             .map(|item| &item.track);
-        let key = song.map(|t| t.id.clone());
+        let key = song.map(now_playing_key);
         if key == self.now_playing_sent {
             return;
         }
@@ -79,10 +97,11 @@ impl AppView {
             .map(|item| {
                 let track = &item.track;
                 let started = now - self.playback.position.round() as i64;
+                let (title, artist, album) = told_names(track);
                 Activity {
-                    title: needle_core::video::shown_title(track),
-                    artist: track.display_artist().to_string(),
-                    album: track.album.clone(),
+                    title,
+                    artist,
+                    album,
                     started,
                     ends: (track.duration > 0.).then(|| started + track.duration.round() as i64),
                     paused: !self.playback.playing,
@@ -109,5 +128,53 @@ impl AppView {
             presence.set(activity);
             self.discord_sent = key;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use needle_core::catalogue::{
+        CatalogueSong, CatalogueVideo, ItemSource, SourceKind, song_track, video_track,
+    };
+
+    /// A song and its music video are one play: "now playing" is sent once across a Song |
+    /// Video switch, and Discord shows the same names on both sides.
+    #[test]
+    fn a_switch_is_one_now_playing() {
+        let source = ItemSource {
+            id: "sample".into(),
+            name: "Sample".into(),
+            mark: None,
+            kind: SourceKind::Catalogue,
+        };
+        let song = CatalogueSong {
+            source: source.clone(),
+            id: "s1".into(),
+            title: "Made My Night".into(),
+            artist: "Le Sample".into(),
+            album: "Night".into(),
+            video_id: "v1".into(),
+            duration: 167.,
+            ..Default::default()
+        };
+        let video = CatalogueVideo {
+            source,
+            id: "v1".into(),
+            title: "Made My Night (Official Video)".into(),
+            artist: "Le Sample".into(),
+            song_id: "s1".into(),
+            duration: 167.,
+            ..Default::default()
+        };
+        let (song, video) = (song_track(&song), video_track(&video));
+        assert_ne!(song.id, video.id);
+        assert_eq!(
+            super::now_playing_key(&song),
+            super::now_playing_key(&video)
+        );
+        let (title, artist, _) = super::told_names(&video);
+        assert_eq!(title, "Made My Night");
+        assert_eq!(artist, "Le Sample");
+        assert_eq!(super::told_names(&song).0, title);
     }
 }
