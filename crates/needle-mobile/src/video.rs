@@ -251,9 +251,24 @@ impl Needle {
 
     /// How far the sound output plays behind, in seconds, as the device reports it
     /// (`AVAudioSession.outputLatency`, Android's `AudioTrack` latency, Bluetooth): the clock
-    /// carries it.
+    /// carries it. A value below 0 goes back to what the core's output knows (Windows: the
+    /// shared device period or the exclusive buffer; elsewhere 0, not known).
     pub fn set_output_latency(&self, seconds: f64) {
         video::set_output_latency(seconds);
+    }
+
+    /// Ask (at start) that a video's sound waits at its start until the app says its picture
+    /// has its first frame (`picture_state(true)`), for at most 1.5 s. A seek never waits: the
+    /// sound goes on and the picture catches up. Off until asked.
+    pub fn set_picture_hold(&self, on: bool) {
+        video::set_hold_for_picture(on);
+    }
+
+    /// The playing video's picture: waiting (false) or ready with its first frame (true).
+    pub fn picture_state(&self, ready: bool) {
+        if let Some(current) = self.player.state().current {
+            video::set_picture_state(&current.track.id, ready);
+        }
     }
 
     /// What this app can do with a video's picture: "apart" (it shows the picture in time with
@@ -383,6 +398,9 @@ mod tests {
         assert!(needle.fresh_picture(true).unwrap().is_none());
         assert!(!needle.playback_clock().playing);
         needle.set_output_latency(0.15);
+        needle.set_output_latency(-1.);
+        needle.set_picture_hold(false);
+        needle.picture_state(true);
         needle.set_video_shape("none".into());
         needle.shutdown();
     }

@@ -11,6 +11,17 @@
 //! version left behind ends its listen there. So a video's play counts for the video, and the
 //! song gets a play only when the listener heard enough of the song itself.
 //!
+//! **The other version's own data:** what the player played before the switch, else the
+//! queue, else the library's row, else what the source's lists gave lately; else, for a song,
+//! the source is asked once (`song(id)`, on a helper thread) and the queue's copy and the
+//! playing item take its title, artists, album, cover, length and ids when it answers. Until
+//! then the item shows the pair's artist and no title (never the other version's). A source
+//! has no call for one video's data: a video known only by its id keeps the artist alone.
+//!
+//! **The picture's first frame:** an app may ask (`video::set_hold_for_picture`) that a video's
+//! sound waits at its start until the app says its picture has its first frame
+//! (`video::set_picture_state`), for at most `video::HOLD_MAX`. A seek never waits.
+//!
 //! **The clock** is made fresh at every tick (the plain read, `PlaybackState::clock`) and told
 //! to the app's listener at once on every change: play, pause, seek, a new rate, a stall (the
 //! sound waits for data, or its time stands while it should move), its resume, and a new item.
@@ -31,6 +42,18 @@ pub(super) struct ClockState {
     item: Option<String>,
     /// A seek happened since: tell, even if the time looks right.
     pub(super) dirty: bool,
+    /// The versions left at a switch, by library id: what a switch back plays.
+    left_behind: HashMap<String, Track>,
+    /// A version's own data the source gave (by library id), for the tick to put in place.
+    details: Arc<Mutex<Vec<(String, Track)>>>,
+    /// Tests ask their own source for a song.
+    #[cfg(test)]
+    pub(super) song_finder: Option<Arc<crate::catalogue::SongFinder>>,
+    /// A video's sound held at its start for its picture: its item and since when.
+    hold: Option<(String, Instant)>,
+    /// Tests wait less than `video::HOLD_MAX`.
+    #[cfg(test)]
+    pub(super) hold_max: Option<Duration>,
 }
 
 /// How far the time may wander from the last clock told before the app is told again.
@@ -49,15 +72,36 @@ impl Worker {
         }
     }
 
+    /// How far the sound is behind its position: what the app said, else what the output knows
+    /// (Windows: WASAPI's shared period, or the exclusive output's buffer; elsewhere 0, not
+    /// known; a speaker on the network: in the position already).
+    fn output_latency(&self) -> f64 {
+        if let Some(said) = video::app_output_latency() {
+            return said;
+        }
+        #[cfg(windows)]
+        if self.exclusive.is_some() {
+            return crate::exclusive::LATENCY_US.load(std::sync::atomic::Ordering::SeqCst) as f64
+                / 1e6;
+        }
+        if self.platform.is_some() {
+            return 0.;
+        }
+        self.output.as_ref().map_or(0., |o| o.latency)
+    }
+
     /// Make the clock at `position`, keep it for the plain read, and tell the app when it
     /// changed.
     pub(super) fn publish_clock(&mut self, position: f64) {
+        self.take_details();
+        self.hold_tick();
         let item = self
             .loading
             .as_ref()
             .or(self.queue.active.as_ref())
             .map(|i| i.track.id.clone());
         let waiting = self.loading.is_some()
+            || self.clock.hold.is_some()
             || self.outside_loading()
             || self.pending_seek.is_some()
             || self.stream_waiting();
@@ -68,7 +112,7 @@ impl Worker {
             rate: self.clock_rate(),
             playing: self.playing,
             waiting,
-            output_latency: video::output_latency(),
+            output_latency: self.output_latency(),
             generation: self.clock.generation,
         };
         let changed = match &self.clock.told {
@@ -109,20 +153,16 @@ impl Worker {
         let Some(active) = self.queue.active.clone().or_else(|| self.loading.clone()) else {
             return Ok(());
         };
-        let Some(mut other) = video::other_version(&active.track) else {
+        let Some(other) = video::other_version(&active.track) else {
             return Ok(());
         };
-        // A song that is in the library plays as its own row (its ratings, its plays).
-        if !video::is_video(&other)
-            && let Ok(Some(row)) = self.library.track(&other.id)
-            && !row.missing
-        {
-            let ids = other.catalogue.take();
-            other = Track {
-                catalogue: row.catalogue.clone().or(ids),
-                ..row
-            };
+        let other = self.known_version(other);
+        if self.clock.left_behind.len() > 100 {
+            self.clock.left_behind.clear();
         }
+        self.clock
+            .left_behind
+            .insert(active.track.id.clone(), active.track.clone());
         let start = if video::same_length(active.track.duration, other.duration) {
             self.position()
         } else {
@@ -148,6 +188,186 @@ impl Worker {
         self.clock.dirty = true;
         Ok(())
     }
+}
+
+impl Worker {
+    /// The other version as fully as it is known (see the notes at the top); a song known only
+    /// by its id is asked of its source, on a helper thread.
+    fn known_version(&mut self, other: Track) -> Track {
+        // What played before the switch.
+        if let Some(before) = self.clock.left_behind.get(&other.id) {
+            return before.clone();
+        }
+        // The queue: played before, up next, the Repeat list.
+        let queued = self
+            .queue
+            .previous
+            .iter()
+            .rev()
+            .chain(self.queue.cycle.iter())
+            .chain(self.queue.pending.iter())
+            .chain(self.queue.staged.iter())
+            .chain(self.queue.repeat_tail.iter())
+            .find(|i| i.track.id == other.id && !i.track.title.is_empty());
+        if let Some(item) = queued {
+            return item.track.clone();
+        }
+        let is_video = video::is_video(&other);
+        // The library's own row (its ratings, its plays).
+        if !is_video
+            && let Ok(Some(row)) = self.library.track(&other.id)
+            && !row.missing
+        {
+            let ids = other.catalogue.clone();
+            return Track {
+                catalogue: row.catalogue.clone().or(ids),
+                ..row
+            };
+        }
+        let Some((source, id)) = other.source().map(|(s, i)| (s.to_string(), i)) else {
+            return other;
+        };
+        // What the source's lists gave lately.
+        if is_video {
+            let video_id = id.strip_prefix(video::PREFIX).unwrap_or(&id).to_string();
+            if let Some(found) = crate::catalogue::seen_video(&source, &video_id) {
+                return crate::catalogue::video_track(&found);
+            }
+            crate::logfile::info(
+                "A music video known only by its id: its source has no call for one video's data",
+            );
+            return other;
+        }
+        if let Some(found) = crate::catalogue::seen_song(&source, &id) {
+            return with_pair(crate::catalogue::song_track(&found), &other);
+        }
+        // Ask the source, once, beside the playback.
+        #[cfg(test)]
+        let finder = self
+            .clock
+            .song_finder
+            .clone()
+            .or_else(crate::catalogue::song_finder);
+        #[cfg(not(test))]
+        let finder = crate::catalogue::song_finder();
+        if let Some(finder) = finder {
+            let (details, wanted) = (self.clock.details.clone(), other.clone());
+            std::thread::spawn(move || {
+                if let Some(song) = finder(&source, &id) {
+                    let track = with_pair(crate::catalogue::song_track(&song), &wanted);
+                    details
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push((wanted.id.clone(), track));
+                }
+            });
+        }
+        other
+    }
+
+    /// Put a version's own data, when its source answered, on every copy of it in the queue
+    /// and on its listen.
+    fn take_details(&mut self) {
+        let found: Vec<(String, Track)> =
+            std::mem::take(&mut *self.clock.details.lock().unwrap_or_else(|e| e.into_inner()));
+        if found.is_empty() {
+            return;
+        }
+        for (id, track) in found {
+            let fill = |item: &mut QueueItem| {
+                if item.track.id != id {
+                    return;
+                }
+                let own = &mut item.track;
+                own.title = track.title.clone();
+                own.artist = track.artist.clone();
+                own.album = track.album.clone();
+                own.album_artist = track.album_artist.clone();
+                own.year = track.year;
+                own.track_number = track.track_number;
+                own.disc = track.disc;
+                if track.duration > 0. {
+                    own.duration = track.duration;
+                }
+                if own.format.is_empty() {
+                    own.format = track.format.clone();
+                }
+                own.catalogue = track.catalogue.clone();
+            };
+            self.queue.active.iter_mut().for_each(fill);
+            self.loading.iter_mut().for_each(fill);
+            self.queue.staged.iter_mut().for_each(fill);
+            self.queue.pending.iter_mut().for_each(fill);
+            self.queue.previous.iter_mut().for_each(fill);
+            self.queue.repeat_tail.iter_mut().for_each(fill);
+            if let Some(listen) = self.listen.as_mut().filter(|l| l.track_id == id) {
+                listen.title = track.title.clone();
+                listen.artist = track.artist.clone();
+                listen.album = track.album.clone();
+                if listen.duration <= 0. {
+                    listen.duration = track.duration;
+                }
+            }
+        }
+        self.queue.touch();
+    }
+
+    /// Whether a video's sound waits at its start for its picture: the app asked for it, the
+    /// app shows the picture, and the sound starts from nothing (not a seek, not a song that
+    /// runs into the next).
+    pub(super) fn begins_held(&mut self, item: &QueueItem) -> bool {
+        let empty = self.sink.as_ref().is_some_and(|s| s.empty());
+        if !(video::hold_for_picture()
+            && video::shows_picture(&item.track)
+            && self.playing
+            && empty)
+        {
+            return false;
+        }
+        self.clock.hold = Some((item.track.id.clone(), Instant::now()));
+        true
+    }
+
+    /// A held start goes on once the picture is ready, or after the longest wait.
+    fn hold_tick(&mut self) {
+        let Some((id, since)) = self.clock.hold.clone() else {
+            return;
+        };
+        let playing_it = self
+            .loading
+            .as_ref()
+            .or(self.queue.active.as_ref())
+            .is_some_and(|i| i.track.id == id);
+        if !self.playing || !playing_it {
+            self.clock.hold = None;
+            return;
+        }
+        #[cfg(test)]
+        let most = self.clock.hold_max.unwrap_or(video::HOLD_MAX);
+        #[cfg(not(test))]
+        let most = video::HOLD_MAX;
+        if video::picture_ready(&id) == Some(true) || since.elapsed() >= most {
+            self.clock.hold = None;
+            if let Some(sink) = &self.sink {
+                sink.play();
+            }
+        }
+    }
+}
+
+/// A song's own data with the pair's ids kept (its video).
+fn with_pair(mut found: Track, wanted: &Track) -> Track {
+    if let (Some(ids), Some(want)) = (found.catalogue.as_mut(), wanted.catalogue.as_ref()) {
+        if ids.video_id.is_empty() {
+            ids.video_id = want.video_id.clone();
+        }
+        if ids.other_length <= 0. {
+            ids.other_length = want.other_length;
+        }
+    } else if found.catalogue.is_none() {
+        found.catalogue = wanted.catalogue.clone();
+    }
+    found
 }
 
 #[cfg(test)]
@@ -401,6 +621,7 @@ mod tests {
     /// lengths are within 2 s, else the start; playing or paused as before.
     #[test]
     fn the_switch_keeps_the_place_and_the_position_rule() {
+        let _shape = crate::video::shape_lock();
         let mut s = setup();
         let (song, video) = pair_items(30.);
         let mut list = vec![song.clone()];
@@ -440,10 +661,13 @@ mod tests {
                 .as_ref()
                 .is_some_and(|i| i.track.id == song.track.id)
         });
-        // A video of another length starts at its start.
+        // A video of another length starts at its start (a new pair with the same ids: what
+        // the player keeps of the first one is let go).
         let (song, video) = pair_items(45.);
         s.rig.run(Command::PlayAt(vec![song.clone()], 0));
         s.rig.until_active(&song.track.id);
+        s.rig.worker.clock.left_behind.clear();
+        s.rig.worker.queue.previous.clear();
         s.rig.run(Command::Toggle);
         s.rig.run(Command::Seek(12.));
         s.rig.run(Command::SwitchVersion);
@@ -520,5 +744,250 @@ mod tests {
         s.rig.until_active("file");
         s.rig.worker.tick().unwrap();
         assert!(told.lock().unwrap().last().unwrap().generation > faster.generation);
+    }
+
+    /// The item playing now (still opening, or on the output).
+    fn now(w: &Worker) -> Track {
+        w.loading
+            .as_ref()
+            .or(w.queue.active.as_ref())
+            .unwrap()
+            .track
+            .clone()
+    }
+
+    fn picture(track: &Track) -> &str {
+        track.catalogue.as_ref().map_or("", |c| c.picture.as_str())
+    }
+
+    /// The switch shows each version's own data: a video's song known only by its id is asked
+    /// of its source once (the artist alone until it answers, never the video's title); a
+    /// switch back plays what played before; what the source's lists gave lately is used
+    /// without asking.
+    #[test]
+    fn the_switch_shows_each_versions_own_data() {
+        let _shape = crate::video::shape_lock();
+        let mut s = setup();
+        let video = CatalogueVideo {
+            source: source(),
+            id: "v7".into(),
+            title: "Girls (Video)".into(),
+            artist: "Band".into(),
+            duration: 30.,
+            cover: "http://pictures/wide-7".into(),
+            song_id: "s7".into(),
+            song_duration: 30.,
+            ..Default::default()
+        };
+        let song = CatalogueSong {
+            source: source(),
+            id: "s7".into(),
+            title: "Girls".into(),
+            artist: "Band".into(),
+            album: "The Album".into(),
+            cover: "http://pictures/cover-7".into(),
+            duration: 30.,
+            video_id: "v7".into(),
+            video_duration: 30.,
+            ..Default::default()
+        };
+        // The source answers when the test lets it, so the wait can be seen.
+        let (answer, gate) = crossbeam_channel::unbounded::<()>();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let (count, given) = (asked.clone(), song.clone());
+        s.rig.worker.clock.song_finder = Some(Arc::new(move |source: &str, id: &str| {
+            let _ = gate.recv_timeout(Duration::from_secs(10));
+            count.fetch_add(1, Ordering::SeqCst);
+            (source == SOURCE && id == "s7").then(|| given.clone())
+        }));
+        let item = |track| QueueItem {
+            track,
+            reason: "test".into(),
+        };
+        let video_item = item(catalogue::video_track(&video));
+        let song_id = catalogue::song_track(&song).id;
+        s.rig.run(Command::PlayAt(vec![video_item.clone()], 0));
+        s.rig.until_active(&video_item.track.id);
+        // Video to song: the artist only, until the source answers.
+        s.rig.run(Command::SwitchVersion);
+        let waiting = now(&s.rig.worker);
+        assert_eq!(waiting.id, song_id);
+        assert_eq!(waiting.title, "", "never the video's title");
+        assert_eq!(waiting.artist, "Band");
+        assert_eq!(waiting.album, "");
+        answer.send(()).unwrap();
+        s.rig
+            .until("the song's own data", |w| now(w).title == "Girls");
+        let own = now(&s.rig.worker);
+        assert_eq!(
+            (own.artist.as_str(), own.album.as_str()),
+            ("Band", "The Album")
+        );
+        assert_eq!(picture(&own), "http://pictures/cover-7");
+        assert_eq!(
+            own.catalogue.as_ref().unwrap().video_id,
+            "v7",
+            "its pair is kept"
+        );
+        assert!((own.duration - 30.).abs() < 1e-9);
+        s.rig.until("the state", |w| {
+            w.state
+                .lock()
+                .unwrap()
+                .current
+                .as_ref()
+                .is_some_and(|c| c.track.title == "Girls")
+        });
+        if let Some(listen) = &s.rig.worker.listen {
+            assert_eq!(
+                listen.title, "Girls",
+                "the play is kept under the song's title"
+            );
+        }
+        // Song back to video: what played before, with its title and wide picture.
+        s.rig.run(Command::SwitchVersion);
+        let back = now(&s.rig.worker);
+        assert_eq!(back.id, video_item.track.id);
+        assert_eq!(back.title, "Girls (Video)");
+        assert_eq!(picture(&back), "http://pictures/wide-7");
+        // And to the song again: known now, no second question.
+        s.rig.run(Command::SwitchVersion);
+        assert_eq!(now(&s.rig.worker).title, "Girls");
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "the source was asked once");
+        // What the source's lists gave lately: song to video, and video to song.
+        let video = CatalogueVideo {
+            id: "v8".into(),
+            title: "Other (Video)".into(),
+            cover: "http://pictures/wide-8".into(),
+            song_id: "s8".into(),
+            ..video
+        };
+        let song = CatalogueSong {
+            id: "s9".into(),
+            title: "Third".into(),
+            album: "Third Album".into(),
+            video_id: "v9".into(),
+            ..song
+        };
+        catalogue::remember(std::slice::from_ref(&song), std::slice::from_ref(&video));
+        let song8 = CatalogueSong {
+            id: "s8".into(),
+            title: "Other".into(),
+            video_id: "v8".into(),
+            ..song.clone()
+        };
+        let song8 = item(catalogue::song_track(&song8));
+        s.rig.run(Command::PlayAt(vec![song8.clone()], 0));
+        s.rig.until_active(&song8.track.id);
+        s.rig.run(Command::SwitchVersion);
+        let seen = now(&s.rig.worker);
+        assert_eq!(seen.title, "Other (Video)");
+        assert_eq!(picture(&seen), "http://pictures/wide-8");
+        let video9 = CatalogueVideo {
+            id: "v9".into(),
+            title: "Third (Video)".into(),
+            song_id: "s9".into(),
+            ..video
+        };
+        let video9 = item(catalogue::video_track(&video9));
+        s.rig.run(Command::PlayAt(vec![video9.clone()], 0));
+        s.rig.until_active(&video9.track.id);
+        s.rig.run(Command::SwitchVersion);
+        let seen = now(&s.rig.worker);
+        assert_eq!(
+            (seen.title.as_str(), seen.album.as_str()),
+            ("Third", "Third Album")
+        );
+        assert_eq!(
+            asked.load(Ordering::SeqCst),
+            1,
+            "no question for what was seen"
+        );
+    }
+
+    /// "Hold the sound for the picture": a video's start waits (paused, the clock waiting)
+    /// until the app says its picture is ready, or for the longest wait; a seek never waits.
+    #[test]
+    fn a_videos_start_waits_for_its_picture() {
+        let _shape = crate::video::shape_lock();
+        let mut s = setup();
+        crate::video::set_shape(Shape::Apart);
+        crate::video::set_hold_for_picture(true);
+        s.rig.worker.clock.hold_max = Some(Duration::from_secs(8));
+        let (_, video) = pair_items(30.);
+        let id = video.track.id.clone();
+        s.rig.run(Command::PlayAt(vec![video.clone()], 0));
+        // A held start is not on the output yet: wait for the hold, not for the start.
+        s.rig.until("the hold", |w| w.clock.hold.is_some());
+        for _ in 0..30 {
+            s.rig.worker.tick().unwrap();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let sink = s.rig.worker.sink.clone().unwrap();
+        assert!(sink.is_paused(), "the sound waits for the picture");
+        assert!(s.rig.state().playing, "it still says it plays");
+        assert!(s.rig.state().clock.waiting, "the clock waits");
+        assert_eq!(
+            playing_id(&s.rig).as_deref(),
+            Some(id.as_str()),
+            "the app sees the video it is to say \"ready\" for"
+        );
+        assert!(s.rig.state().position < 0.01);
+        crate::video::set_picture_state(&id, true);
+        s.rig.worker.tick().unwrap();
+        assert!(!sink.is_paused(), "the picture is ready: the sound goes");
+        s.rig.until_active(&id);
+        s.rig.worker.tick().unwrap();
+        assert!(!s.rig.state().clock.waiting);
+        s.rig.until("the sound moves", |w| w.position() > 0.5);
+        // A seek goes on at once: the picture catches up.
+        s.rig.run(Command::Seek(10.));
+        s.rig.worker.tick().unwrap();
+        assert!(!sink.is_paused() && s.rig.worker.clock.hold.is_none());
+        // No word from the app: the sound goes after the longest wait.
+        s.rig.worker.clock.hold_max = Some(Duration::from_millis(150));
+        s.rig.run(Command::PlayAt(vec![video.clone()], 0));
+        s.rig.until("the hold", |w| w.clock.hold.is_some());
+        let held = Instant::now();
+        s.rig.until("the longest wait", |w| {
+            w.sink.as_ref().is_some_and(|s| !s.is_paused())
+        });
+        assert!(held.elapsed() < Duration::from_secs(5));
+        assert!(s.rig.worker.clock.hold.is_none());
+        // Off (as it is until asked): no wait.
+        crate::video::set_hold_for_picture(false);
+        s.rig.run(Command::PlayAt(vec![video.clone()], 0));
+        s.rig.until_active(&id);
+        s.rig.worker.tick().unwrap();
+        assert!(s.rig.worker.clock.hold.is_none());
+        assert!(!s.rig.worker.sink.as_ref().unwrap().is_paused());
+        crate::video::set_shape(Shape::None);
+    }
+
+    /// The clock's output delay: what the app said, else what the output knows.
+    #[test]
+    fn the_clock_carries_the_outputs_delay() {
+        let _shape = crate::video::shape_lock();
+        let mut s = setup();
+        let (song, _) = pair_items(30.);
+        s.rig.run(Command::PlayAt(vec![song.clone()], 0));
+        s.rig.until_active(&song.track.id);
+        s.rig.worker.output.as_mut().unwrap().latency = 0.03;
+        s.rig.worker.tick().unwrap();
+        assert!((s.rig.state().clock.output_latency - 0.03).abs() < 1e-9);
+        crate::video::set_output_latency(0.2);
+        s.rig.worker.tick().unwrap();
+        assert!(
+            (s.rig.state().clock.output_latency - 0.2).abs() < 1e-9,
+            "the app's wins"
+        );
+        crate::video::set_output_latency(-1.);
+        s.rig.worker.tick().unwrap();
+        assert!((s.rig.state().clock.output_latency - 0.03).abs() < 1e-9);
+        // What Windows tells of the shared output (none on a machine with no sound device).
+        #[cfg(windows)]
+        if let Some(latency) = crate::exclusive::shared_latency(None) {
+            assert!(latency > 0. && latency < 0.5, "{latency}");
+        }
     }
 }
