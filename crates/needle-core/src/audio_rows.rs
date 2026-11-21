@@ -642,4 +642,48 @@ mod tests {
         assert_eq!(plays.len(), 1, "one play for the whole song: {plays:?}");
         assert!(plays[0].1);
     }
+
+    /// A source's song and a music video of it, not in the library: their cover links come back
+    /// with the queue after a restart (no list needed), and the play keeps its cover for history.
+    #[test]
+    fn covers_come_back_after_a_restart() {
+        let mut s = super::super::video_run::tests::setup();
+        let (mut song, mut video) = pair_items_as("130", 30.);
+        song.track.catalogue.as_mut().unwrap().picture = "https://covers.example/s130.jpg".into();
+        crate::video::fill_from_song(&mut video.track, &song.track);
+        let cover = Some("https://covers.example/s130.jpg".to_string());
+        s.rig
+            .run(Command::PlayAt(vec![song.clone(), video.clone()], 0));
+        s.rig.until_active(&song.track.id);
+        assert_eq!(
+            s.rig.worker.listen.as_ref().map(|l| l.cover.clone()),
+            cover.clone(),
+            "the play keeps its cover"
+        );
+        s.rig.run(Command::Toggle);
+        assert!(!s.rig.worker.handle(Command::Shutdown).unwrap());
+        let library = s.rig.worker.library.clone();
+        let again = Worker::new(
+            library,
+            Arc::new(Mutex::new(PlaybackState::default())),
+            Settings::default(),
+            Box::new(super::super::tests::FakeOpener::with(
+                &["Speakers"],
+                Some("Speakers"),
+            )),
+        );
+        let active = again.queue.active.clone().expect("the queue comes back");
+        assert_eq!(active.track.id, song.track.id);
+        assert_eq!(crate::video::small_cover_link(&active.track), cover);
+        let next = again.queue.upcoming();
+        let restored = next
+            .iter()
+            .find(|i| i.track.id == video.track.id)
+            .expect("the video comes back");
+        assert_eq!(
+            crate::video::small_cover_link(&restored.track),
+            cover,
+            "the video wears its song's cover"
+        );
+    }
 }

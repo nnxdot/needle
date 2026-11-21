@@ -1934,6 +1934,7 @@ mod tests {
             artist: "IVE".into(),
             album: "REVIVE+".into(),
             album_artist: "IVE".into(),
+            cover: String::new(),
             started_at: 1_700_000_000,
             listened_seconds: 120.,
             duration: 179.,

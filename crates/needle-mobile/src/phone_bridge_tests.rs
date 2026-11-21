@@ -388,3 +388,79 @@ fn phone_timed_lyrics_follow_the_shift_on_the_video() {
     );
     needle.shutdown();
 }
+
+/// The small cover's link reaches the phones with the song itself (no list needed): a source's
+/// song not in the library, an Apple Music song, a music video (its song's cover; none while
+/// that is not known), a history row of a song not in the library, and the Mac's song up next.
+#[test]
+fn songs_carry_their_cover_link() {
+    let cover = |id: &str, source: &str| CatalogueSong {
+        source: ItemSource {
+            id: source.into(),
+            name: "Pretend".into(),
+            mark: None,
+            kind: SourceKind::BuiltIn,
+        },
+        id: id.into(),
+        title: format!("Song {id}"),
+        artist: "Band".into(),
+        cover: format!("https://covers.example/{id}.jpg"),
+        video_id: format!("v-{id}"),
+        ..Default::default()
+    };
+    let song = core::song_track(&cover("c1", "bridge-cover-test"));
+    assert_eq!(
+        crate::Song::from(&song).cover_url,
+        "https://covers.example/c1.jpg"
+    );
+    let apple = core::song_track(&cover("c2", needle_core::apple_music::source::ID));
+    assert_eq!(
+        crate::Song::from(&apple).cover_url,
+        "https://covers.example/c2.jpg"
+    );
+    // A video of the song: its song's cover; not known yet: none.
+    let mut video = core::video_track(&CatalogueVideo {
+        source: tag("bridge-cover-test"),
+        id: "v-c1".into(),
+        title: "Song c1 (Official Video)".into(),
+        cover: "https://pictures.example/wide.jpg".into(),
+        song_id: "c9".into(),
+        ..Default::default()
+    });
+    assert_eq!(crate::Song::from(&video).cover_url, "");
+    needle_core::video::fill_from_song(&mut video, &song);
+    assert_eq!(
+        crate::Song::from(&video).cover_url,
+        "https://covers.example/c1.jpg"
+    );
+    // A history row of a song not in the library.
+    let dir = tempfile::tempdir().unwrap();
+    let needle = needle(&dir);
+    needle
+        .library
+        .record_listen(&needle_core::model::Listen {
+            id: "play-1".into(),
+            track_id: song.id.clone(),
+            title: "Song c1".into(),
+            artist: "Band".into(),
+            cover: "https://covers.example/c1.jpg".into(),
+            started_at: 1_700_000_000,
+            listened_seconds: 100.,
+            duration: 200.,
+            qualified: true,
+            ..Default::default()
+        })
+        .unwrap();
+    let rows = needle.history(0, 10).unwrap();
+    assert!(rows[0].song.is_none(), "not in the library");
+    assert_eq!(rows[0].cover_url, "https://covers.example/c1.jpg");
+    #[cfg(feature = "desktop")]
+    {
+        let entry = crate::mac::queue_entry(&QueueItem {
+            track: video.clone(),
+            reason: String::new(),
+        });
+        assert_eq!(entry.cover_url, "https://covers.example/c1.jpg");
+    }
+    needle.shutdown();
+}

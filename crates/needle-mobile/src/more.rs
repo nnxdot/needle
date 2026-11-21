@@ -29,6 +29,10 @@ pub struct HistoryItem {
     pub listened: f64,
     /// Played past half (or four minutes): it counts as a play.
     pub counted: bool,
+    /// The link of its small cover as it played (see `Song::cover_url`), for a row with no
+    /// `song` (a source's song not in the library): load it as it is; "" when there is none.
+    #[uniffi(default = "")]
+    pub cover_url: String,
 }
 
 #[derive(Clone, uniffi::Record)]
@@ -307,6 +311,7 @@ impl Needle {
                 started_at: l.started_at,
                 listened: l.listened_seconds,
                 counted: l.qualified,
+                cover_url: l.cover,
             })
             .collect())
     }

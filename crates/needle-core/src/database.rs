@@ -1000,6 +1000,7 @@ mod tests {
         assert!(db.search("title = 'x\" OR 1=1 --'").unwrap().is_empty());
         let listen = Listen {
             album_artist: Default::default(),
+            cover: Default::default(),
             id: "event".into(),
             track_id: "one".into(),
             title: "First".into(),

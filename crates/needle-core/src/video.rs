@@ -305,7 +305,12 @@ pub fn other_version(track: &Track) -> Option<Track> {
         video_id: if video { own_id.clone() } else { String::new() },
         song_id: if video { String::new() } else { own_id },
         other_length: track.duration,
-        picture: String::new(),
+        // A video's song wears the cover the video kept of it.
+        picture: if video {
+            ids.song_cover.clone()
+        } else {
+            String::new()
+        },
         // Its own page is its own (not the other version's): from what is known of it.
         web_url: String::new(),
         // To a video: its song is this one.
@@ -315,6 +320,12 @@ pub fn other_version(track: &Track) -> Option<Track> {
             track.title.clone()
         },
         looked_up: false,
+        // To a video: its song's cover is this one's.
+        song_cover: if video {
+            String::new()
+        } else {
+            ids.picture.clone()
+        },
         // A shift kept on this one is the other's, turned round.
         other_shift: ids.other_shift.map(|s| -s),
         shift_lengths: ids.shift_lengths.map(|(this, other)| (other, this)),
@@ -355,6 +366,29 @@ pub fn fill_from_song(video: &mut Track, song: &Track) {
     if ids.song_title.is_empty() {
         ids.song_title = song.title.clone();
     }
+    if ids.song_cover.is_empty() {
+        ids.song_cover = theirs.picture;
+    }
+}
+
+/// The link of an item's small cover (the bar, the players, the queue, the system's media
+/// controls, a history row), for an item with no cover file of its own (`Track::artwork`,
+/// which comes first): a song's cover link from its source; for a music video (DESIGN part 13)
+/// its song's cover, else (a video with no song) its own wide picture, which the app cuts to a
+/// centred square. A video of a song never wears its own picture's colours: while its song's
+/// cover is not known, none. Load it as it is (the source gave it in the size to show).
+pub fn small_cover_link(track: &Track) -> Option<String> {
+    let ids = track.catalogue.as_ref()?;
+    let link = if !is_video(track) || ids.song_id.is_empty() {
+        ids.picture.clone()
+    } else if !ids.song_cover.is_empty() {
+        ids.song_cover.clone()
+    } else {
+        let (source, _) = track.source()?;
+        crate::catalogue::seen_song(source, &ids.song_id)?.cover
+    };
+    let link = link.trim();
+    (link.starts_with("https://") || link.starts_with("http://")).then(|| link.to_string())
 }
 
 /// A video's song, as well as it is known: its library row, else what the source's lists
@@ -706,6 +740,81 @@ pub fn picture_ready(track_id: &str) -> Option<bool> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// The small cover's one rule (DESIGN part 13): a song's own link; a video of a song wears
+    /// its song's cover (kept on the video, else what the lists gave), never its own picture; a
+    /// video with no song its own picture; a switch to the song keeps the cover; only web links.
+    #[test]
+    fn the_small_cover_follows_one_rule() {
+        let source = crate::catalogue::ItemSource::plain("small-cover-test");
+        let song = crate::catalogue::song_track(&crate::catalogue::CatalogueSong {
+            source: source.clone(),
+            id: "s1".into(),
+            title: "Girls".into(),
+            cover: "https://covers.example/s1.jpg".into(),
+            video_id: "v1".into(),
+            ..Default::default()
+        });
+        assert_eq!(
+            small_cover_link(&song).as_deref(),
+            Some("https://covers.example/s1.jpg")
+        );
+        let video_of = |song_id: &str| {
+            crate::catalogue::video_track(&crate::catalogue::CatalogueVideo {
+                source: source.clone(),
+                id: format!("v-{song_id}"),
+                title: "Girls (Official MV)".into(),
+                cover: "https://pictures.example/wide.jpg".into(),
+                song_id: song_id.into(),
+                ..Default::default()
+            })
+        };
+        // Its song not known yet: none (never the video's own picture's colours).
+        let mut video = video_of("s1");
+        assert_eq!(small_cover_link(&video), None);
+        // Filled from its song: the song's cover, kept on the video.
+        fill_from_song(&mut video, &song);
+        assert_eq!(
+            small_cover_link(&video).as_deref(),
+            Some("https://covers.example/s1.jpg")
+        );
+        // The switch from the song to its video, and from the video back to its song.
+        let mut to_video = other_version(&song).unwrap();
+        fill_from_song(&mut to_video, &song);
+        assert_eq!(
+            small_cover_link(&to_video).as_deref(),
+            Some("https://covers.example/s1.jpg")
+        );
+        let back = other_version(&video).unwrap();
+        assert_eq!(
+            small_cover_link(&back).as_deref(),
+            Some("https://covers.example/s1.jpg")
+        );
+        // What the source's lists gave lately counts too.
+        crate::catalogue::remember(
+            &[crate::catalogue::CatalogueSong {
+                source: source.clone(),
+                id: "s2".into(),
+                cover: "https://covers.example/s2.jpg".into(),
+                ..Default::default()
+            }],
+            &[],
+        );
+        assert_eq!(
+            small_cover_link(&video_of("s2")).as_deref(),
+            Some("https://covers.example/s2.jpg")
+        );
+        // A video with no song: its own picture.
+        assert_eq!(
+            small_cover_link(&video_of("")).as_deref(),
+            Some("https://pictures.example/wide.jpg")
+        );
+        // Only web links; a file has none (its cover is `artwork`).
+        let mut odd = song.clone();
+        odd.catalogue.as_mut().unwrap().picture = "javascript:alert(1)".into();
+        assert_eq!(small_cover_link(&odd), None);
+        assert_eq!(small_cover_link(&Track::default()), None);
+    }
 
     #[test]
     fn a_videos_links_are_read() {
