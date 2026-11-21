@@ -351,7 +351,9 @@ struct PlaylistView: View {
 
     private func show(_ page: CataloguePlaylistPage) {
         sourceSongs = page.songs
-        detail = PlaylistDetail(id: playlist.id, name: page.playlist.title, description: page.playlist.owner, rule: nil,
+        // Its owner, unless that is the source itself (the mark line says it once).
+        let owner = page.playlist.owner == page.playlist.source.name ? "" : page.playlist.owner
+        detail = PlaylistDetail(id: playlist.id, name: page.playlist.title, description: owner, rule: nil,
                                 songs: store.streaming.songs(page.songs), positions: [], artwork: nil, server: true, readOnly: true,
                                 source: page.playlist.source, canRename: false, canReorder: false, canRemoveSongs: false,
                                 canDelete: false, canAddSongs: false)

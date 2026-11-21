@@ -376,7 +376,7 @@ struct SongRow: View {
     private var length: String { song.duration > 0 ? clock(song.duration) : "" }
 
     /// A source's song that is not in the library has no heart (nothing to keep it on).
-    private var hearted: Bool { !song.onComputer && !store.streaming.isSourceOnly(song) }
+    private var hearted: Bool { !song.onComputer }
 
     /// A source's song that is not in the library: a small "+" adds it (and shows which songs
     /// of a partly added album are not in the library yet).
@@ -435,7 +435,8 @@ struct SongRow: View {
                 }
                 Text(length).font(.needle(.subheadline).monospacedDigit()).foregroundStyle(.secondary)
                     .frame(width: timeWidth, alignment: .trailing)
-                if hearted { HeartButton(song: song) } else if !song.onComputer { addButton.frame(width: 36, height: 36) }
+                addButton
+                if hearted { HeartButton(song: song) }
                 Menu {
                     SongMenu(song: song)
                 } label: {
@@ -518,17 +519,11 @@ struct HeartButton: View {
     var body: some View {
         let on = chosen ?? (song.rating >= 4)
         Button {
-            let id = song.id
             chosen = !on
             if !on { presses += 1 }
-            Task {
-                if let now = await store.ask({ try $0.toggleFavorite(id: id) }) {
-                    chosen = now
-                    store.ratingsChanged()
-                } else {
-                    chosen = nil
-                }
-            }
+            // Read back (a source's song not in the library keeps no heart yet; Apple Music
+            // keeps a heart it was given).
+            Task { chosen = await store.streaming.toggleHeart(song, wasOn: on) }
         } label: {
             Image(systemName: on ? "heart.fill" : "heart")
                 .foregroundStyle(on ? AnyShapeStyle(store.colors.accent) : AnyShapeStyle(.tertiary))

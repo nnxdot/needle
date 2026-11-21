@@ -410,7 +410,7 @@ struct NowPlayingView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 translateButton
-                if !(song?.onComputer ?? false), !(song.map(store.streaming.isSourceOnly) ?? false), chosen.contains("favorite") { heart(song) }
+                if !(song?.onComputer ?? false), chosen.contains("favorite") { heart(song) }
             }
             .padding(.horizontal, 26)
             .padding(.top, 8)
@@ -464,7 +464,7 @@ struct NowPlayingView: View {
                 artistButton(song).font(.scaled(size * 0.55, relativeTo: .body))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if !(song?.onComputer ?? false), !(song.map(store.streaming.isSourceOnly) ?? false), chosen.contains("favorite") { heart(song) }
+            if !(song?.onComputer ?? false), chosen.contains("favorite") { heart(song) }
         }
     }
 
@@ -567,15 +567,16 @@ struct NowPlayingView: View {
 
     private func heart(_ song: Song?) -> some View {
         Button {
-            guard let id = song?.id else { return }
+            guard let song else { return }
+            let wasOn = favorite
             favorite.toggle()
             if favorite { favoriteTaps += 1 }
+            // Read back (a source's song not in the library keeps no heart yet).
             Task {
-                if let now = await store.ask({ try $0.toggleFavorite(id: id) }) {
-                    if song?.id == store.playback?.current?.id { favorite = now }
-                    store.ratingsChanged()
+                if let now = await store.streaming.toggleHeart(song, wasOn: wasOn) {
+                    if song.id == store.playback?.current?.id { favorite = now }
                 } else {
-                    favorite.toggle()
+                    favorite = wasOn
                 }
             }
         } label: {
@@ -1251,7 +1252,7 @@ struct MoreSheet: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(song?.shown ?? "").font(.needle(.title3).bold()).lineLimit(1).truncationMode(.tail)
                 // A source's song not in the library has no stars (nothing to keep them on).
-                if own, !(song.map(store.streaming.isSourceOnly) ?? false) { starsRow }
+                if own { starsRow }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -1261,10 +1262,11 @@ struct MoreSheet: View {
         HStack(spacing: 4) {
             ForEach(1...5, id: \.self) { n in
                 Button {
-                    guard let id = song?.id else { return }
+                    guard let song else { return }
                     let next = stars == n ? 0 : n
                     stars = next
-                    store.rate(id, stars: next)
+                    // Read back (a source's song not in the library keeps no stars yet).
+                    Task { stars = await store.streaming.rate(song, stars: next) }
                 } label: {
                     Image(systemName: n <= stars ? "star.fill" : "star")
                         .font(.system(size: 22, weight: .semibold))
@@ -1388,9 +1390,10 @@ struct MoreSheet: View {
             } else {
                 row("tag", "Edit tags") { after { window.sheet = .tags([song.id]) } }
             }
-            RestingRow(tool: .timingEditor) {
+            // A source's song not in the library has no row to keep the timing: not shown.
+            if !store.streaming.isSourceOnly(song) { RestingRow(tool: .timingEditor) {
                 row("text.badge.checkmark", "Time the lyrics") { after { window.sheet = .timing(song) } }
-            }
+            } }
             // Plugin commands act on library songs only.
             ForEach(store.streaming.isSourceOnly(song) ? [] : store.songCommands) { command in
                 row("puzzlepiece.extension", command.command.title) { store.runCommand(command, on: [song]); close() }
