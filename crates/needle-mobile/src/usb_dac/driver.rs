@@ -680,6 +680,12 @@ impl UsbDac {
         Ok(said)
     }
 
+    /// Seconds of music in flight to the DAC with way `shape` (16 ms or 32 ms).
+    fn queued(&self, shape: usize) -> f64 {
+        let (transfer_ms, transfers) = self.shapes()[shape.min(self.shapes().len() - 1)];
+        (transfer_ms as usize * transfers) as f64 / 1000.
+    }
+
     fn shapes(&self) -> [(u32, usize); 2] {
         if self.high_speed {
             HIGH_SPEED_SHAPES
@@ -811,6 +817,8 @@ impl UsbDac {
         shape: usize,
     ) -> Result<bool> {
         let (transfer_ms, transfers) = self.shapes()[shape];
+        // The music queued on its way to the DAC is how far it plays behind: the clock carries it.
+        needle_core::platform_output::set_latency(self.queued(shape));
         let per_second = packets_per_second(self.high_speed, f.interval);
         let per_transfer = ((per_second * transfer_ms / 1000) as usize).max(1);
         let frame = f.channels as usize * f.subslot as usize;
@@ -1214,6 +1222,9 @@ mod tests {
         let (_, btr17) = dac(Trouble::None, &hex(BTR17));
         assert!(btr17.high_speed);
         assert_eq!(btr17.shapes()[0], (1, 16));
+        // What the clock is told the music queued is: 16 ms, then 32 ms the other way.
+        assert!((btr17.queued(0) - 0.016).abs() < 1e-9);
+        assert!((btr17.queued(1) - 0.032).abs() < 1e-9);
         // At its fastest, 768 kHz of 32-bit stereo is 96 frames, 768 bytes a packet: it fits.
         assert!(rate_fits(768_000, 8000, 8, 776));
     }

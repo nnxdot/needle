@@ -17,6 +17,8 @@ path = "uniffi-bindgen.rs"
 [features]
 # The Mac app's own parts (src/mac.rs), with stems.
 desktop = ["needle-core/stems"]
+# Test builds only: `set_test_lyrics_server` works (see needle-core's `test-hooks`).
+test-hooks = ["needle-core/test-hooks"]
 
 [dependencies]
 anyhow = "1"

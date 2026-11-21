@@ -187,6 +187,16 @@ impl Needle {
         Ok(found.map(|(l, owner)| shown(l, owner)))
     }
 
+    /// Test builds only (the bridge built with the `test-hooks` feature): look lyrics up at a
+    /// fake LRCLIB on the test machine, `base` such as "http://10.0.2.2:8085" (it answers
+    /// `GET {base}/api/get?track_name=…&artist_name=…&album_name=…&duration=…` with LRCLIB's
+    /// JSON, `trackName`, `artistName`, `syncedLyrics` / `plainLyrics`, or 404); `None` goes
+    /// back to normal. While set it is the only place asked, whatever "Look up lyrics and
+    /// artists" says, and nothing is kept. Any other build refuses with a plain line.
+    pub fn set_test_lyrics_server(&self, base: Option<String>) -> Result<()> {
+        Ok(media::set_test_lyrics_server(base)?)
+    }
+
     /// Lyrics for a song playing on the computer, looked up from the phone (LRCLIB and the
     /// lyrics plugins, when online lookups are on) by its title, artist, album, and length.
     pub fn pc_lyrics(&self, song: crate::connect::PcSong) -> Option<Lyrics> {

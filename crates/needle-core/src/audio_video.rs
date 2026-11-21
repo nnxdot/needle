@@ -81,6 +81,12 @@ impl Worker {
     /// (Windows: WASAPI's shared period, or the exclusive output's buffer; elsewhere 0, not
     /// known; a speaker on the network: in the position already).
     fn output_latency(&self) -> f64 {
+        // The app's own output (Needle's USB DAC driver) says its buffer: only it knows it.
+        if self.platform.is_some()
+            && let Some(own) = crate::platform_output::latency()
+        {
+            return own;
+        }
         if let Some(said) = video::app_output_latency() {
             return said;
         }
