@@ -68,6 +68,8 @@ impl AmView {
 }
 
 static SIGNING_IN: AtomicBool = AtomicBool::new(false);
+/// The player page sets its own volume (it says so with each time it reports).
+static VOLUME_APPLIED: AtomicBool = AtomicBool::new(true);
 static PROBLEM: Mutex<Option<String>> = Mutex::new(None);
 
 #[cfg(windows)]
@@ -394,8 +396,15 @@ mod host {
                         );
                     }
                     PageEvent::Time {
-                        position, duration, ..
+                        position,
+                        duration,
+                        volume_applied,
+                        ..
                     } => {
+                        if let Some(applied) = volume_applied {
+                            crate::ui::apple_music::VOLUME_APPLIED
+                                .store(applied, std::sync::atomic::Ordering::Relaxed);
+                        }
                         outside::event(am::PLAYER, Event::Time { position, duration });
                     }
                     PageEvent::Error { plain, .. } => last_plain = Some(plain),
@@ -502,6 +511,9 @@ mod host {
                 exact_time: true,
                 rate: false,
                 pitch: false,
+                // What the page last said of its volume.
+                volume: crate::ui::apple_music::VOLUME_APPLIED
+                    .load(std::sync::atomic::Ordering::Relaxed),
             }
         }
     }

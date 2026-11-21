@@ -489,6 +489,8 @@ impl OutsidePlayer for SilentPlayer {
             exact_time: true,
             rate: false,
             pitch: false,
+            // The demo sets no volume.
+            volume: false,
         }
     }
 }

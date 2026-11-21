@@ -313,7 +313,7 @@ impl AppleMusicSource {
         if !self.client.signed_in() {
             bail!(super::AppleMusicError::NotSignedIn);
         }
-        let server = Playlists::new(&self.client);
+        let server = Playlists::new(&self.client, &self.library);
         server_playlists::sync(&self.library, ID, &server, only_edited)
     }
 
@@ -489,14 +489,22 @@ struct Playlists<'a> {
     client: &'a AppleMusic,
     /// What the list said of each, for its name and words.
     listed: Mutex<HashMap<String, AmPlaylist>>,
+    /// Which library this is for (songs just added are kept by library and playlist).
+    library: String,
 }
 
 impl<'a> Playlists<'a> {
-    fn new(client: &'a AppleMusic) -> Self {
+    fn new(client: &'a AppleMusic, library: &Library) -> Self {
         Self {
             client,
             listed: Mutex::default(),
+            library: library.directory.to_string_lossy().into_owned(),
         }
+    }
+
+    /// The key songs just added to playlist `id` are kept under.
+    fn added_key(&self, id: &str) -> String {
+        format!("{}\0{id}", self.library)
     }
 
     fn songs(&self, id: &str) -> Result<Vec<sources::Song>, ServerError> {
@@ -505,7 +513,7 @@ impl<'a> Playlists<'a> {
             .all_library_playlist_songs(id)
             .map_err(server_error)?;
         let mut songs: Vec<sources::Song> = found.iter().map(source_song).collect();
-        with_added(id, &mut songs);
+        with_added(&self.added_key(id), &mut songs);
         Ok(songs)
     }
 }
@@ -543,7 +551,7 @@ impl Server for Playlists<'_> {
         let waiting = ADDED
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .contains_key(id);
+            .contains_key(&self.added_key(id));
         Ok(Remote {
             id: id.to_string(),
             name: info.name,
@@ -591,7 +599,7 @@ impl Server for Playlists<'_> {
             .map_err(server_error)?;
         let mut added = ADDED.lock().unwrap_or_else(|e| e.into_inner());
         let entry = added
-            .entry(id.to_string())
+            .entry(self.added_key(id))
             .or_insert_with(|| (vec![], Instant::now()));
         entry.0.extend(new.iter().map(|s| s.to_string()));
         entry.1 = Instant::now();

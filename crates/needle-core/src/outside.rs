@@ -48,6 +48,10 @@ pub struct PlayerCan {
     pub rate: bool,
     /// It can change the pitch.
     pub pitch: bool,
+    /// It can set its own volume. Without it, Needle sends no volume for its songs: the apps
+    /// grey Needle's volume slider and the system's volume is the one; the soft change between
+    /// engines and the careful "even loudness" level are left out for its songs.
+    pub volume: bool,
 }
 
 /// One song for an outside player.
@@ -373,6 +377,8 @@ pub struct Abilities {
     /// "Keep on this device".
     pub keep: bool,
     pub lyrics_timing_editor: bool,
+    /// Needle's own volume works for the song (false: the system's volume is the one).
+    pub needle_volume: bool,
 }
 
 /// What `track` can do (see [`Abilities`]).
@@ -397,6 +403,7 @@ pub fn abilities_for(track: &Track, kind: &StreamKind) -> Abilities {
             save: false,
             keep: false,
             lyrics_timing_editor: true,
+            needle_volume: true,
         },
         StreamKind::Link => {
             let may_keep = !crate::sources::is_stream_only(track);
@@ -414,6 +421,7 @@ pub fn abilities_for(track: &Track, kind: &StreamKind) -> Abilities {
                 save: may_keep,
                 keep: may_keep,
                 lyrics_timing_editor: true,
+                needle_volume: true,
             }
         }
         StreamKind::Outside(player) => {
@@ -423,6 +431,7 @@ pub fn abilities_for(track: &Track, kind: &StreamKind) -> Abilities {
                 pitch: can.pitch,
                 ab_loop: can.seek && can.exact_time,
                 lyrics_timing_editor: can.seek && can.exact_time,
+                needle_volume: can.volume,
                 ..Abilities::default()
             }
         }
@@ -523,6 +532,7 @@ mod tests {
         let file = abilities(&track("/music/a.flac"));
         assert!(file.eq_and_effects && file.crossfade && file.stems && file.needle_speakers);
         assert!(!file.save && !file.keep);
+        assert!(file.needle_volume);
         let link = abilities(&track("source://outside-test-link/1"));
         assert!(link.eq_and_effects && link.gapless && !link.stems && link.save);
         crate::sources::set_stream_only("outside-test-only", true);
@@ -547,10 +557,12 @@ mod tests {
                 exact_time: true,
                 rate: true,
                 pitch: false,
+                volume: true,
             })),
         );
         let outside = abilities(&song);
         assert!(outside.speed && !outside.pitch && outside.ab_loop);
+        assert!(outside.needle_volume, "the player says it sets its volume");
         assert!(!outside.eq_and_effects && !outside.crossfade && !outside.gapless);
         assert!(!outside.stems && !outside.real_visualizer && !outside.needle_speakers);
         assert!(!outside.save && !outside.keep);
