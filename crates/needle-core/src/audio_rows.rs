@@ -686,4 +686,61 @@ mod tests {
             "the video wears its song's cover"
         );
     }
+
+    /// A kept stream of a video that cannot be read (a bad file in the cache, as a long-used
+    /// test copy may hold) no longer fails every play, a restart too: it goes, and the video is
+    /// fetched again and plays.
+    #[test]
+    fn a_kept_stream_that_cannot_be_read_is_fetched_again() {
+        let mut s = super::super::video_run::tests::setup();
+        let (_, video) = pair_items_as("150", 30.);
+        let path = crate::sources::cache_path_in(s.cache.path(), &video.track).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"not a sound file at all").unwrap();
+        s.rig.run(Command::PlayAt(vec![video.clone()], 0));
+        s.rig.until("the video plays", |w| {
+            w.queue
+                .active
+                .as_ref()
+                .is_some_and(|i| i.track.id == video.track.id)
+                && w.playing
+                && w.position() > 0.5
+        });
+        assert!(s.rig.state().error.is_none());
+    }
+
+    /// A video that only an app's own player could play (picture and sound in one file) where
+    /// the app has none: it stops with one plain line, never "playing" with nothing playing.
+    #[test]
+    fn a_video_nothing_here_can_play_stops_with_a_line() {
+        let mut s = super::super::video_run::tests::setup();
+        s.pair
+            .muxed_only
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let (_, video) = pair_items_as("151", 30.);
+        s.rig.run(Command::PlayAt(vec![video], 0));
+        s.rig.until("stopped, with its line", |w| {
+            !w.playing && w.state.lock().unwrap().error.is_some()
+        });
+    }
+
+    /// A song that failed to open while nothing is active is a failure that shows its line, even
+    /// when the output still holds something: it is not held back for a turn that never comes.
+    #[test]
+    fn a_failed_open_with_nothing_active_is_not_held_back() {
+        let mut s = super::super::video_run::tests::setup();
+        let (song, video) = pair_items_as("152", 30.);
+        s.rig.run(Command::PlayAt(vec![song.clone()], 0));
+        s.rig.until("the song plays", |w| w.position() > 0.5);
+        assert!(!s.rig.worker.sink.as_ref().unwrap().empty());
+        // Something left in the output with nothing active (how it got there is not known).
+        s.rig.worker.queue.active = None;
+        s.rig.worker.queue.pending.push_front(video.clone());
+        s.rig
+            .worker
+            .open_failed(video, anyhow::anyhow!("403 Forbidden"), false);
+        assert!(s.rig.worker.links.prep_failed.is_none(), "not held back");
+        assert_eq!(s.rig.worker.outside.failures, 1, "counted");
+        assert!(s.rig.state().error.is_some(), "its line shows");
+    }
 }

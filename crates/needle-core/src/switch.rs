@@ -192,6 +192,8 @@ struct Shared {
     searched: Mutex<Option<crate::sound_place::Verdict>>,
     /// A kept shift that did not fit the opened stream (to be thrown away).
     kept_wrong: AtomicBool,
+    /// Its stream opened (the source gave a link, and the link answered).
+    opened: AtomicBool,
 }
 
 /// Where the other version starts.
@@ -222,7 +224,17 @@ pub struct Prepared {
     number: u64,
     shared: Arc<Shared>,
     incoming: Option<Incoming>,
+    /// When it was asked for.
+    began: std::time::Instant,
 }
+
+/// How long a switch waits for the other version's stream to open before it gives up (the
+/// playing version goes on meanwhile). Opening is the source's answer for the link and the
+/// link's first answer: well under 3 s on a working network, a phone's slow one too. A server
+/// that is off would otherwise be asked again for as long as a dropped song would be (made for
+/// a phone's Wi-Fi asleep in the middle of a song), which a switch does not need: the listener
+/// can press again, and the second press joins what is on its way.
+pub const OPEN_LIMIT: Duration = Duration::from_secs(6);
 
 /// What a preparation came to.
 pub enum Readiness {
@@ -270,6 +282,24 @@ impl Prepared {
     pub fn length(&self) -> Option<f64> {
         let us = self.shared.length_us.load(Ordering::SeqCst);
         (us > 0).then(|| us as f64 / 1e6)
+    }
+
+    /// Whether the other version is ready to blend in (or why it cannot start). A stream that
+    /// has not opened within `limit` cannot start.
+    pub fn ready_within(&self, limit: Duration) -> Readiness {
+        match self.ready() {
+            Readiness::Opening
+                if !self.shared.opened.load(Ordering::SeqCst) && self.began.elapsed() > limit =>
+            {
+                // Let it go: the helper ends once its stream answers or gives up.
+                self.shared.stop.store(true, Ordering::SeqCst);
+                Readiness::Failed(anyhow::anyhow!(
+                    "Its stream did not open within {} s",
+                    limit.as_secs()
+                ))
+            }
+            other => other,
+        }
     }
 
     /// Whether the other version is ready to blend in (or why it cannot start).
@@ -328,6 +358,7 @@ pub fn prepare_listening(
         found: Mutex::new(None),
         searched: Mutex::new(None),
         kept_wrong: AtomicBool::new(false),
+        opened: AtomicBool::new(false),
     });
     // Settled by the helper once open (see `SwitchControl::hand`).
     let incoming = Incoming {
@@ -345,7 +376,10 @@ pub fn prepare_listening(
     let helper = shared.clone();
     std::thread::spawn(move || {
         let mut source = match open() {
-            Ok(source) => source,
+            Ok(source) => {
+                helper.opened.store(true, Ordering::SeqCst);
+                source
+            }
             Err(error) => {
                 *helper.status.lock().unwrap_or_else(|e| e.into_inner()) =
                     Status::Failed(Some(error));
@@ -456,6 +490,7 @@ pub fn prepare_listening(
         number,
         shared,
         incoming: Some(incoming),
+        began: std::time::Instant::now(),
     }
 }
 

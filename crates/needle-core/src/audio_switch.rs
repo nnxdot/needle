@@ -393,7 +393,7 @@ impl Worker {
         let Some(paused) = self.switch.paused.as_ref() else {
             return;
         };
-        match paused.prepared.ready() {
+        match paused.prepared.ready_within(self.switch_open_limit()) {
             Readiness::Opening => {}
             Readiness::Failed(error) => {
                 let other = paused.other.track.clone();
@@ -463,6 +463,7 @@ impl Worker {
             return;
         };
         let active = self.queue.active.as_ref().map(|i| i.track.id.clone());
+        let open_limit = self.switch_open_limit();
         let Some(switching) = self.switch.switching.as_mut() else {
             return;
         };
@@ -482,7 +483,7 @@ impl Worker {
             }
             return;
         }
-        match switching.prepared.ready() {
+        match switching.prepared.ready_within(open_limit) {
             Readiness::Opening => {}
             Readiness::Failed(error) => {
                 let other = switching.other.track.clone();
@@ -583,6 +584,15 @@ impl Worker {
         self.queue.active = Some(other);
         self.queue.touch();
         self.clock.dirty = true;
+    }
+
+    /// How long a switch waits for the other version's stream to open (`switch::OPEN_LIMIT`).
+    fn switch_open_limit(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(limit) = self.clock.open_limit {
+            return limit;
+        }
+        crate::switch::OPEN_LIMIT
     }
 
     /// The other version could not start: the playing one goes on, and one plain line says so.
@@ -1679,5 +1689,55 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         assert!(told.borrow().is_empty(), "{:?}", told.borrow());
+    }
+
+    /// A switch whose other version cannot open (its server is off) gives up within the open
+    /// limit, not after the 30 s a dropped song waits; the song plays on untouched meanwhile; a
+    /// second press during the wait turns the switch round at once.
+    #[test]
+    fn a_switch_that_cannot_open_gives_up_fast() {
+        let mut s = setup();
+        s.rig.worker.clock.open_limit = Some(Duration::from_millis(1500));
+        let (song, video) = pair_items_as("140", 30.);
+        s.rig.run(Command::PlayAt(vec![song.clone()], 0));
+        until_active(&mut s, &song.track.id);
+        let output = Arc::as_ptr(s.rig.worker.sink.as_ref().unwrap());
+        // Nothing listens on port 1.
+        *s.pair.video_base.lock().unwrap() = Some("http://127.0.0.1:1".into());
+        // A second press during the wait: turned round at once.
+        s.rig.run(Command::SwitchVersion);
+        assert!(s.rig.worker.switch.switching.is_some());
+        tick_for(&mut s, 300);
+        s.rig.run(Command::SwitchVersion);
+        assert!(
+            s.rig.worker.switch.switching.is_none(),
+            "turned round at once"
+        );
+        assert!(s.rig.state().error.is_none());
+        // Left to wait: it gives up within the limit, with the source's plain sentence.
+        let pressed = Instant::now();
+        s.rig.run(Command::SwitchVersion);
+        s.rig.until("given up", |w| w.switch.switching.is_none());
+        let took = pressed.elapsed();
+        assert!(took < Duration::from_secs(5), "gave up after {took:?}");
+        assert!(
+            took >= Duration::from_millis(1400),
+            "not before the limit: {took:?}"
+        );
+        s.rig.worker.tick().unwrap();
+        let state = s.rig.state();
+        assert_eq!(
+            state.error.as_deref(),
+            Some("Pretend Videos could not start the video.")
+        );
+        assert!(state.playing);
+        assert_eq!(active(&s), song.track.id);
+        assert_ne!(active(&s), video.track.id);
+        assert_eq!(
+            Arc::as_ptr(s.rig.worker.sink.as_ref().unwrap()),
+            output,
+            "the same output, on"
+        );
+        assert_eq!(s.rig.worker.outside.failures, 0, "not a failure in a row");
     }
 }

@@ -41,6 +41,10 @@ pub(super) struct Links {
     pub(super) prep_failed: Option<String>,
     /// The error this worker showed last, and its kind.
     shown: Option<(String, ErrorKind)>,
+    /// Since when it is "playing" with no item playing and none on its way, and whether the log
+    /// was told (see `note_nothing_playing`).
+    idle_since: Option<std::time::Instant>,
+    idle_told: bool,
 }
 
 /// What the listener calls a song's source ("The music source" when it is not known).
@@ -92,7 +96,10 @@ impl Worker {
             "A song from {name} could not play ({}): {error:#}",
             item.track.title
         ));
-        let another_plays = self.sink.as_ref().is_some_and(|s| !s.empty());
+        // Only while another item really plays: an output with nothing active in it would
+        // otherwise hold this song back with nothing playing and no line shown.
+        let another_plays =
+            self.queue.active.is_some() && self.sink.as_ref().is_some_and(|s| !s.empty());
         if another_plays {
             // Opened ahead of its turn: quietly tried again when its turn comes.
             self.links.prep_failed = Some(item.track.id.clone());
@@ -128,6 +135,41 @@ impl Worker {
         if self.outside.failures == 1 {
             self.set_error(sentence, ErrorKind::Source);
         }
+    }
+
+    /// "Playing" with no item playing and none on its way, for more than 2 s: said once in the
+    /// log, with what is known, so a report shows the cause (a moment between songs is no fault).
+    pub(super) fn note_nothing_playing(&mut self) {
+        let idle = self.playing
+            && self.queue.active.is_none()
+            && self.loading.is_none()
+            && self.outside.run.is_none()
+            && self.switch.switching.is_none();
+        if !idle {
+            self.links.idle_since = None;
+            self.links.idle_told = false;
+            return;
+        }
+        let since = *self
+            .links
+            .idle_since
+            .get_or_insert_with(std::time::Instant::now);
+        if self.links.idle_told || since.elapsed() < std::time::Duration::from_secs(2) {
+            return;
+        }
+        self.links.idle_told = true;
+        crate::logfile::warn(format!(
+            "A play request ended with no playing item: {} waiting, the output {}, held back: {:?}, failures in a row: {}, the line shown: {:?}",
+            self.queue.pending.len(),
+            match &self.sink {
+                None => "closed",
+                Some(sink) if sink.empty() => "empty",
+                Some(_) => "not empty",
+            },
+            self.links.prep_failed,
+            self.outside.failures,
+            self.state.lock().unwrap().error,
+        ));
     }
 
     /// The plain line for a catalogue song whose stream gave up part way (the detail is in the
