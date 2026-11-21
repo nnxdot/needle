@@ -67,6 +67,10 @@ use std::{
 };
 
 /// The most items one list from a source may hold.
+/// The most songs `Catalogue::artist_songs` gives, and the most playlist pages a plugin's
+/// `songs_playlist` is read in for it.
+pub const ARTIST_SONGS_MOST: usize = 1000;
+pub const ARTIST_SONG_PAGES: u32 = 20;
 pub const MAX_ITEMS: usize = 500;
 /// The longest source mark (SVG path data) a plugin may bring, in bytes.
 pub const MAX_MARK: usize = 2048;
@@ -386,7 +390,7 @@ impl CatalogueInfo {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CatalogueSong {
     pub source: ItemSource,
     pub id: String,
@@ -415,6 +419,39 @@ pub struct CatalogueSong {
     /// in <source>" row opens it in the browser.
     #[serde(default)]
     pub web_url: String,
+    /// It can play now (false: a song not out yet, shown greyed in its list). True when the
+    /// source does not say.
+    #[serde(default = "plays")]
+    pub playable: bool,
+}
+
+fn plays() -> bool {
+    true
+}
+
+impl Default for CatalogueSong {
+    fn default() -> Self {
+        Self {
+            source: Default::default(),
+            id: Default::default(),
+            title: Default::default(),
+            artist: Default::default(),
+            artist_id: Default::default(),
+            album: Default::default(),
+            album_id: Default::default(),
+            duration: Default::default(),
+            cover: Default::default(),
+            year: Default::default(),
+            track: Default::default(),
+            disc: Default::default(),
+            format: Default::default(),
+            explicit: Default::default(),
+            video_id: Default::default(),
+            video_duration: Default::default(),
+            web_url: Default::default(),
+            playable: true,
+        }
+    }
 }
 
 /// A music video: a kind of its own, never in a song's place.
@@ -458,6 +495,10 @@ pub struct CatalogueAlbum {
     /// in <source>" row opens it in the browser.
     #[serde(default)]
     pub web_url: String,
+    /// What kind of release it is: "album", "single", "ep" or "compilation" ("" when the
+    /// source does not say).
+    #[serde(default)]
+    pub release: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -518,6 +559,20 @@ pub struct ArtistPage {
     /// The artist's music videos (a shelf of their own).
     #[serde(default)]
     pub videos: Vec<CatalogueVideo>,
+    /// The source's words about the artist ("" when none).
+    #[serde(default)]
+    pub description: String,
+    /// A wide picture for the top of the artist's page (a link; "" when none).
+    #[serde(default)]
+    pub banner: String,
+    /// The playlist of all the artist's songs, when the source has one (the "Show all" of its
+    /// top songs): what `Catalogue::artist_songs` reads.
+    /// (Boxed: an artist page stays small next to the other pages.)
+    #[serde(default)]
+    pub songs_playlist: Option<Box<CataloguePlaylist>>,
+    /// Other artists' albums this artist is on.
+    #[serde(default)]
+    pub appears_on: Vec<CatalogueAlbum>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -593,6 +648,12 @@ pub trait Catalogue: Send + Sync {
     fn album(&self, id: &str) -> Result<AlbumPage>;
     fn artist(&self, id: &str) -> Result<ArtistPage>;
     fn playlist(&self, id: &str, page: u32) -> Result<PlaylistPage>;
+    /// All of an artist's songs (Play and Shuffle of the whole artist, "All songs"): the
+    /// artist page's top songs, unless the source can give more (a plugin's `songs_playlist`,
+    /// Apple Music's whole list). At most [`ARTIST_SONGS_MOST`].
+    fn artist_songs(&self, id: &str) -> Result<Vec<CatalogueSong>> {
+        Ok(self.artist(id)?.songs)
+    }
     fn home(&self) -> Result<HomePage>;
     fn radio(&self, seed: &Seed) -> Result<Vec<CatalogueSong>>;
     fn song(&self, id: &str) -> Result<CatalogueSong>;
@@ -885,6 +946,7 @@ fn song_from(source: &ItemSource, value: &Value) -> Option<CatalogueSong> {
         video_id: text(value, "video_id").unwrap_or_default(),
         video_duration: number(value, "video_duration"),
         web_url: page(value),
+        playable: value["playable"].as_bool().unwrap_or(true),
     };
     (!song.id.is_empty() && !song.title.is_empty()).then_some(song)
 }
@@ -900,8 +962,22 @@ fn album_from(source: &ItemSource, value: &Value) -> Option<CatalogueAlbum> {
         year: number(value, "year") as i64,
         count: number(value, "count") as i64,
         web_url: page(value),
+        release: release_of(value),
     };
     (!album.id.is_empty() && !album.title.is_empty()).then_some(album)
+}
+
+/// What kind of release an album item says it is: its `release` ("album", "single", "ep",
+/// "compilation"), else "single" when it says `single: true`.
+fn release_of(value: &Value) -> String {
+    let said = text(value, "release").unwrap_or_default().to_lowercase();
+    if ["album", "single", "ep", "compilation"].contains(&said.as_str()) {
+        return said;
+    }
+    if value["single"].as_bool() == Some(true) {
+        return "single".into();
+    }
+    String::new()
 }
 
 fn artist_from(source: &ItemSource, value: &Value) -> Option<CatalogueArtist> {
@@ -962,6 +1038,15 @@ pub fn parse_artist(source: &ItemSource, value: &Value) -> Result<ArtistPage> {
         singles: list(value, "singles", |v| album_from(source, v)),
         related: list(value, "related", |v| artist_from(source, v)),
         videos,
+        description: text(value, "description").unwrap_or_default(),
+        banner: text(value, "banner").unwrap_or_default(),
+        songs_playlist: playlist_from(source, &value["songs_playlist"]).map(Box::new),
+        // The plugin's word is "featured_on"; "appears_on" is read too.
+        appears_on: {
+            let mut on = list(value, "appears_on", |v| album_from(source, v));
+            on.extend(list(value, "featured_on", |v| album_from(source, v)));
+            on
+        },
     })
 }
 
@@ -1134,6 +1219,34 @@ impl Catalogue for PluginCatalogue {
     fn artist(&self, id: &str) -> Result<ArtistPage> {
         let value = self.ask("artist", self.info.capabilities.artist, vec![id.into()])?;
         parse_artist(&self.tag, &value)
+    }
+    /// The artist's `songs_playlist` read page by page (at most [`ARTIST_SONG_PAGES`] pages and
+    /// [`ARTIST_SONGS_MOST`] songs; each page is one call with its own request budget), else
+    /// the page's top songs.
+    fn artist_songs(&self, id: &str) -> Result<Vec<CatalogueSong>> {
+        let page = self.artist(id)?;
+        let Some(list) = page.songs_playlist.clone() else {
+            return Ok(page.songs);
+        };
+        let mut all: Vec<CatalogueSong> = vec![];
+        let mut seen = std::collections::HashSet::new();
+        for n in 0..ARTIST_SONG_PAGES {
+            let part = match self.playlist(&list.id, n) {
+                Ok(part) => part,
+                // A later page that fails: what came so far.
+                Err(_) if n > 0 => break,
+                Err(error) => return Err(error),
+            };
+            for song in part.songs {
+                if all.len() < ARTIST_SONGS_MOST && seen.insert(song.id.clone()) {
+                    all.push(song);
+                }
+            }
+            if !part.more || all.len() >= ARTIST_SONGS_MOST {
+                break;
+            }
+        }
+        Ok(if all.is_empty() { page.songs } else { all })
     }
     fn playlist(&self, id: &str, page: u32) -> Result<PlaylistPage> {
         let value = self.ask(

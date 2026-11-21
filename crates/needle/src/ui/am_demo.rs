@@ -135,6 +135,7 @@ const TITLES: [&str; 18] = [
 fn song(n: usize) -> CatalogueSong {
     let (album, artist, year) = ALBUMS[n % ALBUMS.len()];
     CatalogueSong {
+        playable: true,
         web_url: String::new(),
         video_id: String::new(),
         video_duration: 0.,
@@ -229,6 +230,7 @@ fn library_songs() -> Vec<CatalogueSong> {
 fn album(n: usize) -> CatalogueAlbum {
     let (title, artist, year) = ALBUMS[n % ALBUMS.len()];
     CatalogueAlbum {
+        release: String::new(),
         web_url: String::new(),
         source: source(),
         id: format!("album-{n}"),
@@ -332,6 +334,10 @@ impl Catalogue for Fake {
             .find(|a| format!("artist-{}", a.len()) == id)
             .unwrap_or("Juniper Hale");
         Ok(ArtistPage {
+            description: String::new(),
+            banner: String::new(),
+            songs_playlist: None,
+            appears_on: vec![],
             videos: vec![],
             artist: artist(name, 0),
             songs: (0..18).map(song).filter(|s| s.artist == name).collect(),
