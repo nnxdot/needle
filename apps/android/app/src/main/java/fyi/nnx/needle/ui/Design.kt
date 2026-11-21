@@ -246,7 +246,8 @@ fun SongSheet(song: Song, open: ((Route) -> Unit)?, remove: (() -> Unit)?, onDis
                 }
             }
             // A source's song that is not in the library has the source's menu.
-            val fromSource = if (song.isSourceRow()) SourceSongs.of(song.id) else null
+            // Also the playing song or a queued one from a source that is not a library row.
+            val fromSource = if (song.isSourceRow()) SourceSongs.of(song.id) else if (rememberNotInLibrary(song)) song.asCatalogueSong() else null
             if (fromSource != null) SourceSongMenuRows(fromSource, open) { then, work -> act(then, work) }
             else SongMenuRows(song, open, remove) { then, work -> act(then, work) }
         }

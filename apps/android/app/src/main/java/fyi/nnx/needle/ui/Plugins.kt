@@ -309,6 +309,20 @@ private fun ServerCard(plugin: PluginItem) {
         source.coversLeft > 0u -> MaterialTheme.colorScheme.primary to "Bringing in covers… ${count(source.coversLeft.toInt(), "cover")} to go"
         else -> androidx.compose.ui.graphics.Color(0xFF3DBA5C) to "Connected"
     }
+    SourceCard(
+        Icons.Rounded.Dns, source.name, dot, status,
+        busy = source.signedIn && (source.syncing || source.coversLeft > 0u),
+        error = error.takeIf { source.signedIn && !source.syncing },
+    )
+}
+
+/**
+ * The head of a source in Settings (a music server, Apple Music): its round icon and name, and
+ * how it is now with a coloured dot; a wavy line while it works; its problem in red.
+ */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun SourceCard(icon: androidx.compose.ui.graphics.vector.ImageVector, name: String, dot: androidx.compose.ui.graphics.Color?, status: String?, busy: Boolean = false, error: String? = null) {
     Column(
         // Plain on the page, a soft line under it (DESIGN.md: nothing is filled).
         Modifier.padding(horizontal = Edge, vertical = 8.dp).fillMaxWidth().softLine().padding(vertical = 12.dp),
@@ -318,9 +332,9 @@ private fun ServerCard(plugin: PluginItem) {
             androidx.compose.foundation.layout.Box(
                 Modifier.size(52.dp).clip(androidx.compose.foundation.shape.CircleShape).background(MaterialTheme.colorScheme.primaryContainer),
                 contentAlignment = Alignment.Center,
-            ) { Icon(Icons.Rounded.Dns, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(28.dp)) }
+            ) { Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(28.dp)) }
             Column(Modifier.weight(1f)) {
-                Text(source.name, style = MaterialTheme.typography.titleLarge)
+                Text(name, style = MaterialTheme.typography.titleLarge)
                 if (status != null && dot != null) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         androidx.compose.foundation.layout.Box(Modifier.size(8.dp).clip(androidx.compose.foundation.shape.CircleShape).background(dot))
@@ -329,12 +343,8 @@ private fun ServerCard(plugin: PluginItem) {
                 }
             }
         }
-        if (source.signedIn && (source.syncing || source.coversLeft > 0u)) {
-            androidx.compose.material3.LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
-        }
-        if (source.signedIn && error != null && !source.syncing) {
-            Text(error, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-        }
+        if (busy) androidx.compose.material3.LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
+        if (error != null) Text(error, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
     }
 }
 

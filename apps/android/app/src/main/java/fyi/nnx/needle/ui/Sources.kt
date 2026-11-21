@@ -16,6 +16,8 @@ import fyi.nnx.needle.core.CatalogueSource
 import fyi.nnx.needle.core.Song
 import fyi.nnx.needle.core.SongSource
 import kotlinx.coroutines.Dispatchers
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -446,4 +448,32 @@ fun fyi.nnx.needle.core.Lyrics.forItem(id: String, onComputer: Boolean = false):
     if (itemId.isNotEmpty() && itemId != id) return null
     if (onComputer || timed || lines.isEmpty()) return this
     return copy(plain = plain.ifBlank { lines.joinToString("\n") { it.text } }, lines = emptyList())
+}
+
+// ---------- A source's song that is not in the library, wherever it shows
+
+/** Whether a song is a source's song that is not a library row (it may be queued or playing). */
+@androidx.compose.runtime.Composable
+fun rememberNotInLibrary(song: Song): Boolean {
+    if (song.isSourceRow()) return true
+    val source = song.source?.takeIf { it.kind == "catalogue" || it.kind == "built_in" } ?: return false
+    val version by NeedleApp.instance.libraryVersion.collectAsState()
+    val outside by androidx.compose.runtime.produceState(false, song.id, source.id, version) {
+        value = withContext(Dispatchers.IO) { runCatching { NeedleApp.instance.core.songSources(listOf(song.id)).firstOrNull() == null }.getOrDefault(false) }
+    }
+    return outside
+}
+
+/** The source's song behind a queue item or the playing song, to act on it as the source's. */
+fun Song.asCatalogueSong(): CatalogueSong? {
+    if (isSourceRow()) return SourceSongs.of(id)
+    SourceSongs.behind(this)?.let { return it }
+    val source = source ?: return null
+    if (sourceItemId.isEmpty()) return null
+    return CatalogueSong(
+        key = "${source.id}:$sourceItemId", source = source, id = sourceItemId, title = title, artist = artist,
+        artistId = sourceArtistId, album = album, albumId = sourceAlbumId, duration = duration,
+        cover = artwork?.takeIf { it.startsWith("http") }.orEmpty(), year = 0, track = trackNumber, disc = 0,
+        format = format, explicit = false, libraryId = null, webUrl = webUrl,
+    )
 }

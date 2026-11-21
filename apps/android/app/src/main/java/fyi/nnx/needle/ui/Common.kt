@@ -60,6 +60,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.Modifier
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.unit.sp
@@ -804,6 +805,15 @@ fun SongRow(
                     color = { quiet },
                     maxLines = 1,
                 )
+            }
+            // A source's song not in the library yet: its "+" adds it (as on the computer), so
+            // the songs that are not the listener's are plain to see in any list.
+            if (!choosing && song.isSourceRow() && !notOut) {
+                SourceSongs.of(song.id)?.let { s ->
+                    IconButton(onClick = { addSourceSongs(listOf(s)) }) {
+                        Icon(androidx.compose.material.icons.Icons.Rounded.Add, contentDescription = "Add to library", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
             }
             when {
                 // The row is the one stop that chooses; the box only shows it.

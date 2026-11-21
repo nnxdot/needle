@@ -136,6 +136,8 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.ui.Modifier
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.LibraryAdd
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
@@ -530,6 +532,8 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
     // Kept through a change in the library (it would go back to the song's old rating for a
     // moment), and read again then.
     var favorite by remember(song.id) { mutableStateOf(song.rating >= 4) }
+    // A source's song that is not in the library has no heart (the heart is a library row's).
+    val notInLibrary = rememberNotInLibrary(song)
     var hearting by remember { mutableStateOf(false) }
     // The library's own answer, read off the main thread.
     LaunchedEffect(song.id, version) {
@@ -831,10 +835,10 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                 }
             }
             val title: @Composable (TitleSize) -> Unit = { size ->
-                SongTitle(song, favorite.takeIf { !song.onComputer() }, toggleFavorite, size) { openArtistOf(song, open) }
+                SongTitle(song, favorite.takeIf { !song.onComputer() && !notInLibrary }, toggleFavorite, size) { openArtistOf(song, open) }
             }
             val head: @Composable () -> Unit = {
-                PlayerHead(song, favorite.takeIf { !song.onComputer() }, toggleFavorite)
+                PlayerHead(song, favorite.takeIf { !song.onComputer() && !notInLibrary }, toggleFavorite)
             }
             val line: @Composable (Boolean, Modifier) -> Unit = { start, modifier ->
                 LyricLine(timedLines.orEmpty(), start, openLyrics, modifier)
@@ -1767,6 +1771,11 @@ private fun PlayerMoreSheet(
         scope.launch { state.hide() }.invokeOnCompletion { onDismiss(); if (then) work() }
     }
     val mine = !song.onComputer()
+    // A source's song that is not in the library: what acts on library rows (stars, a playlist,
+    // the library's radio, timing its lyrics, plugins' commands) is not offered; the source's
+    // own ways are (Add to library, the source's radio).
+    val outside = mine && rememberNotInLibrary(song)
+    val fromSource = if (outside) song.asCatalogueSong() else null
     // The speed, when the player is not the computer's: read once, off the main thread.
     val speed by androidx.compose.runtime.produceState<String?>(null, song.id) {
         if (mine) value = withContext(Dispatchers.IO) { runCatching { core.speedAndPitch() }.getOrNull() }?.takeIf { it.available }?.let { speedText(it.speed) }
@@ -1794,17 +1803,29 @@ private fun PlayerMoreSheet(
                     modifier = Modifier.semantics { heading() },
                 )
                 // The stars' first touch room starts under the name's first letter.
-                if (mine) SongStars(song, Modifier.offset(x = (-12).dp), size = 24.dp, arrangement = Arrangement.Start)
+                if (mine && !outside) SongStars(song, Modifier.offset(x = (-12).dp), size = 24.dp, arrangement = Arrangement.Start)
+                else if (outside) Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    song.source?.let { SourceMark(it, 14.dp) }
+                    Text("Not in your library", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
         if (mine) {
             // Four pills, two by two: what is done with the song, and where it goes.
             Column(Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MorePill(Icons.AutoMirrored.Rounded.PlaylistAdd, "Playlist", "Add to a playlist", Modifier.weight(1f)) {
-                        act(then = true) { Ui.sheet.value = Sheet.AddToPlaylist(listOf(song.id)) }
+                    if (fromSource != null) {
+                        // As on the computer: a source's song goes into the library first.
+                        MorePill(Icons.Rounded.LibraryAdd, "Add to library", "Add to library", Modifier.weight(1f)) { act { addSourceSongs(listOf(fromSource)) } }
+                        if (Sources.named(fromSource.source.id)?.canRadio == true) {
+                            MorePill(Icons.Rounded.Radio, "Radio", "Start radio", Modifier.weight(1f)) { act { sourceRadio(fromSource.source.id, "song", song.sourceItemId, song.title) } }
+                        }
+                    } else if (!outside) {
+                        MorePill(Icons.AutoMirrored.Rounded.PlaylistAdd, "Playlist", "Add to a playlist", Modifier.weight(1f)) {
+                            act(then = true) { Ui.sheet.value = Sheet.AddToPlaylist(listOf(song.id)) }
+                        }
+                        MorePill(Icons.Rounded.Radio, "Radio", "Start radio", Modifier.weight(1f)) { act { startRadioFrom(song) } }
                     }
-                    MorePill(Icons.Rounded.Radio, "Radio", "Start radio", Modifier.weight(1f)) { act { startRadioFrom(song) } }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val album = song.album.ifBlank { "Unknown album" }
@@ -1819,8 +1840,12 @@ private fun PlayerMoreSheet(
         if (mine) {
             Box(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 4.dp).height(1.dp).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.13f)))
             SongFileRows(song, { then, work -> act(then, work) }) { icon, label, click -> MoreRow({ Icon(icon, contentDescription = null) }, label, onClick = click) }
-            MoreRow({ Icon(Icons.Rounded.Lyrics, contentDescription = null) }, "Time the lyrics", rest = restNote(Tool.TimingEditor)) { act { open(Route.Timing(song.id)) } }
-            songCommands().forEach { (plugin, command) ->
+            if (!outside) MoreRow({ Icon(Icons.Rounded.Lyrics, contentDescription = null) }, "Time the lyrics", rest = restNote(Tool.TimingEditor)) { act { open(Route.Timing(song.id)) } }
+            // "Open in <source>", where the source gave the song's own page.
+            fromSource?.let { s -> openIn(s.source.name, s.webUrl) }?.let { (label, url) ->
+                MoreRow({ Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null) }, label) { act { openInBrowser(url) } }
+            }
+            if (!outside) songCommands().forEach { (plugin, command) ->
                 MoreRow({ Icon(Icons.Rounded.Extension, contentDescription = null) }, command.title) { act(then = true) { core.runPluginCommand(plugin, command.id, listOf(song.id)) } }
             }
         }
@@ -2672,7 +2697,11 @@ private fun UpNextPanel(version: ULong, titled: Boolean = true, top: (@Composabl
                         Cover(song.artwork, Modifier.size(44.dp), SmallCoverShape, seed = song.album + song.artist)
                         Column(Modifier.weight(1f)) {
                             Text(song.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(song.artist, style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.6f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                // Where it is from, as every song row shows it.
+                                song.source?.takeIf { marksOn() }?.let { SourceMark(it, 13.dp, tint = Color.White.copy(alpha = 0.6f)) }
+                                Text(song.artist, style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.6f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                         if (!onComputer) DragHandle(reorder, i, tint = Color.White.copy(alpha = 0.7f))
                     }

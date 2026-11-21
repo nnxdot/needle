@@ -18,6 +18,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.repeatOnLifecycle
 import fyi.nnx.needle.applemusic.AppleMusicHost
@@ -72,49 +75,59 @@ fun AppleMusicRow() {
     val view by AppleMusicHost.view.collectAsState()
     val s = status ?: return
     var askSignOut by remember { mutableStateOf(false) }
-    Group {
-        Column(Modifier.animateContentSize()) {
-            // The pass could not be had: one line, and only what can work.
-            val blocked = when (AppleMusicToken.state) {
-                TokenState.NotSetUp -> "Apple Music is not set up in this build."
-                TokenState.NoNetwork -> if (!s.signedIn) "Apple Music cannot be reached. Check the network." else null
-                else -> null
+    // The pass could not be had: one line, and only what can work.
+    val blocked = when (AppleMusicToken.state) {
+        TokenState.NotSetUp -> "Apple Music is not set up in this build."
+        TokenState.NoNetwork -> if (!s.signedIn) "Apple Music cannot be reached. Check the network." else null
+        else -> null
+    }
+    Column(Modifier.animateContentSize()) {
+        // Its own head, of the servers' kind: the round mark, the name, how it is now.
+        val (dot, status) = when {
+            !s.signedIn -> null to null
+            s.syncing -> MaterialTheme.colorScheme.primary to "Getting your Apple Music library…"
+            s.error != null -> MaterialTheme.colorScheme.error to (appleSyncProblem(s.error) ?: "")
+            else -> androidx.compose.ui.graphics.Color(0xFF3DBA5C) to run {
+                val now = System.currentTimeMillis() / 1000
+                "Signed in · ${count(s.songs.toInt(), "song")}" + s.lastSync?.let { " · updated ${ago(now - it)}" }.orEmpty()
             }
-            when {
-                blocked != null && !view.signingIn -> SettingRow(AppleMusicMark, "Apple Music", blocked) {
+        }
+        SourceCard(AppleMusicMark, "Apple Music", dot, status, busy = s.signedIn && s.syncing)
+        when {
+            blocked != null && !view.signingIn -> Group {
+                SettingRow(AppleMusicMark, "Not available", blocked) {
                     if (AppleMusicToken.state == TokenState.NoNetwork) TextButton(onClick = { AppleMusicToken.again() }) { Text("Try again") }
                 }
-                !s.signedIn -> {
-                    SettingRow(
-                        AppleMusicMark,
-                        "Apple Music",
-                        // One short line, as the servers' row (SETTINGS-STYLE.md).
-                        if (view.signingIn) "Finish in Apple's window" else "Not signed in",
-                    ) {
-                        // The same button as the servers' Sign in….
-                        FilledTonalButton(enabled = !view.signingIn, onClick = { AppleMusicToken.again(); AppleMusicHost.signIn() }) {
-                            Text(if (view.signingIn) "Signing in…" else "Sign in…")
-                        }
+            }
+            !s.signedIn -> Group {
+                // As the servers' row: the state, one short line, Sign in….
+                SettingRow(AppleMusicMark, "Not signed in", if (view.signingIn) "Finish in Apple's window" else "Your Apple Music account") {
+                    FilledTonalButton(enabled = !view.signingIn, onClick = { AppleMusicToken.again(); AppleMusicHost.signIn() }) {
+                        Text(if (view.signingIn) "Signing in…" else "Sign in…")
                     }
-                    view.problem?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(start = 68.dp, end = 16.dp, bottom = 12.dp)) }
                 }
-                else -> {
-                    val line = if (s.syncing) "Getting your Apple Music library…" else {
-                        val now = System.currentTimeMillis() / 1000
-                        val updated = s.lastSync?.let { " · updated ${ago(now - it)}" }.orEmpty()
-                        "Signed in. ${count(s.songs.toInt(), "song")}$updated."
-                    }
-                    SettingRow(AppleMusicMark, "Apple Music", line)
-                    Row(Modifier.fillMaxWidth().padding(start = 60.dp, end = 16.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(enabled = !s.syncing, onClick = { NeedleAppCore.appleUpdateNow() }) { Text("Update now") }
-                        TextButton(onClick = { askSignOut = true }) { Text("Sign out") }
-                    }
-                    appleSyncProblem(s.error)?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(start = 68.dp, end = 16.dp, bottom = 6.dp)) }
-                    Text(
-                        "Songs play from Apple Music, up to 256 kbps AAC. They cannot be kept on this phone or saved as files.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 68.dp, end = 16.dp, bottom = 12.dp),
+                view.problem?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(start = 68.dp, end = 16.dp, bottom = 12.dp)) }
+            }
+            else -> {
+                Group {
+                    SettingRow(
+                        androidx.compose.material.icons.Icons.Rounded.Sync, "Update now", "Get your Apple Music library again",
+                        Modifier.clickable(enabled = !s.syncing, role = androidx.compose.ui.semantics.Role.Button) { NeedleAppCore.appleUpdateNow() },
+                        enabled = !s.syncing,
+                    )
+                }
+                // The one note about quality and keeping.
+                Text(
+                    "Songs play from Apple Music, up to 256 kbps AAC. They cannot be kept on this phone or saved as files.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = Edge, vertical = 4.dp),
+                )
+                Group {
+                    SettingRow(
+                        androidx.compose.material.icons.Icons.AutoMirrored.Rounded.Logout, "Sign out", "Its songs stay, marked missing",
+                        Modifier.clickable(role = androidx.compose.ui.semantics.Role.Button) { askSignOut = true },
+                        titleColor = MaterialTheme.colorScheme.error,
                     )
                 }
             }
