@@ -50,7 +50,7 @@ fun updatesLine(applied: List<String>, failed: List<String>, waiting: Int): Stri
 
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-fun PluginLinks(onChanged: () -> Unit) {
+fun PluginLinks(onChanged: () -> Unit, first: @Composable () -> Unit = {}) {
     val scope = rememberCoroutineScope()
     var open by remember { mutableStateOf(false) }
     var link by remember { mutableStateOf("") }
@@ -80,7 +80,8 @@ fun PluginLinks(onChanged: () -> Unit) {
         }
     }
     Column(Modifier.animateContentSize()) {
-        Row(Modifier.padding(horizontal = Edge, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(Modifier.padding(horizontal = Edge, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            first()
             FilledTonalButton(onClick = { open = true; error = null }, enabled = !open) { Text("Add from a link…") }
             TextButton(enabled = !updating, onClick = {
                 updating = true

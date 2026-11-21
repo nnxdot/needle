@@ -97,8 +97,10 @@ fun PluginsScreen(open: (Route) -> Unit) {
                 modifier = Modifier.padding(horizontal = Edge, vertical = 4.dp),
             )
         }
+        // Needle's own plugins, a plugin from a link (look, say yes, install turned off), and
+        // Update now: one line of buttons, wrapping only where it must.
         item {
-            Row(Modifier.padding(horizontal = Edge, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            PluginLinks(onChanged = {}) {
                 FilledTonalButton(onClick = {
                     NeedleApp.instance.scope.launch {
                         val added = runCatching { core.installBundledPlugins() }.getOrNull()
@@ -107,8 +109,6 @@ fun PluginsScreen(open: (Route) -> Unit) {
                 }) { Text("Add Needle's plugins") }
             }
         }
-        // A plugin from a link: look, say yes, install (turned off); and Update now.
-        item { PluginLinks {} }
         if (plugins != null && plugins.isEmpty()) {
             item { Text("No plugins yet.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = Edge)) }
         }

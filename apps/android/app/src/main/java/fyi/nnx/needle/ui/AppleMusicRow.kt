@@ -6,7 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -88,10 +88,11 @@ fun AppleMusicRow() {
                     SettingRow(
                         AppleMusicMark,
                         "Apple Music",
-                        if (view.signingIn) "Finish signing in in Apple's window." else "Not signed in. Your Apple Music library shows with your own songs.",
+                        // One short line, as the servers' row (SETTINGS-STYLE.md).
+                        if (view.signingIn) "Finish in Apple's window" else "Not signed in",
                     ) {
-                        // The one main action of the form: in the accent.
-                        Button(enabled = !view.signingIn, onClick = { AppleMusicToken.again(); AppleMusicHost.signIn() }) {
+                        // The same button as the servers' Sign in….
+                        FilledTonalButton(enabled = !view.signingIn, onClick = { AppleMusicToken.again(); AppleMusicHost.signIn() }) {
                             Text(if (view.signingIn) "Signing in…" else "Sign in…")
                         }
                     }
