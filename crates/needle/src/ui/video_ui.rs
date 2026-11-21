@@ -295,6 +295,15 @@ pub struct VideoState {
     /// The test dump's last colour line.
     #[cfg(all(debug_assertions, windows))]
     last_colour: Option<String>,
+    /// Settings › Appearance › Video glow (kept in the app's own settings, `GLOW_KEY`).
+    pub glow_on: bool,
+    glow_loaded: bool,
+    /// The glow's newest small picture, the one before it (it blends over that), when the
+    /// newest came, and the item it is of (with Reduce motion: one for each item).
+    glow: Option<Arc<RenderImage>>,
+    glow_prev: Option<Arc<RenderImage>>,
+    glow_at: Option<std::time::Instant>,
+    glow_item: Option<String>,
 }
 
 /// Song | Video was pressed.
@@ -316,7 +325,17 @@ pub struct Fade {
     cover: Option<String>,
     /// Into the song: the video's last frame.
     frame: Option<Arc<RenderImage>>,
+    /// Into the song: the video's last glow (it gives way to the cover's backdrop).
+    glow: Option<Arc<RenderImage>>,
 }
+
+/// Where the video glow's switch is kept: the app's own settings (the library's JSON
+/// settings, as `desktop.search_browse_by`), not the shared core's.
+const GLOW_KEY: &str = "desktop.video_glow";
+/// The glow is the video this much larger than the player, centred.
+const GLOW_ZOOM: f32 = 1.6;
+/// A new glow picture blends over the last in this long.
+const GLOW_BLEND_MS: f32 = 160.;
 
 /// The fade's length: a short one, plainer with Reduce motion.
 fn fade_ms(cx: &App) -> f32 {
@@ -388,6 +407,17 @@ impl AppView {
     /// Each poll: a video's small cover (its wide picture, cut to the square where it shows),
     /// and the picture's reader started where it shows and stopped where it does not.
     pub(super) fn follow_video(&mut self) {
+        if !self.video.glow_loaded {
+            self.video.glow_loaded = true;
+            self.video.glow_on = self
+                .library
+                .get_json::<bool>(GLOW_KEY)
+                .ok()
+                .flatten()
+                .unwrap_or(false);
+            #[cfg(windows)]
+            super::video_engine::GLOW.store(self.video.glow_on, Ordering::Relaxed);
+        }
         // The songs heard (and the one a switch goes to) lend their covers to their videos.
         if let Some(item) = self.playback.current.as_ref() {
             remember_song(&item.track);
@@ -457,6 +487,21 @@ impl AppView {
                     self.video.to_drop.push(image);
                 }
                 self.video.size = None;
+                for glow in [self.video.glow.take(), self.video.glow_prev.take()]
+                    .into_iter()
+                    .flatten()
+                {
+                    let kept = self
+                        .video
+                        .fade
+                        .as_ref()
+                        .and_then(|f| f.glow.as_ref())
+                        .is_some_and(|g| Arc::ptr_eq(g, &glow));
+                    if !kept {
+                        self.video.to_drop.push(glow);
+                    }
+                }
+                self.video.glow_at = None;
             }
             if let Some(track) = want
                 && let Some(link) = video::picture_for(&track)
@@ -625,6 +670,11 @@ impl AppView {
                     frame.pts,
                     now + 0.4
                 ));
+            }
+            if let Some(frame) = chosen.as_ref()
+                && let Some(glow) = frame.glow.clone()
+            {
+                self.take_glow(glow);
             }
             if let Some(frame) = chosen {
                 self.video.frames_shown += 1;
@@ -812,13 +862,14 @@ impl AppView {
             }
         }
         // The blend starts when the core's playing item becomes the other version.
+        let last = self.video.last.clone();
         if let (Some((before, was_video, cover)), Some((now, is_video, _))) =
-            (self.video.last.as_ref(), current.as_ref())
+            (last.as_ref(), current.as_ref())
             && before != now
             && (switching || was_pressed)
             && *was_video != *is_video
         {
-            if let Some(old) = self.video.fade.take().and_then(|f| f.frame) {
+            if let Some(old) = self.end_fade() {
                 self.video.to_drop.push(old);
             }
             self.video.fade = Some(Fade {
@@ -834,6 +885,11 @@ impl AppView {
                 },
                 #[cfg(not(windows))]
                 frame: None,
+                glow: if *is_video {
+                    None
+                } else {
+                    self.video.glow.clone()
+                },
             });
             #[cfg(all(debug_assertions, windows))]
             self.dump_line(format!(
@@ -866,7 +922,7 @@ impl AppView {
             .fade
             .as_ref()
             .is_some_and(|f| f.started.elapsed().as_secs_f32() > 1.)
-            && let Some(frame) = self.video.fade.take().and_then(|f| f.frame)
+            && let Some(frame) = self.end_fade()
         {
             self.video.to_drop.push(frame);
         }
@@ -1026,7 +1082,7 @@ impl AppView {
         let fade = self.video.fade.as_ref().filter(|f| !f.into_video)?;
         let t = fade.at(ms);
         if t >= 1. {
-            if let Some(frame) = self.video.fade.take().and_then(|f| f.frame) {
+            if let Some(frame) = self.end_fade() {
                 self.video.to_drop.push(frame);
             }
             return None;
@@ -1056,6 +1112,131 @@ impl AppView {
                 .opacity(1. - super::motion::ease_out(t))
                 .into_any_element(),
         )
+    }
+
+    /// The fade ends: its kept glow goes; its kept frame is given back (for the caller to drop).
+    fn end_fade(&mut self) -> Option<Arc<RenderImage>> {
+        let fade = self.video.fade.take()?;
+        if let Some(glow) = fade.glow {
+            let shown = [&self.video.glow, &self.video.glow_prev]
+                .iter()
+                .any(|g| g.as_ref().is_some_and(|g| Arc::ptr_eq(g, &glow)));
+            if !shown {
+                self.video.to_drop.push(glow);
+            }
+        }
+        fade.frame
+    }
+
+    /// Settings › Appearance › Video glow.
+    pub(super) fn set_video_glow(&mut self, on: bool) {
+        self.video.glow_on = on;
+        let _ = self.library.set_json(GLOW_KEY, &on);
+        #[cfg(windows)]
+        super::video_engine::GLOW.store(on, Ordering::Relaxed);
+    }
+
+    /// A frame's small glow picture: the newest, blending over the one before. With Reduce
+    /// motion one for each item (no moving glow).
+    #[cfg(windows)]
+    fn take_glow(&mut self, glow: Arc<RenderImage>) {
+        let item = self.playback.current.as_ref().map(|c| c.track.id.clone());
+        if !self.motion_allowed() && self.video.glow.is_some() && self.video.glow_item == item {
+            return;
+        }
+        #[cfg(debug_assertions)]
+        if let Some(bytes) = glow.as_bytes(0) {
+            let n = (bytes.len() / 4).max(1) as u64;
+            let mut sum = [0u64; 3];
+            for p in bytes.chunks_exact(4) {
+                sum[0] += p[0] as u64;
+                sum[1] += p[1] as u64;
+                sum[2] += p[2] as u64;
+            }
+            self.dump_line(format!(
+                "glow picture: average r={} g={} b={}",
+                sum[2] / n,
+                sum[1] / n,
+                sum[0] / n
+            ));
+        }
+        if let Some(old) = self.video.glow_prev.take() {
+            self.video.to_drop.push(old);
+        }
+        self.video.glow_prev = self.video.glow.replace(glow);
+        self.video.glow_at = Some(std::time::Instant::now());
+        self.video.glow_item = item;
+    }
+
+    /// The video glow in the big player or full screen (`w` by `h`, the backdrop's place, at
+    /// `opacity`): the video far out of focus and zoomed, the newest picture blending over the
+    /// last; while a switch fades, it fades with the picture. `None`: the cover's backdrop as
+    /// with the switch off (a song, the glow off, the picture waiting or failed). Returns
+    /// whether it covers the cover's backdrop wholly.
+    pub(super) fn video_glow_layer(
+        &mut self,
+        w: f32,
+        h: f32,
+        opacity: f32,
+        window: &mut Window,
+        cx: &App,
+    ) -> Option<(AnyElement, bool)> {
+        if !self.video.glow_on || !offered() {
+            return None;
+        }
+        let ms = fade_ms(cx);
+        // Into the song: the last glow gives way to the cover's backdrop.
+        if let Some(fade) = self.video.fade.as_ref().filter(|f| !f.into_video)
+            && let Some(glow) = fade.glow.clone()
+        {
+            let t = fade.at(ms);
+            if t < 1. {
+                window.request_animation_frame();
+                let layer = glow_image(glow, w, h, opacity * (1. - super::motion::ease_out(t)));
+                return Some((layer, false));
+            }
+            return None;
+        }
+        if !self.video_look() {
+            return None;
+        }
+        let current = self.video.glow.clone()?;
+        // Into the video: the glow comes with the picture's fade.
+        let strength = self
+            .video
+            .fade
+            .as_ref()
+            .filter(|f| f.into_video)
+            .map_or(1., |f| super::motion::ease_out(f.at(ms)));
+        let blend = self.video.glow_at.map_or(1., |at| {
+            (at.elapsed().as_secs_f32() * 1000. / GLOW_BLEND_MS).min(1.)
+        });
+        if blend < 1. || strength < 1. {
+            window.request_animation_frame();
+        }
+        #[cfg(all(debug_assertions, windows))]
+        self.dump_line(format!(
+            "backdrop: the video glow at {:.2} (blend {blend:.2})",
+            strength
+        ));
+        let layer = div()
+            .absolute()
+            .inset_0()
+            .children(
+                self.video
+                    .glow_prev
+                    .clone()
+                    .filter(|_| blend < 1.)
+                    .map(|prev| glow_image(prev, w, h, opacity * strength)),
+            )
+            .child(glow_image(
+                current,
+                w,
+                h,
+                opacity * strength * blend.max(0.001),
+            ))
+            .into_any_element();
+        Some((layer, strength >= 1. && blend >= 1.))
     }
 
     /// The "…" menu's row for the switch, when there is another version.
@@ -1105,6 +1286,21 @@ impl AppView {
         let start = start.min(items.len() - 1);
         self.player.send(Command::PlayAt(items, start));
     }
+}
+
+/// A glow picture drawn large: zoomed and centred over the backdrop's place, smoothly scaled
+/// up by the drawing (which makes it soft).
+fn glow_image(image: Arc<RenderImage>, w: f32, h: f32, opacity: f32) -> AnyElement {
+    let (gw, gh) = (w * GLOW_ZOOM, h * GLOW_ZOOM);
+    img(ImageSource::Render(image))
+        .absolute()
+        .left(px(-(gw - w) / 2.))
+        .top(px(-(gh - h) / 2.))
+        .w(px(gw))
+        .h(px(gh))
+        .object_fit(ObjectFit::Cover)
+        .opacity(opacity)
+        .into_any_element()
 }
 
 /// The small "Video" sign beside a video's name (the queue, Details).

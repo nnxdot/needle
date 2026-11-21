@@ -375,6 +375,16 @@ impl AppView {
                     } * fit,
                 )
         });
+        // Settings › Appearance › Video glow: the playing video far out of focus, in the
+        // backdrop's place, under the same veil.
+        let backdrop_opacity = if p.dark { 0.85 } else { 0.55 };
+        let glow = plain
+            .then(|| self.video_glow_layer(w, h, backdrop_opacity, window, cx))
+            .flatten();
+        let backdrop = match &glow {
+            Some((_, true)) => None,
+            _ => backdrop,
+        };
         let player = div()
             .id("big-player")
             .size_full()
@@ -383,6 +393,7 @@ impl AppView {
             .flex()
             .flex_col()
             .children(backdrop)
+            .children(glow.map(|(layer, _)| layer))
             .children(cover_layer)
             .children(fade_over_side)
             // Vignette: darken toward the edges and fade into the page at the bottom, so the

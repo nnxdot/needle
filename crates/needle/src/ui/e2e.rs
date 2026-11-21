@@ -1090,6 +1090,106 @@ async fn colours_run(
     let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
 }
 
+/// The video glow (Settings › Appearance › Video glow), `mode` "on" or "off" (pictures over
+/// time of a clip whose colours turn, a white and a black clip, full screen, a switch), or
+/// "cost-on" / "cost-off" (the 1080p clip for 20 s between two marks, for the processor time).
+async fn glow_run(
+    view: &View,
+    cx: &mut AsyncWindowContext,
+    dir: &std::path::Path,
+    mode: &str,
+    songs: &[CatalogueSong],
+    videos: &[catalogue::CatalogueVideo],
+) {
+    super::video_ui::remember_song_covers(songs);
+    let on = mode.ends_with("on");
+    let _ = view.update(cx, |v, cx| {
+        v.set_video_glow(on);
+        v.big = true;
+        cx.notify();
+    });
+    let play = |id: &str| {
+        videos
+            .iter()
+            .position(|v| v.id == id)
+            .map(|i| videos[i..=i].to_vec())
+    };
+    if mode.starts_with("cost") {
+        let Some(list) = play("v9") else {
+            log(dir, "no v9");
+            return;
+        };
+        let _ = view.update(cx, |v, _| v.play_videos(&list, 0, "From the test"));
+        let _ = wait(view, cx, Duration::from_secs(20), |v, _| {
+            (v.video.frames_shown > 30).then_some(())
+        })
+        .await;
+        sleep(cx, 2.).await;
+        log(dir, "CPU MARK start");
+        sleep(cx, 20.).await;
+        log(dir, "CPU MARK end");
+        let frames = view.update(cx, |v, _| v.video.frames_shown).unwrap_or(0);
+        log(dir, format!("frames shown: {frames}"));
+        let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
+        return;
+    }
+    let tag = if on { "on" } else { "off" };
+    if let Some(list) = play("v10") {
+        let _ = view.update(cx, |v, _| v.play_videos(&list, 0, "From the test"));
+        let _ = wait(view, cx, Duration::from_secs(20), |v, _| {
+            (v.video.frames_shown > 10).then_some(())
+        })
+        .await;
+        for n in 0..3 {
+            sleep(cx, 4.).await;
+            shot(cx, dir, &format!("glow-{tag}-colours-{n}")).await;
+        }
+        // Full screen (drawn in the test window as it is).
+        let _ = view.update(cx, |v, cx| {
+            v.immersive = true;
+            v.immersive_moved = Instant::now();
+            cx.notify();
+        });
+        sleep(cx, 1.).await;
+        shot(cx, dir, &format!("glow-{tag}-full-screen")).await;
+        let _ = view.update(cx, |v, cx| {
+            v.immersive = false;
+            cx.notify();
+        });
+    }
+    for (id, name) in [("v11", "white"), ("v12", "black")] {
+        if let Some(list) = play(id) {
+            let _ = view.update(cx, |v, _| v.play_videos(&list, 0, "From the test"));
+            let _ = wait(view, cx, Duration::from_secs(20), |v, _| {
+                (v.video.frames_shown > 10).then_some(())
+            })
+            .await;
+            sleep(cx, 2.).await;
+            shot(cx, dir, &format!("glow-{tag}-{name}")).await;
+        }
+    }
+    // A switch: the song, then its video, then the song (the backdrop crosses in 0.25 s).
+    if let Some(song) = songs.iter().find(|s| s.video_id == "v1").cloned() {
+        let _ = view.update(cx, |v, _| {
+            v.play_catalogue(std::slice::from_ref(&song), 0, "From the test")
+        });
+        let _ = wait(view, cx, Duration::from_secs(20), |v, _| {
+            (v.playback.playing && v.playback.position > 1.5).then_some(())
+        })
+        .await;
+        sleep(cx, 1.).await;
+        let pressed = Instant::now();
+        press(view, cx, dir, true).await;
+        until_switched(view, cx, dir, true, pressed).await;
+        sleep(cx, 2.).await;
+        let pressed = Instant::now();
+        press(view, cx, dir, false).await;
+        until_switched(view, cx, dir, false, pressed).await;
+        sleep(cx, 1.).await;
+    }
+    let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
+}
+
 /// A source's pages: loading (after 300 ms), arrived, no songs, failed; the bar for a video
 /// played from an album page; a source artist with everything; a library artist.
 async fn pages_run(
@@ -1229,6 +1329,7 @@ async fn switch_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::P
     let words = real.clone().unwrap_or_else(|| match plan {
         "pictures" => "harbour lights".into(),
         "colours" => "o".into(),
+        p if p.starts_with("glow") => "o".into(),
         _ => "field choir".into(),
     });
     let (tx, rx) = std::sync::mpsc::channel();
@@ -1314,6 +1415,10 @@ async fn switch_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::P
     }
     if plan == "colours" {
         colours_run(view, cx, dir, &songs, &videos).await;
+        return;
+    }
+    if let Some(mode) = plan.strip_prefix("glow-") {
+        glow_run(view, cx, dir, mode, &songs, &videos).await;
         return;
     }
     if plan == "pages" {

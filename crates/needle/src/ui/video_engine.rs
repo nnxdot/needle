@@ -89,6 +89,62 @@ pub struct Frame {
     /// Its width (the test dump reads the frame's own number from it).
     #[cfg_attr(not(debug_assertions), allow(dead_code))]
     pub width: u32,
+    /// The video glow: this frame made very small (`GLOW_WIDTH` wide), about ten times a
+    /// second while the glow is on; the window draws it large, so it is soft.
+    pub glow: Option<Arc<gpui::RenderImage>>,
+}
+
+/// The video glow is on (Settings › Appearance › Video glow): the decoder makes the small
+/// pictures for it.
+pub static GLOW: AtomicBool = AtomicBool::new(false);
+/// The glow's picture is this many pixels wide.
+const GLOW_WIDTH: usize = 48;
+/// Seconds of the video between two glow pictures (about ten a second).
+const GLOW_EVERY: f64 = 0.1;
+
+/// A frame (BGRA rows, `width` by `height`) made `GLOW_WIDTH` wide: each pixel the average of
+/// its block (a box filter: smooth, and cheap: every pixel of the frame is read once).
+fn glow_of(bgra: &[u8], width: usize, height: usize) -> Option<Arc<gpui::RenderImage>> {
+    if width < GLOW_WIDTH || height == 0 {
+        return None;
+    }
+    let out_w = GLOW_WIDTH;
+    let out_h = (height * out_w / width).max(1);
+    let mut out = vec![0u8; out_w * out_h * 4];
+    for oy in 0..out_h {
+        let (y0, y1) = (
+            oy * height / out_h,
+            ((oy + 1) * height / out_h).max(oy * height / out_h + 1),
+        );
+        for ox in 0..out_w {
+            let (x0, x1) = (
+                ox * width / out_w,
+                ((ox + 1) * width / out_w).max(ox * width / out_w + 1),
+            );
+            let mut sum = [0u64; 3];
+            // Every second row and column of the block: as smooth, half the reading.
+            let mut count = 0u64;
+            for y in (y0..y1).step_by(2) {
+                let row = &bgra[(y * width + x0) * 4..(y * width + x1) * 4];
+                for p in row.chunks_exact(8) {
+                    sum[0] += p[0] as u64;
+                    sum[1] += p[1] as u64;
+                    sum[2] += p[2] as u64;
+                    count += 1;
+                }
+            }
+            let count = count.max(1);
+            let at = (oy * out_w + ox) * 4;
+            out[at] = (sum[0] / count) as u8;
+            out[at + 1] = (sum[1] / count) as u8;
+            out[at + 2] = (sum[2] / count) as u8;
+            out[at + 3] = 255;
+        }
+    }
+    let picture = image::RgbaImage::from_raw(out_w as u32, out_h as u32, out)?;
+    Some(Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
+        picture,
+    )])))
 }
 
 /// What the engine tells the window.
@@ -1197,6 +1253,7 @@ unsafe fn run(
             }
         };
         let mut zeroed = false;
+        let mut last_glow = f64::NEG_INFINITY;
         let mut at_end = false;
         if start_at > 0.1 {
             at_end = !seek(start_at, &mut skip_before)?;
@@ -1291,6 +1348,13 @@ unsafe fn run(
             for p in bgra.as_chunks_mut::<4>().0 {
                 p[3] = 255;
             }
+            // The glow's small picture, from this frame (no second decoder).
+            let glow = (GLOW.load(Ordering::Relaxed) && (pts - last_glow).abs() >= GLOW_EVERY)
+                .then(|| glow_of(&bgra, width as usize, height as usize))
+                .flatten();
+            if glow.is_some() {
+                last_glow = pts;
+            }
             let Some(picture) = image::RgbaImage::from_raw(width, height, bgra) else {
                 continue;
             };
@@ -1313,6 +1377,7 @@ unsafe fn run(
                 generation,
                 image,
                 width,
+                glow,
             };
             // Wait for room, still listening for a seek and the stop.
             loop {

@@ -711,6 +711,17 @@ impl AppView {
                 |this, on, _| this.settings.animated_covers = on,
                 cx,
             ))
+            // Only where music videos play (Windows).
+            .when(super::video_ui::offered(), |el| {
+                el.child(self.switch_row(
+                    "video-glow",
+                    "Video glow",
+                    "The playing video, blurred, behind the player.",
+                    self.video.glow_on,
+                    |this, on, _| this.set_video_glow(on),
+                    cx,
+                ))
+            })
             .child({
                 let weak = cx.entity().downgrade();
                 let at = needle_core::model::SEEK_STYLES
