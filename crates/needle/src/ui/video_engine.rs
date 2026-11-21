@@ -77,6 +77,8 @@ pub struct Frame {
     /// The seek it belongs to.
     pub generation: u64,
     pub image: Arc<gpui::RenderImage>,
+    /// Its width (the test dump reads the frame's own number from it).
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
     pub width: u32,
 }
 

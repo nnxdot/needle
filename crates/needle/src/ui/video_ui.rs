@@ -159,6 +159,8 @@ pub struct VideoState {
     caught_up: Option<std::time::Instant>,
 }
 
+// For the test run (debug builds).
+#[cfg_attr(not(debug_assertions), allow(dead_code))]
 impl VideoState {
     /// Whether a picture's reader runs now.
     pub fn running(&self) -> bool {
