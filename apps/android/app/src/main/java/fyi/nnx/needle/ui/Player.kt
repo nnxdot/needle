@@ -538,6 +538,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
         } else if (errorNow == null) errorSeen = null
     }
     val stopped = errorNow?.takeIf { it != errorSeen || playbackState.value?.playing != true }
+    LaunchedEffect(stopped) { stopped?.let { fyi.nnx.needle.video.PictureEngine.note("line shows: $it") } }
     // A music video (DESIGN part 11): its picture shows in the Video look, chosen by itself while
     // it plays (the look setting never changes), unless the listener chose another look for it;
     // and while a switch into the video gets its first frame ready.
@@ -555,7 +556,10 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
     // moment), and read again then.
     var favorite by remember(song.id) { mutableStateOf(song.rating >= 4) }
     // A source's song that is not in the library has no heart (the heart is a library row's).
-    val notInLibrary = rememberNotInLibrary(song)
+    // A video of a song has its SONG's heart (the core puts it on the song); a video with no
+    // song has none.
+    val songOfVideo = song.isVideo && hasOther
+    val notInLibrary = if (song.isVideo) !songOfVideo else rememberNotInLibrary(song)
     var hearting by remember { mutableStateOf(false) }
     // The library's own answer, read off the main thread.
     LaunchedEffect(song.id, version) {
@@ -575,8 +579,23 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
             // Off the main thread: it writes to the library, which waits while a scan writes too.
             // On the app's scope: the player may close before the library answers.
             NeedleApp.instance.scope.launch(kotlinx.coroutines.Dispatchers.Main) {
-                withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { core.toggleFavorite(song.id) } }
-                    .onSuccess { favorite = it; showMessage(if (it) "Added to favorites" else "Taken out of favorites") }
+                withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching<Boolean?> {
+                        val now = core.toggleFavorite(song.id)
+                        // A video's heart is its song's: kept only when the song is a library
+                        // row (read back: the bridge does not say beforehand).
+                        if (song.isVideo && now && !core.isFavorite(song.id)) null else now
+                    }
+                }
+                    .onSuccess {
+                        if (it == null) {
+                            favorite = was
+                            showMessage("Add the song to your library to keep its heart.")
+                        } else {
+                            favorite = it
+                            showMessage(if (it) "Added to favorites" else "Taken out of favorites")
+                        }
+                    }
                     .onFailure { favorite = was; showMessage("Could not change favorites: ${it.message}") }
                 hearting = false
                 NeedleApp.instance.libraryChanged()

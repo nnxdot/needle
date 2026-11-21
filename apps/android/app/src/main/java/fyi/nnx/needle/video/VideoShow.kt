@@ -164,8 +164,6 @@ object VideoShow {
                     tell(item)
                 }
 
-                override fun later() = tell(item)
-
                 override fun drawn() {
                     _shown.value = _shown.value.copy(drawn = true)
                 }
