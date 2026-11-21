@@ -172,6 +172,8 @@ struct NowPlayingView: View {
             if wide { side = asked } else if asked == "lyrics" { pane = .lyrics } else { showQueue = true }
         }
         #if DEBUG
+        // Test builds: needle://test?more=1 opens More (see `testLink`).
+        .onReceive(NotificationCenter.default.publisher(for: .testShowMore)) { _ in showMore = true }
         .task {
             let args = CommandLine.arguments
             if args.contains("-show-lyrics") { pane = .lyrics; side = "lyrics" }
@@ -348,7 +350,7 @@ struct NowPlayingView: View {
     private func besideLook(_ song: Song?, seed: String, side: CGFloat) -> some View {
         switch look {
         case "record":
-            RecordDisc(side: side, spinning: store.playback?.playing == true && !reduceMotion) { Artwork(path: song?.artwork, seed: seed, size: 700) }
+            RecordDisc(side: side, spinning: store.playback?.playing == true && !reduceMotion) { Artwork(path: song?.cover, seed: seed, size: 700) }
                 .offset(x: swipe)
                 .gesture(store.app.swipeCover ? skipDrag : nil)
         case "visualizer":
@@ -377,7 +379,7 @@ struct NowPlayingView: View {
                 Group {
                     switch look {
                     case "record":
-                        RecordDisc(side: side, spinning: store.playback?.playing == true && !reduceMotion) { Artwork(path: song?.artwork, seed: seed, size: 700) }
+                        RecordDisc(side: side, spinning: store.playback?.playing == true && !reduceMotion) { Artwork(path: song?.cover, seed: seed, size: 700) }
                             .offset(x: swipe)
                             .gesture(store.app.swipeCover ? skipDrag : nil)
                     case "visualizer":
@@ -398,17 +400,17 @@ struct NowPlayingView: View {
     private func lyricsInCoverPlace(_ song: Song?, seed: String) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 14) {
-                Artwork(path: song?.artwork, seed: seed, size: 240)
+                Artwork(path: song?.cover, seed: seed, size: 240)
                     .frame(width: 56, height: 56)
                     .clipShape(.soft(10))
                     .shadow(color: .black.opacity(0.3), radius: 9, y: 4)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(song?.title ?? "").font(.needle(.title3).bold()).lineLimit(1)
+                    Text(song?.shown ?? "").font(.needle(.title3).bold()).lineLimit(1)
                     artistButton(song).font(.needle(.subheadline))
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 translateButton
-                if !(song?.onComputer ?? false), chosen.contains("favorite") { heart(song) }
+                if !(song?.onComputer ?? false), !(song.map(store.streaming.isSourceOnly) ?? false), chosen.contains("favorite") { heart(song) }
             }
             .padding(.horizontal, 26)
             .padding(.top, 8)
@@ -454,7 +456,7 @@ struct NowPlayingView: View {
     private func title(_ song: Song?, size: CGFloat) -> some View {
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(song?.title ?? "")
+                Text(song?.shown ?? "")
                     .font(.scaled(size, relativeTo: .title, weight: .bold))
                     .kerning(-0.3)
                     .lineLimit(1)
@@ -462,7 +464,7 @@ struct NowPlayingView: View {
                 artistButton(song).font(.scaled(size * 0.55, relativeTo: .body))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if !(song?.onComputer ?? false), chosen.contains("favorite") { heart(song) }
+            if !(song?.onComputer ?? false), !(song.map(store.streaming.isSourceOnly) ?? false), chosen.contains("favorite") { heart(song) }
         }
     }
 
@@ -529,7 +531,7 @@ struct NowPlayingView: View {
         // while it plays; still while paused or with Reduce motion), as 2.0.6 had it.
         let round = store.app.coverShape == "round"
         return RecordSpin(on: round && playing && !reduceMotion) {
-            Artwork(path: song?.artwork, seed: seed, size: 1000)
+            Artwork(path: song?.cover, seed: seed, size: 1000)
                 .aspectRatio(1, contentMode: .fit)
                 // The moving cover (Moving covers on) plays in the card too, cropped to it.
                 .overlay { MovingCoverLayer(song: song, on: store.app.animatedCovers && !reduceMotion) }
@@ -552,7 +554,8 @@ struct NowPlayingView: View {
     @ViewBuilder
     private func artistButton(_ song: Song?) -> some View {
         if let song, !song.onComputer, !isPlaceholderArtist(song.artist) {
-            Button { window.opening = .artist(song.artist) } label: {
+            // A source's song not in the library opens the source's artist.
+            Button { Task { if let route = await store.streaming.artistRoute(song) { window.opening = route } } } label: {
                 Text(song.artist).foregroundStyle(.white.opacity(contrast.sign(0.72))).lineLimit(1)
             }
             .buttonStyle(.plain)
@@ -717,14 +720,14 @@ struct PlayerBackdrop: View {
         self.song = song
         self.seed = seed
         // The colour already known, so it never starts from black.
-        _tone = State(initialValue: PageColors.cached(song?.artwork, seed: seed)?.page.darkened(to: 0.32) ?? .black)
+        _tone = State(initialValue: PageColors.cached(song?.cover, seed: seed)?.page.darkened(to: 0.32) ?? .black)
     }
 
     var body: some View {
         ZStack {
             tone
             if store.app.coverBackdrop && !reduceTransparency {
-                CoverBackdrop(path: song?.artwork, seed: seed, blur: CGFloat(store.app.backdropBlur),
+                CoverBackdrop(path: song?.cover, seed: seed, blur: CGFloat(store.app.backdropBlur),
                               moving: store.app.movingBackdrop && !(systemReduceMotion || store.app.reduceMotion))
                     .brightness(-0.08)
                 // The veil: the cover's own colour over it, deeper toward the foot.
@@ -738,7 +741,7 @@ struct PlayerBackdrop: View {
         .allowsHitTesting(false)
         .animation(Motion.fade(.easeInOut(duration: 0.5)), value: tone)
         .task(id: song?.id) {
-            let colors = await PageColors.of(song?.artwork, seed: seed)
+            let colors = await PageColors.of(song?.cover, seed: seed)
             if !Task.isCancelled { tone = colors.page.darkened(to: 0.32) }
         }
     }
@@ -757,7 +760,7 @@ struct SharpCover: View {
 
     var body: some View {
         GeometryReader { geo in
-            Artwork(path: song?.artwork, seed: seed, size: 1400)
+            Artwork(path: song?.cover, seed: seed, size: 1400)
                 .overlay { MovingCoverLayer(song: song, on: animated) }
                 .aspectRatio(1, contentMode: .fill)
                 .frame(width: geo.size.width, height: geo.size.height)
@@ -791,10 +794,14 @@ struct VisualizerBars: View {
 
     var body: some View {
         let accent = store.colors.accent
+        // A song with no sound in Needle's engine (Apple Music): the drawn bars take the place of
+        // the real ones for that song (DESIGN part 8); they come back with the next song.
+        let drawn = store.resting(.realVisualizer)
+        let playing = store.isPlaying
         TimelineView(.animation(minimumInterval: 1 / 30, paused: systemReduceMotion || store.app.reduceMotion)) { timeline in
             Canvas { g, size in
-                _ = timeline.date
-                let bands = store.core.spectrum(bands: UInt32(Self.bands))
+                let t = timeline.date.timeIntervalSinceReferenceDate
+                let bands = drawn ? Self.drawnBands(t, playing: playing) : store.core.spectrum(bands: UInt32(Self.bands))
                 guard bands.count == Self.bands else { return }
                 let step = size.width / CGFloat(Self.bands)
                 for (i, v) in bands.enumerated() {
@@ -805,6 +812,15 @@ struct VisualizerBars: View {
             }
         }
         .accessibilityHidden(true)
+    }
+
+    /// The drawn bars: soft waves that move while the song plays, low while it is paused.
+    static func drawnBands(_ t: Double, playing: Bool) -> [Float] {
+        (0..<bands).map { i in
+            let x = Double(i) / Double(bands)
+            let wave = 0.5 + 0.3 * sin(t * 2.1 + x * 9) + 0.2 * sin(t * 3.3 - x * 14)
+            return Float(playing ? max(0.08, wave * (1 - x * 0.45)) : 0.06)
+        }
     }
 }
 
@@ -1104,8 +1120,10 @@ struct PlayerLyricLine: View {
                 let id = song.id
                 found = await store.load { try $0.lyrics(id: id) } ?? nil
             }
-            guard !Task.isCancelled, song.id == store.playback?.current?.id, let found, !found.instrumental else { return }
-            lines = found.lines
+            guard !Task.isCancelled, song.id == store.playback?.current?.id, let found, !found.instrumental,
+                  found.itemId.isEmpty || found.itemId == song.id else { return }
+            // Lines are lit only when they carry times (`timed`).
+            lines = found.timed ? found.lines : []
         }
     }
 
@@ -1226,13 +1244,14 @@ struct MoreSheet: View {
     /// The cover, the title, and the stars under it.
     private func songHead(own: Bool) -> some View {
         HStack(spacing: 14) {
-            Artwork(path: song?.artwork, seed: (song?.album ?? "") + (song?.artist ?? ""), size: 240)
+            Artwork(path: song?.cover, seed: (song?.album ?? "") + (song?.artist ?? ""), size: 240)
                 .frame(width: 56, height: 56)
                 .clipShape(.soft(10))
                 .shadow(color: .black.opacity(0.3), radius: 9, y: 4)
             VStack(alignment: .leading, spacing: 6) {
-                Text(song?.title ?? "").font(.needle(.title3).bold()).lineLimit(1).truncationMode(.tail)
-                if own { starsRow }
+                Text(song?.shown ?? "").font(.needle(.title3).bold()).lineLimit(1).truncationMode(.tail)
+                // A source's song not in the library has no stars (nothing to keep them on).
+                if own, !(song.map(store.streaming.isSourceOnly) ?? false) { starsRow }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -1267,24 +1286,49 @@ struct MoreSheet: View {
     @ViewBuilder
     private var pills: some View {
         if let song {
+            let sourceOnly = store.streaming.isSourceOnly(song)
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-                pill("text.badge.plus", "Playlist", spoken: "Add to a playlist") { after { window.sheet = .addToPlaylist([song]) } }
-                pill("dot.radiowaves.left.and.right", "Radio", spoken: "Start radio") {
-                    let id = song.id
-                    store.run { try $0.startRadio(id: id) }
-                    store.playedWhenReady()
-                    close()
+                if sourceOnly, let c = store.streaming.sourceSong(song) {
+                    // A source's song not in the library: Add to library takes the playlist's place.
+                    pill("plus.circle", "Add to Library", spoken: "Add to your library") { store.streaming.add([c]); close() }
+                } else {
+                    pill("text.badge.plus", "Playlist", spoken: "Add to a playlist") { after { window.sheet = .addToPlaylist([song]) } }
                 }
+                // A source with no radio of its own (Apple Music in Needle): no Radio pill.
+                if !sourceOnly || store.streaming.hasRadio(song.source) {
+                    pill("dot.radiowaves.left.and.right", "Radio", spoken: "Start radio") {
+                        radio(song)
+                        close()
+                    }
+                }
+                // A source's song not in the library opens the source's album and artist.
                 pill("square.stack", song.album.isEmpty ? "Album" : song.album, spoken: "Go to the album, \(song.album)") {
-                    after { window.opening = .albumOf(song.id) }
+                    after { Task { window.opening = await store.streaming.albumRoute(song) } }
                 }
                 pill("music.microphone", song.artist, spoken: "Go to the artist, \(song.artist)") {
-                    after { window.opening = .artist(song.artist) }
+                    after { Task { if let route = await store.streaming.artistRoute(song) { window.opening = route } } }
                 }
                 .disabled(isPlaceholderArtist(song.artist))
             }
             .padding(.top, 18)
         }
+    }
+
+    /// Radio from the song: Needle's own, or its source's (where the source has one).
+    private func radio(_ song: Song) {
+        if let c = store.streaming.sourceSong(song) {
+            guard store.streaming.hasRadio(c.source) else { return }
+            let (source, id) = (c.source.id, c.id)
+            Task {
+                if let songs = await store.ask({ try $0.catalogueRadio(source: source, seedKind: "song", seedId: id) }), !songs.isEmpty {
+                    store.streaming.play(songs, from: 0)
+                }
+            }
+            return
+        }
+        let id = song.id
+        store.run { try $0.startRadio(id: id) }
+        store.playedWhenReady()
     }
 
     private func pill(_ symbol: String, _ title: String, spoken: String, action: @escaping () -> Void) -> some View {
@@ -1304,16 +1348,19 @@ struct MoreSheet: View {
         .accessibilityLabel(spoken)
     }
 
-    /// The player: the look, then plain rows.
+    /// The player: the look, then plain rows. A tool the playing song cannot use rests: greyed,
+    /// with one quiet line (DESIGN part 8).
     @ViewBuilder
     private var playerPart: some View {
         Text("Look").font(.needle(.footnote)).foregroundStyle(.white.opacity(0.66)).padding(.top, wide ? 0 : 16)
         LookChoice(chosen: store.choices.bigLook, choose: setLook).padding(.top, 6).padding(.bottom, 6)
         if let song, !song.onComputer {
-            loopRow(song)
+            RestingRow(tool: .abLoop) { loopRow(song) }
         }
         if !store.onComputer {
-            row("gauge.with.dots.needle.67percent", "Speed and pitch", detail: speedName(store.tempo.speed)) { after { window.sheet = .speed } }
+            RestingRow(tool: .speed) {
+                row("gauge.with.dots.needle.67percent", "Speed and pitch", detail: speedName(store.tempo.speed)) { after { window.sheet = .speed } }
+            }
             row("arrow.up.left.and.arrow.down.right", "Full screen") { after(fullScreen) }
         }
         // Where the pill of tools is not on the screen, its Sleep timer and Play on are here.
@@ -1325,18 +1372,27 @@ struct MoreSheet: View {
         }
     }
 
-    /// The rare rows, each only where it applies.
+    /// The rare rows, each only where it applies. Keep and Save only where the core allows them
+    /// (never for a source whose songs only stream).
     @ViewBuilder
     private var rare: some View {
         if let song, !song.onComputer {
             if song.fromServer {
-                row("arrow.down.circle", "Keep on this \(Device.name.lowercased())") { store.keepOffline([song], keep: true); close() }
-                row("square.and.arrow.down", "Save to my music") { store.saveToPhone([song]); close() }
+                if store.streaming.mayKeep(song) {
+                    row("arrow.down.circle", "Keep on this \(Device.name.lowercased())") { store.keepOffline([song], keep: true); close() }
+                    row("square.and.arrow.down", "Save to my music") { store.saveToPhone([song]); close() }
+                }
+                if let source = song.source, let open = Streaming.openIn(source.name, song.webUrl) {
+                    row("arrow.up.forward.app", open.0) { UIApplication.shared.open(open.1); close() }
+                }
             } else {
                 row("tag", "Edit tags") { after { window.sheet = .tags([song.id]) } }
             }
-            row("text.badge.checkmark", "Time the lyrics") { after { window.sheet = .timing(song) } }
-            ForEach(store.songCommands) { command in
+            RestingRow(tool: .timingEditor) {
+                row("text.badge.checkmark", "Time the lyrics") { after { window.sheet = .timing(song) } }
+            }
+            // Plugin commands act on library songs only.
+            ForEach(store.streaming.isSourceOnly(song) ? [] : store.songCommands) { command in
                 row("puzzlepiece.extension", command.command.title) { store.runCommand(command, on: [song]); close() }
             }
         }
@@ -1504,7 +1560,7 @@ struct AddSongsSheet: View {
         NavigationStack {
             List(found, id: \.id) { song in
                 HStack(spacing: 12) {
-                    Artwork(path: song.artwork, seed: song.album + song.artist, size: 120)
+                    Artwork(path: song.cover, seed: song.album + song.artist, size: 120)
                         .frame(width: 44, height: 44).clipShape(.soft(Corner.smallCover))
                     VStack(alignment: .leading, spacing: 2) {
                         Text(song.title).lineLimit(1)
