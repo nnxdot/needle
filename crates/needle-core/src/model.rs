@@ -88,6 +88,45 @@ pub struct CatalogueIds {
     /// Its own page on the source's service (https; see `catalogue::web_url`).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub web_url: String,
+    /// The source was asked once for this song's own data (its music video) and answered: it
+    /// is not asked again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub looked_up: bool,
+}
+
+impl CatalogueIds {
+    /// Take what `newer` knows (each id or link it gives, a length it says), keeping the rest:
+    /// a list or a sync that does not carry an id never strips it.
+    pub fn merge(&mut self, newer: &CatalogueIds) {
+        for (own, new) in [
+            (&mut self.artist_id, &newer.artist_id),
+            (&mut self.album_id, &newer.album_id),
+            (&mut self.video_id, &newer.video_id),
+            (&mut self.song_id, &newer.song_id),
+            (&mut self.picture, &newer.picture),
+            (&mut self.web_url, &newer.web_url),
+        ] {
+            if !new.is_empty() {
+                own.clone_from(new);
+            }
+        }
+        if newer.other_length > 0. {
+            self.other_length = newer.other_length;
+        }
+        self.looked_up |= newer.looked_up;
+    }
+
+    /// `old` with what `new` knows put over it (see `merge`).
+    pub fn merged(old: Option<&CatalogueIds>, new: Option<&CatalogueIds>) -> Option<CatalogueIds> {
+        match (old, new) {
+            (Some(old), Some(new)) => {
+                let mut ids = old.clone();
+                ids.merge(new);
+                Some(ids)
+            }
+            (old, new) => old.or(new).cloned(),
+        }
+    }
 }
 
 fn is_zero(n: &f64) -> bool {

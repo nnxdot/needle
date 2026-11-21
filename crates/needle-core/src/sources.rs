@@ -76,6 +76,9 @@ pub struct Song {
     /// their links differ (a link can carry a new sign-in code each time).
     pub cover_id: String,
     pub musicbrainz_id: String,
+    /// A catalogue source's own ids for it, when its list gives them (`artist_id`,
+    /// `album_id`, `video_id`, `web_url`): kept on its row.
+    pub ids: crate::model::CatalogueIds,
 }
 
 impl Song {
@@ -117,6 +120,13 @@ impl Song {
             cover: text("cover"),
             cover_id: text("cover_id"),
             musicbrainz_id: text("musicbrainz_id"),
+            ids: crate::model::CatalogueIds {
+                artist_id: text("artist_id"),
+                album_id: text("album_id"),
+                video_id: text("video_id"),
+                web_url: crate::catalogue::web_url(&text("web_url")),
+                ..Default::default()
+            },
         };
         (!song.id.is_empty() && !song.title.is_empty()).then_some(song)
     }
@@ -189,6 +199,7 @@ pub fn to_track(plugin: &str, song: &Song, now: i64) -> Track {
         modified_at: now,
         file_size: song.size,
         musicbrainz_id: Some(song.musicbrainz_id.clone()).filter(|m| !m.is_empty()),
+        catalogue: (song.ids != crate::model::CatalogueIds::default()).then(|| song.ids.clone()),
         ..Default::default()
     }
 }
@@ -251,6 +262,12 @@ pub fn apply_with(library: &Library, plugin: &str, songs: &[Song], full: bool) -
                 track.replay_gain = old.replay_gain;
                 track.replay_peak = old.replay_peak;
                 track.bpm = old.bpm;
+                // A sync's list rarely carries a catalogue source's ids: the row's pair, page
+                // and ids stay unless the list gives new ones.
+                track.catalogue = crate::model::CatalogueIds::merged(
+                    old.catalogue.as_ref(),
+                    track.catalogue.as_ref(),
+                );
                 if track != *old {
                     synced.updated += 1;
                     track.modified_at = now;
@@ -515,6 +532,18 @@ fn note_rest(source: &str, error: &anyhow::Error) {
             ),
         );
     }
+}
+
+/// Make a source rest for `seconds` (tests).
+#[cfg(test)]
+pub(crate) fn rest_for_tests(source: &str, seconds: u64) {
+    RESTING.lock().unwrap_or_else(|e| e.into_inner()).insert(
+        source.to_string(),
+        (
+            Instant::now() + Duration::from_secs(seconds),
+            "Try again later.".into(),
+        ),
+    );
 }
 
 /// The source's sentence while it rests, with the seconds left.

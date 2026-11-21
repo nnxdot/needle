@@ -24,7 +24,7 @@
 //! version's link of the source once (kept until it expires; nothing is downloaded); not while
 //! the source said to try again later.
 use super::*;
-use crate::switch::{Phase, Prepared, Readiness, SwitchControl};
+use crate::switch::{Phase, Prepared, Readiness, Start, SwitchControl};
 use crate::video;
 
 /// Where a switch is, for the apps' control.
@@ -63,6 +63,9 @@ pub(super) struct Switching {
     /// The version heard when it began.
     from: String,
     pub(super) other: QueueItem,
+    /// Where it was asked to start (kept for a seek before the blend).
+    start: Start,
+    /// It lines up with the heard version's place (settled once it is open).
     same_place: bool,
     prepared: Prepared,
     ready_at: Option<Instant>,
@@ -80,6 +83,10 @@ pub(super) struct SwitchRun {
     count: u64,
     /// The playing item whose other version's link was asked for.
     readied: Option<String>,
+    /// A switch outside the engine's own blend (paused, connecting) to a version whose length
+    /// was not known: its id and the heard version's length. Its first seek, once it is open,
+    /// keeps the place only when the two are within 2 s (else it starts at 0).
+    pub(super) place: Option<(String, f64)>,
     /// Tests: their own source's links, and a longer blend.
     #[cfg(test)]
     pub(super) links: Option<Arc<crate::sources::LinkResolver>>,
@@ -115,7 +122,10 @@ impl Worker {
         item: &QueueItem,
         source: Box<dyn Source + Send>,
     ) -> (Box<dyn Source + Send>, Option<Arc<SwitchControl>>) {
-        if video::other_version(&item.track).is_none() {
+        // Every source's song: its pair may be found while it plays (see `rows_run`).
+        if video::other_version(&item.track).is_none()
+            && !crate::catalogue::is_catalogue_track(&item.track)
+        {
             return (source, None);
         }
         let control = SwitchControl::new(source.channels(), source.sample_rate());
@@ -143,6 +153,13 @@ impl Worker {
         });
         run.staged.retain(|(s, _, _)| *s > serial);
         run.readied = None;
+        if run
+            .place
+            .as_ref()
+            .is_some_and(|(id, _)| *id != item.track.id)
+        {
+            run.place = None;
+        }
         if run
             .switching
             .as_ref()
@@ -172,7 +189,7 @@ impl Worker {
         &mut self,
         active: &QueueItem,
         other: QueueItem,
-        start: Option<f64>,
+        start: Start,
     ) -> bool {
         let can = self.playing
             && !self.scrub_resume
@@ -191,7 +208,7 @@ impl Worker {
         true
     }
 
-    fn prepare_other(&mut self, from: String, other: QueueItem, start: Option<f64>) {
+    fn prepare_other(&mut self, from: String, other: QueueItem, start: Start) {
         let Some(control) = self.switch.playing.as_ref().map(|p| p.control.clone()) else {
             return;
         };
@@ -218,7 +235,8 @@ impl Worker {
             number,
             from,
             other,
-            same_place: start.is_some(),
+            start,
+            same_place: matches!(start, Start::Same(_)),
             prepared,
             ready_at: None,
             handed: false,
@@ -264,7 +282,14 @@ impl Worker {
         if switching.handed {
             control.cancel();
         }
-        let start = switching.same_place.then_some(position);
+        let start = match switching.start {
+            Start::Same(_) => Start::Same(position),
+            Start::Decide { length, .. } => Start::Decide {
+                at: position,
+                length,
+            },
+            Start::Beginning => Start::Beginning,
+        };
         self.prepare_other(switching.from, switching.other, start);
     }
 
@@ -316,6 +341,7 @@ impl Worker {
                 {
                     return;
                 }
+                switching.same_place = switching.prepared.same_place();
                 control.hand(&mut switching.prepared);
                 switching.handed = true;
             }
@@ -329,6 +355,12 @@ impl Worker {
         };
         let mut other = switching.other;
         self.note_format(&mut other);
+        // Its real length, so every bar shows a total.
+        if other.track.duration <= 0.
+            && let Some(length) = switching.prepared.length()
+        {
+            other.track.duration = length;
+        }
         // The version left behind ends its listen; the other starts its own.
         self.finish_listen();
         // Another length: the song's ending (for a crossfade into the next) was measured for
@@ -376,6 +408,32 @@ impl Worker {
             |e| e.message.clone(),
         );
         self.set_error(sentence, ErrorKind::Source);
+    }
+
+    /// A seek to the version a switch outside the blend went to, whose length was not known:
+    /// once it is open (its real length known), the place stays only when the two lengths are
+    /// within 2 s, else it starts at 0.
+    pub(super) fn placed(&mut self, position: f64) -> f64 {
+        let Some((id, heard)) = self.switch.place.clone() else {
+            return position;
+        };
+        let real = self
+            .loading
+            .iter()
+            .chain(self.queue.active.iter())
+            .chain(self.queue.staged.iter())
+            .filter(|i| i.track.id == id)
+            .map(|i| i.track.duration)
+            .find(|l| *l > 0.);
+        let Some(real) = real else {
+            return position;
+        };
+        self.switch.place = None;
+        if video::same_length(real, heard) {
+            position
+        } else {
+            0.
+        }
     }
 
     /// The switch's state and the version it goes to, for the apps.
@@ -430,7 +488,7 @@ impl Worker {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{ClockedOpener, real_time_turn};
+    use super::super::tests::{ClockedOpener, real_time_place, real_time_turn};
     use super::super::video_run::tests::{
         Setup, pair_items, pair_items_as, setup, setup_with, wav,
     };
@@ -440,7 +498,19 @@ mod tests {
 
     /// `setup` with a real-time output (the fake one plays 20 times as fast: a song could end
     /// before its switch is ready on a busy machine).
-    fn real_time(mut s: Setup) -> (Setup, ClockedOpener) {
+    fn real_time(s: Setup) -> (Setup, ClockedOpener) {
+        let place = real_time_place();
+        clocked(s, place)
+    }
+
+    /// `real_time`, alone among the real-time tests (it measures the output).
+    fn real_time_alone(s: Setup) -> (Setup, ClockedOpener) {
+        let turn = real_time_turn();
+        clocked(s, turn)
+    }
+
+    fn clocked(mut s: Setup, place: super::super::tests::RealTime) -> (Setup, ClockedOpener) {
+        s.place = Some(place);
         let clocked = ClockedOpener::default();
         s.rig.worker.opener = Box::new(clocked.clone());
         // A busy machine (all the tests at once) is not a stalled output.
@@ -476,8 +546,7 @@ mod tests {
     /// never had a block with no sound, a late block, or a reopen. Same length: the same place.
     #[test]
     fn a_switch_has_no_silence_and_keeps_the_place() {
-        let _turn = real_time_turn();
-        let (mut s, clocked) = real_time(setup_with(Serve {
+        let (mut s, clocked) = real_time_alone(setup_with(Serve {
             speed: Some(200_000),
             ..Serve::new(wav(30), "audio/wav")
         }));
@@ -767,5 +836,142 @@ mod tests {
             Some(video.track.id.as_str())
         );
         assert!(!s.rig.state().playing);
+    }
+
+    /// The other version's length is not known (its video was not in the same answer): the
+    /// switch decides once it is open. The stream is 30 s like the song: the same second, and
+    /// the video's length is the stream's.
+    #[test]
+    fn an_unknown_length_that_fits_keeps_the_place() {
+        let (mut s, _output) = real_time(setup());
+        let (song, video) = pair_items_as("61", 0.);
+        assert_eq!(video::other_version(&song.track).unwrap().duration, 0.);
+        s.rig.run(Command::PlayAt(vec![song.clone()], 0));
+        until_active(&mut s, &song.track.id);
+        s.rig.until("a second in", |w| w.position() > 1.5);
+        let before = s.rig.state().position;
+        s.rig.run(Command::SwitchVersion);
+        until_active(&mut s, &video.track.id);
+        s.rig.worker.tick().unwrap();
+        let state = s.rig.state();
+        assert!(
+            state.position > before,
+            "the same place, on: {before} -> {}",
+            state.position
+        );
+        let offset = s
+            .rig
+            .worker
+            .switch
+            .playing
+            .as_ref()
+            .unwrap()
+            .control
+            .offset();
+        assert_eq!(offset, 0.);
+        assert!(
+            (state.current.unwrap().track.duration - 30.).abs() < 0.1,
+            "a total for the bar"
+        );
+        assert!(
+            (state.clock.position - state.position).abs() < 0.05,
+            "the clock agrees"
+        );
+    }
+
+    /// Not known, and the stream's length is far from the song's: its beginning, and the
+    /// position, the sound and the picture clock all say so at once.
+    #[test]
+    fn an_unknown_length_that_does_not_fit_starts_at_the_beginning() {
+        let (mut s, _output) = real_time(setup());
+        let (mut song, video) = pair_items_as("62", 0.);
+        // The song says 2 minutes (its stream is 30 s; the video's is 30 s).
+        song.track.duration = 120.;
+        s.rig.run(Command::PlayAt(vec![song.clone()], 0));
+        until_active(&mut s, &song.track.id);
+        s.rig.until("a second in", |w| w.position() > 1.5);
+        let pressed = Instant::now();
+        s.rig.run(Command::SwitchVersion);
+        until_active(&mut s, &video.track.id);
+        s.rig.worker.tick().unwrap();
+        let state = s.rig.state();
+        assert!(
+            state.position <= pressed.elapsed().as_secs_f64() + 0.05,
+            "from its beginning: {}",
+            state.position
+        );
+        assert!(
+            (state.clock.position - state.position).abs() < 0.05,
+            "the clock agrees"
+        );
+        assert!(
+            (state.current.unwrap().track.duration - 30.).abs() < 0.1,
+            "a total for the bar"
+        );
+    }
+
+    /// Paused (no blend): the version changes at the place; when it opens, a length that fits
+    /// keeps the place, one that does not starts at 0.
+    #[test]
+    fn paused_an_unknown_length_is_decided_when_it_opens() {
+        for (n, claimed, keeps) in [("63", 30., true), ("64", 120., false)] {
+            let (mut s, _output) = real_time(setup());
+            let (mut song, video) = pair_items_as(n, 0.);
+            song.track.duration = claimed;
+            s.rig.run(Command::PlayAt(vec![song.clone()], 0));
+            until_active(&mut s, &song.track.id);
+            s.rig.until("a second in", |w| w.position() > 1.5);
+            s.rig.run(Command::Toggle);
+            let at = s.rig.state().position;
+            s.rig.run(Command::SwitchVersion);
+            s.rig.run(Command::Toggle);
+            until_active(&mut s, &video.track.id);
+            s.rig.until("its place", |w| {
+                w.pending_seek.is_none() && w.position() > 0.
+            });
+            s.rig.worker.tick().unwrap();
+            let position = s.rig.state().position;
+            if keeps {
+                assert!((position - at).abs() < 0.6, "the place: {at} -> {position}");
+            } else {
+                assert!(position < 0.6, "its beginning: {position}");
+            }
+            let duration = s.rig.state().current.unwrap().track.duration;
+            assert!((duration - 30.).abs() < 0.1, "{duration}");
+        }
+    }
+
+    /// The same for a library row whose pair has no length stored (an old row).
+    #[test]
+    fn a_row_without_the_other_length_keeps_the_place() {
+        let (mut s, _output) = real_time(setup());
+        let (song, video) = pair_items_as("65", 0.);
+        s.rig.worker.library.upsert(&song.track).unwrap();
+        let row = s.rig.worker.library.track(&song.track.id).unwrap().unwrap();
+        assert_eq!(row.catalogue.as_ref().unwrap().other_length, 0.);
+        s.rig.run(Command::PlayAt(
+            vec![QueueItem {
+                track: row,
+                reason: "Songs".into(),
+            }],
+            0,
+        ));
+        until_active(&mut s, &song.track.id);
+        s.rig.until("a second in", |w| w.position() > 1.5);
+        let before = s.rig.state().position;
+        s.rig.run(Command::SwitchVersion);
+        until_active(&mut s, &video.track.id);
+        s.rig.worker.tick().unwrap();
+        assert!(s.rig.state().position > before);
+        let offset = s
+            .rig
+            .worker
+            .switch
+            .playing
+            .as_ref()
+            .unwrap()
+            .control
+            .offset();
+        assert_eq!(offset, 0.);
     }
 }

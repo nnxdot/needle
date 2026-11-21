@@ -36,9 +36,15 @@ struct Session {
     /// Shuffle stays on (see [`Command::SetShuffle`]).
     #[serde(default)]
     shuffle: bool,
+    /// The catalogue items in it as they were (a song or a video of a source that is not a
+    /// library row has nothing else to come back from): with their pair, page and ids.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    catalogue: Vec<Track>,
 }
 /// How many played songs a saved session keeps for Previous.
 const PREVIOUS_KEPT: usize = 500;
+/// How many catalogue items a saved session keeps whole.
+const CATALOGUE_KEPT: usize = 1000;
 /// A session's songs, found in the library.
 struct Restored {
     /// The current song, then the ones after it.
@@ -51,9 +57,28 @@ impl Session {
         self.resolve_with(|id| library.track(id).ok().flatten())
     }
     fn resolve_with(&self, lookup: impl Fn(&str) -> Option<Track>) -> Restored {
+        let kept: HashMap<&str, &Track> =
+            self.catalogue.iter().map(|t| (t.id.as_str(), t)).collect();
+        // The library's row when there is one (its ratings, its plays), with what the kept
+        // item knew of its source put under it; else the kept catalogue item.
+        let restore = |id: &str| -> Option<Track> {
+            let saved = kept.get(id);
+            match lookup(id) {
+                Some(mut row) => {
+                    if let Some(saved) = saved {
+                        row.catalogue = crate::model::CatalogueIds::merged(
+                            saved.catalogue.as_ref(),
+                            row.catalogue.as_ref(),
+                        );
+                    }
+                    Some(row)
+                }
+                None => saved.map(|t| (*t).clone()),
+            }
+        };
         let find = |list: &mut dyn Iterator<Item = &(String, String)>| -> Vec<QueueItem> {
             list.filter_map(|(id, reason)| {
-                lookup(id).filter(|t| !t.missing).map(|track| QueueItem {
+                restore(id).filter(|t| !t.missing).map(|track| QueueItem {
                     track,
                     reason: reason.clone(),
                 })
@@ -190,6 +215,9 @@ mod video_run;
 
 #[path = "audio_switch.rs"]
 mod switch_run;
+
+#[path = "audio_rows.rs"]
+mod rows_run;
 pub use links::ErrorKind;
 pub use switch_run::SwitchState;
 
@@ -555,7 +583,24 @@ impl Queue {
                 .collect(),
             cycle: self.cycle.iter().map(identity).collect(),
             shuffle: self.shuffle,
+            catalogue: self.catalogue_items(),
         }
+    }
+    /// The catalogue items in the queue, once each (see `Session::catalogue`).
+    fn catalogue_items(&self) -> Vec<Track> {
+        let mut seen = std::collections::HashSet::new();
+        self.active
+            .iter()
+            .chain(self.staged.iter())
+            .chain(self.pending.iter())
+            .chain(self.repeat_tail.iter())
+            .chain(self.previous.iter().rev().take(PREVIOUS_KEPT))
+            .chain(self.cycle.iter())
+            .map(|i| &i.track)
+            .filter(|t| crate::catalogue::is_catalogue_track(t) && seen.insert(t.id.clone()))
+            .take(CATALOGUE_KEPT)
+            .cloned()
+            .collect()
     }
     fn touch(&mut self) {
         self.version += 1;
@@ -1153,6 +1198,8 @@ struct Worker {
     clock: video_run::ClockState,
     /// The smooth switch between a song and its video.
     switch: switch_run::SwitchRun,
+    /// A song's pair, found for a row that did not keep one.
+    rows: rows_run::RowsRun,
     /// Tests open streamed songs their own way (their own cache and links).
     #[cfg(test)]
     stream_opener: Option<StreamOpener>,
@@ -1273,6 +1320,7 @@ impl Worker {
             links: links::Links::default(),
             clock: video_run::ClockState::default(),
             switch: switch_run::SwitchRun::default(),
+            rows: rows_run::RowsRun::default(),
             #[cfg(test)]
             stream_opener: None,
             stem_mix: Arc::default(),
@@ -1481,7 +1529,9 @@ impl Worker {
             {
                 self.loading = None;
             }
+            let track = item.track.clone();
             self.queue.started(item);
+            self.find_pair(&track);
             // The next song is already loading for a gapless start; fetch the one after it
             // too if it is on a server, so skipping ahead does not wait for the network.
             if let Some(after) = self.queue.pending.front().filter(|i| {
@@ -1653,6 +1703,8 @@ impl Worker {
     /// Seeks without trusting the device: a dead stream never acknowledges
     /// Rodio's seek, so give up after a timeout and treat the output as lost.
     fn seek(&mut self, position: f64) -> Result<()> {
+        // A switched-to version of a length not known before keeps the place only when it fits.
+        let position = self.placed(position);
         self.clock.dirty = true;
         self.switch_seek(position);
         let Some(sink) = self.sink.clone() else {
@@ -2924,6 +2976,7 @@ impl Worker {
             }
         }
         self.take_opened()?;
+        self.take_pairs();
         self.switch_tick();
         self.outside_tick()?;
         if self.last_session_save.elapsed() > Duration::from_secs(10) {
@@ -4495,10 +4548,33 @@ mod tests {
         pub(super) missed: u64,
         last: Option<Instant>,
     }
-    /// Tests that measure a real-time output take turns (they would disturb each other).
-    pub(super) fn real_time_turn() -> std::sync::MutexGuard<'static, ()> {
-        static TURN: Mutex<()> = Mutex::new(());
-        TURN.lock().unwrap_or_else(|e| e.into_inner())
+    /// Tests with a real-time output share a few places (all of them at once starve the
+    /// outputs' threads); a test that measures the output takes every place.
+    pub(super) struct RealTime(usize);
+    const REAL_TIME_PLACES: usize = 2;
+    static PLACES: (Mutex<usize>, std::sync::Condvar) =
+        (Mutex::new(REAL_TIME_PLACES), std::sync::Condvar::new());
+    fn take_places(n: usize) -> RealTime {
+        let mut free = PLACES.0.lock().unwrap_or_else(|e| e.into_inner());
+        while *free < n {
+            free = PLACES.1.wait(free).unwrap_or_else(|e| e.into_inner());
+        }
+        *free -= n;
+        RealTime(n)
+    }
+    impl Drop for RealTime {
+        fn drop(&mut self) {
+            *PLACES.0.lock().unwrap_or_else(|e| e.into_inner()) += self.0;
+            PLACES.1.notify_all();
+        }
+    }
+    /// One place, for a test with a real-time output.
+    pub(super) fn real_time_place() -> RealTime {
+        take_places(1)
+    }
+    /// Every place: a test that measures a real-time output runs alone among them.
+    pub(super) fn real_time_turn() -> RealTime {
+        take_places(REAL_TIME_PLACES)
     }
     /// A fake output that pulls in real time, 10 ms at a time, and opens in 30 ms as a real
     /// device about does. No sound goes anywhere.

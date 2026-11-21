@@ -308,6 +308,7 @@ pub fn other_version(track: &Track) -> Option<Track> {
         picture: String::new(),
         // Its own page is its own (not the other version's): from what is known of it.
         web_url: String::new(),
+        looked_up: false,
     });
     Some(other)
 }
