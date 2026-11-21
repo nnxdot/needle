@@ -338,6 +338,19 @@ impl AppView {
                 cx,
             )
         });
+        // Into the song: the video's last frame fades out over the cover (or over the immersive
+        // cover, the window's side).
+        let fade_out = (big_look == "cover")
+            .then(|| match cover_side {
+                Some(side) => self.fade_out_frame(side, h, 0., window, cx),
+                None => self.fade_out_frame(art, art, 10., window, cx),
+            })
+            .flatten();
+        let (fade_over_side, fade_out) = if cover_side.is_some() {
+            (fade_out, None)
+        } else {
+            (None, fade_out)
+        };
         let (cover_layer, plain) = match immersive {
             Some((layer, _, _)) => (Some(layer), false),
             None => (None, true),
@@ -371,6 +384,7 @@ impl AppView {
             .flex_col()
             .children(backdrop)
             .children(cover_layer)
+            .children(fade_over_side)
             // Vignette: darken toward the edges and fade into the page at the bottom, so the
             // controls always sit on a calm surface.
             .when(plain, |el| {
@@ -429,6 +443,7 @@ impl AppView {
                             .when(cover_side.is_none() && big_look == "cover", |el| {
                                 el.child(
                                     div()
+                                        .relative()
                                         .rounded(px(10.))
                                         .map(|el| {
                                             // The visualizer: a glow that breathes with the music.
@@ -468,7 +483,8 @@ impl AppView {
                                                         cx,
                                                     )
                                                 }),
-                                        ),
+                                        )
+                                        .children(fade_out),
                                 )
                             })
                             .when(self.visualizer && big_look != "visualizer", |el| {

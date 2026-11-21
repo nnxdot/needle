@@ -411,6 +411,13 @@ impl AppView {
                                         })),
                                 )
                             })
+                            // "Open in <source>": a source's artist on its service's own page.
+                            .when_some(self.artist_web_page(), |el, (label, url)| {
+                                el.child(
+                                    icon_button("artist-open", "external", label)
+                                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                                )
+                            })
                             .when(!top_songs.is_empty(), |el| {
                                 el.child(
                                     icon_button(

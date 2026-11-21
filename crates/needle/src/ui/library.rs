@@ -471,6 +471,19 @@ impl AppView {
                         )
                     },
                 )
+                // "Open in <source>": the album or playlist on its service's own page.
+                .when_some(
+                    source_page.as_ref().and_then(|s| s.page.clone()),
+                    |el, (label, url)| {
+                        el.child(
+                            Button::new("source-open")
+                                .icon(icon("external"))
+                                .when(!tight, |b| b.label(label.clone()))
+                                .tooltip(label)
+                                .on_click(move |_, _, cx| cx.open_url(&url)),
+                        )
+                    },
+                )
                 .when_some(source_page.as_ref().map(|s| s.songs.clone()), |el, songs| {
                     el.child(
                         Button::new("source-add")

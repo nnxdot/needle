@@ -94,7 +94,8 @@ impl AppView {
         let link = std::env::var("NEEDLE_E2E_LINK").ok();
         let replay = std::env::var_os("NEEDLE_E2E_REPLAY").is_some();
         let video = std::env::var("NEEDLE_E2E_VIDEO").ok();
-        if link.is_none() && !replay && video.is_none() {
+        let switch = std::env::var("NEEDLE_E2E_SWITCH").ok();
+        if link.is_none() && !replay && video.is_none() && switch.is_none() {
             return;
         }
         let query = std::env::var("NEEDLE_E2E_QUERY").unwrap_or_default();
@@ -105,7 +106,9 @@ impl AppView {
         let dir = self.library.directory.clone();
         cx.spawn_in(window, async move |view, cx| {
             sleep(cx, 4.).await;
-            if let Some(query) = video {
+            if let Some(plan) = switch {
+                switch_run(&view, cx, &dir, &plan).await;
+            } else if let Some(query) = video {
                 let all = std::env::var_os("NEEDLE_E2E_VIDEO_ALL").is_some();
                 video_run(&view, cx, &dir, &query, all).await;
             } else if replay {
@@ -927,6 +930,339 @@ async fn video_run(
     });
     sleep(cx, 1.).await;
     log_video(view, cx, dir, "stopped").await;
+}
+
+/// The switch's state in one line: the core's, the control's side, the look, the item.
+fn switch_line(v: &AppView) -> String {
+    let p = &v.playback;
+    format!(
+        "switch={} lit={} look={} now=\"{}\" at {:.2}/{:.1}s video={} frames={} error={:?}",
+        p.switch.name(),
+        if v.switch_lit() { "Video" } else { "Song" },
+        v.big_look(),
+        p.current.as_ref().map_or("", |c| c.track.title.as_str()),
+        p.position,
+        p.current.as_ref().map_or(0., |c| c.track.duration),
+        p.current
+            .as_ref()
+            .is_some_and(|c| needle_core::video::is_video(&c.track)),
+        v.video.frames_shown,
+        p.error,
+    )
+}
+
+async fn log_switch(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::Path, what: &str) {
+    if let Ok(line) = view.update(cx, |v, _| switch_line(v)) {
+        log(dir, format!("{what}: {line}"));
+    }
+}
+
+/// A press on Song | Video, as the control does it.
+async fn press(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::Path, to_video: bool) {
+    let _ = view.update(cx, |v, cx| {
+        v.press_switch(to_video);
+        cx.notify();
+    });
+    log(
+        dir,
+        format!("press {}", if to_video { "Video" } else { "Song" }),
+    );
+    if let Ok(line) = view.update(cx, |v, _| switch_line(v)) {
+        log(dir, format!("  at the press: {line}"));
+    }
+}
+
+/// Waits until the playing item is a video (or a song), logs how long from the press: to the
+/// blend, to the end.
+async fn until_switched(
+    view: &View,
+    cx: &mut AsyncWindowContext,
+    dir: &std::path::Path,
+    to_video: bool,
+    pressed: Instant,
+) {
+    let blend = wait(view, cx, Duration::from_secs(20), |v, _| {
+        let p = &v.playback;
+        (p.current
+            .as_ref()
+            .is_some_and(|c| needle_core::video::is_video(&c.track) == to_video))
+        .then_some(())
+    })
+    .await;
+    log(
+        dir,
+        format!(
+            "  the blend began: {} after {:.2}s",
+            blend.is_some(),
+            pressed.elapsed().as_secs_f64()
+        ),
+    );
+    let done = wait(view, cx, Duration::from_secs(10), |v, _| {
+        (v.playback.switch == needle_core::audio::SwitchState::None).then_some(())
+    })
+    .await;
+    log(
+        dir,
+        format!(
+            "  the switch ended: {} after {:.2}s",
+            done.is_some(),
+            pressed.elapsed().as_secs_f64()
+        ),
+    );
+}
+
+/// The switch's checks (made-up plugin): `NEEDLE_E2E_SWITCH` = "made-up" (the same length,
+/// another length, a second press before and in the blend, a refused other version) or
+/// "real:<words>" (one song that has a video: to Video and back, once each).
+async fn switch_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::Path, plan: &str) {
+    let host = view.update(cx, |v, _| v.plugins.clone()).ok();
+    let Some(host) = host else { return };
+    let real = plan.strip_prefix("real:").map(str::to_string);
+    let words = real.clone().unwrap_or_else(|| {
+        if plan == "pictures" {
+            "harbour lights".into()
+        } else {
+            "field choir".into()
+        }
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let found: Vec<catalogue::SourceResults> = catalogue::all(&host)
+            .into_iter()
+            .filter(|s| {
+                let info = s.info();
+                info.capabilities.search && super::catalogue_ui::may_ask(&info)
+            })
+            .map(|s| catalogue::SourceResults {
+                source: s.info(),
+                results: s
+                    .search(&words, &[catalogue::Kind::Song, catalogue::Kind::Video], 0)
+                    .map_err(|e| format!("{e:#}")),
+            })
+            .collect();
+        let _ = tx.send(found);
+    });
+    let found = loop {
+        if let Ok(found) = rx.try_recv() {
+            break found;
+        }
+        sleep(cx, 0.25).await;
+    };
+    let results: Vec<catalogue::SearchResults> =
+        found.into_iter().filter_map(|g| g.results.ok()).collect();
+    let songs: Vec<CatalogueSong> = results.iter().flat_map(|r| r.songs.clone()).collect();
+    let videos: Vec<catalogue::CatalogueVideo> =
+        results.iter().flat_map(|r| r.videos.clone()).collect();
+    log(
+        dir,
+        format!("search: {} songs, {} videos", songs.len(), videos.len()),
+    );
+    let _ = view.update(cx, |v, cx| {
+        v.big = true;
+        cx.notify();
+    });
+    if real.is_some() {
+        // One song that has a video: to Video and back, once each.
+        let Some(song) = songs.iter().find(|s| !s.video_id.is_empty()).cloned() else {
+            log(dir, "no song with a video");
+            return;
+        };
+        let _ = view.update(cx, |v, _| {
+            v.play_catalogue(std::slice::from_ref(&song), 0, "From the test")
+        });
+        log(dir, format!("pressed song \"{}\"", song.title));
+        let on = wait(view, cx, Duration::from_secs(30), |v, _| {
+            (v.playback.playing && v.playback.position > 0.5).then_some(())
+        })
+        .await;
+        log(dir, format!("the song plays: {}", on.is_some()));
+        sleep(cx, 4.).await;
+        log_switch(view, cx, dir, "before").await;
+        let pressed = Instant::now();
+        press(view, cx, dir, true).await;
+        let frame = wait(view, cx, Duration::from_secs(20), |v, _| {
+            (v.video.frames_shown > 0).then_some(())
+        })
+        .await;
+        log(
+            dir,
+            format!(
+                "  the first frame: {} after {:.2}s",
+                frame.is_some(),
+                pressed.elapsed().as_secs_f64()
+            ),
+        );
+        until_switched(view, cx, dir, true, pressed).await;
+        sleep(cx, 1.).await;
+        log_switch(view, cx, dir, "as a video").await;
+        shot(cx, dir, "switch-real-video").await;
+        sleep(cx, 4.).await;
+        let pressed = Instant::now();
+        press(view, cx, dir, false).await;
+        until_switched(view, cx, dir, false, pressed).await;
+        sleep(cx, 1.).await;
+        log_switch(view, cx, dir, "as the song").await;
+        shot(cx, dir, "switch-real-song").await;
+        let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
+        return;
+    }
+    if plan == "pictures" {
+        // The control while the video gets ready (a slow server), and the fade in its middle
+        // (NEEDLE_FADE_MS makes it longer).
+        let Some(song) = songs.iter().find(|s| s.video_id == "v9").cloned() else {
+            log(dir, "no song with the long video");
+            return;
+        };
+        let _ = view.update(cx, |v, _| {
+            v.play_catalogue(std::slice::from_ref(&song), 0, "From the test")
+        });
+        let _ = wait(view, cx, Duration::from_secs(20), |v, _| {
+            (v.playback.playing && v.playback.position > 1.5).then_some(())
+        })
+        .await;
+        sleep(cx, 1.5).await;
+        let pressed = Instant::now();
+        press(view, cx, dir, true).await;
+        sleep(cx, 0.8).await;
+        log_switch(view, cx, dir, "getting ready").await;
+        shot(cx, dir, "switch-getting-ready").await;
+        let _ = wait(view, cx, Duration::from_secs(20), |v, _| {
+            v.playback
+                .current
+                .as_ref()
+                .is_some_and(|c| needle_core::video::is_video(&c.track))
+                .then_some(())
+        })
+        .await;
+        log(
+            dir,
+            format!(
+                "the blend began after {:.2}s",
+                pressed.elapsed().as_secs_f64()
+            ),
+        );
+        // Back to the song, then to the video again: the picture right as its blend begins.
+        sleep(cx, 2.).await;
+        press(view, cx, dir, false).await;
+        let _ = wait(view, cx, Duration::from_secs(20), |v, _| {
+            (v.playback.switch == needle_core::audio::SwitchState::None
+                && v.playback
+                    .current
+                    .as_ref()
+                    .is_some_and(|c| !needle_core::video::is_video(&c.track)))
+            .then_some(())
+        })
+        .await;
+        sleep(cx, 5.).await;
+        press(view, cx, dir, true).await;
+        let started = Instant::now();
+        loop {
+            let into = view
+                .update(cx, |v, _| {
+                    v.playback
+                        .current
+                        .as_ref()
+                        .is_some_and(|c| needle_core::video::is_video(&c.track))
+                })
+                .unwrap_or(true);
+            if into || started.elapsed() > Duration::from_secs(10) {
+                break;
+            }
+            sleep(cx, 0.02).await;
+        }
+        log(dir, "SHOT switch-mid-fade");
+        sleep(cx, 5.).await;
+        let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
+        return;
+    }
+    let video = |id: &str| videos.iter().position(|v| v.id == id);
+    let (Some(v1), Some(v2), Some(v5)) = (video("v1"), video("v2"), video("v5")) else {
+        log(dir, "the made-up videos are missing");
+        return;
+    };
+    // 1. The same length (20 s and 20 s): the same second, both ways.
+    let list = videos.clone();
+    let _ = view.update(cx, |v, _| v.play_videos(&list[v1..=v1], 0, "From the test"));
+    let _ = wait(view, cx, Duration::from_secs(20), |v, _| {
+        (v.video.frames_shown > 0 && v.playback.position > 0.5).then_some(())
+    })
+    .await;
+    sleep(cx, 4.).await;
+    log_switch(view, cx, dir, "1. the video, same length").await;
+    let pressed = Instant::now();
+    press(view, cx, dir, false).await;
+    until_switched(view, cx, dir, false, pressed).await;
+    log_switch(view, cx, dir, "  as the song").await;
+    sleep(cx, 3.).await;
+    log_switch(view, cx, dir, "  the song, before the press").await;
+    let pressed = Instant::now();
+    press(view, cx, dir, true).await;
+    let frame = wait(view, cx, Duration::from_secs(10), |v, _| {
+        (v.video.frames_shown > 0).then_some(())
+    })
+    .await;
+    log(
+        dir,
+        format!(
+            "  the first frame: {} after {:.2}s",
+            frame.is_some(),
+            pressed.elapsed().as_secs_f64()
+        ),
+    );
+    until_switched(view, cx, dir, true, pressed).await;
+    sleep(cx, 0.6).await;
+    log_switch(view, cx, dir, "  as the video again").await;
+    // 2. A second press before the blend: it turns round, nothing changes.
+    sleep(cx, 1.).await;
+    press(view, cx, dir, false).await;
+    press(view, cx, dir, true).await;
+    sleep(cx, 2.).await;
+    log_switch(view, cx, dir, "2. two presses at once").await;
+    // 3. A second press in the blend: it blends back.
+    press(view, cx, dir, false).await;
+    let blending = wait(view, cx, Duration::from_secs(5), |v, _| {
+        (v.playback.switch == needle_core::audio::SwitchState::Blending).then_some(())
+    })
+    .await;
+    log(dir, format!("  blending: {}", blending.is_some()));
+    press(view, cx, dir, true).await;
+    sleep(cx, 2.).await;
+    log_switch(view, cx, dir, "3. a press in the blend").await;
+    // 4. Another length (a 20 s video, its song 3:51): the beginning.
+    let list = videos.clone();
+    let _ = view.update(cx, |v, _| v.play_videos(&list[v2..=v2], 0, "From the test"));
+    let _ = wait(view, cx, Duration::from_secs(20), |v, _| {
+        (v.video.frames_shown > 0 && v.playback.position > 0.5).then_some(())
+    })
+    .await;
+    sleep(cx, 5.).await;
+    log_switch(view, cx, dir, "4. the video, another length").await;
+    let pressed = Instant::now();
+    press(view, cx, dir, false).await;
+    until_switched(view, cx, dir, false, pressed).await;
+    sleep(cx, 0.6).await;
+    log_switch(view, cx, dir, "  as the song").await;
+    sleep(cx, 2.).await;
+    let pressed = Instant::now();
+    press(view, cx, dir, true).await;
+    until_switched(view, cx, dir, true, pressed).await;
+    sleep(cx, 0.6).await;
+    log_switch(view, cx, dir, "  as the video again").await;
+    // 5. A refused other version: the video plays on, one line says why.
+    let list = videos.clone();
+    let _ = view.update(cx, |v, _| v.play_videos(&list[v5..=v5], 0, "From the test"));
+    let _ = wait(view, cx, Duration::from_secs(20), |v, _| {
+        (v.video.frames_shown > 0 && v.playback.position > 0.5).then_some(())
+    })
+    .await;
+    sleep(cx, 2.).await;
+    press(view, cx, dir, false).await;
+    sleep(cx, 3.).await;
+    log_switch(view, cx, dir, "5. a refused song").await;
+    if let Ok(toast) = view.update(cx, |v, _| v.toast_text()) {
+        log(dir, format!("  the line: {toast:?}"));
+    }
+    let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
 }
 
 async fn replay_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::Path) {
