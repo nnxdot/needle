@@ -498,15 +498,19 @@ mod tests {
         let now = crate::integrations::NowPlaying::of(&playing);
         assert_eq!(now.title, "Girls");
         let listen = s.rig.worker.listen.clone().unwrap();
-        assert_eq!(listen.track_id, playing.id, "a play of the video");
+        assert_eq!(listen.track_id, song_item.track.id, "a play of the song");
         assert_eq!(listen.title, "Girls", "sent as the song");
         // The radio starts from the song.
         assert_eq!(
             video::radio_seed(&playing),
             Some(catalogue::Seed::Song("s70".into()))
         );
-        // The heart: none while the song is not in the library; the song's row once it is.
-        assert_eq!(video::heart_id(&s.rig.worker.library, &playing), None);
+        // The heart: the song's, also while the song is not in the library (it does what a heart
+        // on that song does); the song's row once it is.
+        assert_eq!(
+            video::heart_id(&s.rig.worker.library, &playing),
+            Some(song_item.track.id.clone())
+        );
         s.rig.worker.library.upsert(&song_item.track).unwrap();
         assert_eq!(
             video::heart_id(&s.rig.worker.library, &playing),

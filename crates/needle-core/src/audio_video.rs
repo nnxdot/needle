@@ -7,10 +7,11 @@
 //! own row. The switch is not kept as a setting: a song starts as a song. Playing in Needle's
 //! engine it is smooth: no silence, no hard cut (see `switch_run` and `crate::switch`).
 //!
-//! **History and plays:** the song and its video are two recordings. What was heard of the one
-//! that played counts for that one, by the usual rule (half of it or 4 minutes); at a switch the
-//! version left behind ends its listen there. So a video's play counts for the video, and the
-//! song gets a play only when the listener heard enough of the song itself.
+//! **History and plays** (DESIGN part 14): a video of a song is a play of the SONG, under the
+//! song's id and names (`video::listen_key`, `video::told_names`). A switch between the two goes
+//! on in the same play: a song switched to its video and back is one play, of the song, counted
+//! by the usual rule (half of it or 4 minutes) against what plays. A video with no song is a
+//! play of itself.
 //!
 //! **The other version's own data:** what the player played before the switch, else the
 //! queue, else the library's row, else what the source's lists gave lately; else, for a song,
@@ -209,8 +210,10 @@ impl Worker {
             _ => None,
         };
         let playing = self.playing || self.loading.is_some();
-        // The version left behind ends its listen here; the other starts its own.
-        self.finish_listen();
+        // A song and its video are one play (of the song): it goes on across the switch.
+        if video::listen_key(&active.track) != video::listen_key(&other) {
+            self.finish_listen();
+        }
         let mut items = vec![QueueItem {
             track: other,
             reason: active.reason.clone(),
@@ -688,8 +691,10 @@ pub(super) mod tests {
         let picture = crate::video::picture_for(&video.track).unwrap();
         assert_eq!((picture.width, picture.height), (640, 360));
         crate::video::set_shape(Shape::None);
-        // It plays to its end (30 s at the fake device's 20 times speed) and counts for itself.
+        // It plays to its end (30 s at the fake device's 20 times speed) and counts as a play of
+        // its SONG (DESIGN part 14: what goes out and the play counts are the song's).
         s.rig.worker.listen.as_mut().unwrap().listened_seconds = 20.;
+        let id = crate::video::song_id_of(&video.track).unwrap();
         let library = s.rig.worker.library.clone();
         let counted = || -> i64 {
             library
@@ -712,7 +717,7 @@ pub(super) mod tests {
             s.rig.worker.tick().unwrap();
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(counted(), 1, "a play of the video, once");
+        assert_eq!(counted(), 1, "a play of the song, once");
         assert!(s.pair.given.load(Ordering::SeqCst) >= 1);
     }
 

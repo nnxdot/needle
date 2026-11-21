@@ -460,6 +460,18 @@ mod tests {
             crate::Song::from(&video).web_url,
             "https://videos.example.com/v1"
         );
+        // A video of a song shows (and gives the media controls) the song's title; its own
+        // upload title stays in `title`.
+        let mut video = video;
+        video.catalogue.as_mut().unwrap().song_title = "Girls".into();
+        video.title = "Girls (Official Video)".into();
+        let shown = crate::Song::from(&video);
+        assert_eq!(
+            (shown.title.as_str(), shown.shown_title.as_str()),
+            ("Girls (Official Video)", "Girls")
+        );
+        // A song: nothing to show instead.
+        assert_eq!(crate::Song::from(&track).shown_title, "");
         // A link an app hands back that is not a plain https one is dropped.
         let mut bad = group.songs[0].clone();
         bad.web_url = "javascript:alert(1)".into();

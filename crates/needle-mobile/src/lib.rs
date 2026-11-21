@@ -126,6 +126,11 @@ pub struct Song {
     /// "Open in <source name>" and open it in the system's browser.
     #[uniffi(default = "")]
     pub web_url: String,
+    /// The title to show and to give the system's media controls: for a music video of a song,
+    /// the SONG's title (`title` stays the video's own upload title); "" for anything else (show
+    /// `title`).
+    #[uniffi(default = "")]
+    pub shown_title: String,
 }
 
 impl From<&Track> for Song {
@@ -148,6 +153,9 @@ impl From<&Track> for Song {
                 .catalogue
                 .as_ref()
                 .map(|c| c.web_url.clone())
+                .unwrap_or_default(),
+            shown_title: needle_core::video::song_id_of(track)
+                .map(|_| needle_core::video::shown_title(track))
                 .unwrap_or_default(),
         }
     }
