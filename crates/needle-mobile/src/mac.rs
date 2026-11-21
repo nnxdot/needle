@@ -156,6 +156,10 @@ pub struct MacPlayback {
     pub source_artist_id: String,
     #[uniffi(default = "")]
     pub source_album_id: String,
+    /// The link of the small cover, for a song with no `artwork` file (see the phones'
+    /// `Song::cover_url`): load it as it is.
+    #[uniffi(default = "")]
+    pub cover_url: String,
 }
 
 /// One song up next.
@@ -185,6 +189,9 @@ pub struct QueueEntry {
     pub source_artist_id: String,
     #[uniffi(default = "")]
     pub source_album_id: String,
+    /// The link of the small cover, for a song with no `artwork` file: load it as it is.
+    #[uniffi(default = "")]
+    pub cover_url: String,
 }
 
 /// A song up next, for the Mac.
@@ -206,6 +213,7 @@ pub(crate) fn queue_entry(q: &QueueItem) -> QueueEntry {
         source_item_id,
         source_artist_id,
         source_album_id,
+        cover_url: needle_core::video::small_cover_link(&q.track).unwrap_or_default(),
     }
 }
 
@@ -451,14 +459,14 @@ fn measure(library: Library) {
     });
 }
 
-/// Keeps Discord's "Listening to" status and Last.fm's and ListenBrainz's "now playing" in
-/// step with playback, as the desktop does.
+/// Keeps Discord's "Listening to" status in step with playback, as the desktop does. Last.fm's
+/// and ListenBrainz's "now playing" go out from the bridge itself, as on the phones
+/// (`NowPlayingWorker`, started with `Needle`).
 fn follow_status(player: needle_core::audio::Player, library: Library) {
     std::thread::spawn(move || {
         let mut presence: Option<discord::Presence> = None;
         let mut sent: Option<(String, bool, i64)> = None;
         let mut idle_since: Option<i64> = None;
-        let mut now_playing: Option<String> = None;
         let mut settings = library.settings().unwrap_or_default();
         let mut ticks = 0u32;
         loop {
@@ -469,31 +477,6 @@ fn follow_status(player: needle_core::audio::Player, library: Library) {
                 settings = library.settings().unwrap_or(settings);
             }
             let state = player.state();
-            // Last.fm and ListenBrainz: once per song, when it plays.
-            let scrobbling = settings.lastfm_enabled || settings.listenbrainz_enabled;
-            let song = state
-                .current
-                .as_ref()
-                .filter(|_| scrobbling && state.playing)
-                .map(|c| &c.track);
-            // By the play: a song and its video are one (no second "playing now" at a switch).
-            let key = song.map(needle_core::video::listen_key);
-            if key != now_playing {
-                now_playing = key;
-                if let Some(track) = song {
-                    // A video of a song goes out as the song.
-                    let song = integrations::NowPlaying::of(track);
-                    let settings = settings.clone();
-                    std::thread::spawn(move || {
-                        let credentials = integrations::Credentials::load();
-                        if let Err(error) =
-                            integrations::send_now_playing(&settings, &credentials, &song)
-                        {
-                            needle_core::logfile::error(format!("Now playing: {error:#}"));
-                        }
-                    });
-                }
-            }
             // Discord.
             if !settings.discord_presence {
                 presence = None;
@@ -934,6 +917,13 @@ impl Needle {
             source_item_id: ids.0,
             source_artist_id: ids.1,
             source_album_id: ids.2,
+            // The queue's copy: it carries the source's links (the library's may not).
+            cover_url: s
+                .current
+                .as_ref()
+                .and_then(|c| needle_core::video::small_cover_link(&c.track))
+                .or_else(|| track.and_then(needle_core::video::small_cover_link))
+                .unwrap_or_default(),
         }
     }
 

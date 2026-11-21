@@ -160,7 +160,13 @@ pub fn small_cover(track: &Track) -> Option<String> {
             .or_else(|| picture_link(track).and_then(|l| super::catalogue_ui::cover_path(&l)));
     }
     if has_song(track) {
-        return song_cover(track).or_else(|| album_cover(track));
+        // After a restart the lists in memory are empty: the song's cover link that the
+        // video kept (the core's one rule) still gives its cover.
+        return song_cover(track)
+            .or_else(|| album_cover(track))
+            .or_else(|| {
+                video::small_cover_link(track).and_then(|l| super::catalogue_ui::cover_path(&l))
+            });
     }
     album_cover(track)
         .or_else(|| picture_link(track).and_then(|l| super::catalogue_ui::cover_path(&l)))

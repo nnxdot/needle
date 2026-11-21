@@ -145,6 +145,12 @@ pub struct Song {
     /// music video has none).
     #[uniffi(default = "")]
     pub source_album_id: String,
+    /// The link of its small cover, for a song with no `artwork` file (a source's song not in the
+    /// library, a music video: its song's cover): show `artwork` when it is set, else load this
+    /// link as it is (it is the size to show), else the letter tile. "" when there is none. Kept
+    /// with the song, so the playing song and a queue restored after a restart have it too.
+    #[uniffi(default = "")]
+    pub cover_url: String,
 }
 
 /// A track's ids on its source: its own, its artist's, its album's ("" when not known).
@@ -182,6 +188,7 @@ impl From<&Track> for Song {
             source_item_id,
             source_artist_id,
             source_album_id,
+            cover_url: needle_core::video::small_cover_link(track).unwrap_or_default(),
         }
     }
 }
@@ -472,6 +479,9 @@ pub struct Needle {
     plugin_state: Arc<plugins::PluginState>,
     /// Sends listens to Last.fm and ListenBrainz when they are on.
     _scrobbler: needle_core::integrations::ScrobbleWorker,
+    /// Tells Last.fm and ListenBrainz what plays now (each play once), on its own thread: no
+    /// call from the app, in the background too.
+    _now_playing: needle_core::integrations::NowPlayingWorker,
 }
 
 impl Needle {
@@ -525,6 +535,10 @@ impl Needle {
             plugins: host,
             plugin_state,
             _scrobbler: needle_core::integrations::ScrobbleWorker::start(library.clone()),
+            _now_playing: needle_core::integrations::NowPlayingWorker::start(
+                player.clone(),
+                library.clone(),
+            ),
             library,
             player,
             scan: Arc::default(),

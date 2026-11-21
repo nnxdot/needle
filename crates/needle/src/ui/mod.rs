@@ -957,8 +957,8 @@ pub struct AppView {
     /// A Discord setting changed: tell Discord again even if nothing else did (including
     /// clearing the status).
     discord_refresh: bool,
-    /// The song Last.fm and ListenBrainz were last told is playing now.
-    now_playing_sent: Option<String>,
+    /// When Last.fm and ListenBrainz are told what plays now (the core's rule).
+    now_playing_turn: needle_core::integrations::NowPlayingTurn,
     /// When the theme files were last looked at.
     themes_checked: Instant,
     /// Counts readings of the theme files Needle made itself, so an older background look
@@ -1679,7 +1679,7 @@ impl AppView {
             discord: None,
             discord_sent: None,
             discord_refresh: false,
-            now_playing_sent: None,
+            now_playing_turn: Default::default(),
             themes_checked: Instant::now(),
             themes_checking: Default::default(),
             themes_generation: 0,

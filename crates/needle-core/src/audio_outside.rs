@@ -1028,6 +1028,56 @@ mod tests {
     /// What the outside player really played counts, not the clock: a pause, a buffer wait,
     /// Apple's 30 s preview of a 4-minute song, a song it refuses, a sign-out in the middle:
     /// no false play that counts.
+    /// "Now playing" for an outside player's song (Apple Music), by the one rule: nothing while
+    /// its page loads, once when it plays, nothing for a song the player refuses.
+    #[test]
+    fn an_outside_song_says_now_playing_once() {
+        let (mut rig, fake, src) = outside_rig("nowplaying", Settings::default());
+        let settings = Settings {
+            lastfm_enabled: true,
+            ..Default::default()
+        };
+        let mut turn = crate::integrations::NowPlayingTurn::default();
+        let mut told = vec![];
+        let mut watch = |rig: &Rig, told: &mut Vec<String>| {
+            if let Some(song) = turn.next(&rig.state(), &settings) {
+                told.push(song.title);
+            }
+        };
+        let item = rig.outside_item(&src, "o-1");
+        rig.run(Command::PlayAt(vec![item], 0));
+        rig.until_outside(&fake, "o-1");
+        for _ in 0..10 {
+            fake.advance(1., 60.);
+            rig.worker.tick().unwrap();
+            watch(&rig, &mut told);
+        }
+        assert_eq!(told, ["o-1"], "once when it plays");
+        // Its page waits for data, then plays on: the same play, nothing again.
+        fake.state("o-1", PlayerState::Loading);
+        rig.worker.tick().unwrap();
+        assert!(rig.state().loading);
+        watch(&rig, &mut told);
+        fake.state("o-1", PlayerState::Playing);
+        for _ in 0..5 {
+            fake.advance(1., 60.);
+            rig.worker.tick().unwrap();
+            watch(&rig, &mut told);
+        }
+        assert_eq!(told, ["o-1"], "a wait for data sends nothing again");
+        // A song the player refuses: nothing for it.
+        told.clear();
+        fake.inner().fail = Some("no-plan");
+        let refused = rig.outside_item(&src, "o-2");
+        rig.run(Command::PlayAt(vec![refused], 0));
+        for _ in 0..50 {
+            rig.worker.tick().unwrap();
+            watch(&rig, &mut told);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(told.is_empty(), "{told:?}");
+    }
+
     #[test]
     fn an_outside_play_counts_only_what_played() {
         let (mut rig, fake, src) = outside_rig("heard", Settings::default());

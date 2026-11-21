@@ -315,6 +315,7 @@ mod tests {
     fn listen(id: &str, track: &str, artist: &str, at: i64, seconds: f64) -> Listen {
         Listen {
             album_artist: Default::default(),
+            cover: Default::default(),
             id: id.into(),
             track_id: track.into(),
             title: track.into(),
