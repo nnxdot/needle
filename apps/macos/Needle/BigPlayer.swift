@@ -353,8 +353,7 @@ struct BigPlayer: View {
             .frame(height: 34)
             Group {
                 switch store.bigPane ?? .lyrics {
-                // Room at the sides for the lit line, which grows a little.
-                case .lyrics: LyricsView(kind: .big, light: true).padding(.horizontal, 12)
+                case .lyrics: LyricsView(kind: .big, light: true)
                 case .queue: QueuePanel()
                 case .stems:
                     ScrollView {
@@ -626,11 +625,28 @@ extension BigPlayer {
                 try? await Task.sleep(for: .seconds(3))
                 if parts.count == 2, let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }) {
                     window.setContentSize(NSSize(width: parts[0], height: parts[1]))
+                    // `--big-at X,Y`: its top left there, in the screen's terms from the top left
+                    // (a part of the screen no other app's window covers).
+                    if let at = value("--big-at").map({ $0.split(separator: ",").compactMap { Double($0) } }), at.count == 2,
+                       let top = NSScreen.screens.first?.frame.maxY {
+                        window.setFrameOrigin(NSPoint(x: at[0], y: top - at[1] - window.frame.height))
+                    }
                 }
             }
         }
         if let from = value("--big-more") {
             Task { try? await Task.sleep(for: .seconds(6)); store.bigMore = from == "pill" ? .pill : .top }
+        }
+        // `--seek-pause <seconds>`: once a song plays, there, paused (the same lyric line lit in
+        // each picture).
+        if let at = value("--seek-pause").flatMap(Double.init) {
+            Task {
+                while store.playback?.playing != true { try? await Task.sleep(for: .milliseconds(200)) }
+                try? await Task.sleep(for: .milliseconds(500))
+                store.seek(at)
+                try? await Task.sleep(for: .milliseconds(300))
+                if store.playback?.playing == true { store.toggle() }
+            }
         }
         // `--leave-full`: out of full screen, 4 s in (a test copy stopped in full screen comes
         // back in it).
