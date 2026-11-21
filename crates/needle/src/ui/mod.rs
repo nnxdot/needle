@@ -878,7 +878,8 @@ pub struct AppView {
     /// goes, its page is left (`leave_gone_playlist`).
     playlist_seen: Option<bool>,
     /// Where each Home row is scrolled to, for its arrows.
-    shelf_scrolls: Vec<ScrollHandle>,
+    /// Each shelf's sideways scroll, by the shelf's name (Home's, Search's, a source's).
+    shelf_handles: std::cell::RefCell<std::collections::HashMap<String, ScrollHandle>>,
     recent: Vec<Listen>,
     /// The tracks behind `recent`, for covers.
     recent_tracks: std::collections::HashMap<String, Track>,
@@ -1622,7 +1623,7 @@ impl AppView {
             radio: None,
             playlist_seen: None,
             // One for each of Home's rows (it has five at most).
-            shelf_scrolls: (0..5).map(|_| ScrollHandle::new()).collect(),
+            shelf_handles: Default::default(),
             recent: vec![],
             recent_tracks: Default::default(),
             last_item: None,
@@ -2006,6 +2007,8 @@ impl AppView {
                         if std::mem::take(&mut self.scroll_on_load) {
                             self.restore_scroll();
                         }
+                        // Part 10: a source's album only partly in the library is whole.
+                        self.complete_album();
                     }
                 }
                 Event::LoadedMore(generation, from, tracks) => {

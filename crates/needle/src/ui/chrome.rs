@@ -1378,7 +1378,10 @@ impl AppView {
             .gap_1()
             // The wheel over the volume changes it, while Needle is the active window.
             .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
-                if this.playback.exclusive || !window.is_window_active() {
+                if this.playback.exclusive
+                    || this.resting(super::resting::Tool::Volume)
+                    || !window.is_window_active()
+                {
                     return;
                 }
                 let steps = match event.delta {
@@ -1403,21 +1406,22 @@ impl AppView {
                     "mute",
                     volume_glyph,
                     if self.playback.exclusive {
-                        "Exclusive output: use your device's volume"
+                        "Exclusive output: use your device's volume".to_string()
+                    } else if let Some(line) = self.rest_tip(super::resting::Tool::Volume) {
+                        // The song's player keeps its own volume: the system's volume works.
+                        line
                     } else {
-                        "Mute"
+                        "Mute".to_string()
                     },
                 )
                 .with_size(px(BAR_ICON))
-                .disabled(self.playback.exclusive)
+                .disabled(self.playback.exclusive || self.resting(super::resting::Tool::Volume))
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_mute(window, cx))),
             )
             .when(slider > 0., |el| {
-                el.child(
-                    Slider::new(&self.volume)
-                        .w(px(slider))
-                        .disabled(self.playback.exclusive),
-                )
+                el.child(Slider::new(&self.volume).w(px(slider)).disabled(
+                    self.playback.exclusive || self.resting(super::resting::Tool::Volume),
+                ))
             })
     }
 

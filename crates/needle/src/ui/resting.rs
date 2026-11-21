@@ -20,6 +20,8 @@ pub enum Tool {
     /// Speaker groups, casting, exclusive and USB output.
     Speakers,
     TimingEditor,
+    /// Needle's own volume (an outside player that keeps its own: the system's volume).
+    Volume,
 }
 
 /// The one line every resting tool shows: `from` is where the song is from ("Apple Music").
@@ -51,6 +53,7 @@ impl AppView {
             Tool::AbLoop => a.ab_loop,
             Tool::Speakers => a.needle_speakers,
             Tool::TimingEditor => a.lyrics_timing_editor,
+            Tool::Volume => a.needle_volume,
         }
     }
 

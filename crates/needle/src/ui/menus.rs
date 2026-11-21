@@ -280,7 +280,15 @@ impl AppView {
                 })
                 .collect(),
             // A source's album or playlist: its songs are not in the library yet.
-            _ if matches!(self.page, Page::Catalogue { .. }) => {
+            _ if matches!(self.page, Page::Catalogue { .. })
+                || (!selected.is_empty()
+                    && self
+                        .catalogue_songs_of(
+                            &selected.iter().map(|t| t.id.clone()).collect::<Vec<_>>(),
+                        )
+                        .len()
+                        == selected.len()) =>
+            {
                 self.catalogue_menu(index, &selected)
             }
             _ => {

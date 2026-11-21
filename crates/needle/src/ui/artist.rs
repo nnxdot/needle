@@ -159,6 +159,7 @@ impl AppView {
         if placeholder(name) {
             return;
         }
+        self.load_more_from_sources(name);
         let online = self.settings.online_media;
         let (library, sender, who) = (self.library.clone(), self.sender.clone(), name.to_string());
         std::thread::spawn(move || {
@@ -226,7 +227,9 @@ impl AppView {
                     .when(!self.groups.is_empty(), |el| {
                         el.child(heading("Albums"))
                             .child(self.artist_albums(width, cx))
-                    }),
+                    })
+                    // Part 10: the rest of this artist from each source, not in the library.
+                    .children(self.more_from_sources(name, width, cx)),
             )
             .into_any_element()
     }
@@ -645,19 +648,28 @@ impl AppView {
 
     /// Their albums as tiles, in rows that fill the page's width.
     fn artist_albums(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        self.albums_grid(&self.groups, 0, width, cx)
+    }
+
+    /// The artist page's albums as tiles, in rows that fill the page's width: its own, and
+    /// those of "More from <source>". `base` keeps the tiles' ids apart.
+    pub(super) fn albums_grid(
+        &self,
+        groups: &[super::library::Group],
+        base: usize,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let gap = 22.;
         let inner = (width - 48.).max(200.);
         let columns = ((inner + gap) / (172. + gap)).floor().max(1.) as usize;
         let tile = (inner - gap * (columns as f32 - 1.)) / columns as f32;
         let mut grid = div().flex().flex_col().gap(px(26.));
-        for start in (0..self.groups.len()).step_by(columns) {
-            let end = (start + columns).min(self.groups.len());
-            grid = grid.child(
-                div()
-                    .flex()
-                    .gap(px(gap))
-                    .children((start..end).map(|i| self.tile(i, tile, false, cx))),
-            );
+        for start in (0..groups.len()).step_by(columns) {
+            let end = (start + columns).min(groups.len());
+            grid = grid.child(div().flex().gap(px(gap)).children(
+                (start..end).map(|i| self.tile_of(&groups[i], base + i, tile, false, cx)),
+            ));
         }
         grid
     }

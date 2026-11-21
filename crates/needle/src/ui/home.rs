@@ -260,24 +260,35 @@ impl AppView {
         tiles: Vec<AnyElement>,
         cx: &mut Context<Self>,
     ) -> Div {
+        self.shelf(&format!("home-{i}"), TILE, tiles, cx)
+    }
+
+    /// Needle's shelf, the one every row of tiles uses (Home's, Search's, a source's): it
+    /// scrolls sideways only (the wheel goes on to the page; Shift and the wheel, or a sideways
+    /// swipe, move it), with an arrow at each end while the pointer is over it, only toward
+    /// more, that moves it a page of tiles. `name` keeps its place; `tile` is its tiles' width.
+    pub(super) fn shelf(
+        &self,
+        name: &str,
+        tile: f32,
+        tiles: Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let p = pal(cx);
-        let Some(scroll) = self.shelf_scrolls.get(i).cloned() else {
-            return div().child(
-                div()
-                    .id(("shelf", i))
-                    .overflow_x_scroll()
-                    .sideways_only()
-                    .child(div().px_8().flex().gap(px(20.)).children(tiles)),
-            );
-        };
-        let group = SharedString::from(format!("shelf-{i}"));
+        let scroll = self
+            .shelf_handles
+            .borrow_mut()
+            .entry(name.to_string())
+            .or_default()
+            .clone();
+        let group = SharedString::from(format!("shelf-{name}"));
         let (offset, most) = (scroll.offset().x, -scroll.max_offset().width);
         let arrow = |back: bool| {
             let scroll = scroll.clone();
             div()
-                .id(("shelf-arrow", i * 2 + back as usize))
+                .id(SharedString::from(format!("shelf-arrow-{name}-{back}")))
                 .absolute()
-                .top(px((TILE - 56.) / 2.))
+                .top(px((tile - 56.) / 2.))
                 .when(back, |el| el.left(px(6.)))
                 .when(!back, |el| el.right(px(6.)))
                 .w(px(30.))
@@ -306,7 +317,7 @@ impl AppView {
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.stop_propagation();
                     // A page: the tiles that fit in the row's width, at least one.
-                    let step = TILE + 20.;
+                    let step = tile + 20.;
                     let shown = f32::from(scroll.bounds().size.width) - 64.;
                     let page = ((shown / step).floor().max(1.)) * step;
                     let now = scroll.offset();
@@ -322,7 +333,7 @@ impl AppView {
             .child(
                 // A row of its own width (wider than the window), so it can scroll.
                 div()
-                    .id(("shelf", i))
+                    .id(SharedString::from(format!("shelf-{name}")))
                     .flex()
                     .overflow_x_scroll()
                     .sideways_only()

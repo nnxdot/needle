@@ -476,6 +476,18 @@ impl AppView {
                             open(v, page, window, cx)
                         }
                     }
+                    // "album-of:Salt and Satellites": the album page of a library song of it.
+                    Some(("album-of", title)) => {
+                        let rule = format!("album = {}", super::quote(title));
+                        if let Some(track) = v
+                            .library
+                            .search_page(&rule, 0, 1)
+                            .ok()
+                            .and_then(|p| p.tracks.into_iter().next())
+                        {
+                            open(v, super::album_page(&track), window, cx)
+                        }
+                    }
                     // "playlist:Road trip": a playlist's page, by its name.
                     Some(("playlist", name)) => {
                         if let Some(list) = v.playlists.iter().find(|p| p.name == name) {
@@ -592,6 +604,38 @@ impl AppView {
                 });
             })
             .detach();
+        }
+        // For screenshots: the pointer moved over a place in this window, no press
+        // (NEEDLE_SHOW_HOVER = "x,y,seconds"): a hover, sent to this window only.
+        if let Ok(how) = std::env::var("NEEDLE_SHOW_HOVER") {
+            let n: Vec<f32> = how
+                .split(',')
+                .filter_map(|s| s.trim().parse().ok())
+                .collect();
+            if let [x, y, after] = n.as_slice() {
+                let (x, y, after) = (*x, *y, *after);
+                cx.spawn_in(window, async move |_, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_secs_f32(after))
+                        .await;
+                    for dx in [0., 4., 8.] {
+                        let _ = cx.update(|window, cx| {
+                            window.dispatch_event(
+                                PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                                    position: point(px(x + dx), px(y)),
+                                    pressed_button: None,
+                                    modifiers: Modifiers::default(),
+                                }),
+                                cx,
+                            );
+                        });
+                        cx.background_executor()
+                            .timer(Duration::from_millis(60))
+                            .await;
+                    }
+                })
+                .detach();
+            }
         }
         // For screenshots: one click inside this window (NEEDLE_SHOW_CLICK = "x,y,seconds").
         if let Ok(how) = std::env::var("NEEDLE_SHOW_CLICK") {

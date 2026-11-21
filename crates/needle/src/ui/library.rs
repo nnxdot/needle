@@ -457,6 +457,20 @@ impl AppView {
                         )
                     },
                 )
+                .when_some(
+                    Some(self.album_rest()).filter(|r| !r.is_empty()),
+                    |el, rest| {
+                        el.child(
+                            Button::new("album-rest")
+                                .icon(icon("plus"))
+                                .when(!tight, |b| b.label("Add the rest to library"))
+                                .tooltip("Add the songs of this album that are not in your library yet")
+                                .on_click(cx.listener(move |this, _, _, _| {
+                                    this.add_catalogue(rest.clone())
+                                })),
+                        )
+                    },
+                )
                 .when_some(source_page.as_ref().map(|s| s.songs.clone()), |el, songs| {
                     el.child(
                         Button::new("source-add")
@@ -1540,7 +1554,18 @@ impl AppView {
         round: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let group = &self.groups[index];
+        self.tile_of(&self.groups[index], index, size, round, cx)
+    }
+
+    /// The library's tile for `group` (also a source's album, as "More from" shows them).
+    pub(super) fn tile_of(
+        &self,
+        group: &Group,
+        index: usize,
+        size: f32,
+        round: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let page = group.page.clone();
         div()
             .id(("tile", index))
