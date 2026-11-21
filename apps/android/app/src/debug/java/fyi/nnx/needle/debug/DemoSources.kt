@@ -123,6 +123,8 @@ private class DemoApi(private val signedIn: Boolean) : CatalogueApi {
         CatalogueAlbum("apple-music:902", am, "902", "Night Bus", "Nora Vale", "801", DemoSources.cover(2), 2024, 1, "", "single"),
         CatalogueAlbum("apple-music:903", am, "903", "Harbour Static", "Juno Reyes", "802", DemoSources.cover(5), 2023, 2, "", "ep"),
         CatalogueAlbum("apple-music:904", am, "904", "City Lanterns", "Various Artists", "", DemoSources.cover(9), 2022, 12, "", "compilation"),
+        // An album whose page fails, for the error sentence.
+        CatalogueAlbum("apple-music:905", am, "905", "Fog Signals", "Juno Reyes", "802", DemoSources.cover(8), 2021, 9, "", "album"),
     )
     private val artists = listOf(
         CatalogueArtist("apple-music:801", am, "801", "Nora Vale", DemoSources.cover(4), "https://music.apple.com/us/artist/801"),
@@ -140,42 +142,41 @@ private class DemoApi(private val signedIn: Boolean) : CatalogueApi {
 
     override fun sources(): List<CatalogueSource> = CoreCatalogue.sources().filter { it.id != "apple-music" } + amSource
 
-    override fun search(query: String): List<CatalogueGroup> {
-        val groups = mutableListOf<CatalogueGroup>()
-        searchEach(query) { groups += it }
-        return groups
-    }
+    override fun search(query: String): List<CatalogueGroup> =
+        sources().filter { it.canSearch }.mapNotNull { runCatching { searchSource(it.id, query) }.getOrNull() }
 
-    override fun searchEach(query: String, each: (CatalogueGroup) -> Unit) {
-        // The plugins' own answers first (the core), then Apple Music's a little later, so a
-        // placeholder shows and the answers come one at a time.
-        runCatching { CoreCatalogue.search(query) }.getOrDefault(emptyList()).filter { it.source.id != "apple-music" }.forEach(each)
-        if (!signedIn) return
-        Thread.sleep(900)
+    override fun searchSource(source: String, query: String): CatalogueGroup {
+        if (source != "apple-music") return CoreCatalogue.searchSource(source, query)
+        // A little slower than the plugin, so a placeholder shows and the answers come one at a time.
+        Thread.sleep(2500)
         val words = query.lowercase().split(' ').filter { it.isNotBlank() }
         fun hit(text: String) = words.any { text.lowercase().contains(it) }
-        each(
-            CatalogueGroup(
-                amSource,
-                withLibrary(songs.filter { hit(it.title + " " + it.artist + " " + it.album) }),
-                albums.filter { hit(it.title + " " + it.artist) },
-                artists.filter { hit(it.name) },
-                playlists.filter { hit(it.title) },
-                false, null,
-            ),
+        return CatalogueGroup(
+            amSource,
+            withLibrary(songs.filter { hit(it.title + " " + it.artist + " " + it.album) }),
+            albums.filter { hit(it.title + " " + it.artist) },
+            artists.filter { hit(it.name) },
+            playlists.filter { hit(it.title) },
+            false, null,
         )
     }
 
+    override fun queue(songs: List<CatalogueSong>, next: Boolean) = CoreCatalogue.queue(songs, next)
+
+    override fun song(source: String, id: String): CatalogueSong =
+        if (source != "apple-music") CoreCatalogue.song(source, id) else songs.first { it.id == id }
+
     override fun album(source: String, id: String): CatalogueAlbumPage {
         if (source != "apple-music") return CoreCatalogue.album(source, id)
-        Thread.sleep(700)
+        Thread.sleep(2000)
+        if (id == "905") throw IllegalStateException("Apple Music could not reach its server.")
         val album = albums.firstOrNull { it.id == id } ?: throw IllegalStateException("Apple Music did not find this album.")
         return CatalogueAlbumPage(album, withLibrary(songs.filter { it.albumId == id }))
     }
 
     override fun artist(source: String, id: String): CatalogueArtistPage {
         if (source != "apple-music") return CoreCatalogue.artist(source, id)
-        Thread.sleep(700)
+        Thread.sleep(2000)
         val artist = artists.firstOrNull { it.id == id } ?: throw IllegalStateException("Apple Music did not find this artist.")
         val own = albums.filter { a -> a.artistId == id }
         return CatalogueArtistPage(
@@ -193,7 +194,7 @@ private class DemoApi(private val signedIn: Boolean) : CatalogueApi {
 
     override fun playlist(source: String, id: String, page: UInt): CataloguePlaylistPage {
         if (source != "apple-music") return CoreCatalogue.playlist(source, id, page)
-        Thread.sleep(500)
+        Thread.sleep(2000)
         val p = playlists.firstOrNull { it.id == id } ?: throw IllegalStateException("Apple Music did not find this playlist.")
         return CataloguePlaylistPage(p, withLibrary(songs.take(p.count.toInt())), false)
     }

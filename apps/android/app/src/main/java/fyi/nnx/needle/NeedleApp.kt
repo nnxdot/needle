@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import fyi.nnx.needle.ui.asPlayback
+import fyi.nnx.needle.ui.withSourceCover
 import java.io.File
 
 /** Holds Needle's core for the whole app: the screens and the background player share it. */
@@ -244,7 +245,8 @@ class NeedleApp : Application() {
                     (pc.playing || local.current == null || _remoteShown.value)
                 _remoteShown.value = showPc
                 val playback = if (showPc) fyi.nnx.needle.ui.Live.shape(pc!!).asPlayback() else local
-                _playback.value = playback
+                // A source's song plays with the cover its source gave (a link).
+                _playback.value = if (showPc) playback else playback.withSourceCover()
                 if (local.error != error) {
                     error = local.error
                     error?.let { fyi.nnx.needle.ui.showMessage(it) }

@@ -33,6 +33,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.LibraryAdd
+import androidx.compose.material.icons.rounded.QueuePlayNext
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Radio
@@ -82,6 +84,9 @@ import kotlinx.coroutines.launch
  */
 
 // ---------- Albums and playlists the lists showed, by their tile's key (for their menus)
+
+/** The source album whose page this is (its songs' menus need no "Go to album"). */
+val LocalSourceAlbumHere = androidx.compose.runtime.compositionLocalOf<String?> { null }
 
 object SourceItems {
     private val albums = java.util.concurrent.ConcurrentHashMap<String, CatalogueAlbum>()
@@ -204,6 +209,7 @@ fun SourceAlbumScreen(route: Route.SourceAlbum, open: (Route) -> Unit) {
         }
     }
     if (menu && album != null) SourceAlbumSheet(album, songs, open) { menu = false }
+    androidx.compose.runtime.CompositionLocalProvider(LocalSourceAlbumHere provides route.id) {
     DetailFrame(art, title, { state.headerScroll() }, if (album != null) ({ menu = true }) else null) {
         LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(bottom = 32.dp + LocalBottomInset.current)) {
             item {
@@ -218,7 +224,8 @@ fun SourceAlbumScreen(route: Route.SourceAlbum, open: (Route) -> Unit) {
                     onSub = album?.artistId?.takeIf { it.isNotEmpty() }?.let { id -> { open(Route.SourceArtist(route.source, id, artist)) } },
                     key = "album-${SourceRowPrefix}${route.source}:${route.id}",
                     buttons = buttons?.takeIf { wide },
-                    source = album?.source,
+                    // Its source's mark, also while it loads or when it failed.
+                    source = album?.source ?: Sources.named(route.source)?.source,
                 )
             }
             if (!wide && buttons != null) item { buttons() }
@@ -246,6 +253,7 @@ fun SourceAlbumScreen(route: Route.SourceAlbum, open: (Route) -> Unit) {
                 }
             }
         }
+    }
     }
 }
 
@@ -297,7 +305,7 @@ fun SourcePlaylistScreen(route: Route.SourcePlaylist, open: (Route) -> Unit) {
                     listOfNotNull("Playlist", first?.let { count(songs.size, "song") }),
                     { state.headerScroll() },
                     buttons = buttons?.takeIf { wide },
-                    source = playlist?.source,
+                    source = playlist?.source ?: Sources.named(route.source)?.source,
                 )
             }
             if (!wide && buttons != null) item { buttons() }
@@ -443,12 +451,11 @@ class WholeAlbum(
                 Text("Getting the rest of this album from ${source.name}…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = Edge, vertical = 12.dp))
             }
             rest.isNotEmpty() -> scope.item {
-                Row(Modifier.fillMaxWidth().padding(horizontal = Edge, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = Edge, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         "${count(rest.size, "song")} of this album ${if (rest.size == 1) "is" else "are"} not in your library.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f),
                     )
                     FilledTonalButton(onClick = { addSourceSongs(rest) }) { Text("Add the rest to library") }
                 }
@@ -543,12 +550,13 @@ fun rememberMoreFromSources(name: String, top: List<Song>?, albums: List<Album>?
 fun LazyGridScope.moreFromSources(more: List<MoreFrom>, open: (Route) -> Unit) {
     more.forEach { m ->
         item(key = "more-${m.source.id}", span = { GridItemSpan(maxLineSpan) }) {
-            Row(Modifier.fillMaxWidth().padding(top = 20.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Row(Modifier.weight(1f).padding(start = Edge), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // The page's own section title (in line with "Albums"), its one action under it.
+            Column(Modifier.fillMaxWidth().padding(top = 20.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SourceMark(m.source.source, 18.dp)
-                    Text("More from ${m.source.name}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
+                    Text("More from ${m.source.name}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
                 }
-                if (m.songs.any { it.playable }) TextButton(onClick = { addSourceSongs(m.songs.filter { it.playable }) }) { Text("Add these songs to library") }
+                if (m.songs.any { it.playable }) TextButton(onClick = { addSourceSongs(m.songs.filter { it.playable }) }, modifier = Modifier.padding(start = 14.dp)) { Text("Add these songs to library") }
             }
         }
         if (m.songs.isNotEmpty()) {
@@ -822,12 +830,15 @@ fun ColumnScope.SourceSongMenuRows(song: CatalogueSong, open: ((Route) -> Unit)?
     val source = Sources.named(song.source.id)
     MenuGroup {
         if (song.playable) MenuRow(Icons.Rounded.PlayArrow, "Play") { act(false) { playSourceSongs(listOf(song)) } }
+        if (song.playable) MenuRow(Icons.Rounded.QueuePlayNext, "Play next") { act(false) { queueSourceSongs(listOf(song), next = true) } }
+        if (song.playable) MenuRow(Icons.AutoMirrored.Rounded.QueueMusic, "Add to queue") { act(false) { queueSourceSongs(listOf(song), next = false) } }
         if (song.playable) MenuRow(Icons.Rounded.LibraryAdd, "Add to library") { act(false) { addSourceSongs(listOf(song)) } }
         if (source?.canRadio == true) MenuRow(Icons.Rounded.Radio, "Start radio") { act(false) { sourceRadio(song.source.id, "song", song.id, song.title) } }
     }
-    if (open != null && (song.albumId.isNotEmpty() || song.artistId.isNotEmpty())) {
+    val albumHere = LocalSourceAlbumHere.current == song.albumId
+    if (open != null && ((song.albumId.isNotEmpty() && !albumHere) || song.artistId.isNotEmpty())) {
         MenuGroup {
-            if (song.albumId.isNotEmpty()) MenuRow(Icons.Rounded.Album, "Go to album") { act(false) { open(Route.SourceAlbum(song.source.id, song.albumId, song.album, song.artist, song.cover)) } }
+            if (song.albumId.isNotEmpty() && !albumHere) MenuRow(Icons.Rounded.Album, "Go to album") { act(false) { open(Route.SourceAlbum(song.source.id, song.albumId, song.album, song.artist, song.cover)) } }
             if (song.artistId.isNotEmpty()) MenuRow(Icons.Rounded.Person, "Go to artist") { act(false) { open(Route.SourceArtist(song.source.id, song.artistId, song.artist)) } }
         }
     }
@@ -850,6 +861,10 @@ fun SourceAlbumSheet(album: CatalogueAlbum, songs: List<CatalogueSong>?, open: (
         MenuGroup {
             MenuRow(Icons.Rounded.PlayArrow, "Play") { act { withSongs { playSourceSongs(it) } } }
             MenuRow(Icons.Rounded.Shuffle, "Shuffle") { act { withSongs { playSourceSongs(it.filter { s -> s.playable }.shuffled()) } } }
+        }
+        MenuGroup {
+            MenuRow(Icons.Rounded.QueuePlayNext, "Play next") { act { withSongs { queueSourceSongs(it, next = true) } } }
+            MenuRow(Icons.AutoMirrored.Rounded.QueueMusic, "Add to queue") { act { withSongs { queueSourceSongs(it, next = false) } } }
             MenuRow(Icons.Rounded.LibraryAdd, "Add to library") { act { withSongs { addSourceSongs(it.filter { s -> s.libraryId == null && s.playable }) } } }
         }
         if (open != null && album.artistId.isNotEmpty()) MenuGroup {
@@ -912,14 +927,23 @@ fun SourceArtistSheet(artist: CatalogueArtist, onDismiss: () -> Unit) {
  * carry the source's ids); anything else, the library's.
  */
 fun openArtistOf(song: Song, open: (Route) -> Unit) = openFromSong(song, open, { Route.Artist(song.artist) }) { source ->
-    val found = Sources.api.search(song.artist).firstOrNull { it.source.id == source.id }?.artists.orEmpty()
-    (found.firstOrNull { it.name.equals(song.artist, true) } ?: found.firstOrNull())?.route()
+    val id = song.sourceArtistId.ifEmpty { askedIds(source, song)?.first.orEmpty() }
+    id.takeIf { it.isNotEmpty() }?.let { Route.SourceArtist(source.id, it, song.artist) }
 }
 
-/** The same for a song's album. */
+/** The same for a song's album (a video has none). */
 fun openAlbumOf(song: Song, open: (Route) -> Unit) = openFromSong(song, open, { Route.AlbumOf(song.album, song.id) }) { source ->
-    val found = Sources.api.search("${song.album} ${song.artist}").firstOrNull { it.source.id == source.id }?.albums.orEmpty()
-    (found.firstOrNull { it.title.equals(song.album, true) } ?: found.firstOrNull())?.route()
+    val id = song.sourceAlbumId.ifEmpty { askedIds(source, song)?.second.orEmpty() }
+    id.takeIf { it.isNotEmpty() }?.let { Route.SourceAlbum(source.id, it, song.album, song.artist, song.artwork.orEmpty().takeIf { a -> a.startsWith("http") }.orEmpty()) }
+}
+
+/**
+ * An older library row has no source ids: the source is asked for the one song (one request),
+ * only when the link is pressed. A video has no album.
+ */
+private fun askedIds(source: SongSource, song: Song): Pair<String, String>? {
+    val item = song.sourceItemId.takeIf { it.isNotEmpty() && !it.startsWith("video:") } ?: return null
+    return runCatching { Sources.api.song(source.id, item) }.getOrNull()?.let { it.artistId to it.albumId }
 }
 
 private fun openFromSong(song: Song, open: (Route) -> Unit, library: () -> Route, find: (SongSource) -> Route?) {

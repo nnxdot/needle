@@ -1576,19 +1576,15 @@ fun SearchScreen(open: (Route) -> Unit) {
         // The placeholders of the sources still out, 300 ms after they were asked.
         launch { delay(SourceAnswers.PLACE_AFTER_MS); sourceTick++ }
         val words = query
-        val each = kotlinx.coroutines.channels.Channel<fyi.nnx.needle.core.CatalogueGroup>(kotlinx.coroutines.channels.Channel.UNLIMITED)
-        launch(Dispatchers.IO) {
-            runCatching { Sources.api.searchEach(words) { each.trySend(it) } }
-            each.close()
-        }
-        for (group in each) {
-            if (asked.any { it.id == group.source.id } && answers.arrive(generation, group)) sourceTick++
-        }
-        // A source that gave no group at all is no longer waited for.
-        if (answers.waiting.isNotEmpty()) {
-            answers.waiting.clear()
-            sourceTick++
-        }
+        // Each source on its own: a slow one does not hold back the others. A new text
+        // cancels these, and an answer that still comes is for an older text: dropped.
+        asked.map { source ->
+            launch {
+                val group = withContext(Dispatchers.IO) { runCatching { Sources.api.searchSource(source.id, words) }.getOrNull() }
+                if (group != null && answers.arrive(generation, group)) sourceTick++
+                else if (group == null && answers.waiting.removeAll { it.id == source.id }) sourceTick++
+            }
+        }.forEach { it.join() }
     }
     val sourcesShown = remember(sourceTick) { answers.shown.toList() }
     val sourcesOut = remember(sourceTick) { answers.placeholders(android.os.SystemClock.uptimeMillis()) }

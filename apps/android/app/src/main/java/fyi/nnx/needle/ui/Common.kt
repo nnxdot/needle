@@ -60,6 +60,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.luminance
@@ -696,8 +697,11 @@ fun SongRow(
     // Not the whole playback: a row would redraw at every tick of the playing position.
     val isPlaying = playing && NeedleApp.instance.isPlaying.collectAsState().value
     val colors = MaterialTheme.colorScheme
+    // A source's song not out yet: greyed, and a press starts nothing (it is left out of Play).
+    val notOut = song.isSourceRow() && SourceSongs.of(song.id)?.playable == false
     Column(
         modifier
+            .then(if (notOut) Modifier.alpha(0.42f) else Modifier)
             .fillMaxWidth()
             .then(
                 if (place == null) {

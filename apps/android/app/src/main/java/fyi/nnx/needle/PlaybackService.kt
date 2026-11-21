@@ -18,6 +18,7 @@ import fyi.nnx.needle.core.Album
 import fyi.nnx.needle.core.Needle
 import fyi.nnx.needle.core.Song
 import fyi.nnx.needle.ui.asPlayback
+import fyi.nnx.needle.ui.withSourceCover
 import java.io.File
 
 /**
@@ -444,7 +445,7 @@ private class NeedlePlayer(looper: Looper, private val core: Needle) : SimpleBas
     private fun playback(): fyi.nnx.needle.core.Playback {
         val pc = NeedleApp.instance.remote.value
         return if (onComputer() && pc?.current != null) fyi.nnx.needle.ui.Live.shape(pc).asPlayback()
-        else core.playback()
+        else core.playback().withSourceCover()
     }
 
     override fun getState(): State {

@@ -43,8 +43,14 @@ interface CatalogueApi {
     /** One group per source that answered, in the core's order. */
     fun search(query: String): List<CatalogueGroup>
 
-    /** The same, each group told as it comes (a slow source does not hold back the others). */
-    fun searchEach(query: String, each: (CatalogueGroup) -> Unit) = search(query).forEach(each)
+    /** One source's answer on its own (a failing source gives its sentence in `error`). */
+    fun searchSource(source: String, query: String): CatalogueGroup
+
+    /** "Play next" (`next`) or "Add to queue": songs in the library or not. How many went. */
+    fun queue(songs: List<CatalogueSong>, next: Boolean): UInt
+
+    /** One song with its artist and album ids (one request). */
+    fun song(source: String, id: String): CatalogueSong
     fun album(source: String, id: String): CatalogueAlbumPage
     fun artist(source: String, id: String): CatalogueArtistPage
     fun artistSongs(source: String, id: String): List<CatalogueSong>
@@ -61,6 +67,9 @@ object CoreCatalogue : CatalogueApi {
     private fun core() = NeedleApp.instance.core
     override fun sources() = core().catalogueSources()
     override fun search(query: String) = core().catalogueSearch(query, 0u)
+    override fun searchSource(source: String, query: String) = core().catalogueSearchSource(source, query, 0u)
+    override fun queue(songs: List<CatalogueSong>, next: Boolean) = core().queueCatalogueSongs(songs, next)
+    override fun song(source: String, id: String) = core().catalogueSong(source, id)
     override fun album(source: String, id: String) = core().catalogueAlbum(source, id)
     override fun artist(source: String, id: String) = core().catalogueArtist(source, id)
     override fun artistSongs(source: String, id: String) = core().catalogueArtistSongs(source, id)
@@ -188,12 +197,38 @@ fun plainSourceError(name: String, error: String): String {
 /** The source songs shown as rows, by the row's id (see [asSong]): their menus and Play use them. */
 object SourceSongs {
     private val byRow = ConcurrentHashMap<String, CatalogueSong>()
+    private val byKey = ConcurrentHashMap<String, CatalogueSong>()
 
     fun of(rowId: String): CatalogueSong? = byRow[rowId]
 
     internal fun keep(rowId: String, song: CatalogueSong) {
         byRow[rowId] = song
+        keep(song)
     }
+
+    /** A source's song the app showed or played (its cover link, for the player). */
+    fun keep(song: CatalogueSong) {
+        byKey[song.key] = song
+    }
+
+    /** The source's song behind a queue item or the playing song (by its source and id). */
+    fun behind(song: Song): CatalogueSong? {
+        val source = song.source ?: return null
+        if (song.sourceItemId.isEmpty()) return null
+        return byKey["${source.id}:${song.sourceItemId}"]
+    }
+}
+
+/**
+ * The playing song with its cover: a source's song that is not a library row has no cover file,
+ * only the source's link (shown as the lists showed it), for the player, the mini player and
+ * the system's controls.
+ */
+fun fyi.nnx.needle.core.Playback.withSourceCover(): fyi.nnx.needle.core.Playback {
+    val song = current ?: return this
+    if (song.artwork != null) return this
+    val link = SourceSongs.behind(song)?.cover?.takeIf { it.startsWith("https://") || it.startsWith("http://") } ?: return this
+    return copy(current = song.copy(artwork = link))
 }
 
 /** A row id for a source's song that is not in the library. */
@@ -221,6 +256,9 @@ fun CatalogueSong.asSong(): Song {
         rating = 0,
         source = source,
         webUrl = webUrl,
+        sourceItemId = id,
+        sourceArtistId = artistId,
+        sourceAlbumId = albumId,
     )
 }
 
@@ -239,6 +277,7 @@ fun playableFrom(songs: List<CatalogueSong>, start: Int): Pair<List<CatalogueSon
 
 /** Plays a source's songs from `start` (songs not out yet are left out). */
 fun playSourceSongs(songs: List<CatalogueSong>, start: Int = 0) {
+    songs.forEach(SourceSongs::keep)
     val (list, at) = playableFrom(songs, start) ?: return
     startedFrom.value = null
     NeedleApp.instance.scope.launch(Dispatchers.IO) {
@@ -259,6 +298,26 @@ fun addSourceSongs(songs: List<CatalogueSong>) {
             }
             .onFailure { showMessage(it.message ?: "Could not add them") }
     }
+}
+
+/** "Play next" or "Add to queue" for a source's songs (in the library or not), as on the computer. */
+fun queueSourceSongs(songs: List<CatalogueSong>, next: Boolean) {
+    val list = songs.filter { it.playable }
+    if (list.isEmpty()) return
+    list.forEach(SourceSongs::keep)
+    NeedleApp.instance.scope.launch(Dispatchers.IO) {
+        runCatching { Sources.api.queue(list, next).toInt() }
+            .onSuccess { n -> showMessage(queuedLine(n, next)) }
+            .onFailure { showMessage(it.message ?: "Could not add them") }
+    }
+}
+
+/** The computer's words for what was queued. */
+fun queuedLine(n: Int, next: Boolean): String = when {
+    next && n == 1 -> "Playing next."
+    next -> "$n tracks play next."
+    n == 1 -> "Added to the queue."
+    else -> "Added $n tracks to the queue."
 }
 
 /** "Open in <source>": its own page on the service, in the system's browser (https only). */

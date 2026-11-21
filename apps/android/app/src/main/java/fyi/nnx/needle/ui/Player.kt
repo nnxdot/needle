@@ -843,7 +843,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                 val shape = rememberShape(song)
                 // The format between the times (Settings › Appearance › Player › Song format).
                 val format = if (look.formatChip) song.quality.ifEmpty { song.format } else ""
-                AtPosition { at -> SeekBar(position = at, duration = song.duration, playing = playing, heights = shape, format = format) }
+                AtPosition { at -> SeekBar(position = at, duration = song.duration, playing = playing, heights = shape, format = format, source = song.source) }
                 androidx.compose.animation.AnimatedVisibility(stopped != null) {
                     Text(
                         stopped.orEmpty(),
@@ -2326,7 +2326,7 @@ private fun OnComputerChip(modifier: Modifier = Modifier) {
  * the song moves only when it lets go.
  */
 @Composable
-private fun SeekBar(position: Double, duration: Double, playing: Boolean, heights: List<Float> = emptyList(), format: String = "") {
+private fun SeekBar(position: Double, duration: Double, playing: Boolean, heights: List<Float> = emptyList(), format: String = "", source: fyi.nnx.needle.core.SongSource? = null) {
     var held by remember { mutableStateOf<Float?>(null) }
     val length = duration.coerceAtLeast(1.0).toFloat()
     // A length not known (a source that does not say, until its player does): no time and no
@@ -2415,8 +2415,15 @@ private fun SeekBar(position: Double, duration: Double, playing: Boolean, height
             val faint = Color.White.copy(alpha = 0.62f)
             if (!unknown) Text(time((shown * length).toDouble()), style = MaterialTheme.typography.labelMedium, color = faint)
             Spacer(Modifier.weight(1f))
-            if (format.isNotBlank()) {
-                Text(format, style = MaterialTheme.typography.labelMedium, color = faint, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 8.dp).weight(1f, fill = false))
+            // Where the song is from (its mark, beside the format), and the format.
+            val mark = source?.takeIf { marksOn() }
+            if (format.isNotBlank() || mark != null) {
+                // Its own width (at most a third of the line), centred by the two spacers, so
+                // the times stay at the two ends.
+                Row(Modifier.padding(horizontal = 8.dp).widthIn(max = 220.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    if (mark != null) SourceMark(mark, 13.dp, tint = faint)
+                    if (format.isNotBlank()) Text(format, style = MaterialTheme.typography.labelMedium, color = faint, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                }
                 Spacer(Modifier.weight(1f))
             }
             // A song whose length is not known has no time left to show.
