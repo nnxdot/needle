@@ -1548,6 +1548,7 @@ impl Worker {
                     artist,
                     album,
                     album_artist: item.track.album_artist.clone(),
+                    cover: crate::video::small_cover_link(&item.track).unwrap_or_default(),
                     started_at: chrono::Utc::now().timestamp(),
                     listened_seconds: 0.0,
                     duration: item.track.duration,

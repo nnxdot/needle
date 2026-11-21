@@ -156,6 +156,10 @@ pub struct MacPlayback {
     pub source_artist_id: String,
     #[uniffi(default = "")]
     pub source_album_id: String,
+    /// The link of the small cover, for a song with no `artwork` file (see the phones'
+    /// `Song::cover_url`): load it as it is.
+    #[uniffi(default = "")]
+    pub cover_url: String,
 }
 
 /// One song up next.
@@ -185,6 +189,9 @@ pub struct QueueEntry {
     pub source_artist_id: String,
     #[uniffi(default = "")]
     pub source_album_id: String,
+    /// The link of the small cover, for a song with no `artwork` file: load it as it is.
+    #[uniffi(default = "")]
+    pub cover_url: String,
 }
 
 /// A song up next, for the Mac.
@@ -206,6 +213,7 @@ pub(crate) fn queue_entry(q: &QueueItem) -> QueueEntry {
         source_item_id,
         source_artist_id,
         source_album_id,
+        cover_url: needle_core::video::small_cover_link(&q.track).unwrap_or_default(),
     }
 }
 
@@ -909,6 +917,13 @@ impl Needle {
             source_item_id: ids.0,
             source_artist_id: ids.1,
             source_album_id: ids.2,
+            // The queue's copy: it carries the source's links (the library's may not).
+            cover_url: s
+                .current
+                .as_ref()
+                .and_then(|c| needle_core::video::small_cover_link(&c.track))
+                .or_else(|| track.and_then(needle_core::video::small_cover_link))
+                .unwrap_or_default(),
         }
     }
 

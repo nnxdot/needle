@@ -3807,6 +3807,7 @@ mod tests {
         // Plays and ratings reach the server.
         host.send(PluginEvent::Listen(Listen {
             album_artist: Default::default(),
+            cover: Default::default(),
             id: "l1".into(),
             track_id: hey.id.clone(),
             title: hey.title.clone(),
