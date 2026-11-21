@@ -413,10 +413,34 @@ pub struct PluginLyrics {
     pub text: String,
     pub timed: bool,
     pub instrumental: bool,
+    /// The title and the artist of what the plugin found, when it says them (`title`,
+    /// `artist`): the core checks them against the song asked.
+    pub found_title: Option<String>,
+    pub found_artist: Option<String>,
+}
+
+impl PluginLyrics {
+    /// Whether these lyrics are for `song`: what the plugin says it found has the same title
+    /// and (when both say one) the same artist. A plugin that says nothing is taken as before.
+    pub fn fits(&self, song: &Track) -> bool {
+        if let Some(title) = &self.found_title
+            && !crate::lyrics_match::same_title(&song.title, title)
+        {
+            return false;
+        }
+        if let Some(artist) = self.found_artist.as_ref().filter(|a| !a.trim().is_empty())
+            && !song.artist.trim().is_empty()
+            && !crate::lyrics_match::same_artist(&song.artist, artist)
+        {
+            return false;
+        }
+        true
+    }
 }
 
 /// What a plugin's `lyrics(song)` returned: `#{ synced: "[00:01.00]…" }`, `#{ plain: "…" }`,
-/// `#{ instrumental: true }`, or a string (LRC or plain); anything else means none.
+/// `#{ instrumental: true }`, or a string (LRC or plain); anything else means none. A map may
+/// also say what it found (`title`, `artist`), which the core checks.
 fn read_lyrics(value: &Dynamic, provider: &str) -> Option<PluginLyrics> {
     let found = |text: String, instrumental: bool| {
         let timed = !crate::media::parse_lrc(&text).is_empty();
@@ -425,6 +449,8 @@ fn read_lyrics(value: &Dynamic, provider: &str) -> Option<PluginLyrics> {
             text,
             timed,
             instrumental,
+            found_title: None,
+            found_artist: None,
         })
     };
     if let Some(text) = value.clone().try_cast::<String>() {
@@ -436,16 +462,22 @@ fn read_lyrics(value: &Dynamic, provider: &str) -> Option<PluginLyrics> {
             .and_then(|v| v.clone().try_cast::<String>())
             .filter(|t| !t.trim().is_empty())
     };
+    let said = |mut lyrics: PluginLyrics| {
+        lyrics.found_title = text("title");
+        lyrics.found_artist = text("artist");
+        lyrics
+    };
     if map
         .get("instrumental")
         .and_then(|v| v.as_bool().ok())
         .unwrap_or(false)
     {
-        return found(String::new(), true);
+        return found(String::new(), true).map(said);
     }
     text("synced")
         .or_else(|| text("plain"))
         .and_then(|t| found(t, false))
+        .map(said)
 }
 
 /// What a lyrics plugin is told about a song: enough to find it, nothing about the files.
@@ -646,7 +678,16 @@ impl PluginHost {
             Err(_) => bail!("The translating plugin did not answer in time"),
         }
     }
-    /// The turned-on plugins that find lyrics, by id: part of the key lyrics are kept under.
+    /// The turned-on plugins that find lyrics, as "id@version": the key lyrics are kept under
+    /// (a new version of a plugin asks again; its old answers are not used).
+    pub fn lyrics_plugin_versions(&self) -> Vec<String> {
+        self.plugins()
+            .into_iter()
+            .filter(|p| p.enabled && p.lyrics)
+            .map(|p| format!("{}@{}", p.manifest.id, p.manifest.version))
+            .collect()
+    }
+    /// The turned-on plugins that find lyrics, by id.
     pub fn lyrics_plugins(&self) -> Vec<String> {
         self.plugins()
             .into_iter()
@@ -968,6 +1009,14 @@ fn run(
                         }
                     };
                     match read_lyrics(&value, &name) {
+                        // Lyrics of another song (another title, another artist): none. Wrong
+                        // lyrics are worse than none.
+                        Some(found) if !found.fits(&song) => {
+                            crate::logfile::warn(format!(
+                                "{name} gave lyrics of {:?} by {:?} for {:?}: not taken",
+                                found.found_title, found.found_artist, song.title
+                            ));
+                        }
                         Some(found) if found.timed || found.instrumental => {
                             timed = Some(found);
                             break;
@@ -2444,6 +2493,13 @@ fn engine_for(api: Arc<HostApi>) -> Engine {
     engine.register_fn("md5", crate::plugin_api::md5_text);
     engine.register_fn("random_text", crate::plugin_api::random_text);
     engine.register_fn("url_encode", crate::plugin_api::url_encode);
+    // Whether lyrics a service found are for the song asked (see `crate::lyrics_match`).
+    engine.register_fn("same_title", |a: &str, b: &str| {
+        crate::lyrics_match::same_title(a, b)
+    });
+    engine.register_fn("same_artist", |a: &str, b: &str| {
+        crate::lyrics_match::same_artist(a, b)
+    });
     // Secrets (a password), kept in Windows' Credential Manager under the plugin's name.
     {
         let api = api.clone();
@@ -2690,7 +2746,7 @@ fn effects() {
         "netease-lyrics",
         r#"id = "netease-lyrics"
 name = "NetEase lyrics"
-version = "1.0.0"
+version = "1.1.0"
 author = "nnx"
 description = "Finds timed lyrics on NetEase Cloud Music when LRCLIB has none. Good for K-pop, J-pop, C-pop, and much more. Sends only a song's title, artist, and length."
 permissions = ["network"]
@@ -2714,30 +2770,70 @@ fn is_credit(line) {
     false
 }
 
-// The search result closest to the song: about the same length, the same title if it can.
+// A search result's artists, as one credit ("A, B").
+fn credit(candidate) {
+    let names = "";
+    if candidate.artists != () {
+        for artist in candidate.artists {
+            if artist.name != () && artist.name != "" {
+                if names != "" {
+                    names += ", ";
+                }
+                names += artist.name;
+            }
+        }
+    }
+    names
+}
+
+// Whether a search result is the song: the same title (its name, or a name NetEase keeps
+// beside it: an alias or a translated title) and, when it has artists, the same artist.
+// Another song is never taken, however close its length: wrong lyrics are worse than none.
+fn fits(candidate, song) {
+    let names = [candidate.name];
+    if candidate.alias != () {
+        for name in candidate.alias {
+            names.push(name);
+        }
+    }
+    if candidate.transNames != () {
+        for name in candidate.transNames {
+            names.push(name);
+        }
+    }
+    let titled = false;
+    for name in names {
+        if name != () && same_title(song.title, name) {
+            titled = true;
+        }
+    }
+    if !titled {
+        return false;
+    }
+    let names = credit(candidate);
+    names == "" || song.artist == "" || same_artist(song.artist, names)
+}
+
+// The search result for the song: the same title and artist, then the closest length (more
+// than eight seconds apart is another recording).
 fn closest(candidates, song) {
     let want = song.duration * 1000.0;
     let best = ();
-    let best_score = 0.0;
+    let best_gap = 0.0;
     for candidate in candidates {
-        if candidate.duration == () {
+        if candidate.duration == () || candidate.name == () || !fits(candidate, song) {
             continue;
         }
         let gap = candidate.duration.to_float() - want;
         if gap < 0.0 {
             gap = -gap;
         }
-        // More than eight seconds apart is another recording.
         if want > 0.0 && gap > 8000.0 {
             continue;
         }
-        let score = gap;
-        if candidate.name.to_lower() != song.title.to_lower() {
-            score += 5000.0;
-        }
-        if best == () || score < best_score {
+        if best == () || gap < best_gap {
             best = candidate;
-            best_score = score;
+            best_gap = gap;
         }
     }
     best
@@ -2773,7 +2869,8 @@ fn lyrics(song) {
     for line in kept {
         text += line + "\n";
     }
-    #{ synced: text }
+    // What was found, for Needle to check too.
+    #{ synced: text, title: best.name, artist: credit(best) }
 }
 "#,
     ),
@@ -3709,6 +3806,7 @@ mod tests {
 
         // Plays and ratings reach the server.
         host.send(PluginEvent::Listen(Listen {
+            album_artist: Default::default(),
             id: "l1".into(),
             track_id: hey.id.clone(),
             title: hey.title.clone(),
@@ -4264,6 +4362,162 @@ fn on_file_dropped(file) {
             host.translate(&lines, "de").unwrap(),
             Some(vec!["de: ONE".to_string(), "de: TWO".to_string()])
         );
+    }
+
+    /// The bundled NetEase plugin's choice: the same title and artist, then the closest
+    /// length; another song is never taken, however close its length (the owner's case:
+    /// "Made My Night", 167 s, and NetEase has only "CRAZY", 165 s).
+    #[test]
+    fn netease_takes_only_the_song_asked() {
+        let script = EXAMPLES
+            .iter()
+            .find(|(id, ..)| *id == "netease-lyrics")
+            .unwrap()
+            .2;
+        let mut engine = Engine::new();
+        engine.register_fn("same_title", |a: &str, b: &str| {
+            crate::lyrics_match::same_title(a, b)
+        });
+        engine.register_fn("same_artist", |a: &str, b: &str| {
+            crate::lyrics_match::same_artist(a, b)
+        });
+        let ast = engine.compile(script).unwrap();
+        let pick = |candidates: &str, title: &str, artist: &str, seconds: f64| -> String {
+            let candidates: rhai::Array = engine.eval(candidates).unwrap();
+            let mut song = Map::new();
+            song.insert("title".into(), title.into());
+            song.insert("artist".into(), artist.into());
+            song.insert("duration".into(), seconds.into());
+            let found: Dynamic = engine
+                .call_fn(&mut rhai::Scope::new(), &ast, "closest", (candidates, song))
+                .unwrap();
+            found
+                .try_cast::<Map>()
+                .and_then(|m| m.get("name").and_then(|n| n.clone().try_cast::<String>()))
+                .unwrap_or_default()
+        };
+        let crazy = r#"[ #{ id: 1, name: "CRAZY", duration: 165000, artists: [ #{ name: "LE SSERAFIM" } ] } ]"#;
+        assert_eq!(
+            pick(crazy, "Made My Night", "LE SSERAFIM", 167.),
+            "",
+            "never another song"
+        );
+        let both = r#"[ #{ id: 1, name: "CRAZY", duration: 167000, artists: [ #{ name: "LE SSERAFIM" } ] },
+                       #{ id: 2, name: "Made My Night", duration: 166000, artists: [ #{ name: "LE SSERAFIM" } ] } ]"#;
+        assert_eq!(
+            pick(both, "Made My Night", "LE SSERAFIM", 167.),
+            "Made My Night",
+            "a small length gap is fine"
+        );
+        // The forms NetEase writes: a feat. tail, a translated title beside it, an alias.
+        let feat = r#"[ #{ id: 3, name: "Song (feat. Someone)", duration: 200000, artists: [ #{ name: "Band" } ] } ]"#;
+        assert_eq!(pick(feat, "Song", "Band", 200.), "Song (feat. Someone)");
+        let korean = r#"[ #{ id: 4, name: "사랑", alias: ["Love"], duration: 200000, artists: [ #{ name: "Band" } ] } ]"#;
+        assert_eq!(pick(korean, "Love", "Band", 201.), "사랑");
+        let bracket = r#"[ #{ id: 5, name: "사랑 (Love)", duration: 200000, artists: [ #{ name: "Band" } ] } ]"#;
+        assert_eq!(pick(bracket, "Love", "Band", 200.), "사랑 (Love)");
+        // The right title by another artist: not it.
+        let other = r#"[ #{ id: 6, name: "Love", duration: 200000, artists: [ #{ name: "Someone Else" } ] } ]"#;
+        assert_eq!(pick(other, "Love", "Band", 200.), "");
+        // Too far apart: another recording.
+        let long =
+            r#"[ #{ id: 7, name: "Love", duration: 230000, artists: [ #{ name: "Band" } ] } ]"#;
+        assert_eq!(pick(long, "Love", "Band", 200.), "");
+    }
+
+    /// The core checks every plugin's answer when it says what it found: another song's lyrics
+    /// are none, and LRCLIB's plain lyrics for the right song then show. An answer kept by the
+    /// old NetEase plugin (its key without versions) is never used, and is let go.
+    #[test]
+    fn another_songs_lyrics_are_never_shown() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path()).unwrap();
+        let folder = library.directory.join("plugins").join("wrong-lyrics");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("plugin.toml"),
+            "id = \"wrong-lyrics\"\nname = \"Wrong lyrics\"\nversion = \"2.0.0\"\n",
+        )
+        .unwrap();
+        // It says what it found: another song, CRAZY, for everything.
+        std::fs::write(
+            folder.join("main.rhai"),
+            r#"fn lyrics(song) { #{ synced: "[00:01.00]Act like an angel and dress like crazy", title: "CRAZY", artist: "LE SSERAFIM" } }"#,
+        )
+        .unwrap();
+        library
+            .set_json(ENABLED_KEY, &BTreeSet::from(["wrong-lyrics".to_string()]))
+            .unwrap();
+        let host = PluginHost::start(library.clone(), Default::default(), |_| {});
+        wait(|| Some(host.plugins()).filter(|p| p.iter().any(|p| p.lyrics && p.enabled)));
+        let song = Track {
+            id: "made-my-night".into(),
+            title: "Made My Night".into(),
+            artist: "LE SSERAFIM".into(),
+            duration: 167.,
+            ..Default::default()
+        };
+        assert_eq!(
+            host.lyrics(&song).unwrap(),
+            None,
+            "another song's lyrics: none"
+        );
+        // Its own song: taken.
+        let crazy = Track {
+            title: "CRAZY".into(),
+            ..song.clone()
+        };
+        assert!(host.lyrics(&crazy).unwrap().is_some());
+        // The old NetEase plugin's wrong answer, kept under the old key, and LRCLIB's plain
+        // lyrics for the right song.
+        let keep = |key: &str, lyrics: &crate::media::Lyrics| {
+            library
+                .connection()
+                .unwrap()
+                .execute(
+                    "INSERT INTO cache VALUES (?1, ?2, ?3)",
+                    rusqlite::params![
+                        key,
+                        chrono::Utc::now().timestamp() + 3600,
+                        serde_json::to_string(&Some(lyrics)).unwrap()
+                    ],
+                )
+                .unwrap();
+        };
+        let wrong = crate::media::Lyrics {
+            lines: crate::media::parse_lrc("[00:01.00]Act like an angel and dress like crazy"),
+            plain: String::new(),
+            instrumental: false,
+            source: crate::media::LyricsSource::Plugin,
+            provider: "NetEase lyrics".into(),
+        };
+        keep(
+            r#"plugin-lyrics:[["netease-lyrics"],"LE SSERAFIM","Made My Night","",167]"#,
+            &wrong,
+        );
+        let right = crate::media::Lyrics {
+            lines: vec![],
+            plain: "Made my night, the right words".into(),
+            instrumental: false,
+            source: crate::media::LyricsSource::Lrclib,
+            provider: String::new(),
+        };
+        keep("lrclib:LE SSERAFIM:Made My Night::167", &right);
+        let shown = crate::media::lyrics(&library, &song, true, Some(&host))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            shown.plain, "Made my night, the right words",
+            "LRCLIB's, for the right song"
+        );
+        assert!(shown.lines.is_empty());
+        // The old row is never used, and the cleanup lets it go (once).
+        keep(
+            r#"plugin-lyrics:[["netease-lyrics"],"LE SSERAFIM","Made My Night","",167]"#,
+            &wrong,
+        );
+        assert_eq!(crate::media::forget_old_plugin_lyrics(&library).unwrap(), 1);
+        assert_eq!(crate::media::forget_old_plugin_lyrics(&library).unwrap(), 0);
     }
 
     #[test]

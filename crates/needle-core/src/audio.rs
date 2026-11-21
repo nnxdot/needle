@@ -41,6 +41,8 @@ struct Session {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     catalogue: Vec<Track>,
 }
+/// Where a play open at the quit is kept until the next start.
+const PLAY_KEPT: &str = "playback_listen";
 /// How many played songs a saved session keeps for Previous.
 const PREVIOUS_KEPT: usize = 500;
 /// How many catalogue items a saved session keeps whole.
@@ -1183,6 +1185,8 @@ struct Worker {
     tempo_song: Option<String>,
     sleep: Option<Sleep>,
     sleep_ended: u64,
+    /// The song and its place at the last tick, for what was heard (see `tick`).
+    heard_at: Option<(String, f64)>,
     /// The sleep timer's fade: 1 is the full volume.
     fade: f32,
     gate: Arc<Gate>,
@@ -1306,7 +1310,7 @@ impl Worker {
         let saved_version = queue.version;
         let dsp = crate::dsp::DspControl::new(settings.dsp.clone(), Default::default());
         let tempo = crate::tempo::TempoControl::new(settings.tempo());
-        Self {
+        let mut worker = Self {
             dsp,
             tempo,
             tempo_song: None,
@@ -1362,6 +1366,28 @@ impl Worker {
             #[cfg(windows)]
             exclusive: None,
             platform: None,
+            heard_at: None,
+        };
+        worker.restore_play();
+        worker
+    }
+    /// A play kept at the last quit: it goes on when its song is the one waiting to resume;
+    /// else it is recorded now (by what was heard), as it would have been at the quit.
+    fn restore_play(&mut self) {
+        let Ok(Some(listen)) = self.library.get_json::<Listen>(PLAY_KEPT) else {
+            return;
+        };
+        let _ = self.library.set_json(PLAY_KEPT, &Option::<Listen>::None);
+        let waiting = self
+            .queue
+            .active
+            .as_ref()
+            .map(|i| crate::video::listen_key(&i.track));
+        if waiting.as_deref() == Some(listen.track_id.as_str()) {
+            self.listen = Some(listen);
+        } else {
+            self.listen = Some(listen);
+            self.finish_listen();
         }
     }
     /// Where the playing song is on the output, in the song's own time (which runs faster or
@@ -1521,6 +1547,7 @@ impl Worker {
                     title,
                     artist,
                     album,
+                    album_artist: item.track.album_artist.clone(),
                     started_at: chrono::Utc::now().timestamp(),
                     listened_seconds: 0.0,
                     duration: item.track.duration,
@@ -1711,6 +1738,8 @@ impl Worker {
     /// Seeks without trusting the device: a dead stream never acknowledges
     /// Rodio's seek, so give up after a timeout and treat the output as lost.
     fn seek(&mut self, position: f64) -> Result<()> {
+        // A seek is no listening.
+        self.heard_at = None;
         // A switched-to version of a length not known before keeps the place only when it fits.
         let position = self.placed(position);
         self.clock.dirty = true;
@@ -2184,6 +2213,11 @@ impl Worker {
             }
             Command::Shutdown => {
                 self.save_session()?;
+                // The play goes on after a restart when the same song resumes (one play, one
+                // scrobble): kept, not recorded yet.
+                if let (Some(listen), Some(_)) = (self.listen.take(), &self.queue.active) {
+                    let _ = self.library.set_json(PLAY_KEPT, &listen);
+                }
                 self.close();
                 return Ok(false);
             }
@@ -2955,12 +2989,33 @@ impl Worker {
         } else {
             self.tempo.get().speed as f64
         };
-        // An outside song counts what its player reports (see `outside_run`).
-        if self.playing
-            && self.outside.run.is_none()
-            && let Some(listen) = &mut self.listen
-        {
-            listen.listened_seconds += elapsed * speed;
+        // What was heard is how far the song's place moved while it played (not the clock: a
+        // stream waiting for data, a picture's first frame, a stall count nothing; a seek
+        // counts nothing). An outside song counts what its player reports (see `outside_run`).
+        if self.outside.run.is_none() {
+            let now = self
+                .queue
+                .active
+                .as_ref()
+                .map(|i| (i.track.id.clone(), self.position()));
+            if self.playing
+                && self.loading.is_none()
+                && let (Some((id, at)), Some((was, then))) = (&now, &self.heard_at)
+                && id == was
+                && let Some(listen) = &mut self.listen
+            {
+                let moved = at - then;
+                if moved > 0. {
+                    // Never more than the clock allows (a jump is not listening). The tests'
+                    // fake output plays 20 times as fast as the clock.
+                    #[cfg(test)]
+                    const PACE: f64 = 40.;
+                    #[cfg(not(test))]
+                    const PACE: f64 = 1.;
+                    listen.listened_seconds += moved.min(elapsed * speed.max(1.) * PACE + 0.5);
+                }
+            }
+            self.heard_at = now;
         }
         self.take_started();
         self.sleep_tick();

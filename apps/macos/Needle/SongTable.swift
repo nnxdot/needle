@@ -340,6 +340,8 @@ struct Heart: View {
     private var store: Store { .shared }
     let on: Bool
     var size: CGFloat = 12
+    /// Over the big player's dark colours: white when off.
+    var light = false
     let action: () -> Void
     /// Clicks, for the heart's bounce (at the click, not when the library says so).
     @State private var clicks = 0
@@ -351,7 +353,7 @@ struct Heart: View {
         } label: {
             Image(systemName: on ? "heart.fill" : "heart")
                 .font(.system(size: size))
-                .foregroundStyle(on ? store.colors.accent : store.colors.ink3)
+                .foregroundStyle(on ? store.colors.accent : light ? Color.white.opacity(0.6) : store.colors.ink3)
                 .bounce(on: clicks)
         }
         .buttonStyle(.borderless)
@@ -365,15 +367,17 @@ struct Stars: View {
     private var store: Store { .shared }
     let rating: Int
     var size: CGFloat = 14
+    /// Over the big player's dark colours: white when off.
+    var light = false
     let set: (Int) -> Void
 
     var body: some View {
-        HStack(spacing: 1) {
+        HStack(spacing: light ? 4 : 1) {
             ForEach(1...5, id: \.self) { star in
                 Button { set(rating == star ? 0 : star) } label: {
                     Image(systemName: rating >= star ? "star.fill" : "star")
                         .font(.system(size: size))
-                        .foregroundStyle(rating >= star ? store.colors.accent : store.colors.ink3)
+                        .foregroundStyle(rating >= star ? store.colors.accent : light ? Color.white.opacity(0.3) : store.colors.ink3)
                 }
                 .buttonStyle(.borderless)
                 .help("Rate \(star) of 5")

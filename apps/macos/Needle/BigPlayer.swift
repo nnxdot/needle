@@ -1,18 +1,28 @@
 import AVFoundation
 import SwiftUI
 
-/// The big player over the whole window (⌘P), and full screen (⌃⌘F): the cover large on its
-/// blurred colours, with the lyrics, the songs up next, or the stems beside it.
+/// The big player over the whole window (⌘P), and full screen (⌃⌘F), made like the phone's: one
+/// column in the middle (the picture; the title at the left and the heart at the right; the
+/// lyric line; the seek bar in the chosen style; the main buttons; one glass pill of tools with
+/// the volume), round glass buttons at the top (close, More), the window's own three buttons in
+/// a pill of glass, and the lyrics, Up next, and the stems in one glass pane at the right.
 struct BigPlayer: View {
     private var store: Store { .shared }
-    @Environment(\.openWindow) private var openWindow
     @State private var resting = false
     @State private var moved = Date()
-    /// Full screen: what the side shows (the lyrics, or what plays next), or nothing.
-    @State private var immersiveSide: Store.BigSide? = .lyrics
+    /// Where the window's own three buttons are (from the window's top left), for their pill.
+    @State private var lights: CGRect?
+    /// Where the song's name starts (Immersive cover: the picture runs down to it).
+    @State private var nameTop: CGFloat = 0
+    @AppStorage(SongFormat.key) private var songFormat = true
 
-    /// The look chosen with the Look button: the cover, a turning record, only the lyrics, or
-    /// the visualizer. With no timed or plain lyrics, the Lyrics look shows the cover.
+    /// The parts under the picture are at most this wide, as the brief says.
+    static let column: CGFloat = 560
+    /// The top bar's middle, from the window's top, when the window's buttons are not there.
+    private static let barMiddle: CGFloat = 30
+
+    /// The look chosen in More: the cover, a turning record, only the lyrics, or the
+    /// visualizer. With no timed or plain lyrics, the Lyrics look shows the cover.
     private var look: String {
         let chosen = store.settings.bigLook
         if chosen == "lyrics", store.lyrics.map({ $0.lines.isEmpty && $0.plain.isEmpty }) ?? true { return "cover" }
@@ -20,111 +30,74 @@ struct BigPlayer: View {
     }
 
     var body: some View {
-        @Bindable var store = store
         let p = store.playback
         let look = look
-        let visualizer = look == "visualizer"
         // The immersive cover is the Cover look's; the others stand on the cover's colours.
-        let immersive = store.settings.immersiveCover && look == "cover"
+        let immersive = store.settings.immersiveCover && look == "cover" && p?.hasSong == true
         GeometryReader { geo in
-            let wide = geo.size.width > 980
-            ZStack {
-                Color.black
-                if let p, p.hasSong, immersive {
-                    // Alone when no pane shows beside it (too narrow for one, or lyrics hidden).
-                    ImmersiveCover(path: p.artwork, seed: p.album + p.artist, songID: store.current?.id,
-                                   animated: store.settings.animatedCovers && store.motion,
-                                   alone: !(wide && (!store.immersive || immersiveSide != nil)))
-                } else if let p, p.hasSong {
-                    CoverBackdrop(path: p.artwork, seed: p.album + p.artist, moving: store.motion && store.isPlaying)
-                } else {
-                    store.colors.glow.opacity(0.3)
-                }
-                if let p, p.hasSong, look == "lyrics" {
-                    // Only the words, very large, lit as they are sung; the song and its
-                    // controls under them.
-                    VStack(spacing: 22) {
-                        LyricsView(kind: .stage, light: true)
-                            .frame(maxWidth: 1000)
-                            .frame(maxHeight: .infinity)
-                            .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.1),
-                                                         .init(color: .black, location: 0.88), .init(color: .clear, location: 1)],
-                                                 startPoint: .top, endPoint: .bottom))
-                        titles(p)
-                        controls.opacity(resting ? 0 : 1)
-                    }
-                    .padding(.horizontal, 48)
-                    .padding(.top, 90)
-                    .padding(.bottom, 36)
-                } else if let p, p.hasSong {
-                    HStack(spacing: wide ? 60 : 32) {
-                        VStack(spacing: 22) {
-                            if look == "record" {
-                                // The cover as a turning record, its arm resting on it; still while
-                                // paused or with Reduce motion.
-                                let side = min(geo.size.height * 0.52, wide ? 480 : 360)
-                                RecordDisc(side: side, spinning: p.playing && store.motion) {
-                                    Cover(path: p.artwork, seed: p.album + p.artist, side: side, corner: 0)
-                                        .overlay { MovingCoverLayer(songID: store.current?.id, on: store.settings.animatedCovers && store.motion) }
-                                }
-                            } else if visualizer {
-                                // The visualizer in the cover's place, in the cover's colours.
-                                Visualizer(path: p.artwork, seed: p.album + p.artist)
-                                    .frame(width: min(geo.size.height * 0.56, wide ? 500 : 380))
-                            } else if immersive {
-                                // The cover is the window's side itself: the words sit over its foot.
-                                Spacer(minLength: 0)
-                            } else {
-                                // The moving cover (Moving covers on) plays in the square too, cropped to it.
-                                Cover(path: p.artwork, seed: p.album + p.artist, side: min(geo.size.height * 0.5, wide ? 460 : 340), corner: 14)
-                                    .overlay {
-                                        MovingCoverLayer(songID: store.current?.id, on: store.settings.animatedCovers && store.motion)
-                                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                    }
-                                    .shadow(color: .black.opacity(0.45), radius: 40, y: 18)
-                            }
-                            titles(p)
-                            controls
-                                .opacity(resting ? 0 : 1)
-                        }
-                        .frame(maxWidth: wide ? 480 : 360)
-                        if wide && (!store.immersive || immersiveSide != nil) {
-                            side
-                                .frame(maxWidth: 560)
-                                .frame(maxHeight: geo.size.height * 0.82)
+            let size = geo.size
+            // The column's size: 1 in a roomy window, down to 0.8 in the smallest.
+            let scale = min(1, max(0.8, min(size.height / 900, size.width / 1000)))
+            let paneWidth = min(420, max(340, (size.width * 0.3).rounded()))
+            // The pane beside the column when both fit; else it takes the picture's place.
+            let beside = store.bigPane != nil && size.width - paneWidth - 24 >= 600
+            let area = beside ? size.width - paneWidth - 24 : size.width
+            let middle = lights.map { $0.midY } ?? Self.barMiddle
+            ZStack(alignment: .topLeading) {
+                backdrop(p, immersive: immersive, width: size.width)
+                if let p, p.hasSong {
+                    HStack(spacing: 0) {
+                        column(p, look: look, immersive: immersive, scale: scale, inPlace: store.bigPane != nil && !beside,
+                               top: middle + 30)
+                            .frame(width: area)
+                        if beside {
+                            pane
+                                .frame(width: paneWidth)
+                                .padding(.top, middle + 30)
+                                .padding(.bottom, 24)
+                                .padding(.trailing, 24)
+                                .transition(store.motion ? .move(edge: .trailing).combined(with: .opacity) : .opacity)
                         }
                     }
-                    .padding(48)
                 } else {
                     VStack(spacing: 8) {
                         Text("Nothing playing").font(store.display(28)).tracking(store.displayTracking(28)).foregroundStyle(.white)
                         Text("Pick something from your library.").foregroundStyle(.white.opacity(0.7))
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                VStack {
-                    topBar.opacity(resting ? 0 : 1)
-                    Spacer()
+                topBar(p, look: look, middle: middle)
+                    .opacity(resting ? 0 : 1)
+                if let from = store.bigMore {
+                    more(from, middle: middle, size: size, scale: scale)
                 }
             }
-            // The controls come back fast when the pointer moves, and go slowly when it rests.
-            .animation(store.motion ? (resting ? .easeInOut(duration: 0.6) : .easeOut(duration: 0.15)) : nil, value: resting)
-            .onContinuousHover { _ in rest(false) }
+            .coordinateSpace(.named("big"))
         }
+        // The controls come back fast when the pointer moves, and go slowly when it rests.
+        .animation(store.motion ? (resting ? .easeInOut(duration: 0.6) : .easeOut(duration: 0.15)) : nil, value: resting)
+        .onContinuousHover { _ in rest(false) }
+        .background { WindowLights(rect: $lights) }
         .ignoresSafeArea()
         .environment(\.colorScheme, .dark)
         // Also when full screen starts: from the big player with ⌃⌘F the pointer may not move.
-        .task(id: "\(moved.timeIntervalSinceReferenceDate)|\(store.immersive)") {
+        .task(id: "\(moved.timeIntervalSinceReferenceDate)|\(store.immersive)|\(store.bigMore != nil)") {
             // Full screen: the controls rest a while after the pointer stops, and so does the
-            // pointer, until it moves again.
-            guard store.immersive else {
+            // pointer, until it moves again (not while More is open).
+            guard store.immersive, store.bigMore == nil else {
                 if resting { resting = false }
                 return
             }
+            #if DEBUG
+            // Test pictures of full screen with its controls.
+            if CommandLine.arguments.contains("--no-rest") { return }
+            #endif
             try? await Task.sleep(for: .seconds(3))
             guard !Task.isCancelled else { return }
             resting = true
             NSCursor.setHiddenUntilMouseMoves(true)
         }
+        .onChange(of: store.big || store.immersive) { _, open in if !open { store.bigMore = nil } }
     }
 
     private func rest(_ on: Bool) {
@@ -135,104 +108,226 @@ struct BigPlayer: View {
         moved = Date()
     }
 
-    private var controls: some View {
-        VStack(spacing: 12) {
-            SeekBar(light: true).frame(maxWidth: 440)
-            HStack(spacing: 24) {
-                if let c = store.current {
-                    Heart(on: c.favorite, size: 16) { store.toggleFavorite([c]) }
+    // MARK: The parts
+
+    /// Behind all: the cover far out of focus (as before), a little darker at the edges; with
+    /// Immersive cover, the cover sharp at the top, edge to edge, melting into it.
+    @ViewBuilder
+    private func backdrop(_ p: MacPlayback?, immersive: Bool, width: CGFloat) -> some View {
+        ZStack(alignment: .top) {
+            Color.black
+            if let p, p.hasSong {
+                CoverBackdrop(path: p.artwork, seed: p.album + p.artist, moving: store.motion && store.isPlaying)
+                RadialGradient(stops: [.init(color: .clear, location: 0.35), .init(color: .black.opacity(0.4), location: 1)],
+                               center: UnitPoint(x: 0.5, y: 0.38), startRadius: 0, endRadius: max(width, 700) * 0.75)
+                if immersive {
+                    TopCover(path: p.artwork, seed: p.album + p.artist, songID: store.current?.id,
+                             animated: store.settings.animatedCovers && store.motion,
+                             height: max(nameTop + 40, 200))
+                        .transition(.opacity)
                 }
-                Transport(play: 50, light: true)
-                LoopButton()
+            } else {
+                store.colors.glow.opacity(0.3)
             }
-            VolumeControl(width: 160, light: true)
         }
+        // It takes the clicks that land on no part, so none reaches the page under the player.
+        .contentShape(Rectangle())
+        .onTapGesture {}
+        .accessibilityHidden(true)
     }
 
-    private var topBar: some View {
-        HStack(spacing: 14) {
-            Button { store.showBig(false) } label: { Image(systemName: "chevron.down").font(.needle(.title3).weight(.semibold)) }
-                .help("Close the player · Esc")
-                .accessibilityLabel("Close the player")
-            Spacer()
-            lookButton
-            if store.immersive && (look == "cover" || look == "record") {
-                sideButton(.lyrics, icon: "quote.bubble", name: "the lyrics")
-                sideButton(.queue, icon: "list.bullet", name: "what plays next")
+    /// The player's column: the picture (or the pane, in a narrow window), then the song and
+    /// its controls, at most `column` wide, in the middle of its area.
+    private func column(_ p: MacPlayback, look: String, immersive: Bool, scale: CGFloat, inPlace: Bool, top: CGFloat) -> some View {
+        let lyricsShown = look == "lyrics" || store.bigPane == .lyrics
+        return VStack(spacing: 0) {
+            picture(p, look: look, immersive: immersive, inPlace: inPlace)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.top, top)
+            VStack(spacing: 0) {
+                titles(p, scale: scale)
+                    .padding(.top, 22 * scale)
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("big")).minY } action: { nameTop = $0 }
+                if PlayerLyricLine.shows && !lyricsShown {
+                    PlayerLyricLine(scale: scale) { store.toggleBigPane(.lyrics, animated: true) }
+                        .padding(.top, 12 * scale)
+                        .transition(.opacity)
+                }
+                VStack(spacing: 0) {
+                    SeekBar(light: true, foot: true, format: songFormat ? store.current?.quality : nil,
+                            formatDetail: store.current.map { SignalPath.describe(p, $0).1 })
+                        .padding(.top, 14 * scale)
+                    MainButtons(order: PlayerButtons.mainRow(store.settings.playerButtons), scale: scale)
+                        .padding(.top, 8 * scale)
+                    ToolsPill()
+                        .padding(.top, 14 * scale)
+                }
+                .opacity(resting ? 0 : 1)
             }
-            Button { openWindow(id: "mini"); store.big = false } label: { Image(systemName: "pip") }.help("Mini player").accessibilityLabel("Mini player")
-            Button { store.setImmersive(!store.immersive) } label: {
-                Image(systemName: store.immersive ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+            .frame(maxWidth: Self.column)
+            .padding(.bottom, 22)
+        }
+        .padding(.horizontal, 32)
+        .animation(store.motion ? .easeOut(duration: 0.25) : nil, value: PlayerLyricLine.shows && !lyricsShown)
+    }
+
+    /// The picture's place: the cover as a plain card, the record, the lyrics, the visualizer,
+    /// or nothing (Immersive cover: the cover is behind). In a window too narrow for the pane
+    /// beside the column, the pane is here.
+    @ViewBuilder
+    private func picture(_ p: MacPlayback, look: String, immersive: Bool, inPlace: Bool) -> some View {
+        if inPlace {
+            pane.padding(.bottom, 4).transition(.opacity)
+        } else {
+            GeometryReader { geo in
+                let side = max(120, min(geo.size.width, geo.size.height, 520))
+                Group {
+                    switch look {
+                    case "record":
+                        // The cover as a turning record, its arm resting on it; still while
+                        // paused or with Reduce motion.
+                        RecordDisc(side: side, spinning: p.playing && store.motion) {
+                            Cover(path: p.artwork, seed: p.album + p.artist, side: side, corner: 0)
+                                .overlay { MovingCoverLayer(songID: store.current?.id, on: store.settings.animatedCovers && store.motion) }
+                        }
+                    case "visualizer":
+                        // The visualizer in the cover's place, in the cover's colours.
+                        Visualizer(path: p.artwork, seed: p.album + p.artist)
+                            .frame(width: min(geo.size.width, side * 1.3))
+                    case "lyrics":
+                        // Only the words, large, lit as they are sung.
+                        LyricsView(kind: .big, light: true)
+                            .frame(maxWidth: BigPlayer.column + 80)
+                            .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.1),
+                                                         .init(color: .black, location: 0.88), .init(color: .clear, location: 1)],
+                                                 startPoint: .top, endPoint: .bottom))
+                    default:
+                        if immersive {
+                            Color.clear
+                        } else {
+                            // A plain card: no glass round it. The moving cover (Moving covers on)
+                            // plays in it too, cropped to it.
+                            Cover(path: p.artwork, seed: p.album + p.artist, side: side, corner: 13)
+                                .overlay {
+                                    MovingCoverLayer(songID: store.current?.id, on: store.settings.animatedCovers && store.motion)
+                                        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                                }
+                                .shadow(color: .black.opacity(0.4), radius: 28, y: 14)
+                        }
+                    }
+                }
+                .frame(width: geo.size.width, height: geo.size.height)
+                .id(look)
+                .transition(store.motion ? .opacity.combined(with: .scale(scale: 0.97)) : .opacity)
             }
-            .help(store.immersive ? "Leave full screen · Esc" : "Full screen · ⌃⌘F")
-            .accessibilityLabel(store.immersive ? "Leave full screen" : "Full screen")
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(.white.opacity(0.85))
-        .font(.system(size: 17, weight: .medium))
-        .padding(.horizontal, 28)
-        .padding(.top, 44)
     }
 
-    /// The Look button: steps through Cover, Record, Lyrics, and Visualizer (kept in `big_look`).
-    private var lookButton: some View {
-        let looks = ["cover", "record", "lyrics", "visualizer"]
-        let names = ["cover": "Cover", "record": "Record", "lyrics": "Lyrics", "visualizer": "Visualizer"]
-        let icons = ["cover": "photo", "record": "record.circle", "lyrics": "quote.bubble", "visualizer": "waveform.circle"]
-        let now = store.settings.bigLook
-        let next = looks[((looks.firstIndex(of: now) ?? 0) + 1) % looks.count]
-        return Button {
-            withAnimation(store.motion ? .easeInOut(duration: 0.35) : nil) { store.set(["big_look": next]) }
-        } label: {
-            Image(systemName: icons[now] ?? "photo")
-                .frame(width: 30, height: 30)
-                .background(.white.opacity(0.14), in: Circle())
+    /// The song's name, bold and large, at the left (it ends in "…"), the artist under it (a
+    /// click opens the artist's page), and the heart at the right.
+    private func titles(_ p: MacPlayback, scale: CGFloat) -> some View {
+        HStack(alignment: .center, spacing: 16) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(p.title)
+                    .font(store.display(28 * scale))
+                    .tracking(store.displayTracking(28 * scale))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .foregroundStyle(.white)
+                    .help(p.title)
+                Button(p.artist) { store.big = false; store.setImmersive(false); store.navigate(.artist(store.current?.artist ?? p.artist)) }
+                    .buttonStyle(.plain)
+                    .font(.needle(.title3))
+                    .foregroundStyle(.white.opacity(0.68))
+                    .lineLimit(1)
+                    .help("Go to the artist")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if let c = store.current {
+                Heart(on: c.favorite, size: 22 * scale, light: true) { store.toggleFavorite([c]) }
+            }
         }
-        .help("Look: \(names[now] ?? "Cover") · next: \(names[next] ?? "")")
-        .accessibilityLabel("Look")
-        .accessibilityValue(names[now] ?? "Cover")
-        .accessibilityHint("Shows the player as \(names[next] ?? "")")
     }
 
-    /// The song's name and its artist (a click opens the artist's page).
-    private func titles(_ p: MacPlayback) -> some View {
-        VStack(spacing: 4) {
-            Text(p.title).font(store.display(store.immersive ? 34 : 28)).lineLimit(2).multilineTextAlignment(.center)
-            Button(p.artist) { store.big = false; store.setImmersive(false); store.navigate(.artist(store.current?.artist ?? p.artist)) }
-                .buttonStyle(.plain)
-                .font(.needle(.title3))
-                .foregroundStyle(.white.opacity(0.75))
+    /// The top: the window's three buttons in their pill, the round close button, and More (and
+    /// in the Visualizer look one more for full screen). In the Lyrics look the cover and the
+    /// song go small in the middle.
+    private func topBar(_ p: MacPlayback?, look: String, middle: CGFloat) -> some View {
+        let pill = lights.map { WindowLights.pill(around: $0) }
+        return ZStack(alignment: .topLeading) {
+            // The free strip at the top moves the window, as a title bar does.
+            WindowStrip()
+                .frame(height: middle + 22)
+                .frame(maxWidth: .infinity)
+            if let pill {
+                Capsule()
+                    .fill(.clear)
+                    .frame(width: pill.width, height: pill.height)
+                    .playerGlass(Capsule())
+                    .offset(x: pill.minX, y: pill.minY)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            HStack(spacing: 10) {
+                RoundGlass(symbol: "chevron.down", label: "Close the player", help: "Close the player · Esc") { store.showBig(false) }
+                Spacer(minLength: 12)
+                if look == "lyrics", let p, p.hasSong {
+                    HStack(spacing: 10) {
+                        Cover(path: p.artwork, seed: p.album + p.artist, side: 30, corner: 6)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(p.title).font(.needle(.callout).weight(.semibold)).lineLimit(1)
+                            Text(p.artist).font(.needle(.caption)).foregroundStyle(.white.opacity(0.65)).lineLimit(1)
+                        }
+                    }
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: 320)
+                    .allowsHitTesting(false)
+                    Spacer(minLength: 12)
+                }
+                if look == "visualizer" {
+                    RoundGlass(symbol: store.immersive ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                               label: store.immersive ? "Leave full screen" : "Full screen",
+                               help: store.immersive ? "Leave full screen · Esc" : "Full screen · ⌃⌘F") { store.setImmersive(!store.immersive) }
+                }
+                RoundGlass(symbol: "ellipsis", label: "More", on: store.bigMore == .top) {
+                    withAnimation(store.motion ? .easeOut(duration: 0.2) : nil) { store.bigMore = store.bigMore == nil ? .top : nil }
+                }
+            }
+            // After the window's buttons, with the same gap as between the others.
+            .padding(.leading, pill.map { $0.maxX + 10 } ?? 16)
+            .padding(.trailing, 16)
+            .frame(height: 36)
+            .offset(y: middle - 18)
         }
-        .foregroundStyle(.white)
     }
 
-    /// Full screen: shows the lyrics or the queue beside the cover; pressed again, hides it.
-    private func sideButton(_ kind: Store.BigSide, icon: String, name: String) -> some View {
-        let on = immersiveSide == kind
-        return Button { immersiveSide = on ? nil : kind } label: {
-            Image(systemName: on && kind == .lyrics ? icon + ".fill" : icon)
-                .frame(width: 30, height: 30)
-                .background(.white.opacity(on ? 0.18 : 0), in: Circle())
-        }
-        .help(on ? "Hide \(name)" : "Show \(name)")
-        .accessibilityLabel(on ? "Hide \(name)" : "Show \(name)")
-        .accessibilityAddTraits(on ? .isSelected : [])
-    }
-
-    private var side: some View {
-        @Bindable var store = store
-        return VStack(spacing: 12) {
-            if !store.immersive {
-                Picker("", selection: $store.bigSide) {
+    /// Lyrics, Up next, and the stems: one pane of glass with its tabs (as before), and a
+    /// button to close it.
+    private var pane: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Picker("", selection: Binding(get: { store.bigPane ?? .lyrics }, set: { store.bigPane = $0 })) {
                     ForEach(Store.BigSide.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 300)
+                .frame(maxWidth: 270)
+                Spacer(minLength: 0)
+                Button { withAnimation(store.motion ? .smooth(duration: 0.25) : nil) { store.bigPane = nil } } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .frame(width: 26, height: 26)
+                        .background(.white.opacity(0.1), in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(PlayerPress())
+                .help("Close the pane")
+                .accessibilityLabel("Close the pane")
             }
             Group {
-                switch store.immersive ? immersiveSide ?? .lyrics : store.bigSide {
-                case .lyrics: LyricsView(kind: store.immersive ? .immersive : .big, light: true)
+                switch store.bigPane ?? .lyrics {
+                case .lyrics: LyricsView(kind: .big, light: true)
                 case .queue: QueuePanel()
                 case .stems:
                     ScrollView {
@@ -240,92 +335,300 @@ struct BigPlayer: View {
                     }
                 }
             }
-            .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.08),
-                                         .init(color: .black, location: 0.9), .init(color: .clear, location: 1)],
+            .frame(maxHeight: .infinity)
+            .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.05),
+                                         .init(color: .black, location: 0.92), .init(color: .clear, location: 1)],
                                  startPoint: .top, endPoint: .bottom))
+        }
+        .padding(14)
+        .playerGlass(RoundedRectangle(cornerRadius: Radius.large, style: .continuous))
+    }
+
+    /// More, from its round button (under it, at the top right) or from the pill (above it).
+    /// A click beside it closes it, as Esc does.
+    private func more(_ from: Store.BigMoreFrom, middle: CGFloat, size: CGSize, scale: CGFloat) -> some View {
+        ZStack(alignment: from == .top ? .topTrailing : .bottom) {
+            Color.black.opacity(0.001)
+                .contentShape(Rectangle())
+                .onTapGesture { withAnimation(store.motion ? .easeOut(duration: 0.15) : nil) { store.bigMore = nil } }
+            ScrollView {
+                BigMore()
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollIndicators(.never)
+            .fixedSize(horizontal: true, vertical: false)
+            .frame(maxHeight: size.height - middle - 60)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.top, from == .top ? middle + 26 : 0)
+            .padding(.trailing, from == .top ? 16 : 0)
+            .padding(.bottom, from == .pill ? 22 + 46 + 10 : 0)
+            .transition(store.motion ? .opacity.combined(with: .scale(scale: 0.96, anchor: from == .top ? .topTrailing : .bottom)) : .opacity)
+        }
+        .frame(width: size.width, height: size.height)
+        .zIndex(4)
+    }
+}
+
+/// The free strip at the top of the big player: it moves the window, as the title bar it
+/// covers did; a double-click does what the Mac's setting says (zoom, minimise, or nothing).
+private struct WindowStrip: View {
+    var body: some View {
+        Color.black.opacity(0.001)
+            .contentShape(Rectangle())
+            .gesture(WindowDragGesture())
+            .simultaneousGesture(TapGesture(count: 2).onEnded {
+                guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }),
+                      !window.styleMask.contains(.fullScreen) else { return }
+                switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+                case "Minimize": window.miniaturize(nil)
+                case "None": break
+                default: window.zoom(nil)
+                }
+            })
+            .allowsWindowActivationEvents(true)
+            .accessibilityHidden(true)
+    }
+}
+
+/// The window's own three buttons (close, minimise, zoom), in their pill of glass. They stay
+/// the system's own buttons (the hover signs, the zoom button's menu, full screen, keys); only
+/// their place changes while the big player shows: a little lower and further in than a bare
+/// title bar has them, so their pill clears the window's round corner, with the top bar's
+/// middle on their middle. AppKit lays them out again now and then (a resize, a click on
+/// another window); each time they go back to that place. When the player closes, AppKit puts
+/// them back where it wants them. None in full screen, where the system hides them.
+struct WindowLights: NSViewRepresentable {
+    @Binding var rect: CGRect?
+
+    /// The first button's left side and the row's middle, from the window's top left.
+    static let place = CGPoint(x: 20, y: 24)
+
+    func makeNSView(context: Context) -> Watcher {
+        let view = Watcher()
+        view.changed = { rect = $0 }
+        return view
+    }
+
+    func updateNSView(_ view: Watcher, context: Context) {
+        view.changed = { new in if rect != new { rect = new } }
+        DispatchQueue.main.async { view.measure() }
+    }
+
+    static func dismantleNSView(_ view: Watcher, coordinator: ()) {
+        view.letGo()
+    }
+
+    /// The pill round the three buttons: 36 high (as the round buttons), 12 at each side.
+    static func pill(around lights: CGRect) -> CGRect {
+        let height: CGFloat = 36
+        return CGRect(x: lights.minX - 12, y: lights.midY - height / 2, width: lights.width + 24, height: height)
+    }
+
+    final class Watcher: NSView {
+        var changed: (CGRect?) -> Void = { _ in }
+        private var watching: [NSObjectProtocol] = []
+        /// The buttons' own moves (AppKit laying them out), to put them back.
+        private var moves: [NSObjectProtocol] = []
+        private var placing = false
+        /// AppKit's step from one button to the next, read before the first move.
+        private var step: CGFloat?
+        private weak var held: NSWindow?
+
+        /// It only watches: clicks go to what is under it.
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            watching.forEach(NotificationCenter.default.removeObserver)
+            watching = []
+            guard let window else { letGo(); return }
+            let names: [Notification.Name] = [NSWindow.didResizeNotification, NSWindow.didEnterFullScreenNotification,
+                                              NSWindow.didExitFullScreenNotification, NSWindow.didChangeScreenNotification,
+                                              NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification]
+            for name in names {
+                watching.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.measure() }
+                    // And once more after AppKit has laid the title bar out again.
+                    DispatchQueue.main.async { self?.measure() }
+                })
+            }
+            DispatchQueue.main.async { self.measure() }
+        }
+
+        deinit {
+            watching.forEach(NotificationCenter.default.removeObserver)
+            moves.forEach(NotificationCenter.default.removeObserver)
+        }
+
+        private func buttons(_ window: NSWindow) -> [NSButton]? {
+            let all = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].compactMap { window.standardWindowButton($0) }
+            return all.count == 3 ? all : nil
+        }
+
+        func measure() {
+            guard let window, !window.styleMask.contains(.fullScreen), let all = buttons(window),
+                  !all[0].isHiddenOrHasHiddenAncestor else { changed(nil); return }
+            place(all, in: window)
+            let a = all[0].convert(all[0].bounds, to: nil), b = all[2].convert(all[2].bounds, to: nil)
+            let union = a.union(b)
+            changed(CGRect(x: union.minX, y: window.frame.height - union.maxY, width: union.width, height: union.height))
+        }
+
+        /// Each button to its place, and watched, so a layout by AppKit is undone at once.
+        private func place(_ all: [NSButton], in window: NSWindow) {
+            guard !placing, let titlebar = all[0].superview else { return }
+            if step == nil { step = all[1].frame.minX - all[0].frame.minX }
+            if held !== window {
+                held = window
+                moves.forEach(NotificationCenter.default.removeObserver)
+                moves = all.map { button in
+                    button.postsFrameChangedNotifications = true
+                    return NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: button, queue: nil) { [weak self] _ in
+                        MainActor.assumeIsolated {
+                            guard let self, let window = self.window, let all = self.buttons(window) else { return }
+                            self.place(all, in: window)
+                        }
+                    }
+                }
+            }
+            placing = true
+            defer { placing = false }
+            let step = step ?? 23
+            for (i, button) in all.enumerated() {
+                let size = button.frame.size
+                // In the window (from its foot), then in the title bar's own terms.
+                let want = NSRect(x: Self.placeX + CGFloat(i) * step, y: window.frame.height - Self.placeY - size.height / 2,
+                                  width: size.width, height: size.height)
+                let origin = titlebar.convert(want, from: nil).origin
+                if abs(button.frame.minX - origin.x) > 0.5 || abs(button.frame.minY - origin.y) > 0.5 {
+                    button.setFrameOrigin(origin)
+                }
+            }
+        }
+
+        private static var placeX: CGFloat { WindowLights.place.x }
+        private static var placeY: CGFloat { WindowLights.place.y }
+
+        /// The player has closed: AppKit lays the buttons out where it wants them again.
+        func letGo() {
+            moves.forEach(NotificationCenter.default.removeObserver)
+            moves = []
+            if let window = held, let all = buttons(window) {
+                all[0].superview?.needsLayout = true
+                all[0].superview?.layoutSubtreeIfNeeded()
+            }
+            held = nil
         }
     }
 }
 
-/// The big player's cover as Apple Music's: the cover filling the window's side from top to
-/// foot, edge to edge, fading into its colour (darkened) toward the other side and the foot;
-/// a moving cover beside the songs plays over it.
-struct ImmersiveCover: View {
-    private var store: Store { .shared }
+/// The immersive cover (as the phone's): sharp at the top, edge to edge, going out of focus
+/// into the backdrop with no hard edge by the song's name; a moving cover plays in it.
+struct TopCover: View {
     let path: String?
     let seed: String
     let songID: String?
     let animated: Bool
-    /// No pane beside it: the cover spans the window (up to 1.4 times its height, faded at
-    /// both sides beyond that) and grows and shrinks with it. With a pane it is the window's
-    /// left side, fading into the tone on its right.
-    var alone = false
-    @State private var tone = Color.black
-    @State private var video: URL?
+    /// How far down it goes: to the song's name.
+    let height: CGFloat
 
     var body: some View {
         GeometryReader { geo in
-            let width = geo.size.width, height = geo.size.height
-            let side = alone ? min(width, height * 1.4) : min(height, width * 0.62)
-            ZStack(alignment: alone ? .center : .leading) {
-                tone
-                ZStack {
-                    Artwork(path: path, seed: seed, size: 1800)
-                    // A video plays; an animated WebP or GIF shows its frames.
-                    if animated, let video { if AnimatedImage.isPicture(video) { AnimatedImage(url: video) } else { LoopingVideo(url: video) } }
-                }
-                // Filled and cropped, centred on the window's height.
+            // A window much wider than tall: the cover spans up to 1.35 times its height, and
+            // its sides fade into the backdrop (as the old immersive cover did), so a square
+            // cover is not cut to a thin band.
+            let side = min(geo.size.width, height * 1.35)
+            let fade = side < geo.size.width - 1 ? 0.3 : 0
+            Artwork(path: path, seed: seed, size: 1800)
+                .overlay { MovingCoverLayer(songID: songID, on: animated) }
+                .aspectRatio(1, contentMode: .fill)
                 .frame(width: side, height: height)
                 .clipped()
-                .overlay(alignment: .trailing) {
-                    if !alone {
-                        LinearGradient(colors: [tone.opacity(0), tone.opacity(0.7), tone], startPoint: .leading, endPoint: .trailing)
-                            .frame(width: side * 0.45)
-                    }
-                }
-                .overlay {
-                    // A window much wider than tall: the cover's outer quarters fade into the tone.
-                    if alone && side < width - 1 {
-                        HStack(spacing: 0) {
-                            LinearGradient(colors: [tone, tone.opacity(0)], startPoint: .leading, endPoint: .trailing)
-                                .frame(width: side * 0.25)
-                            Spacer(minLength: 0)
-                            LinearGradient(colors: [tone.opacity(0), tone], startPoint: .leading, endPoint: .trailing)
-                                .frame(width: side * 0.25)
-                        }
-                    }
-                }
+                // The round buttons read over a bright cover.
                 .overlay(alignment: .top) {
-                    // A light fade under the buttons at the top.
-                    if alone {
-                        LinearGradient(colors: [tone.opacity(0.45), tone.opacity(0)], startPoint: .top, endPoint: .bottom)
-                            .frame(height: min(120, height * 0.2))
-                    }
+                    LinearGradient(colors: [.black.opacity(0.32), .clear], startPoint: .top, endPoint: .bottom)
+                        .frame(height: min(130, height * 0.25))
                 }
-                .overlay(alignment: .bottom) {
-                    // Solid at the foot, so the cover's own words never show under the controls.
-                    LinearGradient(stops: [.init(color: tone.opacity(0), location: 0), .init(color: tone.opacity(0.8), location: 0.5),
-                                           .init(color: tone, location: 0.8)], startPoint: .top, endPoint: .bottom)
-                        .frame(height: height * 0.55)
+                .mask {
+                    LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.5),
+                                           .init(color: .black.opacity(0.55), location: 0.78), .init(color: .clear, location: 1)],
+                                   startPoint: .top, endPoint: .bottom)
+                        .mask {
+                            // Eased, so no line shows where the fade starts.
+                            LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black.opacity(0.25), location: fade * 0.35),
+                                                   .init(color: .black.opacity(0.75), location: fade * 0.7), .init(color: .black, location: fade),
+                                                   .init(color: .black, location: 1 - fade), .init(color: .black.opacity(0.75), location: 1 - fade * 0.7),
+                                                   .init(color: .black.opacity(0.25), location: 1 - fade * 0.35), .init(color: .clear, location: 1)],
+                                           startPoint: .leading, endPoint: .trailing)
+                        }
                 }
-                .modifier(ExtendsUnderGlass())
+                .frame(width: geo.size.width, height: height)
+        }
+        .frame(height: height)
+        .accessibilityHidden(true)
+    }
+}
+
+#if DEBUG
+extension BigPlayer {
+    /// Test builds: the big player's states for pictures, from the start, with no pointer:
+    /// `--play-style <accent|glass|wide|ring|square|trio>`, `--song-format 0|1`,
+    /// `--big-look <look>`, `--seek-style <style>`, `--immersive-cover 0|1`, `--big-pane
+    /// lyrics|queue|stems|none`, `--big-more top|pill` (6 s in), `--big-full` (full screen, 5 s
+    /// in), `--lights-log <file>` (the window's buttons and what a click at them reaches, 8 s in).
+    /// A flag given twice: the last one counts.
+    @MainActor static func testFlags(_ arguments: [String]) {
+        let store = Store.shared
+        let value = { (flag: String) in arguments.lastIndex(of: flag).flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil } }
+        if let style = value("--play-style") { UserDefaults.standard.set(style, forKey: PlayStyle.key) }
+        if let on = value("--song-format") { UserDefaults.standard.set(on == "1", forKey: SongFormat.key) }
+        if let look = value("--big-look") { store.set(["big_look": look]) }
+        if let style = value("--seek-style") { store.set(["seek_style": style]) }
+        if let on = value("--immersive-cover") { store.set(["immersive_cover": on == "1"]) }
+        if let pane = value("--big-pane") { store.bigPane = ["lyrics": .lyrics, "queue": .queue, "stems": .stems][pane] }
+        // `--big-size WxH`: the window's size, 3 s in (after it has taken its saved frame).
+        if let size = value("--big-size") {
+            let parts = size.split(separator: "x").compactMap { Double($0) }
+            Task {
+                try? await Task.sleep(for: .seconds(3))
+                if parts.count == 2, let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }) {
+                    window.setContentSize(NSSize(width: parts[0], height: parts[1]))
+                }
             }
         }
-        .animation(.easeInOut(duration: 0.6), value: tone)
-        .task(id: "\(songID ?? path ?? seed)|\(animated)") {
-            // The last song's video never plays over this one's cover.
-            video = nil
-            let color = await Covers.pageColor(path, seed: seed)
-            guard !Task.isCancelled else { return }
-            var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-            color.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
-            tone = Color(nsColor: NSColor(hue: h, saturation: s, brightness: min(b, 0.3), alpha: 1))
-            guard animated, let id = songID else { return }
-            let found = (await store.load { $0.animatedCover(id: id) } ?? nil).map(URL.init(fileURLWithPath:))
-            if !Task.isCancelled { video = found }
+        if let from = value("--big-more") {
+            Task { try? await Task.sleep(for: .seconds(6)); store.bigMore = from == "pill" ? .pill : .top }
+        }
+        if arguments.contains("--big-full") {
+            Task { try? await Task.sleep(for: .seconds(5)); store.big = true; store.setImmersive(true) }
+        }
+        if let file = value("--lights-log") {
+            Task {
+                try? await Task.sleep(for: .seconds(8))
+                guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }) else { return }
+                var lines = ["window \(window.frame.size) full=\(window.styleMask.contains(.fullScreen)) toolbar=\(window.toolbar?.isVisible ?? false) layout=\(window.contentLayoutRect)"]
+                let frame = window.contentView?.superview
+                for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+                    if let b = window.standardWindowButton(kind) {
+                        let r = b.convert(b.bounds, to: nil)
+                        let hit = frame?.hitTest(frame?.convert(NSPoint(x: r.midX, y: r.midY), from: nil) ?? .zero)
+                        lines.append("\(kind.rawValue) \(r) hidden=\(b.isHiddenOrHasHiddenAncestor) hit=\(hit.map { String(describing: type(of: $0)) } ?? "nil")")
+                    }
+                }
+                // What a click reaches across the top strip, from the window's top.
+                for y in [6.0, 16, 30, 44, 60] {
+                    for x in [40.0, 120, window.frame.width / 2, window.frame.width - 34] {
+                        let point = NSPoint(x: x, y: window.frame.height - y)
+                        let hit = frame?.hitTest(frame?.convert(point, from: nil) ?? .zero)
+                        lines.append("at \(Int(x)),\(Int(y)) hit=\(hit.map { String(describing: type(of: $0)) } ?? "nil")")
+                    }
+                }
+                try? lines.joined(separator: "\n").write(toFile: file, atomically: true, encoding: .utf8)
+            }
         }
     }
 }
+#endif
 
 /// A short video over and over, silent, filling its frame: a moving cover.
 struct LoopingVideo: NSViewRepresentable {

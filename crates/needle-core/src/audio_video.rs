@@ -45,7 +45,7 @@ pub(super) struct ClockState {
     /// A seek happened since: tell, even if the time looks right.
     pub(super) dirty: bool,
     /// The versions left at a switch, by library id: what a switch back plays.
-    left_behind: HashMap<String, Track>,
+    pub(super) left_behind: HashMap<String, Track>,
     /// A version's own data the source gave (by library id), for the tick to put in place.
     details: Arc<Mutex<Vec<(String, Track)>>>,
     /// Tests ask their own source for a song.
@@ -171,19 +171,27 @@ impl Worker {
         self.clock
             .left_behind
             .insert(active.track.id.clone(), active.track.clone());
-        // The same second when the two REAL lengths are within 2 s, else its beginning: decided
-        // once the other is open (the playing one's is real by then; a listed length is only a
-        // first guess, used when the stream does not say).
+        // The same second when the two REAL lengths are within 2 s; else the place found by
+        // sound (DESIGN part 16), or one kept from an earlier switch; else its beginning. Decided
+        // once the other is open (the playing one's length is real by then; a listed length is
+        // only a first guess, used when the stream does not say).
         let length = active.track.duration;
         let at = self.position();
-        let place = if length > 0. {
-            crate::switch::Start::Decide {
+        let kept = kept_shift(&active.track);
+        let place = match kept {
+            _ if length <= 0. => crate::switch::Start::Beginning,
+            Some((shift, other_length)) => crate::switch::Start::Kept {
+                at,
+                shift,
+                length,
+                other_length,
+                guess: other.duration,
+            },
+            None => crate::switch::Start::Decide {
                 at,
                 length,
                 guess: other.duration,
-            }
-        } else {
-            crate::switch::Start::Beginning
+            },
         };
         // Playing in Needle's engine: the playing version goes on until the other is ready,
         // then the two blend (see `switch_run`).
@@ -191,24 +199,43 @@ impl Worker {
             track: other.clone(),
             reason: active.reason.clone(),
         };
-        if self.smooth_switch(&active, item, place) {
+        if self.smooth_switch(&active, item.clone(), place) {
             return Ok(());
         }
-        // Paused or connecting (nothing is open yet): the listed length is the first guess. A
-        // listed length that differs starts at 0; one that fits (or none) keeps the place, and
-        // once the other is open its real length can still send it to 0 (`placed`).
+        // Paused (nothing plays): a kept shift is used at once; else, when the lengths may
+        // differ and enough was heard before the pause, the place is looked for by sound first
+        // (the switch shows it is getting ready); else the first-guess rule below.
+        if let Some((shift, _)) = kept {
+            return self.switch_in_place(&active, other, (at + shift).max(0.), None);
+        }
+        let guess_fits = other.duration > 0. && video::same_length(length, other.duration);
+        if !self.playing
+            && !guess_fits
+            && length > 0.
+            && self.search_while_paused(&active, item, at)
+        {
+            return Ok(());
+        }
+        // Connecting, or too little heard: the listed length is the first guess. A listed
+        // length that differs starts at 0; one that fits (or none) keeps the place, and once the
+        // other is open its real length can still send it to 0 (`placed`).
         let guess_fits = other.duration <= 0. || video::same_length(length, other.duration);
-        let start = match place {
-            crate::switch::Start::Same(at) => at,
-            crate::switch::Start::Decide { at, .. } if guess_fits => at,
-            _ => 0.,
-        };
-        self.switch.place = match place {
-            crate::switch::Start::Decide { length, .. } if guess_fits => {
-                Some((other.id.clone(), length))
-            }
-            _ => None,
-        };
+        let start = if guess_fits { at } else { 0. };
+        let check = (guess_fits && length > 0.).then(|| (other.id.clone(), length));
+        self.switch_in_place(&active, other, start, check)
+    }
+
+    /// The switch outside the engine's blend (paused, connecting, in an outside player): the
+    /// other version takes the playing item's place at `start`, playing or paused as before.
+    /// `check`: its first seek once open keeps the place only when its real length fits.
+    pub(super) fn switch_in_place(
+        &mut self,
+        active: &QueueItem,
+        other: Track,
+        start: f64,
+        check: Option<(String, f64)>,
+    ) -> Result<()> {
+        self.switch.place = check;
         let playing = self.playing || self.loading.is_some();
         // A song and its video are one play (of the song): it goes on across the switch.
         if video::listen_key(&active.track) != video::listen_key(&other) {
@@ -231,6 +258,15 @@ impl Worker {
         self.clock.dirty = true;
         Ok(())
     }
+}
+
+/// A shift kept on this version for its pair that still fits its real length: the shift and
+/// the other's length it was found for.
+pub(super) fn kept_shift(track: &Track) -> Option<(f64, f64)> {
+    let ids = track.catalogue.as_ref()?;
+    let shift = ids.other_shift?;
+    let (this, other) = ids.shift_lengths?;
+    ((this - track.duration).abs() <= 0.5).then_some((shift, other))
 }
 
 impl Worker {
@@ -624,7 +660,12 @@ pub(super) mod tests {
 
     /// The videos' sound is really `seconds` long (the songs' stays 30 s).
     pub(in crate::audio) fn videos_last(s: &Setup, seconds: u32) {
-        let (base, _) = serve(Serve::new(wav(seconds), "audio/wav"));
+        videos_sound(s, wav(seconds));
+    }
+
+    /// The videos' sound is this WAV.
+    pub(in crate::audio) fn videos_sound(s: &Setup, wav: Vec<u8>) {
+        let (base, _) = serve(Serve::new(wav, "audio/wav"));
         *s.pair.video_base.lock().unwrap() = Some(base);
     }
 

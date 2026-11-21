@@ -225,6 +225,11 @@ struct NeedleCommands: Commands {
 
     /// From the menu or its key (⌘J, ⌘L, ⌘I): at once.
     private func togglePanel(_ panel: Store.Panel) {
+        // Over the big player, ⌘L and ⌘J open its own pane: the window's panel is behind it.
+        if store.big || store.immersive, panel != .details {
+            store.toggleBigPane(panel == .lyrics ? .lyrics : .queue, animated: false)
+            return
+        }
         store.togglePanel(panel, animated: false)
     }
 

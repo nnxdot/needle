@@ -69,6 +69,9 @@ pub struct SwitchControl {
     offset_us: AtomicI64,
     /// The blend's length in frames (tests may make it longer).
     blend_frames: AtomicU64,
+    /// What the output just played (a cheap copy), for the place found by sound. Made when the
+    /// song starts playing (`listen`), on the worker's thread (never on the output's).
+    pub heard: std::sync::OnceLock<Arc<crate::sound_place::HeardRing>>,
 }
 
 impl SwitchControl {
@@ -85,7 +88,13 @@ impl SwitchControl {
             returned: AtomicU64::new(0),
             offset_us: AtomicI64::new(0),
             blend_frames: AtomicU64::new((BLEND * rate as f64).round() as u64),
+            heard: std::sync::OnceLock::new(),
         })
+    }
+
+    /// The song plays: keep a copy of what it plays (512 KB, the last 16 s).
+    pub fn listen(&self) -> Arc<crate::sound_place::HeardRing> {
+        self.heard.get_or_init(Default::default).clone()
     }
 
     /// Give the output the other version (ready: see [`Prepared::ready`]); it blends in at its
@@ -97,6 +106,7 @@ impl SwitchControl {
         // Its start, as the helper settled it once it was open.
         incoming.same_place = prepared.shared.same_place.load(Ordering::SeqCst);
         incoming.frame = prepared.shared.start_frame.load(Ordering::SeqCst);
+        incoming.shift = prepared.shared.shift_frames.load(Ordering::SeqCst);
         self.toward.store(true, Ordering::SeqCst);
         self.wanted.store(incoming.number, Ordering::SeqCst);
         *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(incoming);
@@ -174,6 +184,14 @@ struct Shared {
     start_frame: AtomicU64,
     /// Its real length once open, in µs (0: the stream did not say).
     length_us: AtomicU64,
+    /// Lined up at the heard version's place plus this many frames (a shift found by sound,
+    /// or kept); 0 for the same second.
+    shift_frames: AtomicI64,
+    /// The shift in seconds when one was found or used, and how the search went.
+    found: Mutex<Option<f64>>,
+    searched: Mutex<Option<crate::sound_place::Verdict>>,
+    /// A kept shift that did not fit the opened stream (to be thrown away).
+    kept_wrong: AtomicBool,
 }
 
 /// Where the other version starts.
@@ -185,8 +203,18 @@ pub enum Start {
     Beginning,
     /// Decided once it is open, from its REAL length (the listed one, `guess`, only when the
     /// stream does not say): at `at` when it is within 2 s of `length` (the heard version's
-    /// real length), else at its beginning.
+    /// real length); else at the place found by sound (DESIGN part 16, when what was heard is
+    /// given); else at its beginning.
     Decide { at: f64, length: f64, guess: f64 },
+    /// A shift kept from an earlier switch: at `at + shift` (its beginning when that is before
+    /// it), when the opened stream is still `other_length` long (±0.5 s); else as `Decide`.
+    Kept {
+        at: f64,
+        shift: f64,
+        length: f64,
+        other_length: f64,
+        guess: f64,
+    },
 }
 
 /// The other version, opening and decoding ahead on a helper thread.
@@ -206,6 +234,30 @@ pub enum Readiness {
 impl Prepared {
     pub fn number(&self) -> u64 {
         self.number
+    }
+
+    /// Once ready: the shift it is lined up by (found by sound, or kept), in seconds.
+    pub fn shift(&self) -> Option<f64> {
+        *self.shared.found.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Once ready: what the search by sound said, when it ran.
+    pub fn searched(&self) -> Option<crate::sound_place::Verdict> {
+        *self
+            .shared
+            .searched
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Once ready: where it starts, in seconds of its own time.
+    pub fn start(&self, rate: u32) -> f64 {
+        self.shared.start_frame.load(Ordering::SeqCst) as f64 / rate.max(1) as f64
+    }
+
+    /// Once ready: a kept shift did not fit (throw it away).
+    pub fn kept_wrong(&self) -> bool {
+        self.shared.kept_wrong.load(Ordering::SeqCst)
     }
 
     /// Once ready: it is lined up with the heard version's place (else it starts at its
@@ -246,6 +298,20 @@ pub fn prepare(
     rate: u32,
     gain: f32,
 ) -> Prepared {
+    prepare_listening(number, open, start, channels, rate, gain, None)
+}
+
+/// `prepare`, with what the output just played (`heard`): when the lengths differ, the place is
+/// looked for by sound (see `crate::sound_place`).
+pub fn prepare_listening(
+    number: u64,
+    open: Box<dyn FnOnce() -> Result<Boxed> + Send>,
+    start: Start,
+    channels: u16,
+    rate: u32,
+    gain: f32,
+    heard: Option<Arc<crate::sound_place::HeardRing>>,
+) -> Prepared {
     let channels = channels.max(1);
     let rate = rate.max(1);
     let per_second = rate as usize * channels as usize;
@@ -258,6 +324,10 @@ pub fn prepare(
         same_place: AtomicBool::new(false),
         start_frame: AtomicU64::new(0),
         length_us: AtomicU64::new(0),
+        shift_frames: AtomicI64::new(0),
+        found: Mutex::new(None),
+        searched: Mutex::new(None),
+        kept_wrong: AtomicBool::new(false),
     });
     // Settled by the helper once open (see `SwitchControl::hand`).
     let incoming = Incoming {
@@ -268,6 +338,7 @@ pub fn prepare(
         source: None,
         same_place: false,
         frame: 0,
+        shift: 0,
         sub: 0,
         channels,
     };
@@ -292,27 +363,70 @@ pub fn prepare(
                 .length_us
                 .store((length * 1e6).round() as u64, Ordering::SeqCst);
         }
-        let (same_place, start) = match start {
-            Start::Same(at) => (true, at.max(0.)),
-            Start::Beginning => (false, 0.),
+        let decide = |at: f64, heard_length: f64, guess: f64, source: &mut Boxed| {
+            let real = length.or((guess > 0.).then_some(guess));
+            if real.is_some_and(|l| crate::video::same_length(l, heard_length)) {
+                return (true, at.max(0.), 0.);
+            }
+            // The lengths differ: the place by sound, when what was heard is given.
+            let Some(ring) = &heard else {
+                return (false, 0., 0.);
+            };
+            let looked = std::time::Instant::now();
+            let verdict = search(ring, source, rate, &helper);
+            *helper.searched.lock().unwrap_or_else(|e| e.into_inner()) = verdict.map(|v| v.0);
+            crate::logfile::info(format!(
+                "The place by sound: {:?} in {} ms",
+                verdict.map(|v| v.0),
+                looked.elapsed().as_millis()
+            ));
+            match verdict {
+                Some((crate::sound_place::Verdict::Found { shift, .. }, end)) => {
+                    (true, (end + shift).max(0.), shift)
+                }
+                _ => (false, 0., 0.),
+            }
+        };
+        let (same_place, start, shift) = match start {
+            Start::Same(at) => (true, at.max(0.), 0.),
+            Start::Beginning => (false, 0., 0.),
             Start::Decide {
                 at,
-                length: heard,
+                length: heard_length,
+                guess,
+            } => decide(at, heard_length, guess, &mut source),
+            Start::Kept {
+                at,
+                shift,
+                length: heard_length,
+                other_length,
                 guess,
             } => {
-                let real = length.or((guess > 0.).then_some(guess));
-                if real.is_some_and(|l| crate::video::same_length(l, heard)) {
-                    (true, at.max(0.))
+                if length.is_some_and(|l| (l - other_length).abs() <= 0.5) {
+                    if at + shift < 0. {
+                        // A place the other version does not have (heard in the video's extra
+                        // intro): its nearest place, its start.
+                        (false, 0., shift)
+                    } else {
+                        (true, at + shift, shift)
+                    }
                 } else {
-                    (false, 0.)
+                    helper.kept_wrong.store(true, Ordering::SeqCst);
+                    decide(at, heard_length, guess, &mut source)
                 }
             }
         };
+        if shift != 0. {
+            *helper.found.lock().unwrap_or_else(|e| e.into_inner()) = Some(shift);
+        }
         helper.same_place.store(same_place, Ordering::SeqCst);
+        helper
+            .shift_frames
+            .store((shift * rate as f64).round() as i64, Ordering::SeqCst);
         helper
             .start_frame
             .store((start * rate as f64).round() as u64, Ordering::SeqCst);
-        if start > 0.05
+        if (start > 0.05 || heard.is_some())
             && let Err(error) = source.try_seek(Duration::from_secs_f64(start))
         {
             *helper.status.lock().unwrap_or_else(|e| e.into_inner()) = Status::Failed(Some(
@@ -343,6 +457,73 @@ pub fn prepare(
         shared,
         incoming: Some(incoming),
     }
+}
+
+/// How many searches by sound ran (tests: a kept shift makes none).
+#[cfg(test)]
+pub(crate) static SEARCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Look for the place by sound: what was heard last against the other version's piece round
+/// the same second. Waits up to 2 s for enough to be heard when a little is missing (and not
+/// when it does not grow, as while paused). The verdict, and where what was heard ends (its own
+/// time); `None` when too little was heard or the piece could not be read.
+fn search(
+    ring: &crate::sound_place::HeardRing,
+    source: &mut Boxed,
+    rate: u32,
+    shared: &Shared,
+) -> Option<(crate::sound_place::Verdict, f64)> {
+    use crate::sound_place::{LISTEN, LISTEN_LEAST, RATE, find, piece_around};
+    let heard_seconds = |ring: &crate::sound_place::HeardRing| {
+        ring.last(LISTEN)
+            .map_or(0., |(_, s)| s.len() as f64 / RATE as f64)
+    };
+    let waited = std::time::Instant::now();
+    let mut last = heard_seconds(ring);
+    // Less than enough heard, but under 2 s missing (just after a seek or the start): wait
+    // for it, at most 2 s. More missing: no search (its beginning).
+    while (LISTEN_LEAST - 2.0..LISTEN_LEAST).contains(&last)
+        && waited.elapsed() < Duration::from_secs(2)
+    {
+        std::thread::sleep(Duration::from_millis(50));
+        let now = heard_seconds(ring);
+        if now <= last {
+            // Not growing (paused): what is here.
+            break;
+        }
+        last = now;
+        if shared.stop.load(Ordering::SeqCst) {
+            return None;
+        }
+    }
+    let (end, heard) = ring.last(LISTEN)?;
+    if (heard.len() as f64) < LISTEN_LEAST * RATE as f64 {
+        return None;
+    }
+    // The other version's piece, as mono 8 kHz (the same copy as the heard one).
+    let (from, to) = piece_around(end);
+    source.try_seek(Duration::from_secs_f64(from)).ok()?;
+    let channels = source.channels().max(1) as usize;
+    let rate_in = source.sample_rate().max(1);
+    let mut copier = crate::sound_place::Copier::default();
+    let frames = ((to - from) * rate_in as f64) as u64;
+    let mut piece = Vec::with_capacity(((to - from) * RATE as f64) as usize + 8);
+    let mut frame = 0u64;
+    'read: while frame < frames {
+        let mut sum = 0.;
+        for _ in 0..channels {
+            match source.next() {
+                Some(x) => sum += x,
+                None => break 'read,
+            }
+        }
+        copier.frame_into(&mut piece, frame, rate_in, sum / channels as f32);
+        frame += 1;
+    }
+    let _ = rate;
+    #[cfg(test)]
+    SEARCHES.fetch_add(1, Ordering::SeqCst);
+    Some((find(&heard, end, &piece, from), end))
 }
 
 /// Decode pieces until told to stop, the end, or nobody wants them.
@@ -400,6 +581,8 @@ struct Incoming {
     source: Option<Boxed>,
     /// Lined up with the heard version's place (else it starts from its beginning).
     same_place: bool,
+    /// Lined up at the heard place plus this many frames (a shift found by sound, or kept).
+    shift: i64,
     /// Its own place, in frames, of the next sample.
     frame: u64,
     sub: u16,
@@ -576,6 +759,9 @@ pub struct Switch {
     heard: Heard,
     control: Arc<SwitchControl>,
     mode: Mode,
+    /// The copy of what is heard (for the place found by sound), and this frame's sum.
+    copier: crate::sound_place::Copier,
+    frame_sum: f32,
     /// The place the output counts (from the start, or the last seek), in frames; and the heard
     /// version's own place.
     out: u64,
@@ -591,6 +777,8 @@ impl Switch {
             heard: Heard::Direct(source),
             control,
             mode: Mode::Plain,
+            copier: Default::default(),
+            frame_sum: 0.,
             out: 0,
             own: 0,
             sub: 0,
@@ -622,7 +810,8 @@ impl Switch {
             }
             Mode::Aligning(other) if other.number != wanted => Next::LetGo,
             Mode::Aligning(other) => {
-                let own = self.own;
+                // Its place: the heard version's, moved by the shift (never before its start).
+                let own = (self.own as i64 + other.shift).max(0) as u64;
                 if other.same_place && other.frame < own {
                     // It starts behind: drop what is here (never wait) up to the place.
                     other.skip_to(own);
@@ -682,6 +871,8 @@ impl Switch {
         other.shared.stop.store(true, Ordering::SeqCst);
         let number = other.number;
         self.own = other.frame;
+        // What is heard from here is the other version, by its own time.
+        self.restart_copy();
         // The old version (and its stream) closes on another thread.
         drop_elsewhere(std::mem::replace(&mut self.heard, Heard::Incoming(other)));
         let offset = (self.own as f64 - self.out as f64) / self.control.rate as f64;
@@ -690,6 +881,13 @@ impl Switch {
             .store((offset * 1e6).round() as i64, Ordering::SeqCst);
         self.control.phase.store(IDLE, Ordering::SeqCst);
         self.control.completed.store(number, Ordering::SeqCst);
+    }
+
+    fn restart_copy(&mut self) {
+        match self.control.heard.get() {
+            Some(ring) => self.copier.restart(ring),
+            None => self.copier = Default::default(),
+        }
     }
 
     fn let_go(&mut self) {
@@ -708,7 +906,13 @@ impl Iterator for Switch {
             self.step();
         }
         let sample = match &mut self.mode {
-            Mode::Plain | Mode::Aligning(_) => self.heard.next(),
+            Mode::Plain | Mode::Aligning(_) => {
+                let sample = self.heard.next();
+                if let Some(x) = sample {
+                    self.frame_sum += x;
+                }
+                sample
+            }
             Mode::Blending { other, at, frames } => {
                 let t = *at as f32 / *frames as f32 * std::f32::consts::FRAC_PI_2;
                 let (old, new) = (self.heard.next(), other.next(false));
@@ -723,6 +927,13 @@ impl Iterator for Switch {
             self.sub += 1;
             if self.sub >= self.control.channels {
                 self.sub = 0;
+                let mean = self.frame_sum / self.control.channels as f32;
+                self.frame_sum = 0.;
+                if matches!(self.mode, Mode::Plain | Mode::Aligning(_))
+                    && let Some(ring) = self.control.heard.get()
+                {
+                    self.copier.frame(ring, self.own, self.control.rate, mean);
+                }
                 self.out += 1;
                 self.own += 1;
             }
@@ -770,6 +981,8 @@ impl Source for Switch {
         self.out = frame;
         self.own = frame;
         self.sub = 0;
+        self.frame_sum = 0.;
+        self.restart_copy();
         self.control.offset_us.store(0, Ordering::SeqCst);
         Ok(())
     }

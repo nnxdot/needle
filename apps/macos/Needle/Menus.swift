@@ -62,8 +62,8 @@ struct SongMenu: View {
             if !streamed.isEmpty {
                 Divider()
                 let kept = streamed.allSatisfy { store.core.keptState(id: $0.id).first == true }
-                Button(kept ? "Stop Keeping on This Computer" : "Keep on This Computer") { keep(streamed.map(\.id), !kept) }
-                Button(streamed.count == 1 ? "Save to My Music" : "Save \(streamed.count) to My Music") { save(streamed.map(\.id)) }
+                Button(kept ? "Stop Keeping on This Computer" : "Keep on This Computer") { Self.keep(streamed.map(\.id), !kept) }
+                Button(streamed.count == 1 ? "Save to My Music" : "Save \(streamed.count) to My Music") { Self.save(streamed.map(\.id)) }
             }
             if !many {
                 Divider()
@@ -91,7 +91,9 @@ struct SongMenu: View {
         }
     }
 
-    private func keep(_ ids: [String], _ on: Bool) {
+    /// Keeps server songs on this computer, or stops (here and in the big player's More).
+    static func keep(_ ids: [String], _ on: Bool) {
+        let store = Store.shared
         Task {
             if let n = await store.ask({ try $0.keepOffline(ids: ids, keep: on) }) {
                 store.notify(on ? "Keeping \(count(Int(n), "song")) on this computer." : "Stopped keeping \(count(Int(n), "song")).")
@@ -100,7 +102,8 @@ struct SongMenu: View {
     }
 
     /// Saves songs from a music server as files in the first music folder.
-    private func save(_ ids: [String]) {
+    static func save(_ ids: [String]) {
+        let store = Store.shared
         guard let folder = (try? store.core.folders())?.first else {
             store.fail("Add a music folder in Settings › Library first, so Needle knows where to save songs.")
             return

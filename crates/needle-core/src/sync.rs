@@ -258,6 +258,7 @@ mod tests {
         })
         .unwrap();
         a.record_listen(&Listen {
+            album_artist: Default::default(),
             id: "listen".into(),
             track_id: "a".into(),
             title: "title".into(),

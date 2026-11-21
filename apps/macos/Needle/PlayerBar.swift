@@ -575,6 +575,13 @@ struct SeekBar: View {
     private var store: Store { .shared }
     var small = false
     var light = false
+    /// The big player's, as the phone's: what has played in the accent, and under the bar the
+    /// time played at the left, the time left at the right, and `format` in a small pill
+    /// between them (Song format on).
+    var foot = false
+    var format: String? = nil
+    /// The format's tooltip: what plays and how.
+    var formatDetail: String? = nil
     @State private var held: Double?
     /// The song's loud and quiet shape (the big seek bar only), once measured.
     @State private var shape: [Float] = []
@@ -586,55 +593,41 @@ struct SeekBar: View {
         let p = store.playback
         let duration = max(p?.duration ?? 0, 0.01)
         let position = held ?? store.playhead.position
-        HStack(spacing: 8) {
-            if !small {
-                Text(clock(p?.hasSong == true ? position : 0)).monospacedDigit().frame(width: 42, alignment: .trailing)
-            }
-            Group {
-                if !small, store.settings.seekStyle != "shape", p?.hasSong == true {
-                    // Wave, Line, or Thick (Settings › Appearance › Seek bar).
-                    StyledSeekLine(style: store.settings.seekStyle, fraction: min(position / duration, 1),
-                                   moving: p?.playing == true && held == nil && store.motion,
-                                   lit: light ? .white : store.colors.accent,
-                                   dim: light ? .white.opacity(0.28) : store.colors.ink3.opacity(0.45))
-                        .frame(height: 30)
-                        .contentShape(Rectangle())
-                        .overlay {
-                            GeometryReader { geo in
-                                Color.clear.contentShape(Rectangle())
-                                    .gesture(DragGesture(minimumDistance: 0)
-                                        .onChanged { value in
-                                            release?.cancel()
-                                            if held == nil { store.core.scrub(held: true) }
-                                            held = min(max(0, value.location.x / max(geo.size.width, 1)), 1) * duration
-                                        }
-                                        .onEnded { _ in scrubbing(false) })
-                            }
+        Group {
+            if foot {
+                VStack(spacing: 2) {
+                    line(p, position: position, duration: duration)
+                    ZStack {
+                        HStack {
+                            Text(clock(p?.hasSong == true ? position : 0))
+                            Spacer()
+                            Text("-" + clock(p?.hasSong == true ? max(0, duration - position) : 0))
                         }
-                        .accessibilityRepresentation { slider(position: position, duration: duration) }
-                } else if !small, !shape.isEmpty, p?.hasSong == true {
-                    WaveformSeek(heights: shape, fraction: min(position / duration, 1),
-                                 lit: light ? .white : store.colors.accent,
-                                 dim: light ? .white.opacity(0.28) : store.colors.ink3.opacity(0.45)) { place in
-                        if let place {
-                            release?.cancel()
-                            if held == nil { store.core.scrub(held: true) }
-                            held = place * duration
-                        } else {
-                            scrubbing(false)
+                        if let format, p?.hasSong == true {
+                            Text(format)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .lineLimit(1)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 1.5)
+                                .overlay(Capsule().strokeBorder(.white.opacity(0.42), lineWidth: 1))
+                                .frame(maxWidth: 180)
+                                .help(formatDetail ?? format)
+                                .accessibilityLabel("Format, \(format)")
                         }
                     }
-                    .frame(height: 30)
-                    .accessibilityRepresentation { slider(position: position, duration: duration) }
-                } else {
-                    slider(position: position, duration: duration)
-                        .controlSize(small ? .mini : .small)
-                        .disabled(p?.hasSong != true)
+                    .monospacedDigit()
+                    .foregroundStyle(.white.opacity(0.62))
                 }
-            }
-            .overlay { LoopMarks(duration: duration) }
-            if !small {
-                Text(clock(p?.duration ?? 0)).monospacedDigit().frame(width: 42, alignment: .leading)
+            } else {
+                HStack(spacing: 8) {
+                    if !small {
+                        Text(clock(p?.hasSong == true ? position : 0)).monospacedDigit().frame(width: 42, alignment: .trailing)
+                    }
+                    line(p, position: position, duration: duration)
+                    if !small {
+                        Text(clock(p?.duration ?? 0)).monospacedDigit().frame(width: 42, alignment: .leading)
+                    }
+                }
             }
         }
         .font(.needle(.caption))
@@ -654,6 +647,54 @@ struct SeekBar: View {
                 try? await Task.sleep(for: .seconds(10))
             }
         }
+    }
+
+    /// The bar itself, in the chosen style.
+    private func line(_ p: MacPlayback?, position: Double, duration: Double) -> some View {
+        let lit: Color = foot ? store.colors.accent : light ? .white : store.colors.accent
+        return Group {
+                if !small, store.settings.seekStyle != "shape", p?.hasSong == true {
+                    // Wave, Line, or Thick (Settings › Appearance › Seek bar).
+                    StyledSeekLine(style: store.settings.seekStyle, fraction: min(position / duration, 1),
+                                   moving: p?.playing == true && held == nil && store.motion,
+                                   lit: lit,
+                                   dim: light ? .white.opacity(0.28) : store.colors.ink3.opacity(0.45))
+                        .frame(height: 30)
+                        .contentShape(Rectangle())
+                        .overlay {
+                            GeometryReader { geo in
+                                Color.clear.contentShape(Rectangle())
+                                    .gesture(DragGesture(minimumDistance: 0)
+                                        .onChanged { value in
+                                            release?.cancel()
+                                            if held == nil { store.core.scrub(held: true) }
+                                            held = min(max(0, value.location.x / max(geo.size.width, 1)), 1) * duration
+                                        }
+                                        .onEnded { _ in scrubbing(false) })
+                            }
+                        }
+                        .accessibilityRepresentation { slider(position: position, duration: duration) }
+                } else if !small, !shape.isEmpty, p?.hasSong == true {
+                    WaveformSeek(heights: shape, fraction: min(position / duration, 1),
+                                 lit: lit,
+                                 dim: light ? .white.opacity(0.28) : store.colors.ink3.opacity(0.45)) { place in
+                        if let place {
+                            release?.cancel()
+                            if held == nil { store.core.scrub(held: true) }
+                            held = place * duration
+                        } else {
+                            scrubbing(false)
+                        }
+                    }
+                    .frame(height: 30)
+                    .accessibilityRepresentation { slider(position: position, duration: duration) }
+                } else {
+                    slider(position: position, duration: duration)
+                        .controlSize(small ? .mini : .small)
+                        .disabled(p?.hasSong != true)
+                }
+            }
+            .overlay { LoopMarks(duration: duration) }
     }
 
     private func slider(position: Double, duration: Double) -> some View {

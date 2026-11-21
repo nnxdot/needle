@@ -96,6 +96,13 @@ pub struct CatalogueIds {
     /// is not asked again.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub looked_up: bool,
+    /// The other version's place is this one's plus this many seconds (found by sound when the
+    /// two lengths differ, DESIGN part 16), and the two real lengths it was found for (this
+    /// one's, the other's): used again only while both are still so (±0.5 s).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub other_shift: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shift_lengths: Option<(f64, f64)>,
 }
 
 impl CatalogueIds {
@@ -119,6 +126,10 @@ impl CatalogueIds {
             self.other_length = newer.other_length;
         }
         self.looked_up |= newer.looked_up;
+        if newer.other_shift.is_some() {
+            self.other_shift = newer.other_shift;
+            self.shift_lengths = newer.shift_lengths;
+        }
     }
 
     /// `old` with what `new` knows put over it (see `merge`).
@@ -369,6 +380,9 @@ pub struct Listen {
     pub title: String,
     pub artist: String,
     pub album: String,
+    /// The album's artist (Last.fm's `albumArtist`), when the song has one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub album_artist: String,
     pub started_at: i64,
     pub listened_seconds: f64,
     pub duration: f64,

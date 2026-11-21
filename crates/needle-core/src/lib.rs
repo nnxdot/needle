@@ -29,6 +29,7 @@ pub mod instance;
 pub mod integrations;
 pub mod js;
 pub mod logfile;
+pub mod lyrics_match;
 pub mod mcp;
 pub mod media;
 #[cfg(windows)]
@@ -60,6 +61,7 @@ pub use secrets::set_android_folder;
 /// The library folder: a test copy's, with a `secrets.json` in it, keeps its secrets there.
 pub use secrets::set_secrets_folder;
 pub mod server_playlists;
+pub mod sound_place;
 pub mod sources;
 pub mod stems;
 pub mod subsonic;
