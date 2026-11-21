@@ -163,6 +163,10 @@ pub struct PlaybackState {
     pub error_kind: ErrorKind,
     /// The clock a video's picture follows (see `crate::video::Clock`).
     pub clock: crate::video::Clock,
+    /// Where a switch between a song and its video is (see `crate::switch`).
+    pub switch: SwitchState,
+    /// The version a switch is getting ready or blending to.
+    pub switch_other: Option<Track>,
 }
 
 /// An outside player's song, as it plays.
@@ -183,7 +187,11 @@ mod links;
 
 #[path = "audio_video.rs"]
 mod video_run;
+
+#[path = "audio_switch.rs"]
+mod switch_run;
 pub use links::ErrorKind;
+pub use switch_run::SwitchState;
 
 /// A song from a server that a helper thread is opening, for the output of `epoch`.
 struct Opening {
@@ -252,6 +260,8 @@ pub enum Command {
     /// Play the other version of the playing item in its place: a song's music video, or a
     /// video's song (see `video_run`).
     SwitchVersion,
+    /// Get the playing item's other version's link ready (see `sources::ready_link`).
+    ReadyOther,
     /// Give the sleep timer this many more seconds. A timer for the end of a song or an album
     /// becomes one for the time it had left, plus these.
     SleepLonger(f64),
@@ -1141,6 +1151,8 @@ struct Worker {
     links: links::Links,
     /// The clock for a video's picture, and who is told of its changes.
     clock: video_run::ClockState,
+    /// The smooth switch between a song and its video.
+    switch: switch_run::SwitchRun,
     /// Tests open streamed songs their own way (their own cache and links).
     #[cfg(test)]
     stream_opener: Option<StreamOpener>,
@@ -1260,6 +1272,7 @@ impl Worker {
             outside: outside_run::Outside::default(),
             links: links::Links::default(),
             clock: video_run::ClockState::default(),
+            switch: switch_run::SwitchRun::default(),
             #[cfg(test)]
             stream_opener: None,
             stem_mix: Arc::default(),
@@ -1306,6 +1319,9 @@ impl Worker {
     /// Where the playing song is on the output, in the song's own time (which runs faster or
     /// slower than the clock at another speed).
     fn sink_position(&self, sink: &Sink) -> f64 {
+        if let Some(position) = self.switched_position(sink) {
+            return position;
+        }
         self.queue
             .active
             .as_ref()
@@ -1388,6 +1404,7 @@ impl Worker {
             .store(false, std::sync::atomic::Ordering::Relaxed);
         self.gate.clear_dropped();
         self.tempo.clear_position();
+        self.switch.reset();
         #[cfg(windows)]
         {
             self.exclusive = None;
@@ -1417,6 +1434,7 @@ impl Worker {
                 .map(|i| self.endings.remove(i).1);
             // A song that plays ends a run of outside songs that failed.
             self.outside.failures = 0;
+            self.switch_started(serial, &item);
             self.song_started(item);
         }
     }
@@ -1636,6 +1654,7 @@ impl Worker {
     /// Rodio's seek, so give up after a timeout and treat the output as lost.
     fn seek(&mut self, position: f64) -> Result<()> {
         self.clock.dirty = true;
+        self.switch_seek(position);
         let Some(sink) = self.sink.clone() else {
             return Ok(());
         };
@@ -1857,15 +1876,14 @@ impl Worker {
         } else {
             replay_gain_factor(&item.track, &self.settings)
         };
+        // A song with another version can switch to it smoothly (see `switch_run`).
+        let (amplified, switch) = self.switchable(&item, Box::new(source.amplify(gain as f32)));
         // Exclusive output stays bit-exact; the sound tools only apply to shared output.
         let processed: Box<dyn Source + Send> =
             if self.exclusive() || self.settings.dsp.is_transparent() && !self.settings.dsp.eq {
-                Box::new(source.amplify(gain as f32))
+                amplified
             } else {
-                Box::new(crate::dsp::Processed::new(
-                    source.amplify(gain as f32),
-                    self.dsp.clone(),
-                ))
+                Box::new(crate::dsp::Processed::new(amplified, self.dsp.clone()))
             };
         let processed = self.crossfade(&item.track, processed);
         // Speed and pitch, after the crossfade (which works in the songs' own time).
@@ -1888,6 +1906,9 @@ impl Worker {
                 .store(serial, std::sync::atomic::Ordering::Relaxed);
         }
         self.staged_serials.push_back((serial, album));
+        if let Some(control) = switch {
+            self.switch.staged(serial, &item.track.id, control);
+        }
         let marked = Marked::new(
             processed,
             item.clone(),
@@ -2504,6 +2525,7 @@ impl Worker {
                 }
             }
             Command::SwitchVersion => self.switch_version()?,
+            Command::ReadyOther => self.ready_other(),
             Command::Rated(id, stars) => {
                 if let Some(item) = self.loading.as_mut().filter(|i| i.track.id == id) {
                     item.track.rating = stars;
@@ -2902,6 +2924,7 @@ impl Worker {
             }
         }
         self.take_opened()?;
+        self.switch_tick();
         self.outside_tick()?;
         if self.last_session_save.elapsed() > Duration::from_secs(10) {
             self.save_session()?;
@@ -2919,6 +2942,7 @@ impl Worker {
         } else {
             (self.position() - lag).max(0.)
         };
+        let switch = self.switch_now();
         let mut state = self.state.lock().unwrap();
         state.output_device = self.settings.output_device.clone();
         state.current = self.loading.clone().or_else(|| self.queue.active.clone());
@@ -2955,6 +2979,8 @@ impl Worker {
         state.tempo = self.tempo.get();
         state.tempo_song_only = self.tempo_song.is_some();
         state.tempo_available = !self.exclusive();
+        state.switch = switch.0;
+        state.switch_other = switch.1;
         drop(state);
         self.publish_clock(position);
         Ok(())
@@ -4457,24 +4483,29 @@ mod tests {
 
     /// What a clocked output heard: 10 ms blocks pulled on time, as a sound card does.
     #[derive(Default)]
-    struct Heard {
+    pub(super) struct Heard {
         /// Counting starts once the song plays.
-        counting: bool,
-        blocks: u64,
+        pub(super) counting: bool,
+        pub(super) blocks: u64,
         /// Blocks with no sound in them (the output had nothing to play).
-        silent: u64,
+        pub(super) silent: u64,
         /// Blocks that took longer to make than they last.
-        late: u64,
+        pub(super) late: u64,
         /// Blocks never asked for: the output was closed and opened again.
-        missed: u64,
+        pub(super) missed: u64,
         last: Option<Instant>,
+    }
+    /// Tests that measure a real-time output take turns (they would disturb each other).
+    pub(super) fn real_time_turn() -> std::sync::MutexGuard<'static, ()> {
+        static TURN: Mutex<()> = Mutex::new(());
+        TURN.lock().unwrap_or_else(|e| e.into_inner())
     }
     /// A fake output that pulls in real time, 10 ms at a time, and opens in 30 ms as a real
     /// device about does. No sound goes anywhere.
     #[derive(Clone, Default)]
-    struct ClockedOpener {
-        heard: Arc<Mutex<Heard>>,
-        opened: Arc<std::sync::atomic::AtomicUsize>,
+    pub(super) struct ClockedOpener {
+        pub(super) heard: Arc<Mutex<Heard>>,
+        pub(super) opened: Arc<std::sync::atomic::AtomicUsize>,
     }
     impl OutputOpener for ClockedOpener {
         fn open(&mut self, _device: Option<&str>) -> Result<Option<OpenOutput>> {
@@ -4535,6 +4566,7 @@ mod tests {
     /// then a song moved to be next, with the worker ticking as it does in the app. The
     /// playing song must not miss a block, and the output must not be opened again.
     fn stutter_count(crossfade: f32) -> (u64, u64, u64, usize) {
+        let _turn = real_time_turn();
         let clocked = ClockedOpener::default();
         let settings = Settings {
             volume: 1.0,

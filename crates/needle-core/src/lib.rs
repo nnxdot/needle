@@ -63,6 +63,7 @@ pub mod server_playlists;
 pub mod sources;
 pub mod stems;
 pub mod subsonic;
+pub mod switch;
 pub mod sync;
 pub mod tempo;
 pub mod timing;

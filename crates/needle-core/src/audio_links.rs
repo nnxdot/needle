@@ -44,7 +44,7 @@ pub(super) struct Links {
 }
 
 /// What the listener calls a song's source ("The music source" when it is not known).
-fn source_name(track: &Track) -> String {
+pub(super) fn source_name(track: &Track) -> String {
     track
         .source()
         .and_then(|(id, _)| crate::catalogue::source_name(id))
@@ -492,8 +492,10 @@ mod tests {
         list.extend(s.rig.items(&["a"]));
         s.rig.run(Command::PlayAt(list, 0));
         s.rig.until_active("ok-format");
-        s.rig.worker.tick().unwrap();
+        // Paused at once: the song is one second long (50 ms on the fast fake output).
+        s.rig.run(Command::Toggle);
         let current = s.rig.state().current.unwrap();
+        assert_eq!(current.track.id, "ok-format");
         assert_eq!(current.track.format, "WAV");
         let row = s.rig.worker.library.track("ok-format").unwrap().unwrap();
         assert_eq!(row.format, "WAV");
