@@ -47,6 +47,7 @@ pub mod plugins;
 pub mod query;
 pub mod radio;
 pub mod remote;
+pub mod request_cap;
 pub mod rules;
 pub mod scan;
 pub mod scope;

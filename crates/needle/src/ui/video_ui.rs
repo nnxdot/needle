@@ -244,7 +244,7 @@ impl AppView {
                 let refresh = self.picture_refresh(&track);
                 let seek = SEEKS.load(Ordering::SeqCst);
                 let at = heard().max(0.);
-                let engine = Engine::start(link, refresh, at, seek);
+                let engine = Engine::start(link, refresh, at, seek, track.id.clone());
                 self.video.frames_shown = 0;
                 *SEEKER.lock().unwrap_or_else(|e| e.into_inner()) = Some(engine.seeker());
                 self.video.engine = Some((track.id.clone(), engine));

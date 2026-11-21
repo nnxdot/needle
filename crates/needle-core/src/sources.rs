@@ -386,6 +386,7 @@ pub fn fetch_covers(
                         break;
                     };
                     let saved = (|| -> Result<PathBuf> {
+                        crate::request_cap::ask("cover", link).map_err(anyhow::Error::msg)?;
                         let response = client
                             .get(link)
                             .timeout(Duration::from_secs(20))
@@ -1281,15 +1282,24 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
                 request = request.header(key.as_str(), value.as_str());
             }
         }
-        if chunked {
-            request = request.header("Range", format!("bytes={start}-{}", start + CHUNK - 1));
+        let range = if chunked {
+            format!("bytes={start}-{}", start + CHUNK - 1)
         } else if start > 0 {
-            request = request.header("Range", format!("bytes={start}-"));
+            format!("bytes={start}-")
+        } else {
+            String::new()
+        };
+        if !range.is_empty() {
+            request = request.header("Range", range.as_str());
         }
+        // Debug test runs: the hard stop for requests to a real service.
+        let number = crate::request_cap::ask("sound", &link.url).map_err(anyhow::Error::msg)?;
+        let asked_at = Instant::now();
         job.lock().requests += 1;
         let mut response = match request.send() {
             Ok(response) => response,
             Err(error) => {
+                crate::request_cap::answered(number, "sound", &link.url, &range, None, 0, asked_at);
                 if may_retry(job, &mut tries, quiet) {
                     crate::logfile::info(format!(
                         "A stream's connection failed ({}); asking again",
@@ -1410,6 +1420,15 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
                 break;
             }
         }
+        crate::request_cap::answered(
+            number,
+            "sound",
+            &link.url,
+            &range,
+            Some(status.as_u16()),
+            at - start,
+            asked_at,
+        );
         if dropped {
             start = resume(ranged);
             continue;
