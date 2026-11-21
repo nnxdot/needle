@@ -37,6 +37,16 @@ struct PlaylistView: View {
     private var id: String { shownID ?? playlist.id }
     private var name: String { detail?.name ?? current?.name ?? playlist.name }
     private var readOnly: Bool { detail?.readOnly ?? current?.readOnly ?? playlist.readOnly }
+    /// A source's playlist (Search, Home): its songs from its source, read-only here.
+    private var sourceList: CataloguePlaylist? { store.streaming.cataloguePlaylist(playlist) }
+    /// Its songs as the source gave them (they play through the source).
+    @State private var sourceSongs: [CatalogueSong]?
+    @State private var late = false
+    /// What can be done to it here (a playlist on Apple Music takes only new songs).
+    private var canRename: Bool { detail?.canRename ?? current?.canRename ?? playlist.canRename }
+    private var canReorder: Bool { detail?.canReorder ?? current?.canReorder ?? playlist.canReorder }
+    private var canRemove: Bool { detail?.canRemoveSongs ?? current?.canRemoveSongs ?? playlist.canRemoveSongs }
+    private var canDelete: Bool { detail?.canDelete ?? current?.canDelete ?? playlist.canDelete }
 
     var body: some View {
         Group {
@@ -59,6 +69,7 @@ struct PlaylistView: View {
         let songs = detail?.songs ?? []
         // Songs picked by a rule, or kept as the server has them: none taken out or moved here.
         let fixed = detail?.rule != nil || readOnly
+        let noRemove = fixed || !canRemove, noMove = fixed || !canReorder
         let beside = wide && pageWidth >= 600
         return List(selection: selecting ? $selected : nil) {
             Group {
@@ -71,12 +82,12 @@ struct PlaylistView: View {
             // Each row keeps its own id (a song can be in a playlist twice), so the row taken
             // out or moved is that one.
             ForEach(Array(Store.rowIDs(songs).enumerated()), id: \.element.id) { i, row in
-                SongRow(song: row.song) { store.play(songs, from: i) }
+                SongRow(song: row.song) { play(songs, from: i) }
                     .tag(row.song.id)
                     // Beside the picture, the rows lie on the page and its glow.
                     .listRowBackground(beside ? Color.clear : nil)
             }
-            .onDelete(perform: fixed ? nil : { rows in
+            .onDelete(perform: noRemove ? nil : { rows in
                 guard let detail else { return }
                 // From the end, so the places before stay right.
                 let taken = rows.sorted(by: >).map { (detail.positions[$0], detail.songs[$0].id) }
@@ -101,7 +112,7 @@ struct PlaylistView: View {
                     if let saves { follow(saves) } else { await reload() }
                 }
             })
-            .onMove(perform: fixed ? nil : { from, to in
+            .onMove(perform: noMove ? nil : { from, to in
                 guard let detail, let first = from.first else { return }
                 let target = to > first ? to - 1 : to
                 let (a, b) = (detail.positions[first], detail.positions[min(target, detail.positions.count - 1)])
@@ -115,6 +126,9 @@ struct PlaylistView: View {
                     }
                 }
             })
+            if sourceList != nil, detail == nil, late {
+                PlaceholderRows(count: 6).listRowSeparator(.hidden).listRowBackground(Color.clear).selectionDisabled()
+            }
         }
         .listStyle(.plain)
         .readableWidth(1180)
@@ -135,10 +149,15 @@ struct PlaylistView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button("Select", systemImage: "checkmark.circle") { selecting = true }
-                        if !readOnly {
+                        if !readOnly, canRename {
                             Button("Edit", systemImage: "pencil") { editing = true }
                         }
-                        if detail?.rule == nil {
+                        if let source = sourceList {
+                            if let list = sourceSongs, !list.isEmpty {
+                                Button("Add to Library", systemImage: "plus.circle") { store.streaming.add(list) }
+                            }
+                            OpenInButton(source: source.source.name, url: source.webUrl)
+                        } else if detail?.rule == nil {
                             Button("Choose a picture", systemImage: "photo") { picking = true }
                             if detail?.artwork != nil {
                                 Button("Use the songs' covers", systemImage: "square.grid.2x2") {
@@ -149,8 +168,10 @@ struct PlaylistView: View {
                                 }
                             }
                         }
-                        Button("Export as a playlist file", systemImage: "square.and.arrow.up") { export() }
-                        if !readOnly {
+                        if sourceList == nil {
+                            Button("Export as a playlist file", systemImage: "square.and.arrow.up") { export() }
+                        }
+                        if !readOnly, canDelete {
                             Divider()
                             Button("Delete Playlist", systemImage: "trash", role: .destructive) { deleting = true }
                         }
@@ -207,7 +228,7 @@ struct PlaylistView: View {
                 .padding(.bottom, 10)
             Text(name).font(.needle(.title2).bold()).multilineTextAlignment(.center)
             about(songs, center: true)
-            if !songs.isEmpty { PlayButtons(songs: songs).padding(.top, 8) }
+            if !songs.isEmpty { PlayButtons(songs: songs, catalogue: sourceSongs).padding(.top, 8) }
         }
     }
 
@@ -222,7 +243,7 @@ struct PlaylistView: View {
                 Text(detail?.rule != nil ? "Smart playlist" : "Playlist").font(.needle(.subheadline).weight(.semibold)).foregroundStyle(.secondary)
                 Text(name).font(.needleTitle(size: 38, relativeTo: .largeTitle)).lineLimit(2).minimumScaleFactor(0.7)
                 about(songs, center: false)
-                if !songs.isEmpty { PlayButtons(songs: songs).padding(.top, 10) }
+                if !songs.isEmpty { PlayButtons(songs: songs, catalogue: sourceSongs).padding(.top, 10) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -240,10 +261,22 @@ struct PlaylistView: View {
         if let rule = detail?.rule {
             Label(rule, systemImage: "gearshape.2").font(.needle(.caption)).foregroundStyle(.secondary)
         }
-        if readOnly {
+        if let source = sourceList?.source ?? (playlist.server ? playlist.source : nil), SourceMark.isCatalogue(source) {
+            // A source's playlist, or one that lives on Apple Music: its mark and name.
+            SourceLine(source: source)
+        } else if readOnly {
             Label("Read-only on the server", systemImage: "server.rack").font(.needle(.caption)).foregroundStyle(.secondary)
         }
-        Text(count(songs.count, "song") + " · " + clock(songs.reduce(0) { $0 + $1.duration })).font(.needle(.footnote)).foregroundStyle(.secondary)
+        if sourceList != nil, detail == nil {
+            // Still coming: nothing is counted yet (never "0 songs").
+            EmptyView()
+        } else if sourceList != nil, songs.isEmpty {
+            Text("\(sourceList?.source.name ?? "The source") gave no songs for this playlist.")
+                .font(.needle(.footnote)).foregroundStyle(.secondary)
+        } else {
+            let seconds = songs.reduce(0) { $0 + $1.duration }
+            Text(count(songs.count, "song") + (seconds > 0 ? " · " + clock(seconds) : "")).font(.needle(.footnote)).foregroundStyle(.secondary)
+        }
     }
 
     private static func positions(_ positions: [UInt32], without rows: IndexSet) -> [UInt32] {
@@ -271,6 +304,7 @@ struct PlaylistView: View {
 
     private func reload() async {
         guard !deleted, !gone else { return }
+        if let source = sourceList { return await reloadSource(source) }
         let id = self.id
         switch await store.attempt({ try $0.playlistDetail(id: id) }) {
         case .success(let read):
@@ -294,6 +328,38 @@ struct PlaylistView: View {
             || current?.artwork != (detail?.artwork ?? detail?.songs.first(where: { $0.artwork != nil })?.artwork) {
             current = await store.load { try $0.playlists().first { $0.id == id } } ?? nil
         }
+    }
+
+    /// A source's playlist, asked of its source when the page opens (a page opened again fills
+    /// at once with the last answer, then asks again). Loading is its own state: placeholder
+    /// rows after 300 ms, never "0 songs".
+    private func reloadSource(_ source: CataloguePlaylist) async {
+        let streaming = store.streaming
+        if let kept = streaming.playlistPages[playlist.id] { show(kept) }
+        let wait = Task { try? await Task.sleep(for: .milliseconds(300)); if !Task.isCancelled { late = true } }
+        let answer = await streaming.playlistPage(source.source.id, source.id)
+        wait.cancel()
+        switch answer {
+        case .success(let page):
+            streaming.playlistPages[playlist.id] = page
+            problem = nil
+            show(page)
+        case .failure(let error):
+            if detail == nil { problem = error.words }
+        }
+    }
+
+    private func show(_ page: CataloguePlaylistPage) {
+        sourceSongs = page.songs
+        detail = PlaylistDetail(id: playlist.id, name: page.playlist.title, description: page.playlist.owner, rule: nil,
+                                songs: store.streaming.songs(page.songs), positions: [], artwork: nil, server: true, readOnly: true,
+                                source: page.playlist.source, canRename: false, canReorder: false, canRemoveSongs: false,
+                                canDelete: false, canAddSongs: false)
+    }
+
+    /// Plays from the row pressed: a source's playlist through its source.
+    private func play(_ songs: [Song], from i: Int) {
+        if let sourceSongs { store.streaming.play(sourceSongs, from: i) } else { store.play(songs, from: i) }
     }
 
     private func export() {
@@ -430,10 +496,16 @@ struct AddToPlaylistView: View {
         List {
             Button { making = true } label: { Label("New playlist", systemImage: "plus") }
             // Only playlists that take songs: not smart ones, nor those read-only on the server.
-            ForEach(playlists.filter { !$0.smart && !$0.readOnly }) { playlist in
+            ForEach(playlists.filter { !$0.smart && !$0.readOnly && $0.canAddSongs }) { playlist in
                 Button {
                     let (id, ids) = (playlist.id, songs.map(\.id))
                     Task {
+                        // A playlist that lives on a service (Apple Music, a server) holds only
+                        // that service's songs: the core says so, in its words.
+                        if let line = await store.load({ $0.playlistRefuses(playlistId: id, songIds: ids) }) ?? nil {
+                            store.message = line
+                            return
+                        }
                         if let saved = await store.ask({ try $0.addToPlaylist(id: id, songs: ids) }) {
                             // Never "Added to" a playlist the songs did not go to.
                             store.told(saved, done: "Added to “\(playlist.name)”")
@@ -479,9 +551,11 @@ struct SelectionActions: ToolbarContent {
                     }
                     store.message = "Added to Favorites"
                 }
-                if songs.contains(where: \.fromServer) {
-                    Button("Keep offline", systemImage: "arrow.down.circle") { store.keepOffline(songs.filter(\.fromServer), keep: true) }
-                    Button("Save to this \(Device.name)", systemImage: "square.and.arrow.down") { store.saveToPhone(songs.filter(\.fromServer)) }
+                // Songs of a source that only streams (the core's word) are left out.
+                let keepable = songs.filter { $0.fromServer && store.streaming.mayKeep($0) }
+                if !keepable.isEmpty {
+                    Button("Keep offline", systemImage: "arrow.down.circle") { store.keepOffline(keepable, keep: true) }
+                    Button("Save to this \(Device.name)", systemImage: "square.and.arrow.down") { store.saveToPhone(keepable) }
                 }
                 if !songs.contains(where: \.fromServer) {
                     Button("Edit Tags", systemImage: "tag") { window.sheet = .tags(songs.map(\.id)) }

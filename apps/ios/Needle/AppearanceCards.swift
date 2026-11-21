@@ -117,7 +117,7 @@ struct AppearanceView: View {
             .id("player")
             Section("The mini player and lists") {
                 toggle("Lyrics in the mini player", "The line being sung, in place of the artist.", "quote.bubble.fill", .pink, \.miniPlayerLyrics)
-                toggle("Mark server songs", "A small server icon beside their artist.", "server.rack", .cyan, \.serverMark)
+                toggle("Mark where songs are from", "A small mark beside a song from a music server, Apple Music, or a plugin.", "server.rack", .cyan, \.serverMark)
                 SketchRow(title: "Song rows", detail: "Compact fits more songs on screen.") {
                     SketchChoice(caption: "Roomy", chosen: app.density != "compact", part: .rowsRoomy) { store.updateApp { $0.density = "comfortable" } }
                     SketchChoice(caption: "Compact", chosen: app.density == "compact", part: .rowsCompact) { store.updateApp { $0.density = "compact" } }

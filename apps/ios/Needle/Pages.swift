@@ -112,6 +112,9 @@ struct HomeView: View {
                         }
                     }
                 }
+                // The sources' shelves (Apple Music while signed in, plugins that are on), at
+                // the end of Home, in Home's own shelves.
+                SourceShelves()
             }
             .padding(.bottom, 24)
         }
@@ -152,6 +155,7 @@ struct HomeView: View {
                 return top.map { TopArtist(name: $0.artist, artwork: (pictures[$0.artist] ?? nil) ?? $0.artwork) }
             } ?? []
         }
+        .task(id: "\(store.libraryVersion)|\(store.streaming.sources.map(\.id))|\(store.streaming.apple.signedIn)") { await store.streaming.loadHome() }
         .refreshable { store.rescan() }
     }
 
@@ -405,16 +409,23 @@ struct ArtistBubble: View {
     let artwork: String?
     /// Search: the words typed, lit in the name.
     var match: String?
+    /// Where it opens: the library's artist page, or a source's artist in the same page.
+    var route: Route?
+    /// A source's artist: its mark beside the name.
+    var source: SongSource?
 
     var body: some View {
         let side = Tiles.bubble(wide)
-        NavigationLink(value: Route.artist(name)) {
+        NavigationLink(value: route ?? Route.artist(name)) {
             VStack(spacing: 7) {
                 Artwork(path: artwork, seed: name, size: 300)
                     .frame(width: side, height: side)
                     .clipShape(.circle)
                     .shadow(color: .black.opacity(0.25), radius: 8, y: 4)
-                Text(litMatches(name, match, accent: store.colors.accent)).font(.needle(.footnote).weight(.medium)).lineLimit(1)
+                HStack(spacing: 4) {
+                    if let source, store.app.serverMark { SourceMark(source: source, size: 10).foregroundStyle(.secondary) }
+                    Text(litMatches(name, match, accent: store.colors.accent)).font(.needle(.footnote).weight(.medium)).lineLimit(1)
+                }
             }
             .frame(width: side + 6)
             .contentShape(.rect)
@@ -582,7 +593,12 @@ struct PlaylistsView: View {
                             // A playlist on a music server, marked as its songs are.
                             // Read-only ones always: they behave differently.
                             if playlist.server && (store.app.serverMark || playlist.readOnly) {
-                                Image(systemName: "server.rack").font(.needle(.caption2)).accessibilityLabel("On your music server")
+                                // Its own place's mark: Apple Music's for one there.
+                                if let source = playlist.source {
+                                    SourceMark(source: source, size: 11)
+                                } else {
+                                    Image(systemName: "server.rack").font(.needle(.caption2)).accessibilityLabel("On your music server")
+                                }
                             }
                             Text(playlist.smart ? "Smart playlist" : count(Int(playlist.songs), "song"))
                             if playlist.readOnly { Text("· Read-only on the server") }
@@ -729,6 +745,19 @@ struct AlbumView: View {
     /// The songs' own artists, where some are not the album's (a wide window's table shows them).
     private var mixedArtists: Bool { songs?.contains { $0.artist != album.artist } ?? false }
 
+    /// The whole album as its source has it (a source's album, or a library album partly added
+    /// from a source): the rows play from it, in its order.
+    @State private var whole: [CatalogueSong]?
+    /// The source's sentence when it could not be asked (with Try again).
+    @State private var problem: String?
+    @State private var tries = 0
+    /// The page has waited 300 ms for its source: placeholder rows show.
+    @State private var late = false
+    /// A source's album: what its tile said.
+    private var source: CatalogueAlbum? { store.streaming.catalogueAlbum(album) }
+    /// Songs of a library album its source has and the library does not yet.
+    private var rest: [CatalogueSong] { (whole ?? []).filter { $0.libraryId == nil } }
+
     init(album: Album) {
         self.album = album
         _colors = State(initialValue: PageColors.cached(album.artwork, seed: album.title + album.artist))
@@ -747,11 +776,22 @@ struct AlbumView: View {
             ForEach(Array((songs ?? []).enumerated()), id: \.element.id) { i, song in
                 SongRow(song: song, number: Int(song.trackNumber > 0 ? song.trackNumber : Int64(i + 1)),
                         albumArtist: mixedArtists ? album.artist : nil) {
-                    store.play(songs ?? [], from: i)
+                    play(from: i)
                 }
                 .tag(song.id)
                 .listRowBackground(Color.clear)
                 .listRowSeparatorTint(look.line)
+            }
+            if let state = sourceState {
+                SourcePageLine(state: state, retry: { problem = nil; tries += 1 })
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .selectionDisabled()
+            } else if songs == nil && late && source != nil {
+                PlaceholderRows(count: max(4, min(12, Int(album.songs))))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .selectionDisabled()
             }
             footer(look)
                 .listRowInsets(EdgeInsets())
@@ -783,12 +823,98 @@ struct AlbumView: View {
                 }
             }
         }
-        .task(id: store.libraryVersion) {
-            let (key, artist) = (album.key, album.artist)
-            songs = await store.load { try $0.albumSongs(key: key) } ?? []
-            more = (await store.load { try $0.artistAlbums(name: artist) } ?? []).filter { $0.key != key }
-        }
+        .task(id: "\(store.libraryVersion)|\(tries)") { await load() }
         .task { colors = await PageColors.of(album.artwork, seed: album.title + album.artist) }
+    }
+
+    /// The album's songs: the library's, or its source's (asked when the page opens; a page
+    /// opened again fills at once with the last answer, then asks again).
+    private func load() async {
+        let streaming = store.streaming
+        if let source {
+            late = false
+            let key = album.key
+            if let kept = streaming.albumPages[key] { fill(kept.songs) }
+            let wait = Task { try? await Task.sleep(for: .milliseconds(300)); if !Task.isCancelled { late = true } }
+            let answer = await streaming.albumPage(source.source.id, source.id)
+            wait.cancel()
+            switch answer {
+            case .success(let page):
+                streaming.albumPages[key] = page
+                problem = nil
+                fill(page.songs)
+            case .failure(let error):
+                if songs == nil { problem = error.words }
+            }
+            return
+        }
+        let (key, artist) = (album.key, album.artist)
+        let own = await store.load { try $0.albumSongs(key: key) } ?? []
+        // A library album whose songs came from a source: the source's whole album, its other
+        // songs in their place (at most 1.5 s is waited, so the list is drawn once, whole).
+        if let from = own.compactMap(\.source).first(where: { SourceMark.isCatalogue($0) }),
+           let info = streaming.sources.first(where: { $0.id == from.id }), streaming.mayAsk(info), info.canAlbum {
+            let ask = Task { () -> [CatalogueSong]? in
+                guard let id = await streaming.find("album", named: album.title, on: from.id),
+                      case .success(let page) = await streaming.albumPage(from.id, id) else { return nil }
+                return page.songs
+            }
+            let raced: [CatalogueSong]?? = await Race.first(ask, within: 1.5)
+            if let done = raced {
+                if let found = done { merge(own, found) } else { songs = own; whole = nil }
+            } else {
+                songs = own
+                if let found = await ask.value { merge(own, found) }
+            }
+        } else {
+            songs = own
+            whole = nil
+        }
+        more = (await store.load { try $0.artistAlbums(name: artist) } ?? []).filter { $0.key != key }
+    }
+
+    private func fill(_ list: [CatalogueSong]) {
+        whole = list
+        songs = store.streaming.songs(list)
+    }
+
+    /// A library album with its source's other songs, in the source's order; the library's own
+    /// rows stay the library's.
+    private func merge(_ own: [Song], _ found: [CatalogueSong]) {
+        let titles = Set(own.map { $0.title.lowercased() })
+        let missing = found.filter { $0.libraryId == nil && !titles.contains($0.title.lowercased()) }
+        guard !missing.isEmpty else { songs = own; whole = nil; return }
+        whole = found
+        var rows: [Song] = []
+        var left = own
+        for c in found {
+            if let at = left.firstIndex(where: { $0.id == c.libraryId || $0.title.lowercased() == c.title.lowercased() }) {
+                rows.append(left.remove(at: at))
+            } else {
+                rows.append(store.streaming.song(c))
+            }
+        }
+        songs = rows + left
+    }
+
+    /// Plays from the row pressed: a source's album (or one partly added) from its source's
+    /// whole list, else the library's rows.
+    private func play(from i: Int) {
+        guard let rows = songs, rows.indices.contains(i) else { return }
+        if let whole, rows.count == whole.count {
+            store.streaming.play(whole, from: i)
+        } else {
+            store.play(rows, from: i)
+        }
+    }
+
+    /// What the page says where its songs would be: its source gave nothing, or the request
+    /// failed (the sentence, and Try again).
+    private var sourceState: SourcePageLine.State? {
+        guard let source, songs?.isEmpty ?? true else { return nil }
+        if let problem { return .failed(problem) }
+        if songs != nil { return .empty("\(source.source.name) gave no songs for this album.") }
+        return nil
     }
 
     private func header(_ look: PageColors) -> some View {
@@ -809,13 +935,14 @@ struct AlbumView: View {
                 Text(album.shownTitle).font(.needle(.title).bold()).multilineTextAlignment(.center)
                 // A button, not a link: a link in a list row is laid out as a row, at the left
                 // with an arrow.
-                Button { window.opening = .artist(album.artist) } label: {
+                Button { openArtist() } label: {
                     Text(album.shownArtist).font(.needle(.title3).weight(.medium)).foregroundStyle(look.ink.opacity(0.82)).multilineTextAlignment(.center)
                 }
                 .buttonStyle(.borderless)
                 .disabled(isPlaceholderArtist(album.artist))
+                if let source { SourceLine(source: source.source, color: look.muted) }
                 Text(details).font(.needle(.footnote).weight(.medium)).foregroundStyle(look.muted)
-                if let songs, !songs.isEmpty { PlayButtons(songs: songs, look: look).padding(.top, 10) }
+                buttons(look).padding(.top, 10)
             }
             .padding(.horizontal, 22)
             // Over the foot of the fading cover.
@@ -841,17 +968,16 @@ struct AlbumView: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text("Album").font(.needle(.subheadline).weight(.semibold)).foregroundStyle(look.muted)
                 Text(album.shownTitle).font(.needleTitle(size: 38, relativeTo: .largeTitle)).lineLimit(2).minimumScaleFactor(0.7)
-                Button { window.opening = .artist(album.artist) } label: {
+                Button { openArtist() } label: {
                     Text(album.shownArtist).font(.needle(.title3).weight(.medium)).foregroundStyle(look.ink.opacity(0.82)).lineLimit(1)
                 }
                 .buttonStyle(.borderless)
                 .hoverEffect(.highlight)
                 .disabled(isPlaceholderArtist(album.artist))
+                if let source { SourceLine(source: source.source, color: look.muted) }
                 Text(([details] + [summary]).filter { !$0.isEmpty }.joined(separator: " · "))
                     .font(.needle(.footnote).weight(.medium)).foregroundStyle(look.muted)
-                if let songs, !songs.isEmpty {
-                    PlayButtons(songs: songs, look: look).padding(.top, 10)
-                }
+                buttons(look).padding(.top, 10)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -867,7 +993,7 @@ struct AlbumView: View {
                 Text(summary).font(.needle(.footnote)).foregroundStyle(look.muted)
                     .padding(.horizontal).padding(.top, 14)
             }
-            if !more.isEmpty, !isPlaceholderArtist(album.artist) {
+            if !more.isEmpty, !isPlaceholderArtist(album.artist), source == nil {
                 SectionTitle(title: "More by \(album.artist)", route: .artist(album.artist))
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: Tiles.gap(wide)) {
@@ -881,8 +1007,34 @@ struct AlbumView: View {
         .padding(.bottom, 30)
     }
 
+    /// Play and Shuffle (from the source's list on a source's album), and Add to Library for
+    /// what is not in the library yet.
+    @ViewBuilder
+    private func buttons(_ look: PageColors) -> some View {
+        if let songs, !songs.isEmpty {
+            VStack(alignment: beside ? .leading : .center, spacing: 10) {
+                PlayButtons(songs: songs, look: look, catalogue: whole)
+                if source != nil, let whole, whole.contains(where: { $0.libraryId == nil }) {
+                    AddToLibraryPill(songs: whole.filter { $0.libraryId == nil }, rest: whole.contains { $0.libraryId != nil })
+                } else if source == nil, !rest.isEmpty {
+                    AddToLibraryPill(songs: rest, rest: true)
+                }
+            }
+        }
+    }
+
+    /// The album's artist: the source's artist for a source's album.
+    private func openArtist() {
+        if let source {
+            window.opening = .sourceArtist(source.source.id, source.artistId, album.artist)
+        } else {
+            window.opening = .artist(album.artist)
+        }
+    }
+
     private var details: String {
         var parts: [String] = []
+        if let source, let label = Streaming.releaseLabel(source.release) { parts.append(label) }
         if album.year > 0 { parts.append(String(album.year)) }
         // The format (the core's text, "FLAC 24/48"), when every song has the same one.
         let text = { (song: Song) in song.quality.isEmpty ? song.format.uppercased() : song.quality }
@@ -894,6 +1046,13 @@ struct AlbumView: View {
 
     /// What the page lists (songs whose files are gone are left out).
     private var summary: String {
+        // A source's album says nothing until its songs are here (never "0 songs"), and its
+        // own line when it has none.
+        if source != nil {
+            guard let songs, !songs.isEmpty else { return "" }
+            let seconds = songs.reduce(0) { $0 + $1.duration }
+            return seconds > 0 ? "\(count(songs.count, "song")), \(clock(seconds))" : count(songs.count, "song")
+        }
         guard let songs else { return "\(count(Int(album.songs), "song")), \(clock(album.duration))" }
         if songs.isEmpty { return "These songs are not on this \(Device.name)." }
         return "\(count(songs.count, "song")), \(clock(songs.reduce(0) { $0 + $1.duration }))"
@@ -951,6 +1110,9 @@ struct ArtistView: View {
     @Environment(\.zoomScope) private var scope
     @Environment(\.wide) private var wide
     let name: String
+    /// A source's artist: the same page, filled from the source (DESIGN part 10: an artist only
+    /// in a source and one partly in the library are the same page).
+    let from: SourceRef?
     @State private var top: [Song] = []
     @State private var albums: [Album]?
     @State private var photo: String?
@@ -965,35 +1127,68 @@ struct ArtistView: View {
     @State private var pageHeight: CGFloat = 0
     /// The artists that sound nearest to them, for a blend (nil while they are measured).
     @State private var similar: [String]?
+    /// A source's artist: its page as the source gave it, the sentence when it failed, and
+    /// whether 300 ms have passed (placeholder rows).
+    @State private var page: CatalogueArtistPage?
+    @State private var problem: String?
+    @State private var tries = 0
+    @State private var late = false
+    /// A library artist: "More from <source>" for each source that has more of them.
+    @State private var more: [CatalogueArtistPage] = []
 
-    init(name: String) {
+    struct SourceRef: Hashable {
+        let source: String
+        let id: String
+    }
+
+    init(name: String, from: SourceRef? = nil) {
         self.name = name
-        _colors = State(initialValue: PageColors.cached(key: "artist:" + name))
+        self.from = from
+        _colors = State(initialValue: PageColors.cached(key: "artist:" + (from.map { $0.source + ":" } ?? "") + name))
     }
 
     /// Not a real artist: songs without one. Nothing is looked up for it.
     private var placeholder: Bool { isPlaceholderArtist(name) }
+
+    private var sourceInfo: CatalogueSource? { from.flatMap { f in store.streaming.sources.first { $0.id == f.source } } }
 
     var body: some View {
         let look = store.app.coverColors ? colors ?? .plain(store.colors) : .plain(store.colors)
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 header(look)
+                if from != nil, let source = page?.artist.source ?? sourceInfo?.source {
+                    SourceLine(source: source, color: look.muted)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 10)
+                }
                 if let latest { featured(latest, look) }
                 if !top.isEmpty {
                     SectionTitle(title: "Top Songs")
                     VStack(spacing: wide ? 2 : 10) {
                         ForEach(Array(top.prefix(5).enumerated()), id: \.element.id) { i, song in
-                            SongRow(song: song) { store.play(top, from: i) }
+                            SongRow(song: song) { playTop(from: i) }
                         }
                     }
                     .padding(.horizontal, Tiles.margin(wide))
                     .padding(.top, 8)
                 }
+                if from != nil, top.isEmpty, albums?.isEmpty ?? true {
+                    sourceState
+                        .padding(.horizontal, Tiles.margin(wide))
+                        .padding(.top, 18)
+                }
                 if let albums, !albums.isEmpty {
                     SectionTitle(title: "Albums")
                     AlbumGrid(albums: albums, shelf: "albums").padding(.top, 10)
                 }
+                if let page, !page.appearsOn.isEmpty {
+                    SectionTitle(title: "Appears On")
+                    Shelf {
+                        ForEach(page.appearsOn.prefix(24), id: \.key) { AlbumTile(album: store.streaming.album($0), shelf: "appears on") }
+                    }
+                }
+                ForEach(more, id: \.artist.key) { MoreFromSource(page: $0) }
             }
             .padding(.bottom, 24)
         }
@@ -1007,43 +1202,177 @@ struct ArtistView: View {
         .navigationTitle(pastHeader ? name : "")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if !placeholder {
+            if let from {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        if let page, !page.songs.isEmpty {
+                            Button("Add Their Songs to Library", systemImage: "plus.circle") { addAll(from) }
+                        }
+                        OpenInButton(source: page?.artist.source.name ?? sourceInfo?.name ?? "", url: page?.artist.webUrl ?? "")
+                    } label: { Image(systemName: "ellipsis") }
+                    .tint(look.ink)
+                }
+            } else if !placeholder {
                 ToolbarItem(placement: .topBarTrailing) {
                     ArtistPicturesMenu(name: name) { pictures += 1 }
                 }
             }
         }
-        .task(id: "\(store.libraryVersion)|\(pictures)") {
-            let name = name
-            top = await store.load { try $0.artistSongs(name: name) } ?? []
-            albums = await store.load { try $0.artistAlbums(name: name) } ?? []
-            // The colour at once, from their first album; the picture's when it comes (a first
-            // visit downloads it).
-            if colors == nil { colors = await PageColors.of(albums?.first?.artwork, seed: name) }
-            guard !placeholder else { return }
-            async let wide = store.load { $0.artistBanner(name: name) }
-            async let portrait = store.load { $0.artistPhoto(name: name) }
-            (banner, photo) = (await wide ?? nil, await portrait ?? nil)
-            colors = await PageColors.of(picture, seed: name)
-            if let colors { PageColors.keep(colors, as: "artist:" + name) }
+        .task(id: "\(store.libraryVersion)|\(pictures)|\(tries)") {
+            if let from { await loadSource(from) } else { await loadLibrary() }
         }
         // Similar artists measure the whole library: once for the page, as on the Mac.
         .task(id: name) {
+            guard from == nil else { similar = []; return }
             let name = name
             similar = await store.load { $0.similarArtists(artist: name) } ?? []
         }
         // The logo on its own: it shows as soon as it is found, not after the pictures.
         .task(id: "\(store.libraryVersion)|\(pictures)") {
-            guard !placeholder else { return }
+            guard !placeholder, from == nil else { return }
             let name = name
             let found = await store.load { $0.artistLogo(name: name) } ?? nil
             if !Task.isCancelled { logo = found }
         }
     }
 
-    /// All their songs, for Play and Shuffle (the page lists only the top ones).
+    // MARK: Loading
+
+    private func loadLibrary() async {
+        let name = name
+        top = await store.load { try $0.artistSongs(name: name) } ?? []
+        albums = await store.load { try $0.artistAlbums(name: name) } ?? []
+        // The colour at once, from their first album; the picture's when it comes (a first
+        // visit downloads it).
+        if colors == nil { colors = await PageColors.of(albums?.first?.artwork, seed: name) }
+        guard !placeholder else { return }
+        async let wide = store.load { $0.artistBanner(name: name) }
+        async let portrait = store.load { $0.artistPhoto(name: name) }
+        (banner, photo) = (await wide ?? nil, await portrait ?? nil)
+        colors = await PageColors.of(picture, seed: name)
+        if let colors { PageColors.keep(colors, as: "artist:" + name) }
+        more = await moreFromSources()
+    }
+
+    /// A source's artist, asked of its source when the page opens (a page opened again fills
+    /// at once with the last answer, then asks again).
+    private func loadSource(_ from: SourceRef) async {
+        let streaming = store.streaming
+        let key = from.source + ":" + from.id
+        late = false
+        if let kept = streaming.artistPages[key] { fill(kept) }
+        let wait = Task { try? await Task.sleep(for: .milliseconds(300)); if !Task.isCancelled { late = true } }
+        var id = from.id
+        // No id (a song that came without one): the artist of that name on the source.
+        if id.isEmpty { id = await streaming.find("artist", named: name, on: from.source) ?? "" }
+        guard !id.isEmpty else {
+            wait.cancel()
+            problem = "\(sourceInfo?.name ?? "The source") has no artist named “\(name)”."
+            return
+        }
+        let answer = await streaming.artistPage(from.source, id)
+        wait.cancel()
+        switch answer {
+        case .success(let found):
+            streaming.artistPages[key] = found
+            problem = nil
+            fill(found)
+            colors = await PageColors.of(picture, seed: name)
+        case .failure(let error):
+            if page == nil { problem = error.words }
+        }
+    }
+
+    private func fill(_ found: CatalogueArtistPage) {
+        let streaming = store.streaming
+        page = found
+        top = streaming.songs(found.songs)
+        // Albums, then singles and EPs (their tiles say so).
+        albums = (found.albums + found.singles).map(streaming.album)
+        photo = found.artist.cover.isEmpty ? nil : found.artist.cover
+    }
+
+    /// "More from <source>": each source this library artist's songs came from, asked for the
+    /// rest of the artist (once, when the page opens). Songs and albums already in the library
+    /// are left out. With no network the library's part shows alone, with no error.
+    private func moreFromSources() async -> [CatalogueArtistPage] {
+        let streaming = store.streaming
+        let quoted = "\"" + name.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+        let rule = "(artist = \(quoted) or album_artist = \(quoted)) and path starts with \"\(SourceIDs.scheme)\""
+        let rows = await store.load { try $0.searchSongsPage(query: rule, offset: 0, size: 1000) } ?? []
+        var seen: [String] = []
+        for row in rows { if let s = row.source, SourceMark.isCatalogue(s), !seen.contains(s.id) { seen.append(s.id) } }
+        let ownTitles = Set(rows.map { $0.title.lowercased() } + top.map { $0.title.lowercased() })
+        let ownAlbums = Set((albums ?? []).map { $0.title.lowercased() })
+        var found: [CatalogueArtistPage] = []
+        for id in seen {
+            guard let info = streaming.sources.first(where: { $0.id == id }), info.canArtist, streaming.mayAsk(info),
+                  let artistID = await streaming.find("artist", named: name, on: id),
+                  case .success(var page) = await streaming.artistPage(id, artistID) else { continue }
+            page.songs.removeAll { $0.libraryId != nil || ownTitles.contains($0.title.lowercased()) }
+            page.albums.removeAll { ownAlbums.contains($0.title.lowercased()) }
+            page.singles.removeAll { ownAlbums.contains($0.title.lowercased()) }
+            if !(page.songs.isEmpty && page.albums.isEmpty && page.singles.isEmpty) { found.append(page) }
+        }
+        return found
+    }
+
+    // MARK: Playing
+
+    /// All their songs, for Play and Shuffle (the page lists only the top ones): a source's
+    /// artist from the source's whole list (the songs that can play).
     private func playAll(shuffled: Bool) {
-        store.playArtist(name, shuffled: shuffled)
+        guard let from else { store.playArtist(name, shuffled: shuffled); return }
+        let id = page?.artist.id ?? from.id
+        Task {
+            switch await store.streaming.artistSongs(from.source, id) {
+            case .success(let songs) where !songs.isEmpty:
+                store.streaming.play(songs, from: songs.firstIndex(where: \.playable) ?? 0, shuffled: shuffled)
+            case .failure(let error): store.message = error.words
+            default: break
+            }
+        }
+    }
+
+    private func playTop(from i: Int) {
+        if let page { store.streaming.play(page.songs, from: i) } else { store.play(top, from: i) }
+    }
+
+    private func addAll(_ from: SourceRef) {
+        let id = page?.artist.id ?? from.id
+        Task {
+            if case .success(let songs) = await store.streaming.artistSongs(from.source, id) { store.streaming.add(songs) }
+        }
+    }
+
+    private func startRadio() {
+        if let from, let page {
+            let (source, id) = (from.source, page.artist.id)
+            store.message = "Starting radio from \(name)"
+            Task {
+                if let songs = await store.ask({ try $0.catalogueRadio(source: source, seedKind: "artist", seedId: id) }), !songs.isEmpty {
+                    store.streaming.play(songs, from: 0)
+                }
+            }
+            return
+        }
+        let name = name
+        store.run { $0.startArtistRadio(name: name) }
+        store.playedWhenReady()
+        store.message = "Starting radio from \(name)"
+    }
+
+    /// Where a source's page has no rows: still loading (placeholder rows after 300 ms), what
+    /// the source gave (nothing), or the sentence of a failed request with Try again.
+    @ViewBuilder
+    private var sourceState: some View {
+        if let problem {
+            SourcePageLine(state: .failed(problem)) { self.problem = nil; tries += 1 }
+        } else if page != nil {
+            SourcePageLine(state: .empty("\(page?.artist.source.name ?? "The source") gave no songs for this artist."), retry: {})
+        } else if late {
+            PlaceholderRows(count: 5)
+        }
     }
 
     /// At the top: a wide picture of them, or their photo, or else their first album's cover.
@@ -1064,6 +1393,9 @@ struct ArtistView: View {
         let part: CGFloat = wide ? 0.5 : 0.6
         return pageHeight > 0 ? max(300, min(most, pageHeight * part)) : most
     }
+
+    /// Radio: a library artist's (held: a blend), or the source's where it has one.
+    private var hasRadio: Bool { from == nil || sourceInfo?.canRadio == true }
 
     /// As Apple Music's: the picture tall across the top, the logo (or name) in the middle
     /// near its foot, and under it a large Play between Shuffle and Radio.
@@ -1116,31 +1448,36 @@ struct ArtistView: View {
                             .buttonStyle(Pressable())
                             .accessibilityLabel("Play")
                             // A tap starts their radio; held, it offers a blend with an
-                            // artist that sounds near them (the Mac's Blend button).
-                            Menu {
-                                Section("Blend with another artist") {
-                                    if let similar {
-                                        if similar.isEmpty { Text("No other artists are measured yet.") }
-                                        ForEach(similar, id: \.self) { other in
-                                            Button(other, systemImage: "circle.lefthalf.filled") { store.blend(name, other) }
+                            // artist that sounds near them (the Mac's Blend button). A source's
+                            // artist: the source's radio, where it has one.
+                            if hasRadio {
+                                Menu {
+                                    if from == nil {
+                                        Section("Blend with another artist") {
+                                            if let similar {
+                                                if similar.isEmpty { Text("No other artists are measured yet.") }
+                                                ForEach(similar, id: \.self) { other in
+                                                    Button(other, systemImage: "circle.lefthalf.filled") { store.blend(name, other) }
+                                                }
+                                            } else {
+                                                Text("Listening for similar artists…")
+                                            }
                                         }
-                                    } else {
-                                        Text("Listening for similar artists…")
                                     }
+                                } label: {
+                                    Image(systemName: "dot.radiowaves.left.and.right").font(.needle(.title3).weight(.semibold)).frame(width: 34, height: 34)
+                                } primaryAction: {
+                                    startRadio()
                                 }
-                            } label: {
-                                Image(systemName: "dot.radiowaves.left.and.right").font(.needle(.title3).weight(.semibold)).frame(width: 34, height: 34)
-                            } primaryAction: {
-                                let name = name
-                                store.run { $0.startArtistRadio(name: name) }
-                                store.playedWhenReady()
-                                store.message = "Starting radio from \(name)"
+                                .menuStyle(.button)
+                                .buttonStyle(.glass)
+                                .buttonBorderShape(.circle)
+                                .accessibilityLabel("Radio")
+                                .accessibilityHint(from == nil ? "Hold for a blend with another artist" : "")
+                            } else {
+                                // The room stays, so Play stays in the middle.
+                                Color.clear.frame(width: 34 + 24, height: 34)
                             }
-                            .menuStyle(.button)
-                            .buttonStyle(.glass)
-                            .buttonBorderShape(.circle)
-                            .accessibilityLabel("Radio")
-                            .accessibilityHint("Hold for a blend with another artist")
                         }
                     }
                     .disabled(top.isEmpty)

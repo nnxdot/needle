@@ -32,7 +32,7 @@ struct MiniPlayer: View {
                             }
                         }
                     VStack(alignment: .leading, spacing: 0) {
-                        Text(song?.title ?? "Not Playing").font(.needle(.subheadline).weight(.semibold)).lineLimit(1)
+                        Text(song?.shown ?? "Not Playing").font(.needle(.subheadline).weight(.semibold)).lineLimit(1)
                         if placement != .inline, let song {
                             if store.app.miniPlayerLyrics, !lines.isEmpty {
                                 MiniLyricLine(lines: lines)
@@ -86,8 +86,10 @@ struct MiniPlayer: View {
             let id = song.id
             found = await store.load { try $0.lyrics(id: id) } ?? nil
         }
-        guard !Task.isCancelled, song.id == store.playback?.current?.id, let found, !found.instrumental else { return }
-        lines = found.lines
+        guard !Task.isCancelled, song.id == store.playback?.current?.id, let found, !found.instrumental,
+              found.itemId.isEmpty || found.itemId == song.id else { return }
+        // Lines are lit only when they carry times (`timed`).
+        lines = found.timed ? found.lines : []
     }
 }
 
@@ -356,7 +358,7 @@ struct SeekBar: View {
             .motion(.spring(response: 0.3, dampingFraction: 0.7), value: dragged == nil)
             .accessibilityElement()
             .accessibilityLabel("Position")
-            .accessibilityValue("\(clock(position)) of \(clock(duration))")
+            .accessibilityValue(duration > 0 ? "\(clock(position)) of \(clock(duration))" : "Length not known")
             .accessibilityAdjustableAction { direction in
                 switch direction {
                 case .increment: store.jumpBy(10)
@@ -365,15 +367,23 @@ struct SeekBar: View {
                 }
             }
             HStack {
-                Text(clock(position))
+                // A length not known yet: no time at all (never "0:00"), and no knob.
+                Text(duration > 0 ? clock(position) : " ")
                 Spacer()
-                // The core's format text ("FLAC 24/48", "MP3 320"), or the bare format.
-                if let song = store.playback?.current, case let format = song.quality.isEmpty ? song.format : song.quality, !format.isEmpty {
-                    Text(format).font(.needle(.caption2).weight(.bold)).padding(.horizontal, 6).padding(.vertical, 2)
-                        .overlay(Capsule().stroke(.secondary, lineWidth: 1))
+                HStack(spacing: 6) {
+                    // Where the song is from (a music server, Apple Music, a plugin), beside the
+                    // format chip.
+                    if store.app.serverMark, let source = store.playback?.current?.source {
+                        SourceMark(source: source, size: 11)
+                    }
+                    // The core's format text ("FLAC 24/48", "MP3 320"), or the bare format.
+                    if let song = store.playback?.current, case let format = song.quality.isEmpty ? song.format : song.quality, !format.isEmpty {
+                        Text(format).font(.needle(.caption2).weight(.bold)).padding(.horizontal, 6).padding(.vertical, 2)
+                            .overlay(Capsule().stroke(.secondary, lineWidth: 1))
+                    }
                 }
                 Spacer()
-                Text("-" + clock(max(0, duration - position)))
+                Text(duration > 0 ? "-" + clock(max(0, duration - position)) : " ")
             }
             .font(.needle(.caption).weight(.semibold).monospacedDigit())
             .foregroundStyle(contrast.quiet)
@@ -389,7 +399,8 @@ struct SeekBar: View {
                 }
                 // A server song's shape is measured once its whole file is here: the plain line
                 // until then, asked again every 10 s.
-                guard song.fromServer else { return }
+                // An outside song (Apple Music) has no sound here to measure.
+                guard song.fromServer, !store.resting(.realVisualizer) else { return }
                 try? await Task.sleep(for: .seconds(10))
             }
         }
@@ -742,7 +753,8 @@ struct LyricsPane: View {
     var body: some View {
         Group {
             if let lyrics, !lyrics.lines.isEmpty {
-                if store.app.liveLyrics { timed(lyrics.lines) } else { plain(lyrics.lines.map(\.text).joined(separator: "\n")) }
+                // Lines are lit only when they carry times (`timed`); else they show as plain words.
+                if store.app.liveLyrics, lyrics.timed { timed(lyrics.lines) } else { plain(lyrics.lines.map(\.text).joined(separator: "\n")) }
             } else if let lyrics, !lyrics.plain.isEmpty {
                 plain(lyrics.plain)
             } else if loaded {
@@ -826,6 +838,8 @@ struct LyricsPane: View {
         }
         // The song changed while these were looked up: they are the last song's.
         guard !Task.isCancelled, song.id == store.playback?.current?.id else { return }
+        // An answer for another item (one that started meanwhile) is not this one's.
+        if let found, !found.itemId.isEmpty, found.itemId != song.id { return }
         online = isOnline
         lyrics = found
         loaded = true
@@ -1125,6 +1139,11 @@ struct SpeakersView: View {
             } footer: {
                 Text("Headphones and speakers near this \(Device.name).")
             }
+            // Needle's own speakers rest for a song they cannot play (an outside player's): the
+            // system's AirPlay and Bluetooth above still work for it.
+            if let rest = store.restLine(.speakers) {
+                Section { Text(rest).foregroundStyle(.secondary) }
+            }
             Section {
                 Toggle(isOn: $phone) { Label("This \(Device.name)", systemImage: Device.symbol) }
                 if let all {
@@ -1145,6 +1164,7 @@ struct SpeakersView: View {
             } footer: {
                 Text("Needle's own speakers on your network. Choose one, or several to play on all at once.")
             }
+            .disabled(store.resting(.speakers))
             // As on the Mac: a group playing now is timed while it plays.
             if !members.isEmpty {
                 Section {
@@ -1239,6 +1259,9 @@ struct TimingView: View {
     @State private var words = false
     /// Something changed since it opened.
     @State private var dirty = false
+    /// The song an edit saves to (the core's `belongs_to`: a video showing its song's lyrics
+    /// saves to the song).
+    @State private var belongsTo: String?
     @State private var taps = 0
 
     var body: some View {
@@ -1294,6 +1317,7 @@ struct TimingView: View {
         .task {
             let id = song.id
             let found = await store.load { try $0.lyrics(id: id) } ?? nil
+            if let to = found?.belongsTo, !to.isEmpty { belongsTo = to }
             if let found, !found.lines.isEmpty || !found.plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 begin(LyricTimer(lyrics: found, text: ""), dirty: false)
             }
@@ -1315,7 +1339,11 @@ struct TimingView: View {
                 Spacer()
                 TimingClock(duration: song.duration, playing: thisSong, progress: false)
             }
-            if thisSong {
+            if store.resting(.timingEditor) {
+                // The song playing now cannot be timed (its player does not tell its time
+                // exactly): this waits, with the work kept, and never closes by itself.
+                Text(Resting.waiting(store.playingFrom)).font(.needle(.footnote)).foregroundStyle(colors.muted)
+            } else if thisSong {
                 TimingClock(duration: song.duration, playing: true, progress: true)
             } else {
                 Button("Play it from the start", systemImage: "play.fill") { store.play([song]) }
@@ -1461,7 +1489,7 @@ struct TimingView: View {
 
     private func save() {
         guard let timer else { return }
-        let id = song.id
+        let id = belongsTo ?? song.id
         Task {
             guard let saved = await store.ask({ try $0.saveLyricTimer(id: id, timer: timer) }) else { return }
             if saved {

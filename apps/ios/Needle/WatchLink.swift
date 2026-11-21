@@ -61,7 +61,7 @@ final class WatchLink: NSObject, WCSessionDelegate {
             if let path = song?.artwork { cover = await Covers.load(path, size: 160)?.jpegData(compressionQuality: 0.7) }
         }
         var context: [String: Any] = [
-            "title": song?.title ?? "", "artist": song?.artist ?? "",
+            "title": song.map { $0.shownTitle.isEmpty ? $0.title : $0.shownTitle } ?? "", "artist": song?.artist ?? "",
             "playing": playing, "favorite": favorite,
             "position": store?.clock.position ?? playback?.position ?? 0, "duration": song?.duration ?? 0,
             "speed": speed,

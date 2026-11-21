@@ -90,7 +90,7 @@ struct FloatingPlayer: View {
                             }
                         }
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(song?.title ?? "").font(.needle(.subheadline).weight(.semibold)).lineLimit(1)
+                        Text(song?.shown ?? "").font(.needle(.subheadline).weight(.semibold)).lineLimit(1)
                         if store.app.miniPlayerLyrics, !lines.isEmpty {
                             MiniLyricLine(lines: lines)
                         } else {
@@ -158,8 +158,10 @@ struct FloatingPlayer: View {
             let id = song.id
             found = await store.load { try $0.lyrics(id: id) } ?? nil
         }
-        guard !Task.isCancelled, song.id == store.playback?.current?.id, let found, !found.instrumental else { return }
-        lines = found.lines
+        guard !Task.isCancelled, song.id == store.playback?.current?.id, let found, !found.instrumental,
+              found.itemId.isEmpty || found.itemId == song.id else { return }
+        // Lines are lit only when they carry times (`timed`).
+        lines = found.timed ? found.lines : []
     }
 }
 
