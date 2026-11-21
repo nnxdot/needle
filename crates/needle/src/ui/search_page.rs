@@ -127,7 +127,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 }
 
 /// The words whose letters are lit in names: none for a rule.
-fn lit_words(text: &str) -> Vec<String> {
+pub(super) fn lit_words(text: &str) -> Vec<String> {
     if text.contains(['=', '<', '>', '(', ')', '"']) {
         return vec![];
     }
@@ -237,6 +237,76 @@ fn decade_tiles(library: &Library) -> Vec<BrowseTile> {
 /// The rule that finds a decade's songs, by its first year.
 fn decade_rule(year: i64) -> String {
     format!("year >= {year} and year < {}", year + 10)
+}
+
+/// Test builds: the element's top, for the Search arrival run (`e2e::search_arrive_run`).
+pub(super) fn place_note(key: &str) -> Option<AnyElement> {
+    #[cfg(debug_assertions)]
+    if super::e2e::PLACES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some()
+    {
+        let key = key.to_string();
+        return Some(
+            canvas(
+                move |b: Bounds<Pixels>, _, _| super::e2e::note_place(&key, f32::from(b.top())),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full()
+            .into_any_element(),
+        );
+    }
+    let _ = key;
+    None
+}
+
+/// Search's tile, the library's and each source's (and Home's source shelves): the picture
+/// (lifting on hover with its glow), its play button, the title (centred when round), the line
+/// under it. One frame, so a source's tile is the library's, not a look-alike.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn tile_shell(
+    id: ElementId,
+    size: f32,
+    round: bool,
+    art: AnyElement,
+    play: Option<AnyElement>,
+    glow: Option<Vec<BoxShadow>>,
+    title: AnyElement,
+    line: Option<AnyElement>,
+) -> Stateful<Div> {
+    let corner = if round { px(size) } else { px(8.) };
+    div()
+        .id(id)
+        .group("tile")
+        .w(px(size))
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .cursor_pointer()
+        .child(
+            div()
+                .relative()
+                .mb_2()
+                .rounded(corner)
+                .shadow_md()
+                .when_some(glow, |el, glow| {
+                    el.group_hover("tile", move |s| s.top(px(-2.)).shadow(glow.clone()))
+                })
+                .child(div().rounded(corner).overflow_hidden().child(art))
+                .children(play),
+        )
+        .child(
+            div()
+                .text_size(px(13.5))
+                .font_weight(FontWeight::MEDIUM)
+                .truncate()
+                .when(round, |el| el.text_center())
+                .child(title),
+        )
+        .children(line)
 }
 
 impl AppView {
@@ -507,14 +577,9 @@ impl AppView {
                     SearchTab::Lyrics => self.lyrics_found(&text, &found.lyrics, cx),
                 }
             };
-            // New results fade in; the old ones stayed until now.
-            motion::fade(
-                div().child(shown).children(sources),
-                ("search-found", self.found_shown as usize),
-                180,
-                cx,
-                |el, t, _| el.opacity(0.25 + 0.75 * t),
-            )
+            // Each row, tile and title comes in once, when it is new (`arrive`); what stays
+            // from the answer before stays still. No fade of the whole page for each letter.
+            div().child(shown).children(sources).into_any_element()
         } else {
             div().into_any_element()
         };
@@ -1043,17 +1108,29 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let wide = content >= WIDE;
-        let best = found
-            .best
-            .as_ref()
-            .map(|b| self.best_card(b, words, wide, cx));
+        let best = found.best.as_ref().map(|b| {
+            let key = match b {
+                Best::Song(t) => format!("song:{}", t.id),
+                Best::Album(a) => format!("album:{}", a.key),
+                Best::Artist(a) => format!("artist:{}", a.name),
+            };
+            super::catalogue_ui::arrive(
+                div().child(self.best_card(b, words, wide, cx)),
+                ("found-best", key),
+                cx,
+            )
+        });
         let songs = (!found.songs.is_empty()).then(|| {
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .child(self.part_head("Songs", Some((found.song_count, SearchTab::Songs)), cx))
+                .child(super::catalogue_ui::arrive(
+                    self.part_head("Songs", Some((found.song_count, SearchTab::Songs)), cx),
+                    "found-part-songs",
+                    cx,
+                ))
                 .children(
                     found
                         .songs
@@ -1076,7 +1153,7 @@ impl AppView {
                 .zip(&found.albums)
                 .enumerate()
                 .map(|(j, (g, a))| {
-                    self.search_tile(
+                    let tile = self.search_tile(
                         9_000 + j,
                         g,
                         false,
@@ -1084,17 +1161,21 @@ impl AppView {
                         ("album", a.key.clone()),
                         TILE,
                         cx,
-                    )
-                    .into_any_element()
+                    );
+                    super::catalogue_ui::arrive(tile, ("found-album", &a.key), cx)
                 })
                 .collect();
             div()
                 .pt_6()
-                .child(div().px_8().child(self.part_head(
-                    "Albums",
-                    Some((found.album_count, SearchTab::Albums)),
+                .child(super::catalogue_ui::arrive(
+                    div().px_8().child(self.part_head(
+                        "Albums",
+                        Some((found.album_count, SearchTab::Albums)),
+                        cx,
+                    )),
+                    "found-part-albums",
                     cx,
-                )))
+                ))
                 .child(self.shelf_row(90, tiles, cx))
         });
         let artist_tiles = |size: f32, cx: &mut Context<Self>| -> Vec<AnyElement> {
@@ -1103,7 +1184,7 @@ impl AppView {
                 .zip(&found.artists)
                 .enumerate()
                 .map(|(j, (g, a))| {
-                    self.search_tile(
+                    let tile = self.search_tile(
                         9_500 + j,
                         g,
                         true,
@@ -1111,8 +1192,8 @@ impl AppView {
                         ("artist", a.name.clone()),
                         size,
                         cx,
-                    )
-                    .into_any_element()
+                    );
+                    super::catalogue_ui::arrive(tile, ("found-artist", &a.name), cx)
                 })
                 .collect()
         };
@@ -1120,19 +1201,22 @@ impl AppView {
             div()
                 .flex()
                 .flex_col()
-                .child(self.part_head(
-                    "In the lyrics",
-                    Some((found.lyric_count, SearchTab::Lyrics)),
+                .child(super::catalogue_ui::arrive(
+                    self.part_head(
+                        "In the lyrics",
+                        Some((found.lyric_count, SearchTab::Lyrics)),
+                        cx,
+                    ),
+                    "found-part-lyrics",
                     cx,
                 ))
-                .children(
-                    found
-                        .lyrics
-                        .iter()
-                        .take(LYRICS)
-                        .enumerate()
-                        .map(|(i, m)| self.lyric_row(i, text, m, cx)),
-                )
+                .children(found.lyrics.iter().take(LYRICS).enumerate().map(|(i, m)| {
+                    super::catalogue_ui::arrive(
+                        self.lyric_row(i, text, m, cx),
+                        ("found-lyric", &m.track.id, &m.line),
+                        cx,
+                    )
+                }))
         };
         let (has_artists, has_lyrics) = (!found.artists.is_empty(), !found.lyrics.is_empty());
         // Artists and the lyrics share one line when there is room for both.
@@ -1151,7 +1235,11 @@ impl AppView {
                             .flex_shrink_0()
                             .flex()
                             .flex_col()
-                            .child(self.part_head("Artists", None, cx))
+                            .child(super::catalogue_ui::arrive(
+                                self.part_head("Artists", None, cx),
+                                "found-part-artists",
+                                cx,
+                            ))
                             .child(
                                 div()
                                     .id("search-artists-line")
@@ -1168,7 +1256,11 @@ impl AppView {
                 let tiles = artist_tiles(TILE, cx);
                 div()
                     .pt_6()
-                    .child(div().px_8().child(self.part_head("Artists", None, cx)))
+                    .child(super::catalogue_ui::arrive(
+                        div().px_8().child(self.part_head("Artists", None, cx)),
+                        "found-part-artists",
+                        cx,
+                    ))
                     .child(self.shelf_row(91, tiles, cx))
             });
             let lyrics = has_lyrics.then(|| div().px_8().pt_6().child(lyric_rows(cx)));
@@ -1620,45 +1712,30 @@ impl AppView {
     ) -> Stateful<Div> {
         let p = pal(cx);
         let open = group.page.clone();
-        div()
-            .id(("search-tile", index))
-            .group("tile")
-            .w(px(size))
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .cursor_pointer()
-            .child(
-                div()
-                    .relative()
-                    .mb_2()
-                    .rounded(if round { px(size) } else { px(8.) })
-                    .shadow_md()
-                    .child(if round {
-                        self.artist_photo(&group.title, size, cx)
-                    } else {
-                        cover(group.artwork.as_deref(), &group.seed, size, cx)
-                    })
-                    .when(size >= TILE, |el| {
-                        el.child(self.cover_play(index, group.page.clone(), size, cx))
-                    }),
-            )
-            .child(
-                div()
-                    .text_size(px(13.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .truncate()
-                    .when(round, |el| el.text_center())
-                    .child(lit(&group.title, words, p.accent)),
-            )
-            .when(!round || size >= TILE, |el| {
-                el.child(self.group_line(group, round, cx))
-            })
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.remember_search(remember.0, &remember.1);
-                this.navigate(open.clone(), window, cx);
-            }))
+        let art = if round {
+            self.artist_photo(&group.title, size, cx)
+        } else {
+            super::widgets::cover_in(group.artwork.as_deref(), false, &group.seed, size, cx)
+        };
+        let glow = (!round && super::motion::enabled(cx))
+            .then(|| self.cover_glow(group.artwork.as_deref(), cx));
+        tile_shell(
+            ("search-tile", index).into(),
+            size,
+            round,
+            art,
+            (size >= TILE).then(|| {
+                self.cover_play(index, group.page.clone(), size, cx)
+                    .into_any_element()
+            }),
+            glow,
+            lit(&group.title, words, p.accent).into_any_element(),
+            (!round || size >= TILE).then(|| self.group_line(group, round, cx).into_any_element()),
+        )
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.remember_search(remember.0, &remember.1);
+            this.navigate(open.clone(), window, cx);
+        }))
     }
 
     /// A song: cover, the title (lit) above the artist (and the album on the Songs chip), and
@@ -1670,7 +1747,33 @@ impl AppView {
         words: &[String],
         with_album: bool,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> AnyElement {
+        let id = track.id.clone();
+        let row = self.found_song(
+            ("search-song", i).into(),
+            track,
+            words,
+            with_album,
+            None,
+            move |this, _| this.play_found(&id),
+            cx,
+        );
+        super::catalogue_ui::arrive(row, ("found-song", &track.id), cx)
+    }
+
+    /// Search's song row, the library's and each source's: cover, the title (lit) above the
+    /// artist (and the album), `extra` (a source's Add), its length; `press` plays.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn found_song(
+        &self,
+        key: ElementId,
+        track: &Track,
+        words: &[String],
+        with_album: bool,
+        extra: Option<AnyElement>,
+        press: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let p = pal(cx);
         let playing = self
             .playback
@@ -1678,79 +1781,91 @@ impl AppView {
             .as_ref()
             .is_some_and(|c| c.track.id == track.id);
         let chosen = self.selection.ids.contains(&track.id);
-        let id = track.id.clone();
         let second = if with_album && !track.album.is_empty() {
             format!("{} · {}", track.artist, track.album)
         } else {
             track.artist.clone()
         };
-        div().child(
-            div()
-                .id(("search-song", i))
-                .flex()
-                .items_center()
-                .gap_3()
-                .px_2()
-                .py(px(5.))
-                .rounded(px(9.))
-                .cursor_pointer()
-                .when(chosen, |el| {
-                    // Moved to with an arrow key: brought into view, clear of the title bar
-                    // and the player the page fades under.
-                    let (reveal, scroll) = (self.search_reveal.clone(), self.page_scroll.clone());
-                    el.bg(p.raised).relative().child(
-                        canvas(
-                            move |row: Bounds<Pixels>, window, _| {
-                                if !reveal.take() {
-                                    return;
-                                }
-                                let (view, at) = (scroll.bounds(), scroll.offset());
-                                let (top, foot) = (view.top() + px(80.), view.bottom() - px(120.));
-                                let by = if row.top() < top {
-                                    top - row.top()
-                                } else if row.bottom() > foot {
-                                    foot - row.bottom()
-                                } else {
-                                    return;
-                                };
-                                scroll.set_offset(point(at.x, (at.y + by).min(px(0.))));
-                                window.request_animation_frame();
-                            },
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .size_full(),
+        div()
+            .id(key)
+            .group("found-song")
+            .relative()
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_2()
+            .py(px(5.))
+            .rounded(px(9.))
+            .cursor_pointer()
+            .when(chosen, |el| {
+                // Moved to with an arrow key: brought into view, clear of the title bar
+                // and the player the page fades under.
+                let (reveal, scroll) = (self.search_reveal.clone(), self.page_scroll.clone());
+                el.bg(p.raised).relative().child(
+                    canvas(
+                        move |row: Bounds<Pixels>, window, _| {
+                            if !reveal.take() {
+                                return;
+                            }
+                            let (view, at) = (scroll.bounds(), scroll.offset());
+                            let (top, foot) = (view.top() + px(80.), view.bottom() - px(120.));
+                            let by = if row.top() < top {
+                                top - row.top()
+                            } else if row.bottom() > foot {
+                                foot - row.bottom()
+                            } else {
+                                return;
+                            };
+                            scroll.set_offset(point(at.x, (at.y + by).min(px(0.))));
+                            window.request_animation_frame();
+                        },
+                        |_, _, _, _| {},
                     )
-                })
-                .hover(|s| s.bg(p.raised.opacity(0.6)))
-                .active(|s| s.bg(p.raised))
-                .child(artwork(Some(track), 38., cx))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_size(px(13.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .truncate()
-                                .when(playing, |el| el.text_color(p.accent))
-                                .child(lit(&track.title, words, p.accent)),
-                        )
-                        .child(
-                            self.marked(
-                                track,
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(p.ink_2)
-                                    .child(lit(&second, words, p.accent)),
-                                cx,
-                            ),
-                        ),
+                    .absolute()
+                    .size_full(),
                 )
-                .child(faint(super::widgets::length(track.duration), cx))
-                .on_click(cx.listener(move |this, _, _, _| this.play_found(&id))),
-        )
+            })
+            .hover(|s| s.bg(p.raised.opacity(0.6)))
+            .active(|s| s.bg(p.raised))
+            // A source's cover still on its way: the plain tile, then it fades in on it.
+            .child(super::widgets::cover_in(
+                track.artwork.as_deref(),
+                track.artwork.is_none()
+                    && track
+                        .catalogue
+                        .as_ref()
+                        .is_some_and(|c| !c.picture.trim().is_empty()),
+                &super::widgets::track_seed(track),
+                38.,
+                cx,
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .truncate()
+                            .when(playing, |el| el.text_color(p.accent))
+                            .child(lit(&track.title, words, p.accent)),
+                    )
+                    .child(
+                        self.marked(
+                            track,
+                            div()
+                                .text_size(px(12.))
+                                .text_color(p.ink_2)
+                                .child(lit(&second, words, p.accent)),
+                            cx,
+                        ),
+                    ),
+            )
+            .children(extra)
+            .child(faint(super::widgets::length(track.duration), cx))
+            .children(place_note(&track.id))
+            .on_click(cx.listener(move |this, _, _, cx| press(this, cx)))
     }
 
     /// A line of lyrics with the words lit, and its song under it; a press plays the song.

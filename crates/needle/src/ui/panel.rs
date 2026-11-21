@@ -316,13 +316,18 @@ impl AppView {
                     .items_center()
                     .gap_1()
                     .children(mark)
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_size(px(12.5))
-                            .truncate()
-                            .child(value.into()),
-                    ),
+                    .child({
+                        let value: SharedString = value.into();
+                        super::chrome::full_text(
+                            div()
+                                .id(SharedString::from(format!("fact-{key}")))
+                                .min_w_0()
+                                .text_size(px(12.5))
+                                .truncate()
+                                .child(value.clone()),
+                            value,
+                        )
+                    }),
             )
     }
 
@@ -382,11 +387,7 @@ impl AppView {
                 .child(faint(super::widgets::keys("Shift-click selects a range. Ctrl-click adds or removes one track. Right-click for more."), cx).line_height(relative(1.5)))
                 .into_any_element();
         }
-        let track = self
-            .focused
-            .clone()
-            .or_else(|| self.playback.current.as_ref().map(|i| i.track.clone()));
-        let Some(track) = track else {
+        let Some(track) = self.details_track() else {
             return div()
                 .flex_1()
                 .p_4()
@@ -551,21 +552,12 @@ impl AppView {
                 div()
                     .flex()
                     .flex_col()
-                    .child(self.fact("Quality", quality(&track), cx))
+                    .child(self.fact("Quality", { let q = quality(&track); if q.trim().is_empty() { "—".to_string() } else { q } }, cx))
                     // A song in an outside player (Apple Music): no sample rate to tell, and
                     // nothing Needle can measure.
                     .when(!outside, |el| el.child(self.fact(
                         "Sample rate",
-                        format!(
-                            "{:.1} kHz · {}",
-                            track.sample_rate as f64 / 1000.,
-                            match track.channels {
-                                1 => "mono".to_string(),
-                                2 => "stereo".to_string(),
-                                0 => "—".to_string(),
-                                n => format!("{n} channels"),
-                            }
-                        ),
+                        sample_rate_text(track.sample_rate, track.channels),
                         cx,
                     )))
                     .child(self.fact("Length", { let l = super::widgets::length(track.duration); if l.is_empty() { "—".to_string() } else { l } }, cx))
@@ -691,7 +683,7 @@ impl AppView {
                                     .disabled(self.lookup_busy)
                                     .tooltip("Send an audio fingerprint to AcoustID. Needs an AcoustID key.")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(track) = this.focused.clone() {
+                                        if let Some(track) = this.details_track() {
                                             let library = this.library.clone();
                                             let sender = this.sender.clone();
                                             this.lookup_busy = true;
@@ -736,7 +728,12 @@ impl AppView {
                                             .xsmall()
                                             .label("Use these tags")
                                             .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.selection.ids.clear();
+                                                // The tags of the one song shown, not of all
+                                                // those selected.
+                                                let shown = this.details_track();
+                                                this.selection.ids =
+                                                    shown.iter().map(|t| t.id.clone()).collect();
+                                                this.focused = shown;
                                                 this.edit_tags(window, cx);
                                                 for (input, value) in [
                                                     (&this.tags.title, recording.title.clone()),
@@ -1277,5 +1274,35 @@ impl AppView {
                         .size_full(),
                     )
             })
+    }
+}
+
+/// Details' "Sample rate": the rate and the channels each when known; neither known, the dash
+/// alone (a source's song before it plays: never "0.0 kHz").
+fn sample_rate_text(rate: i64, channels: i64) -> String {
+    let rate = (rate > 0).then(|| format!("{:.1} kHz", rate as f64 / 1000.));
+    let channels = match channels {
+        n if n <= 0 => None,
+        1 => Some("mono".to_string()),
+        2 => Some("stereo".to_string()),
+        n => Some(format!("{n} channels")),
+    };
+    match (rate, channels) {
+        (Some(r), Some(c)) => format!("{r} · {c}"),
+        (Some(one), None) | (None, Some(one)) => one,
+        (None, None) => "—".into(),
+    }
+}
+
+#[cfg(test)]
+mod details_tests {
+    use super::sample_rate_text;
+
+    #[test]
+    fn an_unknown_rate_is_the_dash_alone() {
+        assert_eq!(sample_rate_text(0, 0), "—");
+        assert_eq!(sample_rate_text(0, 2), "stereo");
+        assert_eq!(sample_rate_text(44_100, 0), "44.1 kHz");
+        assert_eq!(sample_rate_text(48_000, 2), "48.0 kHz · stereo");
     }
 }

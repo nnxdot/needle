@@ -264,6 +264,25 @@ pub fn moving_cover(id: &'static str, path: &str, size: f32) -> Option<AnyElemen
 }
 
 pub fn cover(path: Option<&str>, seed: &str, size: f32, cx: &App) -> AnyElement {
+    cover_with(path, seed, size, false, cx)
+}
+
+/// A cover that fades in on its own plain tile once its picture is there (Search's arrivals),
+/// never through a made-up cover or a grey flash. `coming`: a link's picture still on its
+/// way (the plain tile until then, not the made-up cover).
+pub fn cover_in(path: Option<&str>, coming: bool, seed: &str, size: f32, cx: &App) -> AnyElement {
+    if path.is_none() && coming {
+        return div()
+            .size(px(size))
+            .flex_shrink_0()
+            .rounded(px((size * 0.06).clamp(3., 8.)))
+            .bg(pal(cx).raised)
+            .into_any_element();
+    }
+    cover_with(path, seed, size, true, cx)
+}
+
+fn cover_with(path: Option<&str>, seed: &str, size: f32, fade: bool, cx: &App) -> AnyElement {
     let p = pal(cx);
     let radius = px((size * 0.06).clamp(3., 8.));
     if let Some(path) = path {
@@ -278,18 +297,28 @@ pub fn cover(path: Option<&str>, seed: &str, size: f32, cx: &App) -> AnyElement 
                 .into_any_element();
         };
         // A plain tile under the picture, so a cover still being read is not a hole.
+        let picture = img(file.clone())
+            .size_full()
+            .rounded(radius)
+            .object_fit(ObjectFit::Cover);
+        let picture = if fade {
+            super::motion::fade(
+                picture,
+                ElementId::Name(format!("cover-in-{}", file.display()).into()),
+                180,
+                cx,
+                |el, f, _| el.opacity(f),
+            )
+        } else {
+            picture.into_any_element()
+        };
         return div()
             .size(px(size))
             .flex_shrink_0()
             .rounded(radius)
             .overflow_hidden()
             .bg(p.raised)
-            .child(
-                img(file)
-                    .size_full()
-                    .rounded(radius)
-                    .object_fit(ObjectFit::Cover),
-            )
+            .child(picture)
             .into_any_element();
     }
     let _ = radius;
@@ -409,6 +438,7 @@ pub fn row_icon(title: &str) -> Option<&'static str> {
         "Window glass" | "See-through" | "Glass behind the page" | "Liquid Glass" => "panel",
         "Immersive cover" => "fullscreen",
         "Moving covers" => "play",
+        "Video glow" => "video",
         "Lyrics under the player" => "lyrics",
         "Mark where songs are from" => "server",
         "Reduce motion" => "pause",

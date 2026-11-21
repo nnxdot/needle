@@ -83,7 +83,9 @@ impl AppView {
         let selected = self.selected_tracks();
         let tracks = if selected.len() > 1 {
             selected
-        } else if let Some(track) = self.focused.clone() {
+        } else if let Some(track) = self.details_track() {
+            // Kept while the tags are open, whatever plays next.
+            self.focused = Some(track.clone());
             vec![track]
         } else {
             return;

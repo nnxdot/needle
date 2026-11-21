@@ -956,10 +956,12 @@ impl AppView {
                                         .text_size(px(13.5))
                                         .font_weight(FontWeight::MEDIUM)
                                         .truncate()
-                                        .map(|el| full_text(el, track.title.clone()))
+                                        .map(|el| {
+                                            full_text(el, needle_core::video::shown_title(track))
+                                        })
                                         .cursor_pointer()
                                         .hover(|s| s.underline())
-                                        .child(track.title.clone())
+                                        .child(needle_core::video::shown_title(track))
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.navigate(album.clone(), window, cx)
                                         })),
@@ -1847,7 +1849,9 @@ impl AppView {
                                                                 el,
                                                                 format!(
                                                                     "{} · {}",
-                                                                    track.title,
+                                                                    needle_core::video::shown_title(
+                                                                        track
+                                                                    ),
                                                                     track.display_artist()
                                                                 ),
                                                             )
@@ -1856,7 +1860,7 @@ impl AppView {
                                                         .hover(|s| s.underline())
                                                         .child(format!(
                                                             "{} · {}",
-                                                            track.title,
+                                                            needle_core::video::shown_title(track),
                                                             track.display_artist()
                                                         ))
                                                         .on_click(cx.listener(

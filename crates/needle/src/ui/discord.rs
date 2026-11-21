@@ -30,12 +30,8 @@ impl AppView {
         let Some(track) = song else {
             return;
         };
-        let song = needle_core::integrations::NowPlaying {
-            artist: track.display_artist().to_string(),
-            title: track.title.clone(),
-            album: track.album.clone(),
-            duration: track.duration,
-        };
+        // A video of a song goes out as the song (its title, artist and album).
+        let song = needle_core::integrations::NowPlaying::of(track);
         let settings = self.settings.clone();
         std::thread::spawn(move || {
             let credentials = needle_core::integrations::Credentials::load();
@@ -84,7 +80,7 @@ impl AppView {
                 let track = &item.track;
                 let started = now - self.playback.position.round() as i64;
                 Activity {
-                    title: track.title.clone(),
+                    title: needle_core::video::shown_title(track),
                     artist: track.display_artist().to_string(),
                     album: track.album.clone(),
                     started,

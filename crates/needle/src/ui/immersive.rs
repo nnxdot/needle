@@ -263,6 +263,15 @@ impl AppView {
                     },
                 )
             });
+        // Settings › Appearance › Video glow: the video far out of focus behind it (seen where the
+        // picture leaves room).
+        let glow = (cover_side.is_none())
+            .then(|| self.video_glow_layer(w, h, 0.9, window, cx))
+            .flatten();
+        let backdrop = match &glow {
+            Some((_, true)) => None,
+            _ => backdrop,
+        };
         let tint = tone.unwrap_or_else(|| {
             look.as_ref()
                 .map(|l| hsla(l.vivid.h, (l.vivid.s * 0.8).min(0.5), 0.18, 1.))
@@ -284,9 +293,12 @@ impl AppView {
                     .when(!lyrics, |el| el.items_center())
                     .gap_1()
                     .child(
-                        display(track.title.clone(), if lyrics { 30. } else { 38. })
-                            .max_w_full()
-                            .truncate(),
+                        display(
+                            needle_core::video::shown_title(track),
+                            if lyrics { 30. } else { 38. },
+                        )
+                        .max_w_full()
+                        .truncate(),
                     )
                     .child(
                         div()
@@ -567,6 +579,7 @@ impl AppView {
             // Over a video the pointer rests out of sight with the controls.
             .when(video && !shown, |el| el.cursor(CursorStyle::None))
             .children(backdrop)
+            .children(glow.map(|(layer, _)| layer))
             .children(cover_layer)
             .children(fade_over_side)
             // Calm the backdrop so text stays readable over any cover.

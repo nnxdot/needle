@@ -951,6 +951,40 @@ fn switch_line(v: &AppView) -> String {
     )
 }
 
+/// The playing item's names, total, stars and lyrics, for the part 14 check.
+fn shared_line(v: &AppView) -> String {
+    let Some(c) = v.playback.current.as_ref() else {
+        return "nothing playing".into();
+    };
+    let t = &c.track;
+    let lyrics = match &v.lyrics {
+        Some((id, Some(l))) if *id == t.id => format!(
+            "{} timed lines, plain {} chars, whose: {}",
+            l.lines.len(),
+            l.plain.len(),
+            if v.lyrics_owner == t.id {
+                "its own"
+            } else {
+                "its song's"
+            }
+        ),
+        Some((id, None)) if *id == t.id => "none found".into(),
+        _ => "not answered".into(),
+    };
+    format!(
+        "video {} shown title \"{}\" (own \"{}\"), artist \"{}\", album \"{}\", total {} ({:.1} s), stars {}, lyrics: {}",
+        needle_core::video::is_video(t),
+        needle_core::video::shown_title(t),
+        t.title,
+        t.artist,
+        t.album,
+        needle_core::model::format_duration(t.duration),
+        t.duration,
+        t.rating,
+        lyrics
+    )
+}
+
 async fn log_switch(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::Path, what: &str) {
     if let Ok(line) = view.update(cx, |v, _| switch_line(v)) {
         log(dir, format!("{what}: {line}"));
@@ -1090,6 +1124,269 @@ async fn colours_run(
     let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
 }
 
+/// A song, its video and back, to the end: the history shows one play, of the song (DESIGN
+/// part 14), and what the bar shows as the video's title.
+async fn history_run(
+    view: &View,
+    cx: &mut AsyncWindowContext,
+    dir: &std::path::Path,
+    songs: &[CatalogueSong],
+) {
+    let Some(song) = songs.iter().find(|s| s.video_id == "v1").cloned() else {
+        log(dir, "no song with v1");
+        return;
+    };
+    let began = chrono::Utc::now().timestamp() - 1;
+    let _ = view.update(cx, |v, _| {
+        v.play_catalogue(std::slice::from_ref(&song), 0, "From the test")
+    });
+    let _ = wait(view, cx, Duration::from_secs(20), |v, _| {
+        (v.playback.playing && v.playback.position > 3.).then_some(())
+    })
+    .await;
+    let pressed = Instant::now();
+    press(view, cx, dir, true).await;
+    until_switched(view, cx, dir, true, pressed).await;
+    sleep(cx, 2.).await;
+    if let Ok(l) = view.update(cx, |v, _| {
+        let c = v.playback.current.as_ref().map(|c| c.track.clone());
+        c.map(|t| {
+            format!(
+                "as the video: title \"{}\", shown \"{}\", artist \"{}\", length {:.1}",
+                t.title,
+                needle_core::video::shown_title(&t),
+                t.artist,
+                t.duration
+            )
+        })
+    }) {
+        log(dir, l.unwrap_or_default());
+    }
+    let pressed = Instant::now();
+    press(view, cx, dir, false).await;
+    until_switched(view, cx, dir, false, pressed).await;
+    // To the end (the song is 20 s), and the listen written.
+    let _ = wait(view, cx, Duration::from_secs(40), |v, _| {
+        (!v.playback.playing || v.playback.current.is_none()).then_some(())
+    })
+    .await;
+    sleep(cx, 2.).await;
+    let listens: Vec<_> = view
+        .update(cx, |v, _| v.library.history(20).unwrap_or_default())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|l| l.started_at >= began)
+        .collect();
+    log(dir, format!("new listens: {}", listens.len()));
+    for l in &listens {
+        log(
+            dir,
+            format!(
+                "listen: \"{}\" by {} (item {}), heard {:.0} of {:.0} s, counted {}",
+                l.title, l.artist, l.track_id, l.listened_seconds, l.duration, l.qualified
+            ),
+        );
+    }
+}
+
+/// The owner's bar case: a song whose video is not in the same answer (its length unknown to
+/// the core until it opens). Song at 0:05, then Video: every 100 ms for 3 s, what the app draws
+/// as the time text (`format_duration(playback.position)`, the one expression the bar, the big
+/// player, full screen and the floating player use), beside the core's position, its clock,
+/// and the length.
+async fn time_text_run(
+    view: &View,
+    cx: &mut AsyncWindowContext,
+    dir: &std::path::Path,
+    songs: &[CatalogueSong],
+) {
+    let Some(song) = songs.iter().find(|s| s.video_id == "v13").cloned() else {
+        log(dir, "no song with v13");
+        return;
+    };
+    let _ = view.update(cx, |v, cx| {
+        v.big = true;
+        cx.notify();
+    });
+    let _ = view.update(cx, |v, _| {
+        v.play_catalogue(std::slice::from_ref(&song), 0, "From the test")
+    });
+    let _ = wait(view, cx, Duration::from_secs(20), |v, _| {
+        (v.playback.playing && v.playback.position > 5.).then_some(())
+    })
+    .await;
+    let line = |v: &AppView| {
+        let p = &v.playback;
+        format!(
+            "text \"{}\" position {:.2} clock {:.2} length {:.1} video {} switch {} knob shown {}",
+            needle_core::model::format_duration(p.position),
+            p.position,
+            p.clock.at(needle_core::video::host_now_ns()),
+            p.current.as_ref().map_or(0., |c| c.track.duration),
+            p.current
+                .as_ref()
+                .is_some_and(|c| needle_core::video::is_video(&c.track)),
+            p.switch.name(),
+            !v.length_unknown(),
+        )
+    };
+    if let Ok(l) = view.update(cx, |v, _| line(v)) {
+        log(dir, format!("before: {l}"));
+    }
+    press(view, cx, dir, true).await;
+    for n in 0..30 {
+        sleep(cx, 0.1).await;
+        if let Ok(l) = view.update(cx, |v, _| line(v)) {
+            log(dir, format!("{:.1}s: {l}", (n + 1) as f64 / 10.));
+        }
+    }
+    shot(cx, dir, "time-text-after-switch").await;
+    let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
+}
+
+/// The video glow (Settings › Appearance › Video glow), `mode` "on" or "off" (pictures over
+/// time of a clip whose colours turn, a white and a black clip, full screen, a switch), or
+/// "cost-on" / "cost-off" (the 1080p clip for 20 s between two marks, for the processor time).
+async fn glow_run(
+    view: &View,
+    cx: &mut AsyncWindowContext,
+    dir: &std::path::Path,
+    mode: &str,
+    songs: &[CatalogueSong],
+    videos: &[catalogue::CatalogueVideo],
+) {
+    super::video_ui::remember_song_covers(songs);
+    let on = mode.ends_with("on");
+    let _ = view.update(cx, |v, cx| {
+        v.set_video_glow(on);
+        v.big = true;
+        cx.notify();
+    });
+    let play = |id: &str| {
+        videos
+            .iter()
+            .position(|v| v.id == id)
+            .map(|i| videos[i..=i].to_vec())
+    };
+    if mode.starts_with("cost") {
+        let Some(list) = play("v9") else {
+            log(dir, "no v9");
+            return;
+        };
+        let _ = view.update(cx, |v, _| v.play_videos(&list, 0, "From the test"));
+        let _ = wait(view, cx, Duration::from_secs(20), |v, _| {
+            (v.video.frames_shown > 30).then_some(())
+        })
+        .await;
+        sleep(cx, 2.).await;
+        log(dir, "CPU MARK start");
+        sleep(cx, 20.).await;
+        log(dir, "CPU MARK end");
+        let frames = view.update(cx, |v, _| v.video.frames_shown).unwrap_or(0);
+        log(dir, format!("frames shown: {frames}"));
+        let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
+        return;
+    }
+    if mode == "settings-on" {
+        // Settings › Appearance, at "While music plays", the switch on.
+        let _ = view.update_in(cx, |v, window, cx| {
+            v.big = false;
+            v.settings_tab = 3;
+            v.navigate(Page::Settings, window, cx);
+        });
+        sleep(cx, 1.).await;
+        let down = std::env::var("NEEDLE_E2E_SEARCH_SCROLL")
+            .ok()
+            .and_then(|s| s.parse::<f32>().ok())
+            .unwrap_or(1500.);
+        let _ = view.update(cx, |v, cx| {
+            v.settings_scroll
+                .set_offset(gpui::point(gpui::px(0.), gpui::px(-down)));
+            cx.notify();
+        });
+        sleep(cx, 1.).await;
+        shot(cx, dir, "video-glow-setting").await;
+        return;
+    }
+    if mode == "pictures-on" {
+        // The owner's pictures: the 4:3 clip (the glow fills the sides), big player and full
+        // screen.
+        if let Some(list) = play("v9") {
+            let _ = view.update(cx, |v, _| v.play_videos(&list, 0, "From the test"));
+            let _ = wait(view, cx, Duration::from_secs(20), |v, _| {
+                (v.video.frames_shown > 20).then_some(())
+            })
+            .await;
+            sleep(cx, 3.).await;
+            shot(cx, dir, "video-glow-big-player").await;
+            let _ = view.update(cx, |v, cx| {
+                v.immersive = true;
+                v.immersive_moved = Instant::now();
+                cx.notify();
+            });
+            sleep(cx, 1.).await;
+            shot(cx, dir, "video-glow-full-screen").await;
+        }
+        let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
+        return;
+    }
+    let tag = if on { "on" } else { "off" };
+    if let Some(list) = play("v10") {
+        let _ = view.update(cx, |v, _| v.play_videos(&list, 0, "From the test"));
+        let _ = wait(view, cx, Duration::from_secs(20), |v, _| {
+            (v.video.frames_shown > 10).then_some(())
+        })
+        .await;
+        for n in 0..3 {
+            sleep(cx, 4.).await;
+            shot(cx, dir, &format!("glow-{tag}-colours-{n}")).await;
+        }
+        // Full screen (drawn in the test window as it is).
+        let _ = view.update(cx, |v, cx| {
+            v.immersive = true;
+            v.immersive_moved = Instant::now();
+            cx.notify();
+        });
+        sleep(cx, 1.).await;
+        shot(cx, dir, &format!("glow-{tag}-full-screen")).await;
+        let _ = view.update(cx, |v, cx| {
+            v.immersive = false;
+            cx.notify();
+        });
+    }
+    for (id, name) in [("v11", "white"), ("v12", "black")] {
+        if let Some(list) = play(id) {
+            let _ = view.update(cx, |v, _| v.play_videos(&list, 0, "From the test"));
+            let _ = wait(view, cx, Duration::from_secs(20), |v, _| {
+                (v.video.frames_shown > 10).then_some(())
+            })
+            .await;
+            sleep(cx, 2.).await;
+            shot(cx, dir, &format!("glow-{tag}-{name}")).await;
+        }
+    }
+    // A switch: the song, then its video, then the song (the backdrop crosses in 0.25 s).
+    if let Some(song) = songs.iter().find(|s| s.video_id == "v1").cloned() {
+        let _ = view.update(cx, |v, _| {
+            v.play_catalogue(std::slice::from_ref(&song), 0, "From the test")
+        });
+        let _ = wait(view, cx, Duration::from_secs(20), |v, _| {
+            (v.playback.playing && v.playback.position > 1.5).then_some(())
+        })
+        .await;
+        sleep(cx, 1.).await;
+        let pressed = Instant::now();
+        press(view, cx, dir, true).await;
+        until_switched(view, cx, dir, true, pressed).await;
+        sleep(cx, 2.).await;
+        let pressed = Instant::now();
+        press(view, cx, dir, false).await;
+        until_switched(view, cx, dir, false, pressed).await;
+        sleep(cx, 1.).await;
+    }
+    let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
+}
+
 /// A source's pages: loading (after 300 ms), arrived, no songs, failed; the bar for a video
 /// played from an album page; a source artist with everything; a library artist.
 async fn pages_run(
@@ -1222,13 +1519,124 @@ async fn pages_run(
 /// The switch's checks (made-up plugin): `NEEDLE_E2E_SWITCH` = "made-up" (the same length,
 /// another length, a second press before and in the blend, a refused other version) or
 /// "real:<words>" (one song that has a video: to Video and back, once each).
+/// Where Search's rows and heads were last drawn (their top, in window pixels), while a run
+/// asks (`search_arrive_run`): for "nothing jumps".
+pub static PLACES: std::sync::Mutex<Option<std::collections::HashMap<String, f32>>> =
+    std::sync::Mutex::new(None);
+
+pub fn note_place(key: &str, top: f32) {
+    if let Some(map) = PLACES.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        map.insert(key.to_string(), top);
+    }
+}
+
+fn place(key: &str) -> Option<f32> {
+    PLACES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|m| m.get(key).copied())
+}
+
+/// One search with a slow source (the test server holds its answer): pictures at the press,
+/// 150 ms and 350 ms after, at the arrival and 200 ms after; the places of the library's first
+/// row and of the source's head before and after the arrival.
+async fn search_arrive_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::Path) {
+    *PLACES.lock().unwrap_or_else(|e| e.into_inner()) = Some(Default::default());
+    let words = std::env::var("NEEDLE_E2E_QUERY").unwrap_or_else(|_| "night".into());
+    let _ = view.update_in(cx, |v, window, cx| v.navigate(Page::Search, window, cx));
+    sleep(cx, 2.).await;
+    // A first search and back (the library's first look is slower in a fresh copy).
+    for text in ["harbour", ""] {
+        let text = text.to_string();
+        let _ = view.update_in(cx, |v, window, cx| {
+            v.search.update(cx, |s, cx| s.set_value(text, window, cx));
+            v.run_find(cx);
+        });
+        sleep(cx, 4.).await;
+    }
+    let pressed = Instant::now();
+    let _ = view.update_in(cx, |v, window, cx| {
+        v.search
+            .update(cx, |s, cx| s.set_value(words.clone(), window, cx));
+        v.run_find(cx);
+    });
+    log(dir, "PRESS");
+    let quick = |name: &str| format!("SHOT {name}");
+    log(dir, quick("search-arrive-0ms"));
+    // Down to where the source's group comes (under the library's results).
+    let down = std::env::var("NEEDLE_E2E_SEARCH_SCROLL")
+        .ok()
+        .and_then(|s| s.parse::<f32>().ok())
+        .unwrap_or(0.);
+    for ms in [150u64, 350, 850] {
+        if ms == 850 {
+            // The placeholders are there from the ask (after the typing pause) + 300 ms.
+            let wait = Duration::from_millis(820).saturating_sub(pressed.elapsed());
+            sleep(cx, wait.as_secs_f64()).await;
+            let _ = view.update(cx, |v, cx| {
+                v.page_scroll
+                    .set_offset(gpui::point(gpui::px(0.), gpui::px(-down)));
+                cx.notify();
+            });
+        }
+        let wait = Duration::from_millis(ms).saturating_sub(pressed.elapsed());
+        sleep(cx, wait.as_secs_f64()).await;
+        log(dir, quick(&format!("search-arrive-{ms}ms")));
+    }
+    let first = view
+        .update(cx, |v, _| {
+            v.found
+                .as_ref()
+                .and_then(|f| f.songs.first().map(|t| t.id.clone()))
+        })
+        .ok()
+        .flatten();
+    log(dir, format!("library songs: {}", first.is_some()));
+    let places = |label: &str| {
+        let row = first.as_deref().and_then(place);
+        let head = place("head:sample-catalogue");
+        format!(
+            "{label}: the library's first row at y={:?}, the source's head at y={:?}",
+            row, head
+        )
+    };
+    let wait_more = Duration::from_millis(1500).saturating_sub(pressed.elapsed());
+    sleep(cx, wait_more.as_secs_f64()).await;
+    log(dir, places("1.5 s after the press (before the arrival)"));
+    let arrived = wait(view, cx, Duration::from_secs(20), |v, _| {
+        (v.cat.waiting.is_empty() && !v.cat.search.is_empty()).then_some(())
+    })
+    .await;
+    log(
+        dir,
+        format!(
+            "the source answered: {} after {} ms",
+            arrived.is_some(),
+            pressed.elapsed().as_millis()
+        ),
+    );
+    log(dir, quick("search-arrive-arrival"));
+    sleep(cx, 0.2).await;
+    log(dir, quick("search-arrive-after-200ms"));
+    log(dir, places("200 ms after the arrival"));
+    sleep(cx, 1.5).await;
+    *PLACES.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 async fn switch_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::Path, plan: &str) {
+    if plan == "search-arrive" {
+        search_arrive_run(view, cx, dir).await;
+        return;
+    }
     let host = view.update(cx, |v, _| v.plugins.clone()).ok();
     let Some(host) = host else { return };
     let real = plan.strip_prefix("real:").map(str::to_string);
     let words = real.clone().unwrap_or_else(|| match plan {
         "pictures" => "harbour lights".into(),
         "colours" => "o".into(),
+        p if p.starts_with("glow") => "o".into(),
+        "time-text" => "low lantern".into(),
         _ => "field choir".into(),
     });
     let (tx, rx) = std::sync::mpsc::channel();
@@ -1301,6 +1709,14 @@ async fn switch_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::P
         until_switched(view, cx, dir, true, pressed).await;
         sleep(cx, 1.).await;
         log_switch(view, cx, dir, "as a video").await;
+        // What the video shows of its song (DESIGN part 14): its names, its total, its lyrics.
+        let _ = wait(view, cx, Duration::from_secs(10), |v, _| {
+            v.lyrics.as_ref().map(|_| ())
+        })
+        .await;
+        if let Ok(l) = view.update(cx, |v, _| shared_line(v)) {
+            log(dir, format!("  the video shares: {l}"));
+        }
         shot(cx, dir, "switch-real-video").await;
         sleep(cx, 4.).await;
         let pressed = Instant::now();
@@ -1314,6 +1730,18 @@ async fn switch_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::P
     }
     if plan == "colours" {
         colours_run(view, cx, dir, &songs, &videos).await;
+        return;
+    }
+    if plan == "time-text" {
+        time_text_run(view, cx, dir, &songs).await;
+        return;
+    }
+    if plan == "history" {
+        history_run(view, cx, dir, &songs).await;
+        return;
+    }
+    if let Some(mode) = plan.strip_prefix("glow-") {
+        glow_run(view, cx, dir, mode, &songs, &videos).await;
         return;
     }
     if plan == "pages" {
