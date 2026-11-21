@@ -804,7 +804,7 @@ fn file_name(track: &Track) -> Result<(String, String)> {
     ))
 }
 
-fn cache_path_in(cache: &Path, track: &Track) -> Result<PathBuf> {
+pub(crate) fn cache_path_in(cache: &Path, track: &Track) -> Result<PathBuf> {
     let (plugin, name) = file_name(track)?;
     Ok(cache.join(plugin).join(name))
 }
@@ -2010,7 +2010,18 @@ pub fn open_with_links(
         if let Some(decoder) = open_fragmented(&target, track.duration) {
             return Ok(decoder);
         }
-        return Ok(Box::new(crate::audio_file::decode(&target)?));
+        match crate::audio_file::decode(&target) {
+            Ok(decoder) => return Ok(Box::new(decoder)),
+            // A kept stream that cannot be read would fail every time, after a restart too:
+            // it goes, and the song is fetched again.
+            Err(error) => {
+                crate::logfile::warn(format!(
+                    "A kept stream of {} could not be read ({error:#}); it is fetched again",
+                    track.title
+                ));
+                let _ = std::fs::remove_file(&target);
+            }
+        }
     }
     let job = download_with(track, &target, cache, resolver, links)?;
     let format = job
