@@ -771,6 +771,7 @@ fun SongRow(
                         // phone has none. Only a row with a source reads the setting.
                         val from = song.source ?: if (song.fromServer()) ServerSource else null
                         if (from != null) SongMark(from)
+                        if (song.signsVideo()) VideoSign()
                         Text(
                             if (detail == null) song.artist else "${song.artist} · $detail",
                             style = MaterialTheme.typography.bodyMedium,

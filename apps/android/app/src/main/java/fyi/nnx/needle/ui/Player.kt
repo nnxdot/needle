@@ -136,6 +136,8 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.ui.Modifier
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.LibraryAdd
 import androidx.compose.ui.draw.alpha
@@ -255,13 +257,17 @@ private fun MiniPlayerBody(playing: Boolean, song: Song, onOpen: () -> Unit, col
                 Cover(song.shownCover, Modifier.size(44.dp).sharedCover("now-${song.id}"), SmallCoverShape, seed = song.album + song.artist)
                 Column(Modifier.weight(1f)) {
                     Text(song.shownTitle.ifEmpty { song.title }, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        if (song.onComputer()) "On your computer · ${song.artist}" else song.artist,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = androidx.compose.material3.LocalContentColor.current.copy(alpha = 0.75f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        // A music video says so; its cover is its song's (DESIGN part 13).
+                        if (song.signsVideo()) VideoSign(androidx.compose.material3.LocalContentColor.current.copy(alpha = 0.75f))
+                        Text(
+                            if (song.onComputer()) "On your computer · ${song.artist}" else song.artist,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = androidx.compose.material3.LocalContentColor.current.copy(alpha = 0.75f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
@@ -522,6 +528,12 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
     val networkOutput by remember { derivedStateOf { playbackState.value?.networkOutput == true } }
     // Why the song stopped, such as a music server that stopped answering: shown until it plays again.
     val stopped by remember { derivedStateOf { playbackState.value?.error?.takeIf { playbackState.value?.playing != true } } }
+    // A music video (DESIGN part 11): its picture shows in the Video look, chosen by itself while
+    // it plays (the look setting never changes), unless the listener chose another look for it;
+    // and while a switch into the video gets its first frame ready.
+    val videoPlays by remember { derivedStateOf { playbackState.value.showsVideo() } }
+    val intoVideo by remember { derivedStateOf { playbackState.value.intoVideo() } }
+    val hasOther by remember { derivedStateOf { playbackState.value?.otherVersion != null } }
     // The same object while the song is the same: what takes it can then skip a redraw.
     val song = remember(current) { current } ?: return
     val position = { playbackState.value?.position ?: 0.0 }
@@ -666,6 +678,20 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
         playerShowing.value = true
         onDispose { playerShowing.value = false }
     }
+    // Ready before the press (DESIGN part 12): the playing item's other version's links, once
+    // for each item, after a second of play while the player shows it.
+    LaunchedEffect(song.id, hasOther) {
+        if (!hasOther || !fyi.nnx.needle.video.VideoClock.offered() || song.onComputer()) return@LaunchedEffect
+        while (true) {
+            val p = playbackState.value
+            if (p?.current?.id != song.id) return@LaunchedEffect
+            if (p.playing && !p.loading && p.position > 1.0) {
+                core.readyOtherVersion()
+                return@LaunchedEffect
+            }
+            kotlinx.coroutines.delay(250)
+        }
+    }
 
     CoverTheme(song.shownCover, dark = true) {
     // What the player's own glass blurs: its backdrop (and the immersive cover on it).
@@ -695,6 +721,10 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
         // cover's place; chosen in More.
         val choices by NeedleApp.instance.more.collectAsState()
         val bigLook = choices.bigLook.takeIf { it in BigLooks } ?: "cover"
+        val optedOut by VideoUi.optedOut
+        // The Video look: the picture in the cover's place (in every layout, the same room).
+        val videoLook = videoPlays && optedOut != song.id
+        val stageOn = videoLook || intoVideo
         val hinge = LocalHinge.current
         // Read from the whole player (a foldable held as a book gives it the right half only).
         val layout = when {
@@ -706,6 +736,18 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
         }
         val wideWidth = maxWidth
         val wideHeight = maxHeight
+        // A phone turned on its side shows the video large: full screen, until it stands up
+        // again (or the listener closes it while it lies on its side).
+        LaunchedEffect(layout == PlayerLayout.Sideways, videoLook, song.id) {
+            if (layout == PlayerLayout.Sideways && videoLook && VideoUi.sideClosed != song.id && !VideoUi.full.value) {
+                VideoUi.fullBySide = true
+                VideoUi.full.value = true
+            } else if (layout != PlayerLayout.Sideways && VideoUi.fullBySide) {
+                VideoUi.fullBySide = false
+                VideoUi.sideClosed = null
+                VideoUi.full.value = false
+            }
+        }
         // Opened out (a foldable unfolded) while the lyrics showed: they go on in the pane.
         LaunchedEffect(layout) {
             if (layout == PlayerLayout.Wide && panel == Panel.Lyrics) {
@@ -716,7 +758,8 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
         // Settings › Appearance › Immersive cover. On a phone: the cover sharp at the top, edge
         // to edge, going out into the backdrop. On a wide screen: the cover across the top of
         // the player's area, or down its left (see Behind).
-        val immersive = look.immersiveCover && panel == Panel.Cover && bigLook == "cover" && layout == PlayerLayout.Tall
+        val coverRoom = bigLook == "cover" || stageOn
+        val immersive = look.immersiveCover && panel == Panel.Cover && coverRoom && layout == PlayerLayout.Tall
         val wideImmersive = look.immersiveCover && layout == PlayerLayout.Wide
         val still = reduceMotion()
         // A wide screen's pane, in each view: open or closed as the listener left it.
@@ -739,7 +782,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
         // song's column the room its buttons need (BesideRoom).
         val tallArea = areaWidth < maxHeight * 1.1f || areaWidth < 600.dp
         // The immersive cover itself (not another look) on a wide screen, behind the player.
-        val pictureOn = wideImmersive && panel == Panel.Cover && bigLook == "cover"
+        val pictureOn = wideImmersive && panel == Panel.Cover && coverRoom
         // Side by side, it fills the left from top to foot: as wide as the player is tall (a
         // square), but between 40 and 58 % of the area (cut at its sides or top to fill).
         // Never so wide that the song's column has less than BesideRoom (a TV beside its pane).
@@ -752,6 +795,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
         val statusTop = with(density) { androidx.compose.foundation.layout.WindowInsets.statusBars.getTop(density).toDp() }
         val pictureTall = if (roomFoot < 0f) maxOf(areaWidth, maxHeight * 0.56f) else statusTop + WideTop + with(density) { roomFoot.toDp() }.coerceAtLeast(120.dp)
         val behind = when {
+            videoLook && (immersive || pictureOn) -> Behind.Backdrop
             immersive -> Behind.Top
             pictureOn && tallArea -> Behind.AreaTop
             pictureOn -> Behind.Left
@@ -760,7 +804,8 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
         // The immersive cover follows a sideways swipe over its room, as the cover does.
         val coverSwipe = rememberSkipSwipe(haptics)
         LaunchedEffect(song.id) { coverSwipe.arrived() }
-        Box(Modifier.fillMaxSize().hazeSource(playerHaze)) {
+        // Under it all the cover's flat colour: while two backdrops fade, the page never shows through.
+        Box(Modifier.fillMaxSize().background(coverColor(song.shownCover)).hazeSource(playerHaze)) {
             androidx.compose.animation.Crossfade(behind, label = "immersive cover") { lies ->
                 val moving = look.animatedCovers && !still
                 when (lies) {
@@ -798,7 +843,8 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                     GlassRound(Icons.Rounded.KeyboardArrowDown, "Close the player", glassTint, onClick = onClose)
                     Spacer(Modifier.weight(1f))
                     extra()
-                    if (bigLook == "visualizer" && panel == Panel.Cover) GlassRound(Icons.Rounded.Fullscreen, "Full screen", glassTint) { Ui.fullVisualizer.value = true }
+                    if (videoLook && panel == Panel.Cover) GlassRound(Icons.Rounded.Fullscreen, "Full screen", glassTint) { VideoUi.full.value = true }
+                    else if (bigLook == "visualizer" && panel == Panel.Cover) GlassRound(Icons.Rounded.Fullscreen, "Full screen", glassTint) { Ui.fullVisualizer.value = true }
                     GlassRound(Icons.Rounded.MoreHoriz, "More", glassTint, on = sheet == PlayerSheet.More) { sheet = PlayerSheet.More }
                 }
             }
@@ -814,13 +860,18 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                     when (shownPanel) {
                         // Immersive, the cover is behind: here only the room for it, which still
                         // skips when swiped sideways.
-                        Panel.Cover -> when {
-                            immersive || pictureOn -> SwipeSpace(look.swipeCover, coverSwipe)
-                            bigLook == "record" -> PlayerCover(song, playing, haptics, record = true)
-                            bigLook == "lyrics" -> BigLyrics(song, position, { open(Route.Timing(song.id)) }, { bigHas = it }) { PlayerCover(song, playing, haptics) }
-                            // The bars stand on the foot of the room, over the title.
-                            bigLook == "visualizer" -> Visualizer(Modifier.fillMaxSize().padding(top = 24.dp, bottom = 8.dp, start = 6.dp, end = 6.dp), bars = true)
-                            else -> PlayerCover(song, playing, haptics)
+                        // The video's picture, in the cover's room (edge to edge where the immersive
+                        // cover lies): the cover and the picture change places with one fade, both ways.
+                        Panel.Cover -> androidx.compose.animation.Crossfade(stageOn, animationSpec = tween(VideoUi.fadeMs(still)), label = "video") { video ->
+                            when {
+                                video -> VideoStage(song, edge = immersive || pictureOn, modifier = if (immersive) Modifier.bleed(24.dp) else Modifier)
+                                immersive || pictureOn -> SwipeSpace(look.swipeCover, coverSwipe)
+                                bigLook == "record" -> PlayerCover(song, playing, haptics, record = true)
+                                bigLook == "lyrics" -> BigLyrics(song, position, { open(Route.Timing(song.id)) }, { bigHas = it }) { PlayerCover(song, playing, haptics) }
+                                // The bars stand on the foot of the room, over the title.
+                                bigLook == "visualizer" -> Visualizer(Modifier.fillMaxSize().padding(top = 24.dp, bottom = 8.dp, start = 6.dp, end = 6.dp), bars = true)
+                                else -> PlayerCover(song, playing, haptics)
+                            }
                         }
                         Panel.Lyrics -> LyricsPanel(song, position) { open(Route.Timing(song.id)) }
                         Panel.UpNext -> UpNextPanel(queueVersion)
@@ -835,7 +886,13 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                 }
             }
             val title: @Composable (TitleSize) -> Unit = { size ->
-                SongTitle(song, favorite.takeIf { !song.onComputer() && !notInLibrary }, toggleFavorite, size) { openArtistOf(song, open) }
+                // Song | Video, under the picture, for an item that has both.
+                Column(Modifier.fillMaxWidth()) {
+                    if (hasOther && fyi.nnx.needle.video.VideoClock.offered()) {
+                        Box(Modifier.fillMaxWidth().padding(bottom = 12.dp), contentAlignment = if (size == TitleSize.Wide) Alignment.CenterStart else Alignment.Center) { VersionSwitch() }
+                    }
+                    SongTitle(song, favorite.takeIf { !song.onComputer() && !notInLibrary }, toggleFavorite, size) { openArtistOf(song, open) }
+                }
             }
             val head: @Composable () -> Unit = {
                 PlayerHead(song, favorite.takeIf { !song.onComputer() && !notInLibrary }, toggleFavorite)
@@ -1084,10 +1141,16 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                     PlayerSheet.More -> PlayerMoreSheet(
                         song = song,
                         open = open,
-                        bigLook = bigLook,
+                        bigLook = if (videoLook) "video" else bigLook,
+                        videoOffered = videoPlays,
                         onLook = { next ->
                             panel = Panel.Cover
-                            NeedleApp.instance.updateMore { it.copy(bigLook = next) }
+                            if (next == "video") VideoUi.optedOut.value = null
+                            else {
+                                // Another look for this video only; the next video shows its picture again.
+                                if (videoPlays) VideoUi.optedOut.value = song.id
+                                NeedleApp.instance.updateMore { it.copy(bigLook = next) }
+                            }
                         },
                         sleepText = sleeping?.let { "${kotlin.math.ceil(it.remaining / 60).toInt().coerceAtLeast(0)} min left" } ?: "Off",
                         loopText = loopText,
@@ -1747,6 +1810,7 @@ private fun PlayerMoreSheet(
     song: Song,
     open: (Route) -> Unit,
     bigLook: String,
+    videoOffered: Boolean,
     onLook: (String) -> Unit,
     sleepText: String,
     loopText: String,
@@ -1774,7 +1838,11 @@ private fun PlayerMoreSheet(
     // A source's song that is not in the library: what acts on library rows (stars, a playlist,
     // the library's radio, timing its lyrics, plugins' commands) is not offered; the source's
     // own ways are (Add to library, the source's radio).
-    val outside = mine && rememberNotInLibrary(song)
+    // A music video is a source's item of its own (never a library row): its heart and stars
+    // act on its song (the core maps them), and it is never added to the library or a playlist.
+    val video = song.isVideo
+    val outside = mine && !video && rememberNotInLibrary(song)
+    val other = NeedleApp.instance.playback.collectAsState().value?.otherVersion
     val fromSource = if (outside) song.asCatalogueSong() else null
     // The speed, when the player is not the computer's: read once, off the main thread.
     val speed by androidx.compose.runtime.produceState<String?>(null, song.id) {
@@ -1821,7 +1889,7 @@ private fun PlayerMoreSheet(
                             MorePill(Icons.Rounded.Radio, "Radio", "Start radio", Modifier.weight(1f)) { act { sourceRadio(fromSource.source.id, "song", song.sourceItemId, song.title) } }
                         }
                     } else if (!outside) {
-                        MorePill(Icons.AutoMirrored.Rounded.PlaylistAdd, "Playlist", "Add to a playlist", Modifier.weight(1f)) {
+                        if (!video) MorePill(Icons.AutoMirrored.Rounded.PlaylistAdd, "Playlist", "Add to a playlist", Modifier.weight(1f)) {
                             act(then = true) { Ui.sheet.value = Sheet.AddToPlaylist(listOf(song.id)) }
                         }
                         MorePill(Icons.Rounded.Radio, "Radio", "Start radio", Modifier.weight(1f)) { act { startRadioFrom(song) } }
@@ -1841,6 +1909,10 @@ private fun PlayerMoreSheet(
             Box(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 4.dp).height(1.dp).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.13f)))
             SongFileRows(song, { then, work -> act(then, work) }) { icon, label, click -> MoreRow({ Icon(icon, contentDescription = null) }, label, onClick = click) }
             if (!outside) MoreRow({ Icon(Icons.Rounded.Lyrics, contentDescription = null) }, "Time the lyrics", rest = restNote(Tool.TimingEditor)) { act { open(Route.Timing(song.id)) } }
+            // A video's own page on its source.
+            if (video) song.source?.let { s -> openIn(s.name, song.webUrl) }?.let { (label, url) ->
+                MoreRow({ Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null) }, label) { act { openInBrowser(url) } }
+            }
             // "Open in <source>", where the source gave the song's own page.
             fromSource?.let { s -> openIn(s.source.name, s.webUrl) }?.let { (label, url) ->
                 MoreRow({ Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null) }, label) { act { openInBrowser(url) } }
@@ -1853,7 +1925,13 @@ private fun PlayerMoreSheet(
     // The player: the look, then plain rows.
     val playerPart: @Composable (Dp) -> Unit = { top ->
         Text("Look", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 10.dp, top = top))
-        Segments(BigLooks.map { lookName(it) }, BigLooks.indexOf(bigLook), 40.dp, Modifier.padding(top = 6.dp, bottom = 4.dp)) { onLook(BigLooks[it]) }
+        // While a video plays its picture is a look of its own, first.
+        val looks = if (videoOffered) listOf("video") + BigLooks else BigLooks
+        Segments(looks.map { lookName(it) }, looks.indexOf(bigLook), 40.dp, Modifier.padding(top = 6.dp, bottom = 4.dp)) { onLook(looks[it]) }
+        // Song | Video, as a row too.
+        if (other != null && fyi.nnx.needle.video.VideoClock.offered()) {
+            MoreRow({ Icon(if (other.isVideo) Icons.Rounded.Movie else Icons.Rounded.MusicNote, contentDescription = null) }, if (other.isVideo) "Switch to the video" else "Switch to the song") { act { core.switchVersion() } }
+        }
         MoreRow({ Text("A-B", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }, "A-B loop", loopText, rest = restNote(Tool.AbLoop)) { act(work = onLoop) }
         if (mine) MoreRow({ Icon(Icons.Rounded.Speed, contentDescription = null) }, "Speed and pitch", speed, rest = restNote(Tool.Speed)) { act(then = true) { Ui.sheet.value = Sheet.SpeedPitch } }
         MoreRow({ Icon(Icons.Rounded.Fullscreen, contentDescription = null) }, "Full screen") { act(work = onFull) }
@@ -2273,6 +2351,7 @@ private fun PlayerCover(song: Song, playing: Boolean, haptics: (Boolean) -> Unit
 private val BigLooks = listOf("cover", "record", "lyrics", "visualizer")
 
 private fun lookName(look: String) = when (look) {
+    "video" -> "Video"
     "record" -> "Record"
     "lyrics" -> "Lyrics"
     "visualizer" -> "Visualizer"
@@ -2700,6 +2779,7 @@ private fun UpNextPanel(version: ULong, titled: Boolean = true, top: (@Composabl
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 // Where it is from, as every song row shows it.
                                 song.source?.takeIf { marksOn() }?.let { SourceMark(it, 13.dp, tint = Color.White.copy(alpha = 0.6f)) }
+                                if (song.signsVideo()) VideoSign(Color.White.copy(alpha = 0.6f))
                                 Text(song.artist, style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.6f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }

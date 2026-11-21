@@ -630,6 +630,15 @@ fun NeedleRoot() {
                 // The visualizer full screen, over everything, while a song is there.
                 val fullVisualizer by Ui.fullVisualizer.collectAsState()
                 if (fullVisualizer && hasSong) Box(Modifier.focusLayer()) { FullVisualizer { Ui.fullVisualizer.value = false } }
+                // A music video's picture, full screen (the player's button, or the phone on its side).
+                val fullVideo by VideoUi.full.collectAsState()
+                if (fullVideo && hasSong) Box(Modifier.focusLayer()) {
+                    FullVideo {
+                        if (VideoUi.fullBySide) VideoUi.sideClosed = NeedleApp.instance.playback.value?.current?.id
+                        VideoUi.fullBySide = false
+                        VideoUi.full.value = false
+                    }
+                }
                 Overlays(snackbar)
                 if (welcoming) Box(Modifier.focusLayer()) { WelcomeGuide(open) }
             }
