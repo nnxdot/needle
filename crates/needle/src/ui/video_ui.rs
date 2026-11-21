@@ -931,8 +931,7 @@ impl AppView {
         let details = self.settings.show_inspector
             && self.panel == super::Panel::Details
             && self
-                .focused
-                .as_ref()
+                .details_track()
                 .is_none_or(|f| current.as_ref().is_some_and(|(id, _, _)| *id == f.id));
         if offered()
             && (self.big || details)
