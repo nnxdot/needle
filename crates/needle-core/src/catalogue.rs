@@ -41,7 +41,10 @@
 //! A song is `#{ id, title, artist, artist_id, album, album_id, duration, cover, year, track,
 //! disc, format, explicit }`; an album `#{ id, title, artist, artist_id, cover, year, count }`;
 //! an artist `#{ id, name, cover }`; a playlist `#{ id, title, owner, cover, count }`. Only
-//! `id` and a title (a name for an artist) are needed; numbers may come as text.
+//! `id` and a title (a name for an artist) are needed; numbers may come as text. Any item (a
+//! video too) may give `web_url`: its own page on the service, which the apps offer to open in
+//! the browser ("Open in <source>"). Only a plain https link of at most 500 characters is kept;
+//! the core never opens it.
 use crate::{
     database::Library,
     model::Track,
@@ -401,6 +404,10 @@ pub struct CatalogueSong {
     /// That video's length, when the same answer gave it.
     #[serde(default)]
     pub video_duration: f64,
+    /// Its own page on the service (https only; "" when the source gave none): the apps' "Open
+    /// in <source>" row opens it in the browser.
+    #[serde(default)]
+    pub web_url: String,
 }
 
 /// A music video: a kind of its own, never in a song's place.
@@ -423,6 +430,10 @@ pub struct CatalogueVideo {
     /// The source's word for it ("omv", an official video), when it says one.
     pub kind: String,
     pub explicit: bool,
+    /// Its own page on the service (https only; "" when the source gave none): the apps' "Open
+    /// in <source>" row opens it in the browser.
+    #[serde(default)]
+    pub web_url: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -436,6 +447,10 @@ pub struct CatalogueAlbum {
     pub year: i64,
     /// How many songs, when known.
     pub count: i64,
+    /// Its own page on the service (https only; "" when the source gave none): the apps' "Open
+    /// in <source>" row opens it in the browser.
+    #[serde(default)]
+    pub web_url: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -444,6 +459,10 @@ pub struct CatalogueArtist {
     pub id: String,
     pub name: String,
     pub cover: String,
+    /// Its own page on the service (https only; "" when the source gave none): the apps' "Open
+    /// in <source>" row opens it in the browser.
+    #[serde(default)]
+    pub web_url: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -454,6 +473,10 @@ pub struct CataloguePlaylist {
     pub owner: String,
     pub cover: String,
     pub count: i64,
+    /// Its own page on the service (https only; "" when the source gave none): the apps' "Open
+    /// in <source>" row opens it in the browser.
+    #[serde(default)]
+    pub web_url: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -630,6 +653,32 @@ fn text(value: &Value, key: &str) -> Option<String> {
     }
 }
 
+/// A link to an item's own page on its service, as the apps may open it: a normal https
+/// address of at most 500 characters; anything else is dropped ("").
+pub fn web_url(link: &str) -> String {
+    let link = link.trim();
+    if link.len() > 500 || !link.starts_with("https://") || link[8..].starts_with('/') {
+        return String::new();
+    }
+    match reqwest::Url::parse(link) {
+        Ok(url)
+            if url.scheme() == "https"
+                && url.host_str().is_some_and(|h| h.contains('.'))
+                && url.username().is_empty()
+                && url.password().is_none()
+                && !link.chars().any(|c| c.is_whitespace() || c.is_control()) =>
+        {
+            link.to_string()
+        }
+        _ => String::new(),
+    }
+}
+
+/// An item's `web_url`, checked.
+fn page(value: &Value) -> String {
+    text(value, "web_url").map_or_else(String::new, |link| web_url(&link))
+}
+
 fn number(value: &Value, key: &str) -> f64 {
     match &value[key] {
         Value::Number(n) => n.as_f64().unwrap_or(0.),
@@ -676,6 +725,7 @@ fn video_from(source: &ItemSource, value: &Value) -> Option<CatalogueVideo> {
         song_duration: 0.,
         kind: text(value, "type").unwrap_or_default().to_lowercase(),
         explicit: value["explicit"].as_bool().unwrap_or(false),
+        web_url: page(value),
     };
     (!video.id.is_empty() && !video.title.is_empty()).then_some(video)
 }
@@ -819,6 +869,7 @@ fn song_from(source: &ItemSource, value: &Value) -> Option<CatalogueSong> {
         explicit: value["explicit"].as_bool().unwrap_or(false),
         video_id: text(value, "video_id").unwrap_or_default(),
         video_duration: 0.,
+        web_url: page(value),
     };
     (!song.id.is_empty() && !song.title.is_empty()).then_some(song)
 }
@@ -833,6 +884,7 @@ fn album_from(source: &ItemSource, value: &Value) -> Option<CatalogueAlbum> {
         cover: text(value, "cover").unwrap_or_default(),
         year: number(value, "year") as i64,
         count: number(value, "count") as i64,
+        web_url: page(value),
     };
     (!album.id.is_empty() && !album.title.is_empty()).then_some(album)
 }
@@ -843,6 +895,7 @@ fn artist_from(source: &ItemSource, value: &Value) -> Option<CatalogueArtist> {
         id: text(value, "id")?,
         name: text(value, "name")?,
         cover: text(value, "cover").unwrap_or_default(),
+        web_url: page(value),
     };
     (!artist.id.is_empty() && !artist.name.is_empty()).then_some(artist)
 }
@@ -855,6 +908,7 @@ fn playlist_from(source: &ItemSource, value: &Value) -> Option<CataloguePlaylist
         owner: text(value, "owner").unwrap_or_default(),
         cover: text(value, "cover").unwrap_or_default(),
         count: number(value, "count") as i64,
+        web_url: page(value),
     };
     (!playlist.id.is_empty() && !playlist.title.is_empty()).then_some(playlist)
 }
@@ -1267,6 +1321,7 @@ pub fn song_track(song: &CatalogueSong) -> Track {
         video_id: song.video_id.clone(),
         other_length: song.video_duration,
         picture: song.cover.clone(),
+        web_url: web_url(&song.web_url),
         ..Default::default()
     };
     if ids != crate::model::CatalogueIds::default() {
@@ -1294,6 +1349,7 @@ pub fn video_track(video: &CatalogueVideo) -> Track {
         song_id: video.song_id.clone(),
         other_length: video.song_duration,
         picture: video.cover.clone(),
+        web_url: web_url(&video.web_url),
         ..Default::default()
     });
     track
@@ -1418,6 +1474,91 @@ mod tests {
             &json!([{ "title": "New", "albums": [{ "id": "a", "title": "A" }] }, { "title": "Empty" }]),
         );
         assert_eq!(home.shelves.len(), 1);
+    }
+
+    /// An item's own page: a normal https link of at most 500 characters; anything else is
+    /// dropped. It goes through every kind of answer.
+    #[test]
+    fn items_carry_their_own_web_page() {
+        let ok = "https://music.example.com/watch?v=abc&list=x";
+        assert_eq!(web_url(ok), ok);
+        assert_eq!(web_url(&format!("  {ok}  ")), ok);
+        for bad in [
+            "http://music.example.com/a",
+            "javascript:alert(1)",
+            "https://",
+            "https:///nothing",
+            "https://user:secret@music.example.com/a",
+            "https://music.example.com/a b",
+            "ftp://music.example.com/a",
+            "",
+        ] {
+            assert_eq!(web_url(bad), "", "{bad}");
+        }
+        let long = format!("https://music.example.com/{}", "a".repeat(480));
+        assert_eq!(web_url(&long), "", "over 500 characters");
+        let short = format!("https://music.example.com/{}", "a".repeat(400));
+        assert_eq!(web_url(&short), short);
+
+        let cat = ItemSource::plain("cat");
+        let page = |s: &str| format!("https://music.example.com/{s}");
+        let found = parse_search(
+            &cat,
+            &json!({
+                "songs": [
+                    { "id": "s1", "title": "One", "web_url": page("s1"), "video_id": "v1" },
+                    { "id": "s2", "title": "Two", "web_url": "http://music.example.com/s2" },
+                    { "id": "s3", "title": "Three", "web_url": long },
+                ],
+                "videos": [{ "id": "v1", "title": "One (Video)", "type": "omv", "web_url": page("v1") }],
+                "albums": [{ "id": "a1", "title": "Album", "web_url": page("a1") }],
+                "artists": [{ "id": "r1", "name": "Artist", "web_url": page("r1") }],
+                "playlists": [{ "id": "p1", "title": "Mix", "web_url": page("p1") }],
+            }),
+        );
+        assert_eq!(found.songs[0].web_url, page("s1"));
+        assert_eq!(found.songs[1].web_url, "", "not https");
+        assert_eq!(found.songs[2].web_url, "", "too long");
+        assert_eq!(found.videos[0].web_url, page("v1"));
+        assert_eq!(found.albums[0].web_url, page("a1"));
+        assert_eq!(found.artists[0].web_url, page("r1"));
+        assert_eq!(found.playlists[0].web_url, page("p1"));
+        let album = parse_album(
+            &cat,
+            &json!({ "id": "a1", "title": "Album", "web_url": page("a1"),
+                     "songs": [{ "id": "s1", "title": "One", "web_url": page("s1") }] }),
+        )
+        .unwrap();
+        assert_eq!(album.album.web_url, page("a1"));
+        assert_eq!(album.songs[0].web_url, page("s1"));
+        let artist = parse_artist(
+            &cat,
+            &json!({ "id": "r1", "name": "Artist", "web_url": page("r1"),
+                     "songs": [{ "id": "s1", "title": "One", "web_url": page("s1") }] }),
+        )
+        .unwrap();
+        assert_eq!(artist.artist.web_url, page("r1"));
+        assert_eq!(artist.songs[0].web_url, page("s1"));
+        // The playing item and the queue item (a song's and a video's) carry it.
+        let track = song_track(&found.songs[0]);
+        assert_eq!(track.catalogue.as_ref().unwrap().web_url, page("s1"));
+        let video = video_track(&found.videos[0]);
+        assert_eq!(video.catalogue.as_ref().unwrap().web_url, page("v1"));
+        // Its other version does not take it: its page is its own.
+        assert_eq!(
+            crate::video::other_version(&track)
+                .unwrap()
+                .catalogue
+                .unwrap()
+                .web_url,
+            ""
+        );
+        // Kept on the library row made from it ("Add to library"), with its ids.
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path().join("library")).unwrap();
+        let ids = add_to_library(&library, &found.songs[..1]).unwrap();
+        let row = library.track(&ids[0]).unwrap().unwrap();
+        assert_eq!(row.catalogue.unwrap().web_url, page("s1"));
     }
 
     #[test]

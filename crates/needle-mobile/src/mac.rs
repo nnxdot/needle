@@ -140,6 +140,10 @@ pub struct MacPlayback {
     /// "file" (a file here that cannot be read), or "playback" (anything else).
     #[uniffi(default = "playback")]
     pub error_kind: String,
+    /// Its own page on its catalogue source's service (https; "" when there is none): show
+    /// "Open in <source name>" and open it in the browser.
+    #[uniffi(default = "")]
+    pub web_url: String,
 }
 
 /// One song up next.
@@ -152,6 +156,10 @@ pub struct QueueEntry {
     pub duration: f64,
     pub artwork: Option<String>,
     pub reason: String,
+    /// Its own page on its catalogue source's service (https; "" when there is none): show
+    /// "Open in <source name>" and open it in the browser.
+    #[uniffi(default = "")]
+    pub web_url: String,
 }
 
 #[derive(Clone, uniffi::Record)]
@@ -858,6 +866,9 @@ impl Needle {
             loop_end: s.loop_range.map(|r| r.1),
             stems: s.stems.clone(),
             error_kind: s.error_kind.name().into(),
+            web_url: web_url(track)
+                .or_else(|| web_url(s.current.as_ref().map(|c| &c.track)))
+                .unwrap_or_default(),
         }
     }
 
@@ -877,6 +888,7 @@ impl Needle {
                 duration: q.track.duration,
                 artwork: q.track.artwork.clone(),
                 reason: q.reason.clone(),
+                web_url: web_url(Some(&q.track)).unwrap_or_default(),
             })
             .collect()
     }
@@ -2230,6 +2242,14 @@ pub fn track_quality(format: String, bit_depth: i64, sample_rate: i64, bitrate: 
         ..Track::default()
     }
     .quality()
+}
+
+/// A song's own page on its catalogue source's service, when it has one.
+fn web_url(track: Option<&Track>) -> Option<String> {
+    track
+        .and_then(|t| t.catalogue.as_ref())
+        .map(|c| c.web_url.clone())
+        .filter(|u| !u.is_empty())
 }
 
 #[cfg(test)]

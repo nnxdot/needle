@@ -122,6 +122,10 @@ pub struct Song {
     /// A music video (its picture: `Playback.picture`), not a song.
     #[uniffi(default = false)]
     pub is_video: bool,
+    /// Its own page on its catalogue source's service (https; "" when there is none): show
+    /// "Open in <source name>" and open it in the system's browser.
+    #[uniffi(default = "")]
+    pub web_url: String,
 }
 
 impl From<&Track> for Song {
@@ -140,6 +144,11 @@ impl From<&Track> for Song {
             source: needle_core::catalogue::source_of(track).map(Into::into),
             abilities: None,
             is_video: needle_core::video::is_video(track),
+            web_url: track
+                .catalogue
+                .as_ref()
+                .map(|c| c.web_url.clone())
+                .unwrap_or_default(),
         }
     }
 }

@@ -85,6 +85,9 @@ pub struct CatalogueIds {
     /// not a library row with a cover of its own yet.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub picture: String,
+    /// Its own page on the source's service (https; see `catalogue::web_url`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub web_url: String,
 }
 
 fn is_zero(n: &f64) -> bool {

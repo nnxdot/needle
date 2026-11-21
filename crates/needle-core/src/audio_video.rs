@@ -1026,6 +1026,34 @@ pub(super) mod tests {
         crate::video::set_shape(Shape::None);
     }
 
+    /// The playing item and the queue item keep their own page on the service.
+    #[test]
+    fn the_playing_and_queued_items_keep_their_page() {
+        let mut s = setup();
+        let (mut song, _) = pair_items_as("30", 30.);
+        let (mut next, _) = pair_items_as("31", 30.);
+        for (item, n) in [(&mut song, "30"), (&mut next, "31")] {
+            item.track.catalogue.as_mut().unwrap().web_url =
+                format!("https://music.example.com/s{n}");
+        }
+        s.rig
+            .run(Command::PlayAt(vec![song.clone(), next.clone()], 0));
+        s.rig.until_active(&song.track.id);
+        s.rig.run(Command::Toggle);
+        let state = s.rig.state();
+        let page = |t: &Track| {
+            t.catalogue
+                .as_ref()
+                .map(|c| c.web_url.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            page(&state.current.unwrap().track),
+            "https://music.example.com/s30"
+        );
+        assert_eq!(page(&state.queue[0].track), "https://music.example.com/s31");
+    }
+
     /// The clock's output delay: what the app said, else what the output knows.
     #[test]
     fn the_clock_carries_the_outputs_delay() {

@@ -669,6 +669,7 @@ fn song(s: &AmSong) -> CatalogueSong {
         disc: s.disc,
         format: "aac".into(),
         explicit: s.explicit,
+        web_url: crate::catalogue::web_url(&s.url),
         ..Default::default()
     }
 }
@@ -682,6 +683,7 @@ fn album(a: &AmAlbum) -> CatalogueAlbum {
         cover: a.cover.clone().unwrap_or_default(),
         year: a.year,
         count: a.track_count,
+        web_url: crate::catalogue::web_url(&a.url),
         ..Default::default()
     }
 }
@@ -692,6 +694,7 @@ fn artist(a: &AmArtist) -> CatalogueArtist {
         id: a.id.clone(),
         name: a.name.clone(),
         cover: a.cover.clone().unwrap_or_default(),
+        web_url: crate::catalogue::web_url(&a.url),
     }
 }
 
@@ -704,6 +707,7 @@ fn playlist(p: &AmPlaylist) -> CataloguePlaylist {
         owner: p.curator.clone(),
         cover: p.cover.clone().unwrap_or_default(),
         count: 0,
+        web_url: crate::catalogue::web_url(&p.url),
     }
 }
 
@@ -915,6 +919,44 @@ mod tests {
     use super::super::tests::{fake, ok, seen, status};
     use super::*;
     use std::time::Duration;
+
+    /// Apple's page links reach the catalogue items (a bad one is dropped).
+    #[test]
+    fn apple_pages_are_the_items_web_links() {
+        let page = "https://music.apple.com/us/album/creep/1097862062?i=1097862231";
+        let am_song = AmSong {
+            id: "1097862231".into(),
+            title: "Creep".into(),
+            url: page.into(),
+            ..Default::default()
+        };
+        assert_eq!(song(&am_song).web_url, page);
+        let album_page = "https://music.apple.com/us/album/ok-computer/1097861387";
+        let am_album = AmAlbum {
+            id: "1097861387".into(),
+            url: album_page.into(),
+            ..Default::default()
+        };
+        assert_eq!(album(&am_album).web_url, album_page);
+        let am_artist = AmArtist {
+            id: "657515".into(),
+            url: "https://music.apple.com/us/artist/radiohead/657515".into(),
+            ..Default::default()
+        };
+        assert!(artist(&am_artist).web_url.ends_with("/657515"));
+        let am_playlist = AmPlaylist {
+            id: "pl.1".into(),
+            url: "http://music.apple.com/us/playlist/x/pl.1".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::playlist(&am_playlist).web_url,
+            "",
+            "not https: dropped"
+        );
+        // A library song has no page.
+        assert_eq!(song(&AmSong::default()).web_url, "");
+    }
 
     const P1: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),

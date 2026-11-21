@@ -195,6 +195,8 @@ pub struct AmSong {
     /// Apple gave `playParams`: it plays with an Apple Music plan.
     pub playable: bool,
     pub isrc: Option<String>,
+    /// Its page on Apple Music (the API's `url`; "" for a library item, which has none).
+    pub url: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -213,6 +215,8 @@ pub struct AmAlbum {
     pub playable: bool,
     pub compilation: bool,
     pub single: bool,
+    /// Its page on Apple Music (the API's `url`; "" for a library item, which has none).
+    pub url: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -223,6 +227,8 @@ pub struct AmArtist {
     pub genres: Vec<String>,
     pub cover: Option<String>,
     pub artwork: Option<Artwork>,
+    /// Its page on Apple Music (the API's `url`; "" for a library item, which has none).
+    pub url: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -241,6 +247,8 @@ pub struct AmPlaylist {
     pub can_edit: bool,
     /// When it last changed (Apple's `lastModifiedDate`; "" when Apple does not say).
     pub modified: String,
+    /// Its page on Apple Music (the API's `url`; "" for a library item, which has none).
+    pub url: String,
 }
 
 /// A radio station (recently played and recommendations hold them).
@@ -1240,6 +1248,7 @@ fn song(v: &Value, cx: &Cx) -> Option<AmSong> {
         explicit: a["contentRating"].as_str() == Some("explicit"),
         playable: a["playParams"].is_object(),
         isrc: a["isrc"].as_str().map(str::to_string),
+        url: text(a, "url"),
     })
 }
 
@@ -1265,6 +1274,7 @@ fn album(v: &Value, cx: &Cx) -> Option<AmAlbum> {
         playable: a["playParams"].is_object(),
         compilation: a["isCompilation"].as_bool().unwrap_or(false),
         single: a["isSingle"].as_bool().unwrap_or(false),
+        url: text(a, "url"),
     })
 }
 
@@ -1282,6 +1292,7 @@ fn artist(v: &Value, cx: &Cx) -> Option<AmArtist> {
         genres: genres(a),
         cover,
         artwork,
+        url: text(a, "url"),
     })
 }
 
@@ -1316,6 +1327,7 @@ fn playlist(v: &Value, cx: &Cx) -> Option<AmPlaylist> {
         playable: a["playParams"].is_object(),
         can_edit: library && a["canEdit"].as_bool().unwrap_or(false),
         modified: text(a, "lastModifiedDate"),
+        url: text(a, "url"),
     })
 }
 
@@ -1516,6 +1528,25 @@ mod tests {
         let cover = creep.cover.as_deref().unwrap();
         assert!(cover.ends_with("/300x300bb.jpg"), "{cover}");
         assert!(!cover.contains('{'));
+
+        // Each item's own page, from Apple's `url`.
+        assert_eq!(
+            creep.url,
+            "https://music.apple.com/us/album/creep/1097862062?i=1097862231"
+        );
+        assert_eq!(
+            found.albums.items[0].url,
+            "https://music.apple.com/us/album/ok-computer/1097861387"
+        );
+        assert_eq!(
+            found.artists.items[0].url,
+            "https://music.apple.com/us/artist/radiohead/657515"
+        );
+        assert!(
+            found.playlists.items[0]
+                .url
+                .starts_with("https://music.apple.com/us/playlist/radiohead-essentials/")
+        );
 
         assert_eq!(found.albums.items[0].title, "OK Computer");
         assert_eq!(found.artists.items[0].name, "Radiohead");
