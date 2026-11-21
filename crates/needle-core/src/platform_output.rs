@@ -9,7 +9,7 @@ use rodio::{Sink, Source, queue::SourcesQueueOutput};
 use std::{
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -43,8 +43,32 @@ pub(crate) static CHANGED: AtomicBool = AtomicBool::new(false);
 /// none to play through the system's output again.
 pub fn set_platform_output(output: Option<Arc<dyn PlatformOutput>>) {
     *OUTPUT.lock().unwrap_or_else(|e| e.into_inner()) = output;
+    // A new output says its own delay.
+    LATENCY_US.store(u64::MAX, Ordering::SeqCst);
     FAILED.store(false, Ordering::SeqCst);
     CHANGED.store(true, Ordering::SeqCst);
+}
+
+/// How far the output plays behind its feed, as it says itself; `u64::MAX` while it has not.
+static LATENCY_US: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// The output says how far it plays behind what it reads (its own buffer, such as the USB
+/// transfers in flight), in seconds, each time that changes; a negative value: not known. While
+/// this output plays, it wins over what the app says (`video::set_output_latency`): only the
+/// output knows its buffer.
+pub fn set_latency(seconds: f64) {
+    let micros = if seconds < 0. || !seconds.is_finite() {
+        u64::MAX
+    } else {
+        (seconds.min(10.) * 1e6) as u64
+    };
+    LATENCY_US.store(micros, Ordering::SeqCst);
+}
+
+/// What the output said of its delay (see `set_latency`).
+pub(crate) fn latency() -> Option<f64> {
+    let micros = LATENCY_US.load(Ordering::SeqCst);
+    (micros != u64::MAX).then(|| micros as f64 / 1e6)
 }
 
 /// The output to use now: set and not failed.

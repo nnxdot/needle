@@ -283,10 +283,12 @@ impl Needle {
         self.player.on_clock(None);
     }
 
-    /// How far the sound output plays behind, in seconds, as the device reports it
-    /// (`AVAudioSession.outputLatency`, Android's `AudioTrack` latency, Bluetooth): the clock
+    /// How far the system's sound output plays behind, in seconds, as the device reports it
+    /// (`AVAudioSession.outputLatency`, Android's output for its route, Bluetooth): the clock
     /// carries it. A value below 0 goes back to what the core's output knows (Windows: the
-    /// shared device period or the exclusive buffer; elsewhere 0, not known).
+    /// shared device period or the exclusive buffer; elsewhere 0, not known). While Needle's
+    /// own USB DAC driver plays, the driver's own number is used instead (the music it holds in
+    /// flight, 16 or 32 ms): give no number for it.
     pub fn set_output_latency(&self, seconds: f64) {
         video::set_output_latency(seconds);
     }
