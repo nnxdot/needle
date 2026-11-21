@@ -142,6 +142,10 @@ struct LyricsView: View {
                                         .equatable()
                                 }
                             }
+                            // Room for the sung line's growth (2%, after the layout): a line as
+                            // wide as the lyrics grew past their sides, to the pane's edge. Each
+                            // line keeps it, so the lines and the lit one share one inset.
+                            .padding(.horizontal, 7)
                             .scaleEffect(state == .sung && store.motion ? 1.02 : 1, anchor: center ? .center : .leading)
                             .animation(store.motion ? .smooth(duration: 0.3) : nil, value: state)
                             // The line in your language, under it (Translate on).
