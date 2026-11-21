@@ -1040,6 +1040,23 @@ pub struct NowPlaying {
     pub duration: f64,
 }
 
+impl NowPlaying {
+    /// What to send for a track: a video of a song goes out as the song.
+    pub fn of(track: &crate::model::Track) -> Self {
+        let (title, artist, album) = crate::video::told_names(track);
+        Self {
+            artist: if artist.trim().is_empty() {
+                track.display_artist().to_string()
+            } else {
+                artist
+            },
+            title,
+            album,
+            duration: track.duration,
+        }
+    }
+}
+
 /// Tell each turned-on service what is playing. Errors are only returned, not queued.
 pub fn send_now_playing(
     settings: &crate::model::Settings,

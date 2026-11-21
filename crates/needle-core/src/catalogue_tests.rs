@@ -885,3 +885,6 @@ fn a_plugin_from_a_link_is_shown_installed_after_a_yes_and_updated() {
 
 #[path = "catalogue_video_tests.rs"]
 mod video_tests;
+
+#[path = "catalogue_artist_tests.rs"]
+mod artist_tests;

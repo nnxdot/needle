@@ -308,9 +308,190 @@ pub fn other_version(track: &Track) -> Option<Track> {
         picture: String::new(),
         // Its own page is its own (not the other version's): from what is known of it.
         web_url: String::new(),
+        // To a video: its song is this one.
+        song_title: if video {
+            String::new()
+        } else {
+            track.title.clone()
+        },
         looked_up: false,
     });
+    // A video takes its song's album (the "From <album>" line, the links).
+    if !video {
+        other.album = track.album.clone();
+        other.album_artist = track.album_artist.clone();
+    }
     Some(other)
+}
+
+/// A video that has a song shows the song's names where its own are missing (the artist,
+/// its id, the album and its id), and keeps the song's title for what goes out. Its own title
+/// stays when the source gave one.
+pub fn fill_from_song(video: &mut Track, song: &Track) {
+    if !is_video(video) || is_video(song) {
+        return;
+    }
+    if video.artist.trim().is_empty() {
+        video.artist = song.artist.clone();
+    }
+    if video.album.trim().is_empty() {
+        video.album = song.album.clone();
+        video.album_artist = song.album_artist.clone();
+    }
+    if video.title.trim().is_empty() {
+        video.title = song.title.clone();
+    }
+    let ids = video.catalogue.get_or_insert_with(Default::default);
+    let theirs = song.catalogue.clone().unwrap_or_default();
+    if ids.artist_id.is_empty() {
+        ids.artist_id = theirs.artist_id;
+    }
+    if ids.album_id.is_empty() {
+        ids.album_id = theirs.album_id;
+    }
+    if ids.song_title.is_empty() {
+        ids.song_title = song.title.clone();
+    }
+}
+
+/// A video's song, as well as it is known: its library row, else what the source's lists
+/// gave lately, else what the pair shares (the artist, the length) with the video's own title
+/// cleaned of words such as "Official MV". `None` for a song, or a video with no song.
+pub fn song_of(library: &crate::database::Library, track: &Track) -> Option<Track> {
+    if !is_video(track) {
+        return None;
+    }
+    let mut song = other_version(track)?;
+    if let Ok(Some(row)) = library.track(&song.id)
+        && !row.missing
+    {
+        return Some(row);
+    }
+    let (source, id) = song.source().map(|(s, i)| (s.to_string(), i))?;
+    if let Some(seen) = crate::catalogue::seen_song(&source, &id) {
+        return Some(crate::catalogue::song_track(&seen));
+    }
+    let ids = track.catalogue.clone().unwrap_or_default();
+    song.title = if ids.song_title.is_empty() {
+        clean_title(&track.title)
+    } else {
+        ids.song_title
+    };
+    if song.artist.is_empty() {
+        song.artist = track.artist.clone();
+    }
+    song.album = track.album.clone();
+    Some(song)
+}
+
+/// The names that go out for an item (Last.fm, ListenBrainz, Discord, the listen's names): a
+/// video of a song goes out as the song (the services know the song, not "(Official MV)").
+pub fn told_names(track: &Track) -> (String, String, String) {
+    let song_title = track
+        .catalogue
+        .as_ref()
+        .filter(|_| is_video(track))
+        .map(|c| c.song_title.clone())
+        .filter(|t| !t.trim().is_empty());
+    let title = song_title.unwrap_or_else(|| {
+        if is_video(track) {
+            clean_title(&track.title)
+        } else {
+            track.title.clone()
+        }
+    });
+    (title, track.artist.clone(), track.album.clone())
+}
+
+/// What the heart and the stars on an item act on: its own library row, else (a video of a
+/// song) the song's row; `None` when neither is in the library.
+pub fn heart_id(library: &crate::database::Library, track: &Track) -> Option<String> {
+    if library.track(&track.id).ok().flatten().is_some() {
+        return Some(track.id.clone());
+    }
+    let song = other_version(track).filter(|_| is_video(track))?;
+    library
+        .track(&song.id)
+        .ok()
+        .flatten()
+        .filter(|r| !r.missing)
+        .map(|r| r.id)
+}
+
+/// The radio seed for an item: a video of a song starts the song's radio.
+pub fn radio_seed(track: &Track) -> Option<crate::catalogue::Seed> {
+    let (_, own) = track.source()?;
+    if is_video(track)
+        && let Some(song) = other_version(track)
+        && let Some((_, id)) = song.source()
+    {
+        return Some(crate::catalogue::Seed::Song(id));
+    }
+    Some(crate::catalogue::Seed::Song(own))
+}
+
+/// A video's title without the words that are not the song's name: a part in brackets that
+/// says "Official", "MV", "M/V", "Music Video", "Video", "Visualizer", "Performance", "Lyric",
+/// "Teaser" or "Audio"; a trailing " MV" or " M/V"; and, when the title quotes the song
+/// ("IVE 'BANG BANG' MV"), the quoted name.
+pub fn clean_title(title: &str) -> String {
+    const WORDS: [&str; 11] = [
+        "official",
+        "mv",
+        "m/v",
+        "music video",
+        "video",
+        "visualizer",
+        "performance",
+        "lyric",
+        "teaser",
+        "audio",
+        "dance practice",
+    ];
+    let title = title.trim();
+    // A quoted name wins ('…', "…", ‘…’, “…”).
+    for (open, close) in [('\'', '\''), ('"', '"'), ('‘', '’'), ('“', '”')] {
+        if let Some(start) = title.find(open) {
+            let rest = &title[start + open.len_utf8()..];
+            if let Some(end) = rest.find(close) {
+                let quoted = rest[..end].trim();
+                if !quoted.is_empty() {
+                    return quoted.to_string();
+                }
+            }
+        }
+    }
+    let mut out = String::new();
+    let mut rest = title;
+    while let Some(start) = rest.find(['(', '[']) {
+        let close = if rest[start..].starts_with('(') {
+            ')'
+        } else {
+            ']'
+        };
+        let Some(len) = rest[start..].find(close) else {
+            break;
+        };
+        let inside = rest[start + 1..start + len].to_lowercase();
+        out.push_str(&rest[..start]);
+        if !WORDS.iter().any(|w| inside.contains(w)) {
+            out.push_str(&rest[start..=start + len]);
+        }
+        rest = &rest[start + len + 1..];
+    }
+    out.push_str(rest);
+    let mut out = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    for tail in [" M/V", " MV", " - Official Video", " -"] {
+        if out.to_lowercase().ends_with(&tail.to_lowercase()) {
+            out.truncate(out.len() - tail.len());
+        }
+    }
+    let out = out.trim().trim_end_matches(['-', '|']).trim().to_string();
+    if out.is_empty() {
+        title.to_string()
+    } else {
+        out
+    }
 }
 
 /// Whether the switch keeps the place: the two lengths are within 2 seconds of each other.
@@ -543,6 +724,21 @@ mod tests {
             app_output_latency().is_none(),
             "back to the core's estimate"
         );
+    }
+
+    #[test]
+    fn a_videos_title_is_cleaned_to_its_songs_name() {
+        for (title, clean) in [
+            ("BANG BANG (Official MV)", "BANG BANG"),
+            ("IVE 아이브 'BANG BANG' MV", "BANG BANG"),
+            ("EASY [Official Music Video]", "EASY"),
+            ("Love Dive M/V", "Love Dive"),
+            ("Song (feat. Someone) [Visualizer]", "Song (feat. Someone)"),
+            ("Plain Title", "Plain Title"),
+            ("(Official MV)", "(Official MV)"),
+        ] {
+            assert_eq!(clean_title(title), clean, "{title}");
+        }
     }
 
     #[test]

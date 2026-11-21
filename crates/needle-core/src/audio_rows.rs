@@ -455,4 +455,73 @@ mod tests {
         assert_eq!(active.title, "Song 50");
         assert_eq!(row_of(&s, &row.id).catalogue.unwrap().video_id, "v50");
     }
+
+    /// A video that has a song shares the song's names (its artist, artist id and album where
+    /// its own are missing), the heart, the radio seed, and the names that go out; its play is
+    /// its own listen.
+    #[test]
+    fn a_video_shares_its_songs_names_heart_radio_and_what_goes_out() {
+        let mut s = setup();
+        let (mut song_item, video_item) = pair_items_as("70", 30.);
+        song_item.track.album = "REVIVE+".into();
+        song_item.track.catalogue.as_mut().unwrap().artist_id = "r70".into();
+        // The video as an artist's own list gives it: no artist of its own.
+        catalogue::remember(
+            &[],
+            &[CatalogueVideo {
+                source: source(),
+                id: "v70".into(),
+                title: "Girls (Official MV)".into(),
+                duration: 30.,
+                song_id: "s70".into(),
+                song_duration: 30.,
+                ..Default::default()
+            }],
+        );
+        s.rig.run(Command::PlayAt(vec![song_item.clone()], 0));
+        s.rig.until_active(&song_item.track.id);
+        s.rig.run(Command::SwitchVersion);
+        s.rig.until_active(&video_item.track.id);
+        let playing = s.rig.worker.queue.active.clone().unwrap().track;
+        assert_eq!(playing.title, "Girls (Official MV)", "its own title");
+        assert_eq!(playing.artist, "Band", "never Unknown artist");
+        assert_eq!(playing.album, "REVIVE+", "the From <album> line");
+        let ids = playing.catalogue.clone().unwrap();
+        assert_eq!(ids.artist_id, "r70");
+        assert_eq!(ids.song_title, "Girls");
+        // What goes out: the song's names; the listen is the video's own.
+        let (title, artist, album) = video::told_names(&playing);
+        assert_eq!(
+            (title.as_str(), artist.as_str(), album.as_str()),
+            ("Girls", "Band", "REVIVE+")
+        );
+        let now = crate::integrations::NowPlaying::of(&playing);
+        assert_eq!(now.title, "Girls");
+        let listen = s.rig.worker.listen.clone().unwrap();
+        assert_eq!(listen.track_id, playing.id, "a play of the video");
+        assert_eq!(listen.title, "Girls", "sent as the song");
+        // The radio starts from the song.
+        assert_eq!(
+            video::radio_seed(&playing),
+            Some(catalogue::Seed::Song("s70".into()))
+        );
+        // The heart: none while the song is not in the library; the song's row once it is.
+        assert_eq!(video::heart_id(&s.rig.worker.library, &playing), None);
+        s.rig.worker.library.upsert(&song_item.track).unwrap();
+        assert_eq!(
+            video::heart_id(&s.rig.worker.library, &playing),
+            Some(song_item.track.id.clone())
+        );
+        // A video played straight from the artist's list, its song seen: the song's names too.
+        catalogue::remember(&[song("71", true)], &[]);
+        let from_list = catalogue::video_track(&CatalogueVideo {
+            source: source(),
+            id: "v71".into(),
+            title: "Song 71 MV".into(),
+            song_id: "s71".into(),
+            ..Default::default()
+        });
+        assert_eq!(from_list.artist, "Band");
+        assert_eq!(from_list.album, "Album");
+    }
 }

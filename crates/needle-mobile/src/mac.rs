@@ -433,12 +433,8 @@ fn follow_status(player: needle_core::audio::Player, library: Library) {
             if key != now_playing {
                 now_playing = key;
                 if let Some(track) = song {
-                    let song = integrations::NowPlaying {
-                        artist: track.display_artist().to_string(),
-                        title: track.title.clone(),
-                        album: track.album.clone(),
-                        duration: track.duration,
-                    };
+                    // A video of a song goes out as the song.
+                    let song = integrations::NowPlaying::of(track);
                     let settings = settings.clone();
                     std::thread::spawn(move || {
                         let credentials = integrations::Credentials::load();
@@ -474,10 +470,11 @@ fn follow_status(player: needle_core::audio::Player, library: Library) {
             let activity = state.current.as_ref().filter(|_| !hidden).map(|item| {
                 let track = &item.track;
                 let started = now - state.position.round() as i64;
+                let told = integrations::NowPlaying::of(track);
                 discord::Activity {
-                    title: track.title.clone(),
-                    artist: track.display_artist().to_string(),
-                    album: track.album.clone(),
+                    title: told.title,
+                    artist: told.artist,
+                    album: told.album,
                     started,
                     ends: (track.duration > 0.).then(|| started + track.duration.round() as i64),
                     paused: !state.playing,

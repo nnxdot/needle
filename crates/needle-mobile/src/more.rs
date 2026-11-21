@@ -208,7 +208,10 @@ impl Needle {
     // ---------- Favorites and ratings
 
     /// Sets a song's stars, 0 to 5 (4 and 5 make a favorite).
+    /// A music video of a song: the heart and the stars act on the song's row (one heart for
+    /// both); a video with no song in the library has none.
     pub fn rate(&self, id: String, stars: u8) -> Result<()> {
+        let id = self.heart_id(&id);
         let stars = stars.min(5) as i64;
         self.library.rate(&id, stars)?;
         // The player's copies too, so the playing song shows its new stars at once.
@@ -222,6 +225,7 @@ impl Needle {
 
     /// Makes a song a favorite (five stars), or takes it out of them.
     pub fn toggle_favorite(&self, id: String) -> Result<bool> {
+        let id = self.heart_id(&id);
         let rating = self.library.track(&id)?.map_or(0, |t| t.rating);
         let favorite = rating < 4;
         self.rate(id, if favorite { 5 } else { 0 })?;
@@ -230,6 +234,7 @@ impl Needle {
 
     /// A song's stars now (0 to 5); the song a list or the player holds may be older.
     pub fn rating(&self, id: String) -> u8 {
+        let id = self.heart_id(&id);
         self.library
             .track(&id)
             .ok()
@@ -238,6 +243,7 @@ impl Needle {
     }
 
     pub fn is_favorite(&self, id: String) -> bool {
+        let id = self.heart_id(&id);
         self.library
             .track(&id)
             .ok()
@@ -647,4 +653,22 @@ fn changed_meanwhile(
         ));
     }
     Ok(())
+}
+
+impl Needle {
+    /// The library id a heart or stars on `id` act on: its own row, else (a music video playing
+    /// or queued) its song's row; else `id` itself (nothing happens to it).
+    pub(crate) fn heart_id(&self, id: &str) -> String {
+        if self.library.track(id).ok().flatten().is_some() {
+            return id.to_string();
+        }
+        let state = self.player.state();
+        state
+            .current
+            .iter()
+            .chain(state.queue.iter())
+            .find(|i| i.track.id == id)
+            .and_then(|i| needle_core::video::heart_id(&self.library, &i.track))
+            .unwrap_or_else(|| id.to_string())
+    }
 }
