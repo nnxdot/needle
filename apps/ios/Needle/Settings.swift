@@ -34,7 +34,7 @@ struct SettingsView: View {
                 row("Library", "Music folders and online lookups", "music.note.house.fill", .orange, .settingsLibrary)
                 row("Music server", "Navidrome and other Subsonic servers", "server.rack", .cyan, .server("subsonic"))
                 // Apple Music, beside the music server: sign in, and how its library is doing.
-                row("Apple Music", store.streaming.apple.signedIn ? store.streaming.apple.line : "Your Apple Music library with your own songs",
+                row("Apple Music", store.streaming.apple.signedIn ? count(Int(store.streaming.apple.status.songs), "song") : "Not signed in",
                     SourceMark.appleMusicPlaceholder, .pink, .appleMusic)
                 row("Your computer", "Control Needle there, play its music here", "laptopcomputer", .indigo, .computer)
             }
@@ -1121,8 +1121,16 @@ struct PluginView: View {
         let id = id
         plugin = await store.load { $0.plugins().first { $0.id == id } } ?? nil
         extras = await store.load { $0.pluginExtras(id: id) } ?? nil
-        // A plugin turned on or off: the sources Search and Home ask.
+        // A plugin turned on or off: the sources Search and Home ask, at once and again when the
+        // core has loaded it (its plugin thread does that a moment later).
         store.streaming.refresh()
+        let streaming = store.streaming
+        Task {
+            for wait in [0.8, 2.5] {
+                try? await Task.sleep(for: .seconds(wait))
+                streaming.refresh()
+            }
+        }
     }
 }
 

@@ -22,7 +22,7 @@ struct MiniPlayer: View {
         HStack(spacing: 10) {
             Button(action: open) {
                 HStack(spacing: 10) {
-                    Artwork(path: song?.artwork, seed: (song?.album ?? "") + (song?.artist ?? ""), size: 120)
+                    Artwork(path: song?.cover, seed: (song?.album ?? "") + (song?.artist ?? ""), size: 120)
                         .frame(width: 34, height: 34)
                         .clipShape(.soft(Corner.smallCover))
                         .overlay(alignment: .bottomTrailing) {
@@ -598,7 +598,7 @@ struct ImmersiveCover: View {
         self.seed = seed
         self.animated = animated
         // The colour already known, so it never starts from black.
-        _tone = State(initialValue: PageColors.cached(song?.artwork, seed: seed)?.page.darkened(to: 0.3) ?? .black)
+        _tone = State(initialValue: PageColors.cached(song?.cover, seed: seed)?.page.darkened(to: 0.3) ?? .black)
     }
 
     var body: some View {
@@ -610,7 +610,7 @@ struct ImmersiveCover: View {
             ZStack(alignment: .top) {
                 tone
                 ZStack {
-                    Artwork(path: song?.artwork, seed: seed, size: 1400)
+                    Artwork(path: song?.cover, seed: seed, size: 1400)
                     // A video plays; an animated WebP or GIF shows its frames.
                     if animated, let video { if AnimatedImage.isPicture(video) { AnimatedImage(url: video) } else { LoopingVideo(url: video) } }
                 }
@@ -626,7 +626,7 @@ struct ImmersiveCover: View {
         .animation(Motion.fade(.easeInOut(duration: 0.5)), value: tone)
         .task(id: "\(song?.id ?? "")|\(animated)") {
             video = nil
-            let colors = await PageColors.of(song?.artwork, seed: seed)
+            let colors = await PageColors.of(song?.cover, seed: seed)
             guard !Task.isCancelled else { return }
             tone = colors.page.darkened(to: 0.3)
             #if DEBUG
@@ -1034,7 +1034,7 @@ private struct QueueList: View {
                         let song = row.song
                         Button { store.jump(i) } label: {
                             HStack(spacing: 14) {
-                                Artwork(path: song.artwork, seed: song.album + song.artist, size: 150)
+                                Artwork(path: song.cover, seed: song.album + song.artist, size: 150)
                                     .frame(width: 50, height: 50).clipShape(.soft(Corner.cover))
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(song.title).lineLimit(1)
@@ -1330,7 +1330,7 @@ struct TimingView: View {
         let colors = store.colors
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
-                Artwork(path: song.artwork, seed: song.album + song.artist, size: 120)
+                Artwork(path: song.cover, seed: song.album + song.artist, size: 120)
                     .frame(width: 48, height: 48).clipShape(.soft(Corner.cover))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(song.title).font(.needle(.headline)).lineLimit(1)

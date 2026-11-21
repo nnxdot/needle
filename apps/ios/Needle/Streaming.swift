@@ -122,10 +122,30 @@ final class Streaming {
     /// What a source said of a song shown as a row (none for the library's own rows).
     func catalogueSong(_ id: String) -> CatalogueSong? { songsByID[id] }
 
-    /// A source's song that is not in the library: its menu is the source's (Add to library).
+    /// A source's song that is not in the library: what a list said of it, or (a restored queue,
+    /// history) the core's own word on the song: a catalogue source, and a cover link, which the
+    /// core gives only for a song not in the library.
     func isSourceOnly(_ song: Song) -> Bool {
-        guard let c = songsByID[song.id] else { return false }
-        return c.libraryId == nil
+        if let c = songsByID[song.id] { return c.libraryId == nil }
+        return SourceMark.isCatalogue(song.source) && !song.coverUrl.isEmpty && !song.sourceItemId.isEmpty
+    }
+
+    /// The source's record of a song not in the library, for its menu: what a list said, else
+    /// made from the core's fields on the song.
+    func sourceSong(_ song: Song) -> CatalogueSong? {
+        if let c = songsByID[song.id] { return c.libraryId == nil ? c : nil }
+        guard isSourceOnly(song), let source = song.source else { return nil }
+        let made = CatalogueSong(key: source.id + ":" + song.sourceItemId, source: source, id: song.sourceItemId, title: song.title,
+                                 artist: song.artist, artistId: song.sourceArtistId, album: song.album, albumId: song.sourceAlbumId,
+                                 duration: song.duration, cover: song.coverUrl, year: 0, track: song.trackNumber, disc: 0,
+                                 format: song.format, explicit: false, libraryId: nil, webUrl: song.webUrl)
+        songsByID[song.id] = made
+        return made
+    }
+
+    /// The source has a radio from a song (Apple Music has none in Needle).
+    func hasRadio(_ source: SongSource?) -> Bool {
+        sources.first { $0.id == source?.id }?.canRadio == true
     }
 
     /// Not out yet: greyed, a press starts nothing, Play and Shuffle leave it out.
@@ -461,4 +481,11 @@ extension Song {
     /// The title shown: the core's `shown_title` when it gives one (a video of a song shows its
     /// song's title), else the title.
     var shown: String { shownTitle.isEmpty ? title : shownTitle }
+}
+
+extension Song {
+    /// The one small-cover rule (mini player, player, lock screen, queue, history, widgets):
+    /// its picture file when it has one, else its source's cover link as it is (a source's song
+    /// not in the library), else nil (the letter tile).
+    var cover: String? { artwork ?? (coverUrl.isEmpty ? nil : coverUrl) }
 }

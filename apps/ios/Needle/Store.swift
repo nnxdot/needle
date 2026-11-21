@@ -422,7 +422,7 @@ final class Store {
         }
         updateNowPlaying(now)
         followSleep()
-        if next.current?.artwork != colorFor { colorFor = next.current?.artwork; findCoverColor(next.current?.artwork) }
+        if next.current?.cover != colorFor { colorFor = next.current?.cover; findCoverColor(next.current?.cover) }
         if (now.current?.id, now.playing) != widgetSong {
             widgetSong = (now.current?.id, now.playing)
             Task { await updateWidgets(library: false) }
@@ -1260,7 +1260,7 @@ final class Store {
         snapshot.artist = now?.current?.artist
         snapshot.album = now?.current?.album
         snapshot.playing = now?.playing ?? false
-        snapshot.cover = await Self.shareCover(now?.current?.artwork, in: folder)
+        snapshot.cover = await Self.shareCover(now?.current?.cover, in: folder)
         if library {
             let home = await load { try $0.home() }
             let playlists = await load { try $0.playlists() } ?? []
@@ -1287,7 +1287,7 @@ final class Store {
             snapshot.artist = local?.current?.artist
             snapshot.album = local?.current?.album
             snapshot.playing = local?.playing ?? false
-            snapshot.cover = await Self.shareCover(local?.current?.artwork, in: folder)
+            snapshot.cover = await Self.shareCover(local?.current?.cover, in: folder)
         }
         snapshot.save()
         Self.pruneCovers(in: folder, keeping: snapshot)
@@ -1423,9 +1423,9 @@ final class Store {
         if song.id != shownSong {
             shownSong = song.id
             shownArtwork = nil
-            if let path = song.artwork, let image = UIImage(contentsOfFile: path) {
+            if let path = song.cover, !path.hasPrefix("http"), let image = UIImage(contentsOfFile: path) {
                 shownArtwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
-            } else if let path = song.artwork ?? streaming.catalogueSong(song.id)?.cover, path.hasPrefix("https://") {
+            } else if let path = song.cover ?? streaming.catalogueSong(song.id)?.cover, path.hasPrefix("http") {
                 // A source's cover comes as a link: fetched, then shown.
                 let id = song.id
                 Task {

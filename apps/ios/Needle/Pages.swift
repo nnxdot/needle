@@ -823,6 +823,8 @@ struct AlbumView: View {
                 }
             }
         }
+        // A song's menu here has no "Go to Album": it is the page open.
+        .environment(\.onAlbumPage, true)
         .task(id: "\(store.libraryVersion)|\(tries)") { await load() }
         .task { colors = await PageColors.of(album.artwork, seed: album.title + album.artist) }
     }

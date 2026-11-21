@@ -80,7 +80,7 @@ struct FloatingPlayer: View {
             }
             Button { window.showPlayer = true } label: {
                 HStack(spacing: 10) {
-                    Artwork(path: song?.artwork, seed: (song?.album ?? "") + (song?.artist ?? ""), size: 120)
+                    Artwork(path: song?.cover, seed: (song?.album ?? "") + (song?.artist ?? ""), size: 120)
                         .frame(width: 38, height: 38)
                         .clipShape(.soft(Corner.smallCover))
                         .overlay(alignment: .bottomTrailing) {
