@@ -1,0 +1,508 @@
+{
+ "data": [
+  {
+   "id": "1833328839",
+   "type": "albums",
+   "href": "/v1/catalog/us/albums/1833328839",
+   "attributes": {
+    "artistName": "Taylor Swift",
+    "artwork": {
+     "bgColor": "4c592e",
+     "height": 3000,
+     "textColor1": "c7ebd0",
+     "textColor2": "acdcc4",
+     "textColor3": "aeceb0",
+     "textColor4": "98c2a6",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/2d/46/e0/2d46e0bc-8ab9-85dd-4b56-ee6951351034/25UM1IM19577.rgb.jpg/{w}x{h}bb.jpg",
+     "width": 3000
+    },
+    "contentRating": "explicit",
+    "editorialNotes": {
+     "short": "Taylor speaks now on that showgirl life: “I have such an eye on legacy.”",
+     "standard": "What’s a girl gonna do after the record-smashing Eras Tour? Well, its success sparked the flame inside Taylor Swift that led to a reunion with former collaborators Max Martin and Shellback for her 12th full-length <i>The Life of a Showgirl</i>. Indeed, in a very showgirl manner, Swift flew back and forth to Sweden between stops on her European leg—remember, the singer-songwriter believes “jet lag is a choice”—to join Martin and Shellback, Swift’s co-writers and producers on some of the most memorable and popular hits of her career (“We Are Never Ever Getting Back Together,” “22,” “Shake It Off,” “Blank Space,” “Don’t Blame Me,” and “Delicate,” to name a few). The result? A confident, dazzling, at times elegant, at times cheeky, at times sensual pop explosion that examines Swift’s relationships and her fame, which is both deeply personal yet extremely relatable...mostly. (The struggles of “Elizabeth Taylor”—with its thumping rock vibes—can understandably be reserved for the uber-famous showgirls in the room.)\n\n“This album, by personality, was a funnier album,” she tells Apple Music’s Zane Lowe. “It was coming off of <i>TORTURED POETS DEPARTMENT</i>—the character attributes I was highlighting in that writing process were much more serious and sensitive and introspective, and oftentimes more earnest and stoic, and the characteristics of a poet. This one was like, showgirls are mischievous, fun, scandalous, sexy, fun, flirty, hilarious.” On the album’s first single “The Fate of Ophelia,” Swift tests that theory by dipping back into the Shakespearean well that earned her crossover success and adoring fans, and once again, she turns the Bard’s tale into a romance rather than a tragedy. But this time, it’s more mature and fierce—as the acceptant heroine resigns herself to solitude before the hero ever comes around: “I swore my loyalty to me, myself, and I/Right before you lit my sky up.”\n\nHer muses, of course, will be well-dissected. The aforementioned savior in “Ophelia” is most likely Swift’s husband-to-be, the three-time Super Bowl champion Travis Kelce. (She did, after all, announce the album on his podcast.) And he <i>probably</i> has a few more cuts dedicated to him—the most direct being the saucy, ’70s-funk-infused “Wood” and its “new heights of manhood” revelation. “When I met Travis, I started to feel a little bit like I could be like a person who could have romantic whims and have these dreams,” she says.\n\n“Actually Romantic,” with its semi-stripped-down production, deals not with a lover but with a certain hater. “You think I’m tacky, baby/Stop talking dirty to me/It sounded nasty but it feels like you’re flirting with me/I mind my business, God’s my witness that I don’t provoke it/It’s kind of making me wet,” Swift teases. And “Father Figure” pays homage to George Michael with Swift’s breathy vocals, ending with a menacing act of betrayal by a protégé: “You made a deal with this devil/Turns out my dick’s bigger/You want a fight, you found it/I got the place surrounded.”\n\nImportantly, though, remove Swift’s own personal inspirations and score-settling and you get what she does best: vibrant songs that speak to universal emotions through her storytelling. The buoyant “Opalite” shows two people finding each other at the right time; baroque-pop “Wi$h Li$t” portrays someone who knows what her heart desires. And “Eldest Daughter,” the famous track 5—generally one of Swift’s most vulnerable on each of her albums—reveals a promise of devotion.\n\nSwift ends the record on its title track, an epic duet with Sabrina Carpenter where the women volley back and forth about a girl named Kitty, perhaps alluding to their own places in the world. “And all the headshots on the walls of the dance hall are of the bitches who wish I’d hurry up and die/But I’m immortal now, baby dolls, I couldn’t if I tried,” Swift sings proudly. In other words, as she’s proven time and time again, she’ll never go out of style.\n\n“Making this was really something I’ve been wanting to do for my entire career, because I have always wanted to have fun in this type of way,” she says. “To have fun, to exhibit mischief and be flirty and fun and make jokes—that’s a huge part of my personality. Oftentimes, I get so serious, or I’m really known for a lot of my sad songs, my cathartic songs or breakup songs or whatever, because I love to write those things—but that’s not the place I’m in my life. So what I have left behind is something that really exhibits who I am in this moment.”\n"
+    },
+    "genreNames": [
+     "Pop",
+     "Music"
+    ],
+    "isCompilation": false,
+    "isComplete": false,
+    "isSingle": false,
+    "name": "The Life of a Showgirl",
+    "playParams": {
+     "id": "1833328839",
+     "kind": "album"
+    },
+    "releaseDate": "2025-10-03",
+    "trackCount": 13,
+    "url": "https://music.apple.com/us/album/the-life-of-a-showgirl/1833328839"
+   },
+   "relationships": {
+    "artists": {
+     "href": "/v1/catalog/us/albums/1833328839/artists",
+     "data": [
+      {
+       "id": "159260351",
+       "type": "artists",
+       "href": "/v1/catalog/us/artists/159260351"
+      }
+     ]
+    },
+    "tracks": {
+     "href": "/v1/catalog/us/albums/1833328839/tracks",
+     "data": [
+      {
+       "id": "1833328840",
+       "type": "songs",
+       "href": "/v1/catalog/us/songs/1833328840",
+       "attributes": {
+        "albumName": "The Life of a Showgirl",
+        "artistName": "Taylor Swift",
+        "artwork": {
+         "bgColor": "4c592e",
+         "height": 3000,
+         "textColor1": "c7ebd0",
+         "textColor2": "acdcc4",
+         "textColor3": "aeceb0",
+         "textColor4": "98c2a6",
+         "url": "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/2d/46/e0/2d46e0bc-8ab9-85dd-4b56-ee6951351034/25UM1IM19577.rgb.jpg/{w}x{h}bb.jpg",
+         "width": 3000
+        },
+        "discNumber": 1,
+        "durationInMillis": 226074,
+        "genreNames": [
+         "Pop",
+         "Music"
+        ],
+        "isrc": "USUG12506436",
+        "name": "The Fate of Ophelia",
+        "playParams": {
+         "id": "1833328840",
+         "kind": "song"
+        },
+        "releaseDate": "2025-10-03",
+        "trackNumber": 1,
+        "url": "https://music.apple.com/us/album/the-fate-of-ophelia/1833328839?i=1833328840"
+       }
+      },
+      {
+       "id": "1833328842",
+       "type": "songs",
+       "href": "/v1/catalog/us/songs/1833328842",
+       "attributes": {
+        "albumName": "The Life of a Showgirl",
+        "artistName": "Taylor Swift",
+        "artwork": {
+         "bgColor": "4c592e",
+         "height": 3000,
+         "textColor1": "c7ebd0",
+         "textColor2": "acdcc4",
+         "textColor3": "aeceb0",
+         "textColor4": "98c2a6",
+         "url": "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/2d/46/e0/2d46e0bc-8ab9-85dd-4b56-ee6951351034/25UM1IM19577.rgb.jpg/{w}x{h}bb.jpg",
+         "width": 3000
+        },
+        "discNumber": 1,
+        "durationInMillis": 208292,
+        "genreNames": [
+         "Pop",
+         "Music"
+        ],
+        "isrc": "USUG12506437",
+        "name": "Elizabeth Taylor",
+        "playParams": {
+         "id": "1833328842",
+         "kind": "song"
+        },
+        "releaseDate": "2025-10-03",
+        "trackNumber": 2,
+        "url": "https://music.apple.com/us/album/elizabeth-taylor/1833328839?i=1833328842"
+       }
+      },
+      {
+       "id": "1833328845",
+       "type": "songs",
+       "href": "/v1/catalog/us/songs/1833328845",
+       "attributes": {
+        "albumName": "The Life of a Showgirl",
+        "artistName": "Taylor Swift",
+        "artwork": {
+         "bgColor": "4c592e",
+         "height": 3000,
+         "textColor1": "c7ebd0",
+         "textColor2": "acdcc4",
+         "textColor3": "aeceb0",
+         "textColor4": "98c2a6",
+         "url": "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/2d/46/e0/2d46e0bc-8ab9-85dd-4b56-ee6951351034/25UM1IM19577.rgb.jpg/{w}x{h}bb.jpg",
+         "width": 3000
+        },
+        "discNumber": 1,
+        "durationInMillis": 235356,
+        "genreNames": [
+         "Pop",
+         "Music"
+        ],
+        "isrc": "USUG12506438",
+        "name": "Opalite",
+        "playParams": {
+         "id": "1833328845",
+         "kind": "song"
+        },
+        "releaseDate": "2025-10-03",
+        "trackNumber": 3,
+        "url": "https://music.apple.com/us/album/opalite/1833328839?i=1833328845"
+       }
+      },
+      {
+       "id": "1833328847",
+       "type": "songs",
+       "href": "/v1/catalog/us/songs/1833328847",
+       "attributes": {
+        "albumName": "The Life of a Showgirl",
+        "artistName": "Taylor Swift",
+        "artwork": {
+         "bgColor": "4c592e",
+         "height": 3000,
+         "textColor1": "c7ebd0",
+         "textColor2": "acdcc4",
+         "textColor3": "aeceb0",
+         "textColor4": "98c2a6",
+         "url": "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/2d/46/e0/2d46e0bc-8ab9-85dd-4b56-ee6951351034/25UM1IM19577.rgb.jpg/{w}x{h}bb.jpg",
+         "width": 3000
+        },
+        "contentRating": "explicit",
+        "discNumber": 1,
+        "durationInMillis": 212777,
+        "genreNames": [
+         "Pop",
+         "Music"
+        ],
+        "isrc": "USUG12506439",
+        "name": "Father Figure",
+        "playParams": {
+         "id": "1833328847",
+         "kind": "song"
+        },
+        "releaseDate": "2025-10-03",
+        "trackNumber": 4,
+        "url": "https://music.apple.com/us/album/father-figure/1833328839?i=1833328847"
+       }
+      },
+      {
+       "id": "1833328848",
+       "type": "songs",
+       "href": "/v1/catalog/us/songs/1833328848",
+       "attributes": {
+        "albumName": "The Life of a Showgirl",
+        "artistName": "Taylor Swift",
+        "artwork": {
+         "bgColor": "4c592e",
+         "height": 3000,
+         "textColor1": "c7ebd0",
+         "textColor2": "acdcc4",
+         "textColor3": "aeceb0",
+         "textColor4": "98c2a6",
+         "url": "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/2d/46/e0/2d46e0bc-8ab9-85dd-4b56-ee6951351034/25UM1IM19577.rgb.jpg/{w}x{h}bb.jpg",
+         "width": 3000
+        },
+        "contentRating": "explicit",
+        "discNumber": 1,
+        "durationInMillis": 246356,
+        "genreNames": [
+         "Pop",
+         "Music"
+        ],
+        "isrc": "USUG12506440",
+        "name": "Eldest Daughter",
+        "playParams": {
+         "id": "1833328848",
+         "kind": "song"
+        },
+        "releaseDate": "2025-10-03",
+        "trackNumber": 5,
+        "url": "https://music.apple.com/us/album/eldest-daughter/1833328839?i=1833328848"
+       }
+      },
+      {
+       "id": "1833328849",
+       "type": "songs",
+       "href": "/v1/catalog/us/songs/1833328849",
+       "attributes": {
+        "albumName": "The Life of a Showgirl",
+        "artistName": "Taylor Swift",
+        "artwork": {
+         "bgColor": "4c592e",
+         "height": 3000,
+         "textColor1": "c7ebd0",
+         "textColor2": "acdcc4",
+         "textColor3": "aeceb0",
+         "textColor4": "98c2a6",
+         "url": "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/2d/46/e0/2d46e0bc-8ab9-85dd-4b56-ee6951351034/25UM1IM19577.rgb.jpg/{w}x{h}bb.jpg",
+         "width": 3000
+        },
+        "discNumber": 1,
+        "durationInMillis": 220565,
+        "genreNames": [
+         "Pop",
+         "Music"
+        ],
+        "isrc": "USUG12506441",
+        "name": "Ruin The Friendship",
+        "playParams": {
+         "id": "1833328849",
+         "kind": "song"
+        },
+        "releaseDate": "2025-10-03",
+        "trackNumber": 6,
+        "url": "https://music.apple.com/us/album/ruin-the-friendship/1833328839?i=1833328849"
+       }
+      },
+      {
+       "id": "1833328850",
+       "type": "songs",
+       "href": "/v1/catalog/us/songs/1833328850",
+       "attributes": {
+        "albumName": "The Life of a Showgirl",
+        "artistName": "Taylor Swift",
+        "artwork": {
+         "bgColor": "4c592e",
+         "height": 3000,
+         "textColor1": "c7ebd0",
+         "textColor2": "acdcc4",
+         "textColor3": "aeceb0",
+         "textColor4": "98c2a6",
+         "url": "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/2d/46/e0/2d46e0bc-8ab9-85dd-4b56-ee6951351034/25UM1IM19577.rgb.jpg/{w}x{h}bb.jpg",
+         "width": 3000
+        },
+        "contentRating": "explicit",
+        "discNumber": 1,
+        "durationInMillis": 163700,
+        "genreNames": [
+         "Pop",
+         "Music"
+        ],
+        "isrc": "USUG12506442",
+        "name": "Actually Romantic",
+        "playParams": {
+         "id": "1833328850",
+         "kind": "song"
+        },
+        "releaseDate": "2025-10-03",
+        "trackNumber": 7,
+        "url": "https://music.apple.com/us/album/actually-romantic/1833328839?i=1833328850"
+       }
+      },
+      {
+       "id": "1833328851",
+       "type": "songs",
+       "href": "/v1/catalog/us/songs/1833328851",
+       "attributes": {
+        "albumName": "The Life of a Showgirl",
+        "artistName": "Taylor Swift",
+        "artwork": {
+         "bgColor": "4c592e",
+         "height": 3000,
+         "textColor1": "c7ebd0",
+         "textColor2": "acdcc4",
+         "textColor3": "aeceb0",
+         "textColor4": "98c2a6",
+         "url": "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/2d/46/e0/2d46e0bc-8ab9-85dd-4b56-ee6951351034/25UM1IM19577.rgb.jpg/{w}x{h}bb.jpg",
+         "width": 3000
+        },
+        "contentRating": "explicit",
+        "discNumber": 1,
+        "durationInMillis": 207349,
+        "genreNames": [
+         "Pop",
+         "Music"
+        ],
+        "isrc": "USUG12506443",
+        "name": "Wi$h Li$t",
+        "playParams": {
+         "id": "1833328851",
+         "kind": "song"
+        },
+        "releaseDate": "2025-10-03",
+        "trackNumber": 8,
+        "url": "https://music.apple.com/us/album/wi%24h-li%24t/1833328839?i=1833328851"
+       }
+      },
+      {
+       "id": "1833329002",
+       "type": "songs",
+       "href": "/v1/catalog/us/songs/1833329002",
+       "attributes": {
+        "albumName": "The Life of a Showgirl",
+        "artistName": "Taylor Swift",
+        "artwork": {
+         "bgColor": "4c592e",
+         "height": 3000,
+         "textColor1": "c7ebd0",
+         "textColor2": "acdcc4",
+         "textColor3": "aeceb0",
+         "textColor4": "98c2a6",
+         "url": "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/2d/46/e0/2d46e0bc-8ab9-85dd-4b56-ee6951351034/25UM1IM19577.rgb.jpg/{w}x{h}bb.jpg",
+         "width": 3000
+        },
+        "contentRating": "explicit",
+        "discNumber": 1,
+        "durationInMillis": 150518,
+        "genreNames": [
+         "Pop",
+         "Music"
+        ],
+        "isrc": "USUG12506444",
+        "name": "Wood",
+        "playParams": {
+         "id": "1833329002",
+         "kind": "song"
+        },
+        "releaseDate": "2025-10-03",
+        "trackNumber": 9,
+        "url": "https://music.apple.com/us/album/wood/1833328839?i=1833329002"
+       }
+      },
+      {
+       "id": "1833329003",
+       "type": "songs",
+       "href": "/v1/catalog/us/songs/1833329003",
+       "attributes": {
+        "albumName": "The Life of a Showgirl",
+        "artistName": "Taylor Swift",
+        "artwork": {
+         "bgColor": "4c592e",
+         "height": 3000,
+         "textColor1": "c7ebd0",
+         "textColor2": "acdcc4",
+         "textColor3": "aeceb0",
+         "textColor4": "98c2a6",
+         "url": "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/2d/46/e0/2d46e0bc-8ab9-85dd-4b56-ee6951351034/25UM1IM19577.rgb.jpg/{w}x{h}bb.jpg",
+         "width": 3000
+        },
+        "contentRating": "explicit",
+        "discNumber": 1,
+        "durationInMillis": 211498,
+        "genreNames": [
+         "Pop",
+         "Music"
+        ],
+        "isrc": "USUG12506445",
+        "name": "CANCELLED!",
+        "playParams": {
+         "id": "1833329003",
+         "kind": "song"
+        },
+        "releaseDate": "2025-10-03",
+        "trackNumber": 10,
+        "url": "https://music.apple.com/us/album/cancelled/1833328839?i=1833329003"
+       }
+      },
+      {
+       "id": "1833329004",
+       "type": "songs",
+       "href": "/v1/catalog/us/songs/1833329004",
+       "attributes": {
+        "albumName": "The Life of a Showgirl",
+        "artistName": "Taylor Swift",
+        "artwork": {
+         "bgColor": "4c592e",
+         "height": 3000,
+         "textColor1": "c7ebd0",
+         "textColor2": "acdcc4",
+         "textColor3": "aeceb0",
+         "textColor4": "98c2a6",
+         "url": "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/2d/46/e0/2d46e0bc-8ab9-85dd-4b56-ee6951351034/25UM1IM19577.rgb.jpg/{w}x{h}bb.jpg",
+         "width": 3000
+        },
+        "contentRating": "explicit",
+        "discNumber": 1,
+        "durationInMillis": 181535,
+        "genreNames": [
+         "Pop",
+         "Music"
+        ],
+        "isrc": "USUG12506446",
+        "name": "Honey",
+        "playParams": {
+         "id": "1833329004",
+         "kind": "song"
+        },
+        "releaseDate": "2025-10-03",
+        "trackNumber": 11,
+        "url": "https://music.apple.com/us/album/honey/1833328839?i=1833329004"
+       }
+      },
+      {
+       "id": "1833329007",
+       "type": "songs",
+       "href": "/v1/catalog/us/songs/1833329007",
+       "attributes": {
+        "albumName": "The Life of a Showgirl",
+        "artistName": "Taylor Swift",
+        "artwork": {
+         "bgColor": "4c592e",
+         "height": 3000,
+         "textColor1": "c7ebd0",
+         "textColor2": "acdcc4",
+         "textColor3": "aeceb0",
+         "textColor4": "98c2a6",
+         "url": "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/2d/46/e0/2d46e0bc-8ab9-85dd-4b56-ee6951351034/25UM1IM19577.rgb.jpg/{w}x{h}bb.jpg",
+         "width": 3000
+        },
+        "contentRating": "explicit",
+        "discNumber": 1,
+        "durationInMillis": 241767,
+        "genreNames": [
+         "Pop",
+         "Music"
+        ],
+        "isrc": "USUG12506447",
+        "name": "The Life of a Showgirl (feat. Sabrina Carpenter)",
+        "playParams": {
+         "id": "1833329007",
+         "kind": "song"
+        },
+        "releaseDate": "2025-10-03",
+        "trackNumber": 12,
+        "url": "https://music.apple.com/us/album/the-life-of-a-showgirl-feat-sabrina-carpenter/1833328839?i=1833329007"
+       }
+      },
+      {
+       "id": "1833329009",
+       "type": "music-videos",
+       "href": "/v1/catalog/us/music-videos/1833329009",
+       "attributes": {
+        "albumName": "The Life of a Showgirl",
+        "artistName": "Taylor Swift",
+        "artwork": {
+         "bgColor": "546939",
+         "height": 1072,
+         "textColor1": "d0f9d8",
+         "textColor2": "d9f8be",
+         "textColor3": "b7dcb8",
+         "textColor4": "bfdba3",
+         "url": "https://is1-ssl.mzstatic.com/image/thumb/Video211/v4/64/af/6b/64af6b79-fc3b-347b-11a8-039815b9c41e/25UM1IM20144.crop.jpg/{w}x{h}mv.jpg",
+         "width": 2040
+        },
+        "discNumber": 1,
+        "durationInMillis": 12118,
+        "genreNames": [
+         "Pop"
+        ],
+        "isrc": "USUMV2503022",
+        "name": "And, baby, that’s show business for you",
+        "playParams": {
+         "id": "1833329009",
+         "kind": "musicVideo"
+        },
+        "releaseDate": "2025-10-03",
+        "trackNumber": 13,
+        "url": "https://music.apple.com/us/music-video/and-baby-thats-show-business-for-you/1833329009"
+       }
+      }
+     ]
+    }
+   }
+  }
+ ]
+}

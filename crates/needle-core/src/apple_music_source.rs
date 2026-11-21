@@ -58,6 +58,8 @@ pub const SYNC_EVERY: i64 = 30 * 60;
 const SEARCH_PAGE: u32 = 25;
 /// Library and playlist songs on a page.
 const LIST_PAGE: u32 = 100;
+/// Top songs on an artist page (all of them: [`AppleMusicSource::artist_songs`]).
+const TOP_SONGS: usize = 20;
 
 /// Where the sign-in and the library stand, for the apps.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
@@ -177,6 +179,19 @@ pub fn stream_id(id: &str) -> Option<String> {
 }
 
 impl AppleMusicSource {
+    /// Every song of an artist (for Play and Shuffle of the whole artist), most played first.
+    /// A library artist ("r.…") is its catalogue artist.
+    pub fn artist_songs(&self, id: &str) -> Result<Vec<CatalogueSong>> {
+        let id = if id.starts_with("r.") {
+            self.client
+                .library_artist_catalog_id(id)?
+                .ok_or_else(|| anyhow::anyhow!("This artist is only in your Apple Music library"))?
+        } else {
+            id.to_string()
+        };
+        Ok(songs(&self.client.artist_songs(&id)?))
+    }
+
     fn with_client(library: &Library, client: AppleMusic) -> Arc<Self> {
         Arc::new(Self {
             client,
@@ -655,13 +670,17 @@ fn mark() -> ItemSource {
     }
 }
 
+/// A song as a catalogue song. Apple's music videos never come here (the client leaves them
+/// out of every list), and `video_id` stays empty: Needle has no Apple Music video playback.
 fn song(s: &AmSong) -> CatalogueSong {
     CatalogueSong {
         source: mark(),
         id: service_id(s),
         title: s.title.clone(),
-        artist: s.artist.clone(),
+        artist: name_or(&s.artist, &s.album_artist),
+        artist_id: s.artist_id.clone().unwrap_or_default(),
         album: s.album.clone(),
+        album_id: s.album_id.clone().unwrap_or_default(),
         duration: s.duration,
         cover: s.cover.clone().unwrap_or_default(),
         year: s.year,
@@ -674,17 +693,28 @@ fn song(s: &AmSong) -> CatalogueSong {
     }
 }
 
+/// The first name that is not empty.
+fn name_or(name: &str, other: &str) -> String {
+    if name.trim().is_empty() {
+        other.to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+/// An album as a catalogue album: by its catalogue id when it has one (so its page is the
+/// whole catalogue album), else by its library id ("l.…").
 fn album(a: &AmAlbum) -> CatalogueAlbum {
     CatalogueAlbum {
         source: mark(),
         id: a.catalog_id.clone().unwrap_or_else(|| a.id.clone()),
         title: a.title.clone(),
         artist: a.artist.clone(),
+        artist_id: a.artist_id.clone().unwrap_or_default(),
         cover: a.cover.clone().unwrap_or_default(),
         year: a.year,
         count: a.track_count,
         web_url: crate::catalogue::web_url(&a.url),
-        ..Default::default()
     }
 }
 
@@ -790,25 +820,56 @@ impl Catalogue for AppleMusicSource {
         })
     }
 
+    /// The whole album, every song in one answer. A library album ("l.…") is its catalogue
+    /// album when Apple knows one, else its own songs.
     fn album(&self, id: &str) -> Result<AlbumPage> {
-        let page = self.client.album(id)?;
+        let page = if id.starts_with("l.") {
+            self.client.library_album(id)?
+        } else {
+            self.client.album(id)?
+        };
+        if page.songs.is_empty() && page.videos_left_out > 0 {
+            bail!(
+                "This Apple Music album has only music videos, and Needle does not play Apple \
+                 Music videos yet."
+            );
+        }
+        let mut whole = album(&page.album);
+        whole.count = page.songs.len() as i64;
         Ok(AlbumPage {
             videos: vec![],
-            album: album(&page.album),
+            album: whole,
             songs: songs(&page.songs),
         })
     }
 
+    /// The artist whole: every album and single (all pages), top songs, similar artists. A
+    /// library artist ("r.…") is its catalogue artist.
     fn artist(&self, id: &str) -> Result<ArtistPage> {
-        let page = self.client.artist(id)?;
-        let (singles, albums): (Vec<_>, Vec<_>) = page.albums.items.iter().partition(|a| a.single);
+        let id = if id.starts_with("r.") {
+            self.client
+                .library_artist_catalog_id(id)?
+                .ok_or_else(|| anyhow::anyhow!("This artist is only in your Apple Music library"))?
+        } else {
+            id.to_string()
+        };
+        let page = self.client.artist(&id)?;
+        let with_artist = |a: &AmAlbum| {
+            let mut a = album(a);
+            if a.artist_id.is_empty() {
+                a.artist_id = page.artist.id.clone();
+            }
+            a
+        };
+        let mut top = songs(&page.top_songs.items);
+        top.truncate(TOP_SONGS);
         Ok(ArtistPage {
             videos: vec![],
             artist: artist(&page.artist),
-            songs: songs(&page.top_songs.items),
-            albums: albums.into_iter().map(album).collect(),
-            singles: singles.into_iter().map(album).collect(),
-            related: vec![],
+            songs: top,
+            albums: page.albums.iter().map(with_artist).collect(),
+            singles: page.singles.iter().map(with_artist).collect(),
+            related: page.similar.iter().map(artist).collect(),
         })
     }
 
@@ -822,9 +883,18 @@ impl Catalogue for AppleMusicSource {
             let found = self
                 .client
                 .library_playlist_songs(id, LIST_PAGE, page * LIST_PAGE)?;
+            // The first page carries the playlist's name and cover.
+            let info = if page == 0 {
+                self.client
+                    .library_playlist(id)
+                    .map(|p| playlist(&p))
+                    .unwrap_or_else(|_| only(id))
+            } else {
+                only(id)
+            };
             return Ok(PlaylistPage {
                 videos: vec![],
-                playlist: only(id),
+                playlist: info,
                 more: found.next.is_some(),
                 songs: songs(&found.items),
             });
@@ -882,9 +952,18 @@ impl Catalogue for AppleMusicSource {
         bail!("Apple Music radio is not in Needle")
     }
 
+    /// One song, with its artist's and album's ids. A library song ("i.…") is its catalogue
+    /// song when Apple knows one, else the library song itself.
     fn song(&self, id: &str) -> Result<CatalogueSong> {
         if id.starts_with("i.") {
-            bail!("This song is only in your Apple Music library; Needle finds it there")
+            let own = self.client.library_song(id)?;
+            return Ok(match own.catalog_id.as_deref() {
+                Some(catalog) => match self.client.song(catalog) {
+                    Ok(found) => song(&found),
+                    Err(_) => song(&own),
+                },
+                None => song(&own),
+            });
         }
         Ok(song(&self.client.song(id)?))
     }
@@ -1007,6 +1086,14 @@ mod tests {
         assert_eq!(first.source.name, NAME);
         assert_eq!(first.source.kind, crate::catalogue::SourceKind::BuiltIn);
         assert!(first.source.mark.is_none(), "the apps draw Apple's mark");
+        assert!(found.videos.is_empty());
+        assert!(
+            found
+                .songs
+                .iter()
+                .all(|s| s.video_id.is_empty() && !s.web_url.is_empty())
+        );
+        assert_eq!(first.album_id, "1097862062", "from the song's page link");
         // Page 1 asks from the 25th of each kind.
         let asked = &seen(&log)[0].target;
         assert!(
@@ -1042,6 +1129,121 @@ mod tests {
         assert!(am.home().is_err());
         assert!(am.library(0).is_err());
         assert_eq!(seen(&log).len(), 1);
+    }
+
+    macro_rules! fixture {
+        ($name:literal) => {
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/apple_music/",
+                $name,
+                ".json"
+            ))
+        };
+    }
+
+    /// No Apple item is a video, none carries a video, none lacks its name or "Open in".
+    fn plain_song(s: &CatalogueSong) {
+        assert!(s.video_id.is_empty() && s.video_duration == 0.0, "{s:?}");
+        assert!(!s.title.is_empty() && !s.artist.is_empty(), "{s:?}");
+        assert!(s.web_url.starts_with("https://music.apple.com/"), "{s:?}");
+        assert!(!s.cover.is_empty() && !s.cover.contains('{'), "{s:?}");
+    }
+
+    /// The artist page the app gets (recorded 2026-11-20, IVE): every album and single, top
+    /// songs, related artists, each with its ids, picture and page.
+    #[test]
+    fn an_artist_page_is_whole() {
+        let (base, _) = fake(vec![
+            ok(fixture!("artist_ive")),
+            ok(fixture!("artist_ive_albums_p2")),
+            ok(fixture!("artist_ive_singles_p2")),
+            ok(fixture!("artist_ive_top_p1")),
+            ok(fixture!("artist_ive_top_p2")),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let am = source(&base, &dir);
+        let page = am.artist("1594159996").unwrap();
+        assert_eq!(page.artist.name, "IVE");
+        assert!(page.artist.web_url.ends_with("/artist/ive/1594159996"));
+        assert!(page.artist.cover.ends_with("/1200x1200bb.jpg"));
+        assert_eq!((page.albums.len(), page.singles.len()), (6, 34));
+        assert_eq!(page.related.len(), 10);
+        assert!(page.videos.is_empty());
+        assert_eq!(page.songs.len(), 10);
+        page.songs.iter().for_each(plain_song);
+        for a in page.albums.iter().chain(&page.singles) {
+            assert!(!a.title.is_empty() && !a.artist.is_empty(), "{a:?}");
+            assert!(a.web_url.starts_with("https://music.apple.com/"), "{a:?}");
+            assert!(!a.cover.is_empty() && !a.cover.contains('{'), "{a:?}");
+            assert_eq!(a.artist_id, "1594159996");
+        }
+        for a in &page.related {
+            assert!(!a.name.is_empty() && !a.cover.is_empty() && !a.web_url.is_empty());
+        }
+        // Play and Shuffle of the whole artist.
+        let all = am.artist_songs("1594159996").unwrap();
+        assert_eq!(all.len(), 115);
+        all.iter().for_each(plain_song);
+    }
+
+    /// The album page the app gets (recorded 2026-11-20): every song in one answer, its music
+    /// video left out, each song with its album's and artist's ids.
+    #[test]
+    fn an_album_page_is_whole_and_has_no_video() {
+        let only_videos = r#"{"data":[{"id":"9","type":"albums","attributes":{"name":"Videos","artistName":"X","trackCount":2},
+            "relationships":{"tracks":{"data":[{"id":"v1","type":"music-videos","attributes":{"name":"A"}},
+            {"id":"v2","type":"music-videos","attributes":{"name":"B"}}]}}}]}"#;
+        let (base, _) = fake(vec![ok(fixture!("album_showgirl")), ok(only_videos)]);
+        let dir = tempfile::tempdir().unwrap();
+        let am = source(&base, &dir);
+        let page = am.album("1833328839").unwrap();
+        assert_eq!(page.album.title, "The Life of a Showgirl");
+        assert_eq!(
+            page.album.count, 12,
+            "songs, not Apple's 13 tracks with the video"
+        );
+        assert_eq!(page.songs.len(), 12);
+        assert!(page.videos.is_empty());
+        page.songs.iter().for_each(plain_song);
+        assert!(
+            page.songs
+                .iter()
+                .all(|s| s.album_id == "1833328839" && s.artist_id == "159260351")
+        );
+        let numbers: Vec<_> = page.songs.iter().map(|s| s.track).collect();
+        assert_eq!(numbers, (1..=12).collect::<Vec<_>>());
+        // An album of music videos only: a plain line, not an empty page.
+        let error = am.album("9").unwrap_err().to_string();
+        assert!(error.contains("only music videos"), "{error}");
+    }
+
+    /// A library song opens as its catalogue song, with the ids its artist and album pages
+    /// need (hand-written library answer; the catalogue answer recorded 2026-11-20).
+    #[test]
+    fn a_library_song_finds_its_catalogue_song() {
+        let library_song = r#"{"data":[{"id":"i.NoCatalogId","type":"library-songs","attributes":{"name":"Creep","artistName":"Radiohead","playParams":{"id":"i.NoCatalogId","kind":"song","isLibrary":true}},
+            "relationships":{"catalog":{"data":[{"id":"1097862231","type":"songs","attributes":{"name":"Creep","artistName":"Radiohead","url":"https://music.apple.com/us/album/creep/1097862062?i=1097862231"}}]}}}]}"#;
+        let (base, log) = fake(vec![ok(library_song), ok(fixture!("song_with_ids"))]);
+        let dir = tempfile::tempdir().unwrap();
+        let am = source(&base, &dir);
+        am.client.set_user_token(Some("user".into()));
+        let found = am.song("i.NoCatalogId").unwrap();
+        assert_eq!(found.id, "1097862231");
+        assert_eq!(
+            (found.artist_id.as_str(), found.album_id.as_str()),
+            ("657515", "1097862062")
+        );
+        plain_song(&found);
+        let log = seen(&log);
+        assert_eq!(
+            log[0].target,
+            "/v1/me/library/songs/i.NoCatalogId?include=catalog"
+        );
+        assert_eq!(
+            log[1].target,
+            "/v1/catalog/us/songs/1097862231?include=albums"
+        );
     }
 
     #[test]

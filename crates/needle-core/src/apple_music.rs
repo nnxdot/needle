@@ -12,6 +12,7 @@
 use reqwest::{Method, StatusCode, Url, blocking::Client};
 use serde_json::{Value, json};
 use std::{
+    collections::HashSet,
     sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
@@ -31,6 +32,15 @@ const DEFAULT_RETRY_AFTER: u64 = 2;
 const MAX_PAGES: usize = 2_000;
 /// The cover size, in pixels, when the caller does not choose one.
 pub const DEFAULT_COVER: u32 = 600;
+/// An artist's picture is shown large (the artist page's header): at least this wide.
+pub const ARTIST_PICTURE: u32 = 1200;
+/// The page Needle's developer token is made for: the token service signs it with this
+/// `origin` (see `website/worker.js`, `signPass`), and Apple refuses such a token (401, with an
+/// empty body) on a request that does not say this origin. Seen 2026-11-20: the same catalogue
+/// request gave 401 without the header and 200 with it.
+pub const ORIGIN: &str = "https://needle.localhost";
+/// Apple's views of an artist that the artist page reads (Apple's names, from "Artists.Views").
+const ARTIST_VIEWS: &str = "top-songs,full-albums,singles,live-albums,compilation-albums,appears-on-albums,similar-artists,latest-release";
 
 /// When the last request went (or the next one may go), shared by every client.
 static NEXT_SLOT: Mutex<Option<Instant>> = Mutex::new(None);
@@ -195,8 +205,13 @@ pub struct AmSong {
     /// Apple gave `playParams`: it plays with an Apple Music plan.
     pub playable: bool,
     pub isrc: Option<String>,
-    /// Its page on Apple Music (the API's `url`; "" for a library item, which has none).
+    /// Its page on Apple Music: the API's `url`; for a library song, its catalogue song's
+    /// (Apple gives a library item none of its own); "" when there is no catalogue song.
     pub url: String,
+    /// The catalogue ids of its artist and album, when Apple gave them (a song's own answer
+    /// does; a list gives the album's through the song's page link).
+    pub artist_id: Option<String>,
+    pub album_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -215,8 +230,12 @@ pub struct AmAlbum {
     pub playable: bool,
     pub compilation: bool,
     pub single: bool,
-    /// Its page on Apple Music (the API's `url`; "" for a library item, which has none).
+    /// Its page on Apple Music: the API's `url`, or for a library album its catalogue album's.
     pub url: String,
+    /// "2024-04-19" or "2024" (Apple's `releaseDate`; a pre-release album's may be ahead).
+    pub release_date: String,
+    /// The catalogue id of its (first) artist, when Apple gave it.
+    pub artist_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -225,10 +244,13 @@ pub struct AmArtist {
     pub in_library: bool,
     pub name: String,
     pub genres: Vec<String>,
+    /// Its picture at [`ARTIST_PICTURE`] wide at least (shown large).
     pub cover: Option<String>,
     pub artwork: Option<Artwork>,
     /// Its page on Apple Music (the API's `url`; "" for a library item, which has none).
     pub url: String,
+    /// Apple's words about the artist (`editorialNotes`), when it has some; "" else.
+    pub description: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -247,7 +269,8 @@ pub struct AmPlaylist {
     pub can_edit: bool,
     /// When it last changed (Apple's `lastModifiedDate`; "" when Apple does not say).
     pub modified: String,
-    /// Its page on Apple Music (the API's `url`; "" for a library item, which has none).
+    /// Its page on Apple Music: the API's `url`, or for a library playlist its catalogue
+    /// playlist's; "" when there is none (the listener's own).
     pub url: String,
 }
 
@@ -345,15 +368,32 @@ pub struct SearchResults {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AlbumPage {
     pub album: AmAlbum,
+    /// Every song, in Apple's order, read to the last page. A song that cannot play yet (a
+    /// pre-release) is here, with `playable` false.
     pub songs: Vec<AmSong>,
+    /// The album's tracks that are music videos, left out of `songs`.
+    pub videos_left_out: usize,
 }
 
-/// An artist, their top songs, and the first page of their albums.
+/// An artist, whole: every album and single (all pages), their top songs, similar artists.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArtistPage {
     pub artist: AmArtist,
+    /// The first page of Apple's top songs (its `top-songs` view); the rest through `next`,
+    /// or all with [`AppleMusic::artist_songs`].
     pub top_songs: Page<AmSong>,
-    pub albums: Page<AmAlbum>,
+    /// Every album of the artist (live albums and compilations too), newest first. Apple's
+    /// views alone leave many out (2026-11-20: 111 of Taylor Swift's 179 albums and singles), so
+    /// this is the artist's whole `albums` list, read to the end.
+    pub albums: Vec<AmAlbum>,
+    /// Singles and EPs, newest first.
+    pub singles: Vec<AmAlbum>,
+    /// Other artists' albums this artist is on (Apple's `appears-on-albums`).
+    pub appears_on: Vec<AmAlbum>,
+    /// Apple's similar artists.
+    pub similar: Vec<AmArtist>,
+    /// Apple's latest release, while it is recent (also in `albums` or `singles`).
+    pub latest_release: Option<AmAlbum>,
 }
 
 /// A playlist and the first page of its songs.
@@ -377,6 +417,7 @@ pub struct AppleMusic {
     user_token: Mutex<Option<String>>,
     storefront: Mutex<String>,
     cover_size: u32,
+    origin: Option<String>,
     base: String,
     pace: Duration,
 }
@@ -401,6 +442,7 @@ impl AppleMusic {
             user_token: Mutex::new(None),
             storefront: Mutex::new(storefront.trim().to_ascii_lowercase()),
             cover_size: DEFAULT_COVER,
+            origin: Some(ORIGIN.into()),
             base: API.into(),
             pace: PACE,
         }
@@ -409,6 +451,13 @@ impl AppleMusic {
     /// Cover links at `pixels` wide.
     pub fn with_cover_size(mut self, pixels: u32) -> Self {
         self.cover_size = pixels.max(1);
+        self
+    }
+
+    /// The origin the requests say (`Origin`): [`ORIGIN`] unless changed; `None` sends none
+    /// (for a developer token made without an origin).
+    pub fn with_origin(mut self, origin: Option<&str>) -> Self {
+        self.origin = origin.map(str::to_string);
         self
     }
 
@@ -510,6 +559,48 @@ impl AppleMusic {
         Ok(found)
     }
 
+    /// A song of the listener's library ("i.…"), with its catalogue song's id, page link and
+    /// names when Apple knows the catalogue song (`include=catalog`).
+    pub fn library_song(&self, song_id: &str) -> Result<AmSong> {
+        let answer = self.get(
+            &format!("/v1/me/library/songs/{}", id(song_id)?),
+            &[("include", "catalog".into())],
+            true,
+        )?;
+        let v = first(&answer).ok_or_else(|| bad("no song in the answer"))?;
+        song(v, &self.cx()).ok_or_else(|| bad("not a song"))
+    }
+
+    /// A library album ("l.…") whole: its catalogue album with every song when Apple knows it,
+    /// else the library album's own songs (one the listener brought, not in the catalogue).
+    pub fn library_album(&self, album_id: &str) -> Result<AlbumPage> {
+        let path = format!("/v1/me/library/albums/{}", id(album_id)?);
+        let answer = self.get(&path, &[("include", "catalog".into())], true)?;
+        let v = first(&answer).ok_or_else(|| bad("no album in the answer"))?;
+        let found = album(v, &self.cx()).ok_or_else(|| bad("not an album"))?;
+        if let Some(catalog) = found.catalog_id.as_deref().filter(|c| !is_library_id(c)) {
+            match self.album(catalog) {
+                Err(AppleMusicError::NotInCatalogue) => {}
+                whole => return whole,
+            }
+        }
+        self.album_from(v, found)
+    }
+
+    /// The catalogue id of a library artist ("r.…"), when Apple knows the catalogue artist.
+    pub fn library_artist_catalog_id(&self, artist_id: &str) -> Result<Option<String>> {
+        let answer = self.get(
+            &format!("/v1/me/library/artists/{}", id(artist_id)?),
+            &[("include", "catalog".into())],
+            true,
+        )?;
+        Ok(first(&answer)
+            .and_then(twin)
+            .and_then(|t| t["id"].as_str())
+            .filter(|c| !c.is_empty())
+            .map(str::to_string))
+    }
+
     /// A catalogue album and all its songs (music videos left out).
     pub fn album(&self, album_id: &str) -> Result<AlbumPage> {
         self.album_at(&format!(
@@ -519,20 +610,70 @@ impl AppleMusic {
         ))
     }
 
-    /// An artist, their top songs and the first page of their albums.
+    /// An artist whole: every album and single (every page of the artist's albums, not the
+    /// first 25), the first top songs, similar artists, and Apple's latest release. Apple's own
+    /// views place an album as an album or a single where they hold it; the rest is placed by
+    /// Apple's `isSingle` and its " - Single" and " - EP" names. A few requests: the artist,
+    /// then the next pages of its albums and of the views that place them (100 a page).
     pub fn artist(&self, artist_id: &str) -> Result<ArtistPage> {
         let answer = self.get(
             &format!("/v1/catalog/{}/artists/{}", self.sf()?, id(artist_id)?),
-            &[("views", "top-songs".into()), ("include", "albums".into())],
+            &[("views", ARTIST_VIEWS.into()), ("include", "albums".into())],
             false,
         )?;
         let v = first(&answer).ok_or_else(|| bad("no artist in the answer"))?;
         let cx = self.cx();
+        let found = artist(v, &cx).ok_or_else(|| bad("not an artist"))?;
+        let view = |name: &str| &v["views"][name];
+        let first_page = |list: &Value| page(list, 100, |a| album(a, &cx));
+        let ids =
+            |list: Vec<AmAlbum>| -> HashSet<String> { list.into_iter().map(|a| a.id).collect() };
+        let all = self.to_the_end(first_page(&v["relationships"]["albums"]), album)?;
+        let singles = ids(self.to_the_end(first_page(view("singles")), album)?);
+        let mut albums = ids(self.to_the_end(first_page(view("full-albums")), album)?);
+        for name in ["live-albums", "compilation-albums"] {
+            albums.extend(ids(first_page(view(name)).items));
+        }
+        let appears = first_page(view("appears-on-albums")).items;
+        let appears_ids: HashSet<&str> = appears.iter().map(|a| a.id.as_str()).collect();
+        let (mut own_albums, mut own_singles) = (vec![], vec![]);
+        let mut seen = HashSet::new();
+        for a in all {
+            if appears_ids.contains(a.id.as_str()) || !seen.insert(a.id.clone()) {
+                continue;
+            }
+            if is_single(&a, &singles, &albums) {
+                own_singles.push(a);
+            } else {
+                own_albums.push(a);
+            }
+        }
+        newest_first(&mut own_albums);
+        newest_first(&mut own_singles);
+        let mut similar = page(view("similar-artists"), 10, |a| artist(a, &cx)).items;
+        similar.retain(|a| a.id != found.id);
         Ok(ArtistPage {
-            artist: artist(v, &cx).ok_or_else(|| bad("not an artist"))?,
-            top_songs: page(&v["views"]["top-songs"], 10, |s| song(s, &cx)),
-            albums: page(&v["relationships"]["albums"], 25, |a| album(a, &cx)),
+            top_songs: page(view("top-songs"), 100, |s| song(s, &cx)),
+            albums: own_albums,
+            singles: own_singles,
+            appears_on: appears,
+            similar,
+            latest_release: first_page(view("latest-release")).items.into_iter().next(),
+            artist: found,
         })
+    }
+
+    /// Every song of an artist, most played first: Apple's `top-songs` view read to its end
+    /// (2026-11-20: 115 for IVE, between 600 and 1,000 for Taylor Swift), 100 a request. For
+    /// "Play" and "Shuffle" of the whole artist.
+    pub fn artist_songs(&self, artist_id: &str) -> Result<Vec<AmSong>> {
+        let path = format!(
+            "/v1/catalog/{}/artists/{}/view/top-songs",
+            self.sf()?,
+            id(artist_id)?
+        );
+        let first = self.list(&path, 100, 0, false, song)?;
+        self.to_the_end(first, song)
     }
 
     /// A catalogue playlist and the first page of its songs.
@@ -569,8 +710,9 @@ impl AppleMusic {
 
     /// A page of the listener's library songs (at most 100 a page).
     pub fn library_songs(&self, limit: u32, offset: u32) -> Result<Page<AmSong>> {
-        self.list(
+        self.list_with(
             "/v1/me/library/songs",
+            CATALOG,
             limit.clamp(1, 100),
             offset,
             true,
@@ -579,8 +721,9 @@ impl AppleMusic {
     }
 
     pub fn library_albums(&self, limit: u32, offset: u32) -> Result<Page<AmAlbum>> {
-        self.list(
+        self.list_with(
             "/v1/me/library/albums",
+            CATALOG,
             limit.clamp(1, 100),
             offset,
             true,
@@ -589,13 +732,25 @@ impl AppleMusic {
     }
 
     pub fn library_playlists(&self, limit: u32, offset: u32) -> Result<Page<AmPlaylist>> {
-        self.list(
+        self.list_with(
             "/v1/me/library/playlists",
+            CATALOG,
             limit.clamp(1, 100),
             offset,
             true,
             playlist,
         )
+    }
+
+    /// One library playlist ("p.…"), with its catalogue playlist's page link when it has one.
+    pub fn library_playlist(&self, playlist_id: &str) -> Result<AmPlaylist> {
+        let answer = self.get(
+            &format!("/v1/me/library/playlists/{}", id(playlist_id)?),
+            &[("include", "catalog".into())],
+            true,
+        )?;
+        let v = first(&answer).ok_or_else(|| bad("no playlist in the answer"))?;
+        playlist(v, &self.cx()).ok_or_else(|| bad("not a playlist"))
     }
 
     pub fn library_playlist_songs(
@@ -605,7 +760,7 @@ impl AppleMusic {
         offset: u32,
     ) -> Result<Page<AmSong>> {
         let path = format!("/v1/me/library/playlists/{}/tracks", id(playlist_id)?);
-        self.list(&path, limit.clamp(1, 100), offset, true, song)
+        self.list_with(&path, CATALOG, limit.clamp(1, 100), offset, true, song)
     }
 
     /// All the listener's library songs, page after page to the end.
@@ -828,16 +983,44 @@ impl AppleMusic {
     fn album_at(&self, path: &str) -> Result<AlbumPage> {
         let answer = self.get(path, &[], false)?;
         let v = first(&answer).ok_or_else(|| bad("no album in the answer"))?;
+        let found = album(v, &self.cx()).ok_or_else(|| bad("not an album"))?;
+        self.album_from(v, found)
+    }
+
+    /// An album's songs from its answer `v`: its `tracks`, every page (300 a page, Apple's
+    /// most), the music videos left out and counted, each song with the album's ids.
+    fn album_from(&self, v: &Value, found: AmAlbum) -> Result<AlbumPage> {
         let cx = self.cx();
-        let found = album(v, &cx).ok_or_else(|| bad("not an album"))?;
-        let tracks = page(&v["relationships"]["tracks"], 300, |s| song(s, &cx));
-        let mut songs = self.to_the_end(tracks, song)?;
+        let tracks = &v["relationships"]["tracks"];
+        let videos_here = data(tracks)
+            .iter()
+            .filter(|t| kind_of(t).0 == "music-videos")
+            .count();
+        let mut songs = self.to_the_end(page(tracks, 300, |s| song(s, &cx)), song)?;
+        // Apple's track count holds the videos too (2026-11-20: "The Life of a Showgirl" 13
+        // tracks, 12 songs and 1 video).
+        let count = usize::try_from(found.track_count).unwrap_or(0);
+        let videos_left_out = videos_here.max(count.saturating_sub(songs.len()).min(count));
+        let album_id = found.catalog_id.clone().or_else(|| Some(found.id.clone()));
         for s in &mut songs {
             s.album_artist = found.artist.clone();
+            if s.album.is_empty() {
+                s.album = found.title.clone();
+            }
+            if s.artist.is_empty() {
+                s.artist = found.artist.clone();
+            }
+            if s.album_id.is_none() && s.in_library == found.in_library {
+                s.album_id = album_id.clone();
+            }
+            if s.artist_id.is_none() {
+                s.artist_id = found.artist_id.clone();
+            }
         }
         Ok(AlbumPage {
             album: found,
             songs,
+            videos_left_out,
         })
     }
 
@@ -849,13 +1032,33 @@ impl AppleMusic {
         user: bool,
         parse: fn(&Value, &Cx) -> Option<T>,
     ) -> Result<Page<T>> {
-        let answer = self.get(
-            path,
-            &[("limit", limit.to_string()), ("offset", offset.to_string())],
-            user,
-        )?;
+        self.list_with(path, &[], limit, offset, user, parse)
+    }
+
+    /// A page of a list, with `extra` asked (and kept on the next page's link). A page past
+    /// the end is an empty last page: Apple answers it with 404 "No related resources" (code
+    /// 40403, seen 2026-11-20), which is not "not in the catalogue".
+    fn list_with<T>(
+        &self,
+        path: &str,
+        extra: &[(&str, &str)],
+        limit: u32,
+        offset: u32,
+        user: bool,
+        parse: fn(&Value, &Cx) -> Option<T>,
+    ) -> Result<Page<T>> {
+        let mut query = vec![("limit", limit.to_string()), ("offset", offset.to_string())];
+        query.extend(extra.iter().map(|(k, v)| (*k, v.to_string())));
+        let answer = match self.get(path, &query, user) {
+            Err(AppleMusicError::NotInCatalogue | AppleMusicError::NotInLibrary) if offset > 0 => {
+                return Ok(Page::default());
+            }
+            answer => answer?,
+        };
         let cx = self.cx();
-        Ok(page(&answer, limit, |v| parse(v, &cx)))
+        let mut found = page(&answer, limit, |v| parse(v, &cx));
+        found.next = found.next.map(|n| keep_query(n, extra));
+        Ok(found)
     }
 
     fn more<T>(&self, next: &PageToken, parse: fn(&Value, &Cx) -> Option<T>) -> Result<Page<T>> {
@@ -866,9 +1069,13 @@ impl AppleMusic {
             ));
         }
         let user = path.starts_with("/v1/me/");
-        let answer = self
-            .send(Method::GET, path, &[], None, user)?
-            .unwrap_or(Value::Null);
+        let answer = match self.send(Method::GET, path, &[], None, user) {
+            // Past the end (404, code 40403): the end.
+            Err(AppleMusicError::NotInCatalogue | AppleMusicError::NotInLibrary) => {
+                return Ok(Page::default());
+            }
+            answer => answer?.unwrap_or(Value::Null),
+        };
         let limit = limit_of(path).unwrap_or(25);
         let cx = self.cx();
         // A search's next page holds its one kind under `results`.
@@ -876,7 +1083,12 @@ impl AppleMusic {
             Some(results) => results.values().next().cloned().unwrap_or(Value::Null),
             None => answer,
         };
-        Ok(page(&list, limit, |v| parse(v, &cx)))
+        let mut found = page(&list, limit, |v| parse(v, &cx));
+        // What was asked with the list (`include=catalog`) is asked on each next page too.
+        if let Some(include) = query_value(path, "include") {
+            found.next = found.next.map(|n| keep_query(n, &[("include", include)]));
+        }
+        Ok(found)
     }
 
     /// Follow `next` links from `first` to the end, and stop cleanly: at the last page, at a
@@ -944,6 +1156,9 @@ impl AppleMusic {
                 .bearer_auth(&token);
             if let Some(user_token) = &user_token {
                 request = request.header("Music-User-Token", user_token);
+            }
+            if let Some(origin) = &self.origin {
+                request = request.header(reqwest::header::ORIGIN, origin);
             }
             if let Some(body) = body {
                 request = request.json(body);
@@ -1016,6 +1231,64 @@ impl AppleMusic {
 /// What parsing needs to know.
 struct Cx {
     cover: u32,
+}
+
+/// Library lists ask for each item's catalogue twin (Apple's `catalog` relationship; the
+/// library list calls take `include`, Apple's documentation, 2026-11-20): its catalogue id, its
+/// page link, and names or a cover the library item lacks.
+const CATALOG: &[(&str, &str)] = &[("include", "catalog")];
+
+/// A library item's catalogue twin, when Apple gave it (`include=catalog`).
+fn twin(v: &Value) -> Option<&Value> {
+    data(&v["relationships"]["catalog"])
+        .first()
+        .filter(|t| t["id"].as_str().is_some_and(|i| !i.is_empty()))
+}
+
+/// The value of `key` in a path's query.
+fn query_value<'a>(path: &'a str, key: &str) -> Option<&'a str> {
+    path.split_once('?')?
+        .1
+        .split('&')
+        .find_map(|pair| pair.strip_prefix(key)?.strip_prefix('='))
+}
+
+/// A next page's link with `keep` put back where Apple dropped it.
+fn keep_query(next: PageToken, keep: &[(&str, &str)]) -> PageToken {
+    let mut path = next.0;
+    for (key, value) in keep {
+        if query_value(&path, key).is_none() {
+            let joiner = if path.contains('?') { '&' } else { '?' };
+            path = format!("{path}{joiner}{key}={value}");
+        }
+    }
+    PageToken(path)
+}
+
+/// The album id in a song's page link ("…/album/<name>/<album id>?i=<song id>").
+fn album_id_from_url(url: &str) -> Option<String> {
+    let path = url.split(['?', '#']).next()?;
+    let (before, last) = path.rsplit_once('/')?;
+    before.rsplit_once('/')?;
+    (path.contains("/album/") && !last.is_empty() && last.chars().all(|c| c.is_ascii_digit()))
+        .then(|| last.to_string())
+}
+
+/// An album is a single (or an EP) where Apple's own views say so; else by Apple's
+/// `isSingle` and the " - Single" and " - EP" Apple puts on such names.
+fn is_single(a: &AmAlbum, singles: &HashSet<String>, albums: &HashSet<String>) -> bool {
+    if singles.contains(&a.id) {
+        return true;
+    }
+    if albums.contains(&a.id) {
+        return false;
+    }
+    a.single || a.title.ends_with(" - Single") || a.title.ends_with(" - EP")
+}
+
+/// Newest first, by Apple's release date; the same date keeps Apple's order.
+fn newest_first(albums: &mut [AmAlbum]) {
+    albums.sort_by(|a, b| b.release_date.cmp(&a.release_date));
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -1197,21 +1470,50 @@ fn genres(a: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn cover(a: &Value, cx: &Cx) -> (Option<String>, Option<Artwork>) {
-    let artwork = Artwork::from_json(&a["artwork"]);
-    (artwork.as_ref().map(|w| w.link(cx.cover)), artwork)
+/// The cover at `size` wide: the item's own artwork, else (a library item with none, such as
+/// one the listener brought without a picture) its catalogue twin's.
+fn cover_at(v: &Value, size: u32) -> (Option<String>, Option<Artwork>) {
+    let artwork = Artwork::from_json(&v["attributes"]["artwork"])
+        .or_else(|| twin(v).and_then(|t| Artwork::from_json(&t["attributes"]["artwork"])));
+    (artwork.as_ref().map(|w| w.link(size)), artwork)
 }
 
-/// The catalogue id: a catalogue resource's own, or a library one's `playParams.catalogId`.
+fn cover(v: &Value, cx: &Cx) -> (Option<String>, Option<Artwork>) {
+    cover_at(v, cx.cover)
+}
+
+/// The catalogue id: a catalogue resource's own; a library one's `playParams.catalogId`, else
+/// its catalogue twin's id (`include=catalog`).
 fn catalog_id(v: &Value, library: bool) -> Option<String> {
     if library {
         v["attributes"]["playParams"]["catalogId"]
             .as_str()
             .filter(|c| !c.is_empty())
+            .or_else(|| twin(v).and_then(|t| t["id"].as_str()))
             .map(str::to_string)
     } else {
         v["id"].as_str().map(str::to_string)
     }
+}
+
+/// A text attribute, else the catalogue twin's (a library item's may be missing or empty).
+fn text_or_twin(v: &Value, key: &str) -> String {
+    let own = text(&v["attributes"], key);
+    if !own.trim().is_empty() {
+        return own;
+    }
+    twin(v)
+        .map(|t| text(&t["attributes"], key))
+        .unwrap_or_default()
+}
+
+/// The first id of a relationship (`artists`, `albums`), when Apple gave it.
+fn first_id(v: &Value, relationship: &str) -> Option<String> {
+    data(&v["relationships"][relationship])
+        .first()
+        .and_then(|r| r["id"].as_str())
+        .filter(|i| !i.is_empty())
+        .map(str::to_string)
 }
 
 fn kind_of(v: &Value) -> (&str, bool) {
@@ -1228,16 +1530,21 @@ fn song(v: &Value, cx: &Cx) -> Option<AmSong> {
         return None;
     }
     let a = &v["attributes"];
-    let (cover, artwork) = cover(a, cx);
-    let artist = text(a, "artistName");
+    let (cover, artwork) = cover(v, cx);
+    let artist = text_or_twin(v, "artistName");
+    // A library song's page and ids are its catalogue twin's.
+    let catalogue = if library { twin(v) } else { Some(v) };
+    let url = catalogue
+        .map(|c| text(&c["attributes"], "url"))
+        .unwrap_or_default();
     Some(AmSong {
         id: v["id"].as_str().filter(|i| !i.is_empty())?.into(),
         catalog_id: catalog_id(v, library),
         in_library: library,
-        title: text(a, "name"),
+        title: text_or_twin(v, "name"),
         album_artist: artist.clone(),
         artist,
-        album: text(a, "albumName"),
+        album: text_or_twin(v, "albumName"),
         year: year(a),
         track_number: a["trackNumber"].as_i64().unwrap_or(0),
         disc: a["discNumber"].as_i64().unwrap_or(0),
@@ -1247,8 +1554,15 @@ fn song(v: &Value, cx: &Cx) -> Option<AmSong> {
         artwork,
         explicit: a["contentRating"].as_str() == Some("explicit"),
         playable: a["playParams"].is_object(),
-        isrc: a["isrc"].as_str().map(str::to_string),
-        url: text(a, "url"),
+        isrc: a["isrc"]
+            .as_str()
+            .or_else(|| twin(v).and_then(|t| t["attributes"]["isrc"].as_str()))
+            .map(str::to_string),
+        artist_id: catalogue.and_then(|c| first_id(c, "artists")),
+        album_id: catalogue
+            .and_then(|c| first_id(c, "albums"))
+            .or_else(|| album_id_from_url(&url)),
+        url,
     })
 }
 
@@ -1258,13 +1572,14 @@ fn album(v: &Value, cx: &Cx) -> Option<AmAlbum> {
         return None;
     }
     let a = &v["attributes"];
-    let (cover, artwork) = cover(a, cx);
+    let (cover, artwork) = cover(v, cx);
+    let catalogue = if library { twin(v) } else { Some(v) };
     Some(AmAlbum {
         id: v["id"].as_str().filter(|i| !i.is_empty())?.into(),
         catalog_id: catalog_id(v, library),
         in_library: library,
-        title: text(a, "name"),
-        artist: text(a, "artistName"),
+        title: text_or_twin(v, "name"),
+        artist: text_or_twin(v, "artistName"),
         year: year(a),
         genres: genres(a),
         cover,
@@ -1274,7 +1589,11 @@ fn album(v: &Value, cx: &Cx) -> Option<AmAlbum> {
         playable: a["playParams"].is_object(),
         compilation: a["isCompilation"].as_bool().unwrap_or(false),
         single: a["isSingle"].as_bool().unwrap_or(false),
-        url: text(a, "url"),
+        url: catalogue
+            .map(|c| text(&c["attributes"], "url"))
+            .unwrap_or_default(),
+        release_date: text(a, "releaseDate"),
+        artist_id: catalogue.and_then(|c| first_id(c, "artists")),
     })
 }
 
@@ -1284,15 +1603,30 @@ fn artist(v: &Value, cx: &Cx) -> Option<AmArtist> {
         return None;
     }
     let a = &v["attributes"];
-    let (cover, artwork) = cover(a, cx);
+    let (cover, artwork) = cover_at(v, cx.cover.max(ARTIST_PICTURE));
+    let notes = &a["editorialNotes"];
+    let description = [&notes["standard"], &notes["short"]]
+        .into_iter()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .find(|n| !n.is_empty())
+        .unwrap_or_default()
+        .to_string();
     Some(AmArtist {
         id: v["id"].as_str().filter(|i| !i.is_empty())?.into(),
         in_library: library,
-        name: text(a, "name"),
+        name: text_or_twin(v, "name"),
         genres: genres(a),
         cover,
         artwork,
-        url: text(a, "url"),
+        url: if library {
+            twin(v)
+                .map(|t| text(&t["attributes"], "url"))
+                .unwrap_or_default()
+        } else {
+            text(a, "url")
+        },
+        description,
     })
 }
 
@@ -1302,7 +1636,7 @@ fn playlist(v: &Value, cx: &Cx) -> Option<AmPlaylist> {
         return None;
     }
     let a = &v["attributes"];
-    let (cover, artwork) = cover(a, cx);
+    let (cover, artwork) = cover(v, cx);
     let description = a["description"]["standard"]
         .as_str()
         .or_else(|| a["description"]["short"].as_str())
@@ -1314,6 +1648,7 @@ fn playlist(v: &Value, cx: &Cx) -> Option<AmPlaylist> {
             a["playParams"]["globalId"]
                 .as_str()
                 .filter(|g| !g.is_empty())
+                .or_else(|| twin(v).and_then(|t| t["id"].as_str()))
                 .map(str::to_string)
         } else {
             v["id"].as_str().map(str::to_string)
@@ -1327,7 +1662,13 @@ fn playlist(v: &Value, cx: &Cx) -> Option<AmPlaylist> {
         playable: a["playParams"].is_object(),
         can_edit: library && a["canEdit"].as_bool().unwrap_or(false),
         modified: text(a, "lastModifiedDate"),
-        url: text(a, "url"),
+        url: if library {
+            twin(v)
+                .map(|t| text(&t["attributes"], "url"))
+                .unwrap_or_default()
+        } else {
+            text(a, "url")
+        },
     })
 }
 
@@ -1336,7 +1677,7 @@ fn station(v: &Value, cx: &Cx) -> Option<AmStation> {
         return None;
     }
     let a = &v["attributes"];
-    let (cover, artwork) = cover(a, cx);
+    let (cover, artwork) = cover(v, cx);
     Some(AmStation {
         id: v["id"].as_str().filter(|i| !i.is_empty())?.into(),
         name: text(a, "name"),
@@ -1401,6 +1742,7 @@ mod tests {
         pub(super) target: String,
         pub(super) bearer: String,
         pub(super) user_token: Option<String>,
+        pub(super) origin: Option<String>,
         pub(super) body: String,
     }
 
@@ -1442,7 +1784,8 @@ mod tests {
                 let mut parts = line.split_whitespace();
                 let method = parts.next().unwrap_or_default().to_string();
                 let target = parts.next().unwrap_or_default().to_string();
-                let (mut length, mut bearer, mut user_token) = (0, String::new(), None);
+                let (mut length, mut bearer, mut user_token, mut origin) =
+                    (0, String::new(), None, None);
                 loop {
                     let mut header = String::new();
                     reader.read_line(&mut header).unwrap();
@@ -1455,6 +1798,7 @@ mod tests {
                         "content-length" => length = value.parse().unwrap(),
                         "authorization" => bearer = value.trim_start_matches("Bearer ").into(),
                         "music-user-token" => user_token = Some(value),
+                        "origin" => origin = Some(value),
                         _ => {}
                     }
                 }
@@ -1465,6 +1809,7 @@ mod tests {
                     target,
                     bearer,
                     user_token,
+                    origin,
                     body: String::from_utf8_lossy(&body).into(),
                 });
                 let reply = replies.next().unwrap_or_else(|| status(500, ""));
@@ -1525,6 +1870,7 @@ mod tests {
         assert_eq!(creep.genres, ["Alternative"]);
         assert!(creep.explicit && creep.playable && !creep.in_library);
         assert_eq!(creep.isrc.as_deref(), Some("GBAYE9200070"));
+        assert_eq!(creep.album_id.as_deref(), Some("1097862062"));
         let cover = creep.cover.as_deref().unwrap();
         assert!(cover.ends_with("/300x300bb.jpg"), "{cover}");
         assert!(!cover.contains('{'));
@@ -1586,6 +1932,61 @@ mod tests {
         assert!(seen(&log).is_empty());
     }
 
+    /// Recorded 2026-11-20: a song's own answer names its album and artist.
+    #[test]
+    fn a_song_knows_its_artist_and_album() {
+        let (base, _) = fake(vec![ok(fixture!("song_with_ids"))]);
+        let song = client(&base).song("1097862231").unwrap();
+        assert_eq!(song.artist_id.as_deref(), Some("657515"));
+        assert_eq!(song.album_id.as_deref(), Some("1097862062"));
+        assert_eq!(album_id_from_url(&song.url).as_deref(), Some("1097862062"));
+        assert_eq!(
+            album_id_from_url("https://music.apple.com/us/artist/x/657515"),
+            None
+        );
+    }
+
+    /// Recorded 2026-11-20: "The Life of a Showgirl" has 13 tracks, 12 songs and 1 music video.
+    #[test]
+    fn an_album_leaves_its_videos_out_and_gives_its_ids() {
+        let (base, _) = fake(vec![ok(fixture!("album_showgirl"))]);
+        let page = client(&base).album("1833328839").unwrap();
+        assert_eq!(page.album.track_count, 13);
+        assert_eq!(page.songs.len(), 12);
+        assert_eq!(page.videos_left_out, 1);
+        assert_eq!(page.album.artist_id.as_deref(), Some("159260351"));
+        assert!(page.songs.iter().all(|s| {
+            s.album_id.as_deref() == Some("1833328839")
+                && s.artist_id.as_deref() == Some("159260351")
+                && s.playable
+                && !s.artist.is_empty()
+                && !s.url.is_empty()
+        }));
+        let covers: Vec<_> = page
+            .songs
+            .iter()
+            .map(|s| s.cover.clone().unwrap())
+            .collect();
+        assert!(
+            covers.iter().all(|c| c.ends_with("/300x300bb.jpg")),
+            "{covers:?}"
+        );
+    }
+
+    /// Every request says the origin Needle's token is made for; with none set, none.
+    #[test]
+    fn requests_say_needles_origin() {
+        let (base, log) = fake(vec![ok(fixture!("storefront")), ok(fixture!("storefront"))]);
+        client(&base).storefront_for("us").unwrap();
+        client(&base)
+            .with_origin(None)
+            .storefront_for("us")
+            .unwrap();
+        let log = seen(&log);
+        assert_eq!(log[0].origin.as_deref(), Some(ORIGIN));
+        assert_eq!(log[1].origin, None);
+    }
+
     #[test]
     fn a_song_takes_its_album_artist_from_its_album() {
         let (base, log) = fake(vec![ok(fixture!("song"))]);
@@ -1613,32 +2014,174 @@ mod tests {
         assert!(page.songs.iter().all(|s| s.album_artist == "Radiohead"));
     }
 
+    /// Recorded 2026-11-20 (IVE, storefront us): 40 albums and singles in two pages of the
+    /// artist's albums; Apple's views hold only 34 of them.
     #[test]
-    fn an_artist_has_top_songs_and_albums() {
-        let (base, log) = fake(vec![ok(fixture!("artist"))]);
-        let page = client(&base).artist("657515").unwrap();
-        assert_eq!(page.artist.name, "Radiohead");
-        assert_eq!(page.artist.genres, ["Alternative"]);
-        assert!(page.artist.cover.is_some());
-        let top: Vec<_> = page
-            .top_songs
-            .items
+    fn an_artist_is_whole_every_album_and_single() {
+        let (base, log) = fake(vec![
+            ok(fixture!("artist_ive")),
+            ok(fixture!("artist_ive_albums_p2")),
+            ok(fixture!("artist_ive_singles_p2")),
+        ]);
+        let page = client(&base).artist("1594159996").unwrap();
+        assert_eq!(page.artist.name, "IVE");
+        let picture = page.artist.cover.as_deref().unwrap();
+        assert!(picture.ends_with("/1200x1200bb.jpg"), "{picture}");
+        assert_eq!(page.artist.description, "", "Apple has no words about IVE");
+        // Every album and single: both pages of the artist's albums, none twice.
+        assert_eq!(page.albums.len() + page.singles.len(), 40);
+        let mut ids: Vec<_> = page
+            .albums
             .iter()
-            .map(|s| s.title.as_str())
+            .chain(&page.singles)
+            .map(|a| &a.id)
             .collect();
-        assert_eq!(top, ["Creep", "Let Down", "No Surprises"]);
-        assert_eq!(
-            page.top_songs.next.unwrap().0,
-            "/v1/catalog/us/artists/657515/view/top-songs?offset=10&limit=10"
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), 40);
+        assert_eq!(page.albums.len(), 6, "{:?}", titles(&page.albums));
+        assert_eq!(page.singles.len(), 34);
+        let albums = titles(&page.albums);
+        assert!(albums.contains(&"I've IVE"), "{albums:?}");
+        // Not in any of Apple's views: placed by its name.
+        assert!(titles(&page.singles).contains(&"Supernova Love - Single"));
+        assert!(albums.contains(&"Looks Can Kill (Sped Up Edition)"));
+        // Newest first.
+        for list in [&page.albums, &page.singles] {
+            assert!(
+                list.windows(2)
+                    .all(|w| w[0].release_date >= w[1].release_date)
+            );
+        }
+        assert!(
+            page.albums
+                .iter()
+                .all(|a| !a.url.is_empty() && a.cover.is_some())
         );
-        assert_eq!(page.albums.items[0].title, "OK Computer");
-        assert_eq!(
-            page.albums.next.unwrap().0,
-            "/v1/catalog/us/artists/657515/albums?offset=25&limit=25"
+        assert!(page.appears_on.is_empty());
+        assert_eq!(page.similar.len(), 10);
+        assert!(
+            page.similar
+                .iter()
+                .all(|a| !a.url.is_empty() && a.cover.is_some())
+        );
+        assert!(page.latest_release.is_some());
+        assert_eq!(page.top_songs.items.len(), 10);
+        assert!(
+            page.top_songs
+                .next
+                .as_ref()
+                .unwrap()
+                .0
+                .ends_with("offset=10&limit=100")
+        );
+        let targets: Vec<_> = seen(&log).into_iter().map(|s| s.target).collect();
+        assert!(
+            targets[0].starts_with("/v1/catalog/us/artists/1594159996?views=top-songs%2Cfull-albums%2Csingles%2Clive-albums%2Ccompilation-albums%2Cappears-on-albums%2Csimilar-artists%2Clatest-release&include=albums"),
+            "{}",
+            targets[0]
         );
         assert_eq!(
-            seen(&log)[0].target,
-            "/v1/catalog/us/artists/657515?views=top-songs&include=albums"
+            targets[1..],
+            [
+                "/v1/catalog/us/artists/1594159996/albums?offset=25&limit=100",
+                "/v1/catalog/us/artists/1594159996/view/singles?offset=10&limit=100",
+            ]
+        );
+    }
+
+    fn titles(list: &[AmAlbum]) -> Vec<&str> {
+        list.iter().map(|a| a.title.as_str()).collect()
+    }
+
+    /// Recorded 2026-11-20: IVE's `top-songs` view ends after 115 songs.
+    #[test]
+    fn every_song_of_an_artist() {
+        let (base, log) = fake(vec![
+            ok(fixture!("artist_ive_top_p1")),
+            ok(fixture!("artist_ive_top_p2")),
+        ]);
+        let songs = client(&base).artist_songs("1594159996").unwrap();
+        assert_eq!(songs.len(), 115);
+        assert!(songs.iter().all(|s| s.playable && !s.artist.is_empty()));
+        assert!(
+            songs.iter().all(|s| s.album_id.is_some()),
+            "from each song's page link"
+        );
+        let targets: Vec<_> = seen(&log).into_iter().map(|s| s.target).collect();
+        assert_eq!(
+            targets,
+            [
+                "/v1/catalog/us/artists/1594159996/view/top-songs?limit=100&offset=0",
+                "/v1/catalog/us/artists/1594159996/view/top-songs?offset=100&limit=100",
+            ]
+        );
+    }
+
+    /// Apple's views place a few albums against their names (recorded 2026-11-20, Taylor
+    /// Swift): the views win; the names place the rest.
+    #[test]
+    fn singles_and_albums_are_told_apart() {
+        let album = |id: &str, title: &str, single: bool| AmAlbum {
+            id: id.into(),
+            title: title.into(),
+            single,
+            ..Default::default()
+        };
+        let singles: HashSet<String> = ["1".to_string()].into();
+        let albums: HashSet<String> = ["2".to_string()].into();
+        assert!(is_single(
+            &album("1", "Elizabeth Taylor", false),
+            &singles,
+            &albums
+        ));
+        assert!(!is_single(
+            &album(
+                "2",
+                "Opalite (Official Music Video Extended Versions) - Single",
+                true
+            ),
+            &singles,
+            &albums
+        ));
+        for (title, single) in [
+            ("folklore: the saltbox house chapter - EP", false),
+            ("Lavender Haze (Remixes) - Single", false),
+            ("All Night", true),
+        ] {
+            assert!(
+                is_single(&album("9", title, single), &singles, &albums),
+                "{title}"
+            );
+        }
+        assert!(!is_single(
+            &album("9", "Midnights", false),
+            &singles,
+            &albums
+        ));
+    }
+
+    #[test]
+    fn a_page_past_the_end_is_the_end() {
+        // An artist whose albums' next page is past the end (404, code 40403).
+        let (base, _) = fake(vec![
+            ok(fixture!("artist")),
+            status(404, fixture!("page_end")),
+            status(404, fixture!("page_end")),
+            status(404, fixture!("page_end")),
+        ]);
+        let am = client(&base);
+        let page = am.artist("657515").unwrap();
+        assert_eq!(page.albums.len() + page.singles.len(), 3);
+        assert!(titles(&page.albums).contains(&"OK Computer"));
+        // A list's later page past the end is empty; its first page is not found.
+        assert_eq!(
+            am.playlist_songs("pl.x", 100, 100).unwrap(),
+            Page::default()
+        );
+        assert_eq!(
+            am.playlist_songs("pl.x", 100, 0),
+            Err(AppleMusicError::NotInCatalogue)
         );
     }
 
@@ -1742,12 +2285,79 @@ mod tests {
         assert_eq!(songs[1].year, 0);
         assert_eq!(songs[2].title, "Airbag");
         let log = seen(&log);
-        assert_eq!(log[0].target, "/v1/me/library/songs?limit=100&offset=0");
-        assert_eq!(log[1].target, "/v1/me/library/songs?offset=2&limit=100");
+        assert_eq!(
+            log[0].target,
+            "/v1/me/library/songs?limit=100&offset=0&include=catalog"
+        );
+        assert_eq!(
+            log[1].target,
+            "/v1/me/library/songs?offset=2&limit=100&include=catalog"
+        );
         assert!(
             log.iter()
                 .all(|s| s.user_token.as_deref() == Some("user-token"))
         );
+    }
+
+    /// Library items carry their catalogue twin (`include=catalog`, hand-written from Apple's
+    /// documentation): its id, page link, names and cover where the library item has none.
+    #[test]
+    fn library_items_carry_their_catalogue_twin() {
+        let (base, log) = fake(vec![
+            ok(fixture!("hand_library_with_catalog")),
+            ok(fixture!("hand_library_songs_p2")),
+            ok(fixture!("hand_library_album_with_catalog")),
+            ok(fixture!("album")),
+            ok(fixture!("hand_library_album_with_catalog")),
+            status(404, ""),
+        ]);
+        let am = signed_in(&base);
+        let songs = am.all_library_songs().unwrap();
+        let creep = &songs[0];
+        assert_eq!(creep.catalog_id.as_deref(), Some("1097862231"));
+        assert_eq!(
+            creep.artist, "Radiohead",
+            "the twin's name for an empty one"
+        );
+        assert_eq!(creep.isrc.as_deref(), Some("GBAYE9200070"));
+        assert_eq!(
+            creep.url,
+            "https://music.apple.com/us/album/creep/1097862062?i=1097862231"
+        );
+        assert_eq!(creep.album_id.as_deref(), Some("1097862062"));
+        assert!(creep.cover.as_deref().unwrap().ends_with("/300x300bb.jpg"));
+        let own = &songs[1];
+        assert_eq!((own.catalog_id.as_deref(), own.url.as_str()), (None, ""));
+        assert_eq!(own.cover, None, "no picture: none, not a broken one");
+        let log_now = seen(&log);
+        assert_eq!(
+            log_now[0].target,
+            "/v1/me/library/songs?limit=100&offset=0&include=catalog"
+        );
+        assert_eq!(
+            log_now[1].target,
+            "/v1/me/library/songs?offset=2&limit=100&include=catalog"
+        );
+
+        // A library album opens as its whole catalogue album.
+        let whole = am.library_album("l.gACheFi").unwrap();
+        assert_eq!(whole.album.id, "1097861387");
+        assert_eq!(whole.songs.len(), 12);
+        // Its catalogue album gone from this country: its own songs.
+        let own = am.library_album("l.gACheFi").unwrap();
+        assert_eq!(own.album.catalog_id.as_deref(), Some("1097861387"));
+        assert_eq!(
+            own.album.url,
+            "https://music.apple.com/us/album/ok-computer/1097861387"
+        );
+        assert_eq!(own.songs.len(), 1);
+        assert_eq!(own.songs[0].catalog_id.as_deref(), Some("1097861700"));
+        let log = seen(&log);
+        assert_eq!(
+            log[2].target,
+            "/v1/me/library/albums/l.gACheFi?include=catalog"
+        );
+        assert_eq!(log[3].target, "/v1/catalog/us/albums/1097861387");
     }
 
     #[test]
@@ -1776,7 +2386,7 @@ mod tests {
         assert_eq!(songs.len(), 1);
         assert_eq!(
             seen(&log)[2].target,
-            "/v1/me/library/playlists/p.RB1AARBIv74Zkl/tracks?limit=100&offset=0"
+            "/v1/me/library/playlists/p.RB1AARBIv74Zkl/tracks?limit=100&offset=0&include=catalog"
         );
     }
 
