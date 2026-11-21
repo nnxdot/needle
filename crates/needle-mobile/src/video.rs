@@ -179,6 +179,18 @@ pub trait ClockListener: Send + Sync {
     fn changed(&self, clock: PlaybackClock);
 }
 
+/// The video whose picture the app shows now: the playing item when it is a video, else the
+/// video a switch gets ready (the song still plays).
+pub(crate) fn picture_item(
+    state: &needle_core::audio::PlaybackState,
+) -> Option<needle_core::model::Track> {
+    let current = state.current.as_ref().map(|c| &c.track);
+    current
+        .filter(|t| video::is_video(t))
+        .or(state.switch_other.as_ref().filter(|t| video::is_video(t)))
+        .cloned()
+}
+
 /// The other version of a track, for the bridges.
 pub(crate) fn other_of(track: &needle_core::model::Track) -> Option<OtherVersion> {
     video::other_version(track).map(|other| OtherVersion {
@@ -235,20 +247,24 @@ impl Needle {
         video::picture_for(&self.player.state().current?.track).map(Into::into)
     }
 
-    /// A fresh picture link for the playing video: when the old one expired, or (`refused`)
-    /// when the server refused it. After a refusal one fresh link is given; a second refusal
-    /// fails with a plain line (the sound plays on). Asks the source: call off the main thread.
+    /// A fresh picture link for the video whose picture the app shows: the playing video, or,
+    /// while a switch into a video gets ready (the song still plays), that video
+    /// (`Playback.switch_picture`). Ask when the old link expired, or (`refused`) when the server
+    /// refused it. After a refusal one fresh link is given; a second refusal fails with a plain
+    /// line (the sound plays on). The fresh link also comes in `Playback.picture` /
+    /// `switch_picture`. `None` when no video's picture is shown now. Asks the source: call off
+    /// the main thread.
     pub fn fresh_picture(&self, refused: bool) -> Result<Option<PictureLink>> {
-        let Some(current) = self.player.state().current else {
+        let Some(track) = picture_item(&self.player.state()) else {
             return Ok(None);
         };
-        let Some((source, _)) = video::video_of(&current.track) else {
+        let Some((source, _)) = video::video_of(&track) else {
             return Ok(None);
         };
         let source = core::source(&self.plugins, &source)
             .ok_or_else(|| failed("That music source is not on."))?;
         Ok(Some(
-            video::fresh_picture(&*source, &current.track, refused)?.into(),
+            video::fresh_picture(&*source, &track, refused)?.into(),
         ))
     }
 

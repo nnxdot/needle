@@ -56,6 +56,9 @@ pub(super) struct ClockState {
     /// Tests wait less than `video::HOLD_MAX`.
     #[cfg(test)]
     pub(super) hold_max: Option<Duration>,
+    /// Tests wait less than `switch::OPEN_LIMIT`.
+    #[cfg(test)]
+    pub(super) open_limit: Option<Duration>,
 }
 
 /// How far the time may wander from the last clock told before the app is told again.

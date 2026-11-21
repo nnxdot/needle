@@ -464,3 +464,112 @@ fn songs_carry_their_cover_link() {
     }
     needle.shutdown();
 }
+
+/// A source whose video gives a new picture link each time it is asked.
+struct Pictures {
+    asked: std::sync::atomic::AtomicUsize,
+}
+
+impl Catalogue for Pictures {
+    fn info(&self) -> CatalogueInfo {
+        Fake {
+            id: "bridge-picture-test",
+            wait: Duration::ZERO,
+            fails: false,
+        }
+        .info()
+    }
+    fn search(&self, _: &str, _: &[Kind], _: u32) -> anyhow::Result<SearchResults> {
+        anyhow::bail!("no")
+    }
+    fn album(&self, _: &str) -> anyhow::Result<AlbumPage> {
+        anyhow::bail!("no")
+    }
+    fn artist(&self, _: &str) -> anyhow::Result<ArtistPage> {
+        anyhow::bail!("no")
+    }
+    fn playlist(&self, _: &str, _: u32) -> anyhow::Result<PlaylistPage> {
+        anyhow::bail!("no")
+    }
+    fn home(&self) -> anyhow::Result<HomePage> {
+        anyhow::bail!("no")
+    }
+    fn radio(&self, _: &Seed) -> anyhow::Result<Vec<CatalogueSong>> {
+        anyhow::bail!("no")
+    }
+    fn song(&self, _: &str) -> anyhow::Result<CatalogueSong> {
+        anyhow::bail!("no")
+    }
+    fn stream(&self, _: &str, _: Option<u16>) -> anyhow::Result<Stream> {
+        anyhow::bail!("no")
+    }
+    fn library(&self, _: u32) -> anyhow::Result<LibraryPage> {
+        anyhow::bail!("no")
+    }
+    fn video(&self, id: &str) -> anyhow::Result<needle_core::video::VideoLinks> {
+        let n = self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        Ok(needle_core::video::VideoLinks {
+            id: id.into(),
+            picture: Some(needle_core::video::PictureLink {
+                url: format!("http://127.0.0.1:9/picture-{n}.mp4"),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+    }
+}
+
+/// The picture a fresh link is for: the playing video, else the video a switch gets ready
+/// (the song still plays); none for a song alone. A refused link of the video getting ready is
+/// renewed once; a second refusal is the end, in plain words.
+#[test]
+fn a_switchs_video_picture_can_be_renewed() {
+    use needle_core::audio::PlaybackState;
+    let fake = Fake {
+        id: "bridge-picture-test",
+        wait: Duration::ZERO,
+        fails: false,
+    };
+    let song = core::song_track(&fake.song("p1"));
+    let video = core::video_track(&CatalogueVideo {
+        source: tag("bridge-picture-test"),
+        id: "pv1".into(),
+        title: "Song p1 (Official Video)".into(),
+        song_id: "p1".into(),
+        ..Default::default()
+    });
+    let state = |current: &needle_core::model::Track, other: Option<&needle_core::model::Track>| {
+        PlaybackState {
+            current: Some(QueueItem {
+                track: current.clone(),
+                reason: String::new(),
+            }),
+            switch_other: other.cloned(),
+            ..Default::default()
+        }
+    };
+    let id = |t: Option<needle_core::model::Track>| t.map(|t| t.id);
+    assert_eq!(id(crate::video::picture_item(&state(&song, None))), None);
+    assert_eq!(
+        id(crate::video::picture_item(&state(&song, Some(&video)))),
+        Some(video.id.clone()),
+        "the video getting ready"
+    );
+    assert_eq!(
+        id(crate::video::picture_item(&state(&video, None))),
+        Some(video.id.clone())
+    );
+    assert_eq!(
+        id(crate::video::picture_item(&state(&video, Some(&song)))),
+        Some(video.id.clone()),
+        "from the video to its song: still the video's"
+    );
+    // Renewed for the video getting ready (what the bridge's call does with it).
+    let source = Pictures {
+        asked: Default::default(),
+    };
+    let getting_ready = crate::video::picture_item(&state(&song, Some(&video))).unwrap();
+    let fresh = needle_core::video::fresh_picture(&source, &getting_ready, true).unwrap();
+    assert_eq!(fresh.url, "http://127.0.0.1:9/picture-1.mp4");
+    assert!(needle_core::video::fresh_picture(&source, &getting_ready, true).is_err());
+}
