@@ -1507,12 +1507,14 @@ impl Worker {
                 && self.queue.active.is_none();
             if !continuing {
                 self.finish_listen();
+                // A video's play is its own; it goes out under its song's names.
+                let (title, artist, album) = crate::video::told_names(&item.track);
                 self.listen = Some(Listen {
                     id: uuid::Uuid::new_v4().to_string(),
                     track_id: item.track.id.clone(),
-                    title: item.track.title.clone(),
-                    artist: item.track.artist.clone(),
-                    album: item.track.album.clone(),
+                    title,
+                    artist,
+                    album,
                     started_at: chrono::Utc::now().timestamp(),
                     listened_seconds: 0.0,
                     duration: item.track.duration,

@@ -541,6 +541,22 @@ impl Needle {
         seed_kind: String,
         seed_id: String,
     ) -> Result<Vec<CatalogueSong>> {
+        // A music video playing or queued starts its song's radio.
+        let seed_id = if seed_kind == "song" && seed_id.starts_with(needle_core::video::PREFIX) {
+            let state = self.player.state();
+            state
+                .current
+                .iter()
+                .chain(state.queue.iter())
+                .find(|i| i.track.source().is_some_and(|(_, id)| id == seed_id))
+                .and_then(|i| needle_core::video::radio_seed(&i.track))
+                .map_or(seed_id, |seed| match seed {
+                    Seed::Song(id) => id,
+                    _ => unreachable!(),
+                })
+        } else {
+            seed_id
+        };
         let seed = match seed_kind.as_str() {
             "song" => Seed::Song(seed_id),
             "artist" => Seed::Artist(seed_id),

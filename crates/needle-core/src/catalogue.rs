@@ -1367,6 +1367,12 @@ pub fn video_track(video: &CatalogueVideo) -> Track {
         web_url: web_url(&video.web_url),
         ..Default::default()
     });
+    // A video from an artist's own list often has no artist of its own: its song's names.
+    if !video.song_id.is_empty()
+        && let Some(song) = seen_song(&video.source.id, &video.song_id)
+    {
+        crate::video::fill_from_song(&mut track, &song_track(&song));
+    }
     track
 }
 

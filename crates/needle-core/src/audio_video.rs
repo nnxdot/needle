@@ -161,7 +161,9 @@ impl Worker {
         let Some(other) = video::other_version(&active.track) else {
             return Ok(());
         };
-        let other = self.known_version(other);
+        let mut other = self.known_version(other);
+        // A video shows its song's names where its own are missing.
+        video::fill_from_song(&mut other, &active.track);
         if self.clock.left_behind.len() > 100 {
             self.clock.left_behind.clear();
         }

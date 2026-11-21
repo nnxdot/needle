@@ -1,6 +1,7 @@
 //! Lyrics (with karaoke timing, and lyrics timed on the phone), covers and artist photos,
 //! speakers on the network, the sync file, the demo library, What's new, and crash reports.
 use crate::{Needle, NeedleError, Result, log};
+use needle_core::video;
 use needle_core::{
     audio::Command,
     cast::{self, Speaker},
@@ -31,6 +32,10 @@ pub struct Lyrics {
     pub instrumental: bool,
     /// Where they came from: "file", "online", "plugin", or "phone" (timed here).
     pub source: String,
+    /// The song id an edit of these lyrics saves to (`save_timed_lyrics`): the item's own, or
+    /// for a video that shows its song's lyrics, the song's. "" when not said.
+    #[uniffi(default = "")]
+    pub belongs_to: String,
 }
 
 #[derive(Clone, uniffi::Record)]
@@ -70,9 +75,31 @@ impl Needle {
     }
 
     fn track(&self, id: &str) -> Result<Track> {
-        self.library
-            .track(id)?
+        if let Some(row) = self.library.track(id)? {
+            return Ok(row);
+        }
+        // A catalogue item or a music video playing or in the queue (not a library row).
+        let state = self.player.state();
+        state
+            .current
+            .iter()
+            .chain(state.queue.iter())
+            .find(|i| i.track.id == id)
+            .map(|i| i.track.clone())
             .ok_or_else(|| NeedleError::Failed("That song is no longer in the library".into()))
+    }
+
+    /// Lyrics timed on this phone for `id`, when there are some.
+    fn phone_lyrics(&self, id: &str) -> Option<Lyrics> {
+        let text = std::fs::read_to_string(self.own_lyrics(id)).ok()?;
+        let lines = media::parse_lrc(&text);
+        (!lines.is_empty()).then(|| Lyrics {
+            lines: lines.into_iter().map(line).collect(),
+            plain: String::new(),
+            instrumental: false,
+            source: "phone".into(),
+            belongs_to: id.to_string(),
+        })
     }
 }
 
@@ -95,28 +122,39 @@ fn line(l: CoreLine) -> LyricLine {
 impl Needle {
     /// A song's lyrics: ones timed on this phone, then its own file or a `.lrc` beside it,
     /// then (when on) LRCLIB and the lyrics plugins.
+    ///
+    /// A music video shows its own lyrics when it has some, else its song's (timed only when
+    /// the two lengths are within 2 s); `belongs_to` says whose they are, for an edit.
     pub fn lyrics(&self, id: String) -> Result<Option<Lyrics>> {
         let track = self.track(&id)?;
-        if let Ok(text) = std::fs::read_to_string(self.own_lyrics(&id)) {
-            let lines = media::parse_lrc(&text);
-            if !lines.is_empty() {
-                return Ok(Some(Lyrics {
-                    lines: lines.into_iter().map(line).collect(),
-                    plain: String::new(),
-                    instrumental: false,
-                    source: "phone".into(),
-                }));
-            }
+        if let Some(own) = self.phone_lyrics(&id) {
+            return Ok(Some(own));
         }
         let online = self.library.settings().is_ok_and(|s| s.online_media);
-        let found = match media::lyrics(&self.library, &track, online, Some(&self.plugins)) {
+        let found = match media::shown_lyrics(&self.library, &track, online, Some(&self.plugins)) {
             Ok(found) => found,
             Err(error) => {
                 log(true, &format!("Lyrics for {}: {error:#}", track.title));
                 None
             }
         };
-        Ok(found.map(shown))
+        // A video with nothing of its own: its song's lyrics timed on this phone count too.
+        if found.as_ref().is_none_or(|(_, owner)| *owner != id)
+            && let Some(song) = video::song_of(&self.library, &track)
+            && let Some(mut theirs) = self.phone_lyrics(&song.id)
+        {
+            if !video::same_length(track.duration, song.duration) {
+                theirs.plain = theirs
+                    .lines
+                    .iter()
+                    .map(|l| l.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                theirs.lines.clear();
+            }
+            return Ok(Some(theirs));
+        }
+        Ok(found.map(|(l, owner)| shown(l, owner)))
     }
 
     /// Lyrics for a song playing on the computer, looked up from the phone (LRCLIB and the
@@ -125,7 +163,7 @@ impl Needle {
         let online = self.library.settings().is_ok_and(|s| s.online_media);
         let track = crate::connect::streamed(&song);
         match media::lyrics(&self.library, &track, online, Some(&self.plugins)) {
-            Ok(found) => found.map(shown),
+            Ok(found) => found.map(|l| shown(l, String::new())),
             Err(error) => {
                 log(true, &format!("Lyrics for {}: {error:#}", track.title));
                 None
@@ -575,9 +613,10 @@ pub(crate) fn owned_theme_slug(id: &str) -> Result<&str> {
     Ok(slug)
 }
 
-/// Lyrics from the core, as the app shows them.
-fn shown(l: media::Lyrics) -> Lyrics {
+/// Lyrics from the core, as the app shows them, and whose they are.
+fn shown(l: media::Lyrics, belongs_to: String) -> Lyrics {
     Lyrics {
+        belongs_to,
         source: match l.source {
             media::LyricsSource::Sidecar | media::LyricsSource::Embedded => "file",
             media::LyricsSource::Plugin => "plugin",

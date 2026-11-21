@@ -373,12 +373,13 @@ impl Worker {
         if let Some(playing) = self.switch.playing.as_mut() {
             playing.heard = other.track.id.clone();
         }
+        let (title, artist, album) = video::told_names(&other.track);
         self.listen = Some(Listen {
             id: uuid::Uuid::new_v4().to_string(),
             track_id: other.track.id.clone(),
-            title: other.track.title.clone(),
-            artist: other.track.artist.clone(),
-            album: other.track.album.clone(),
+            title,
+            artist,
+            album,
             started_at: chrono::Utc::now().timestamp(),
             listened_seconds: 0.0,
             duration: other.track.duration,
