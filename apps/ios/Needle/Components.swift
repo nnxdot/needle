@@ -548,6 +548,18 @@ struct SongMenu: View {
     /// has one.
     @ViewBuilder
     private func sourceMenu(_ c: CatalogueSong) -> some View {
+        #if NEEDLE_QUEUE_CATALOGUE
+        // Ready for the bridge's coming `queue_catalogue_songs(songs, next)`; left out of every
+        // build until that call exists (the condition is never set).
+        Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
+            store.run { $0.queueCatalogueSongs(songs: [c], next: true) }
+            store.message = "Playing next"
+        }
+        Button("Add to Queue", systemImage: "text.line.last.and.arrowtriangle.forward") {
+            store.run { $0.queueCatalogueSongs(songs: [c], next: false) }
+            store.message = "Added to the queue"
+        }
+        #endif
         Button("Add to Library", systemImage: "plus.circle") { store.streaming.add([c]) }
         OpenInButton(source: c.source.name, url: c.webUrl)
         if store.streaming.sources.first(where: { $0.id == c.source.id })?.canRadio == true {

@@ -48,6 +48,15 @@ final class StreamingFake {
                 let picked = [albums[0].songs[0], albums[1].songs[0], albums[1].songs[1], albums[2].songs[0]]
                 _ = await streaming.store.load { try $0.catalogueAddToLibrary(songs: picked) }
                 streaming.store.libraryChanged()
+                // Two of the made-up plugin's songs too, once it is on (-enable-plugin): rows of
+                // three places (files, Apple Music, a plugin) for the marks.
+                try? await Task.sleep(for: .seconds(5))
+                let found = await streaming.store.load { $0.catalogueSearch(query: "harbour", page: 0) } ?? []
+                if let group = found.first(where: { $0.source.id == "harbour-tunes" }), !group.songs.isEmpty {
+                    let two = Array(group.songs.prefix(2))
+                    _ = await streaming.store.load { try $0.catalogueAddToLibrary(songs: two) }
+                    streaming.store.libraryChanged()
+                }
             }
             if let id = UserDefaults.standard.string(forKey: "fake-apple-play"),
                let album = albums.first(where: { $0.songs.contains { $0.id == id } }),

@@ -326,6 +326,17 @@ final class Store {
         streaming.start()
         refreshPlugins()
         #if DEBUG
+        // Test builds: -demo-library makes the core's three short demo songs in Needle's folder
+        // (never played by the tests); -offline-test turns online lookups off (no lyrics,
+        // pictures or names asked of any service).
+        if CommandLine.arguments.contains("-offline-test"), var settings = try? core.playbackSettings(), settings.onlineMedia {
+            settings.onlineMedia = false
+            try? core.setPlaybackSettings(value: settings)
+        }
+        if CommandLine.arguments.contains("-demo-library") {
+            let folder = musicFolder.appendingPathComponent("Demo", isDirectory: true).path
+            Task.detached { try? core.addDemoLibrary(folder: folder) }
+        }
         // For testing from a shell: opens Discord's sign-in page.
         if CommandLine.arguments.contains("-discord-link") {
             Task {

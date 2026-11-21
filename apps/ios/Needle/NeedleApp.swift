@@ -449,7 +449,8 @@ struct RootView: View {
                          "whatsnew": [.settings, .whatsNew], "crate": [.albums, .crate], "numbers": [.numbers], "genremap": [.genreMap], "artists": [.artists], "year": [.wrapped],
                          "playerbuttons": [.settings, .settingsAppearance, .playerButtons],
                          "about": [.settings, .about], "sound": [.settings, .settingsSound], "fixlibrary": [.settings, .fixLibrary],
-                         "missingtags": [.settings, .fixLibrary, .albumProblems], "playlists": [.playlists]][args[i + 1]] {
+                         "missingtags": [.settings, .fixLibrary, .albumProblems], "playlists": [.playlists],
+                         "plugins": [.settings, .plugins], "applemusic": [.settings, .appleMusic], "songs": [.songs], "albums": [.albums]][args[i + 1]] {
             // After the test turn (-fake-landscape), so the page opens at its size.
             let wait = args.contains("-fake-landscape") ? 2.5 : 0
             Task {
