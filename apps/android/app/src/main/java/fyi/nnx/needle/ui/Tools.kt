@@ -553,7 +553,7 @@ private fun Duplicates() {
             Card {
                 set.songs.forEachIndexed { i, song ->
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { keep = i }.padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Cover(song.artwork, Modifier.size(40.dp), SmallCoverShape, seed = song.album + song.artist)
+                        Cover(song.shownCover, Modifier.size(40.dp), SmallCoverShape, seed = song.album + song.artist)
                         Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                             Text(song.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text("${song.format} · ${set.paths[i].substringAfterLast('/')}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1174,6 +1174,9 @@ fun SpeakersSheet(context: Context) {
         Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 16.dp)) {
             Text("Play on", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = Edge, vertical = 8.dp))
             Text("Choose one, or several to play on all at once.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = Edge))
+            // The song playing now cannot go to Needle's speakers (an Apple Music song): it says
+            // so once, here; the next song that can, can.
+            restNote(Tool.Speakers)?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = Edge, vertical = 6.dp)) }
             // Not before the speakers in use are known: Done would put them all back to the phone.
             SpeakerRow(Icons.Rounded.PhoneAndroid, "This phone", null, phone, enabled = all != null) { phone = it }
             val list = all

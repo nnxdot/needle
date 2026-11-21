@@ -1,0 +1,959 @@
+package fyi.nnx.needle.ui
+
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridScope
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.LibraryAdd
+import androidx.compose.material.icons.rounded.QueuePlayNext
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Radio
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import fyi.nnx.needle.NeedleApp
+import fyi.nnx.needle.core.Album
+import fyi.nnx.needle.core.CatalogueAlbum
+import fyi.nnx.needle.core.CatalogueArtist
+import fyi.nnx.needle.core.CatalogueGroup
+import fyi.nnx.needle.core.CataloguePlaylist
+import fyi.nnx.needle.core.CatalogueShelf
+import fyi.nnx.needle.core.CatalogueSong
+import fyi.nnx.needle.core.CatalogueSource
+import fyi.nnx.needle.core.Song
+import fyi.nnx.needle.core.SongSource
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/*
+ * A source's music in the app's own pages (DESIGN parts 7 to 10, PHONES.md): its album, artist
+ * and playlist in the app's album, artist and playlist pages; its group in Search; its shelves
+ * at the end of Home; "More from <source>" on a library artist; a partly added album whole.
+ */
+
+// ---------- Albums and playlists the lists showed, by their tile's key (for their menus)
+
+/** The source album whose page this is (its songs' menus need no "Go to album"). */
+val LocalSourceAlbumHere = androidx.compose.runtime.compositionLocalOf<String?> { null }
+
+object SourceItems {
+    private val albums = java.util.concurrent.ConcurrentHashMap<String, CatalogueAlbum>()
+
+    fun album(key: String): CatalogueAlbum? = albums[key]
+
+    internal fun keep(album: CatalogueAlbum) {
+        albums[SourceRowPrefix + album.key] = album
+    }
+}
+
+/** A source's album as the app's album tile shows one (its menu knows it is a source's). */
+fun CatalogueAlbum.tile(): Album = also { SourceItems.keep(it) }.asAlbum()
+
+fun CatalogueAlbum.route() = Route.SourceAlbum(source.id, id, title, artist, cover, year)
+fun CatalogueArtist.route() = Route.SourceArtist(source.id, id, name, cover)
+fun CataloguePlaylist.route() = Route.SourcePlaylist(source.id, id, title, cover)
+
+// ---------- Marks of library albums and artists
+
+/** A library album's source, when all its songs come from one (and the marks are on). */
+@Composable
+fun albumSource(album: Album): SongSource? {
+    if (!marksOn() || album.key.startsWith(SourceRowPrefix)) return null
+    val index by SourceMarks.index.collectAsState()
+    return index.album(album.title, album.artist, album.songs.toInt())
+}
+
+/** A library artist's source, when all their songs come from one (and the marks are on). */
+@Composable
+fun artistSource(name: String, songs: Int): SongSource? {
+    if (!marksOn()) return null
+    val index by SourceMarks.index.collectAsState()
+    return index.artist(name, songs)
+}
+
+// ---------- Loading a source's page
+
+/** A source's page as it comes: still out, come, or failed with the source's sentence. */
+sealed interface SourceLoad<out T> {
+    data class Out(val since: Long) : SourceLoad<Nothing>
+    data class Came<T>(val value: T) : SourceLoad<T>
+    data class Failed(val sentence: String) : SourceLoad<Nothing>
+}
+
+/**
+ * Asks a source for a page, off the main thread, each time the page opens (a page opened a
+ * second time fills again). `retry()` asks once more.
+ */
+class SourcePage<T>(val load: SourceLoad<T>, val retry: () -> Unit)
+
+@Composable
+fun <T> rememberSourcePage(vararg keys: Any?, ask: () -> T): SourcePage<T> {
+    var attempt by remember(*keys) { mutableIntStateOf(0) }
+    val load by produceState<SourceLoad<T>>(SourceLoad.Out(android.os.SystemClock.uptimeMillis()), attempt, *keys) {
+        value = SourceLoad.Out(android.os.SystemClock.uptimeMillis())
+        value = offMain(ask).fold({ SourceLoad.Came(it) }, { SourceLoad.Failed(it.message?.ifBlank { null } ?: "The source did not answer.") })
+    }
+    return SourcePage(load) { attempt++ }
+}
+
+/** Whether 300 ms have passed since `since` (the app's rule for placeholders). */
+@Composable
+fun pastPlaceholderTime(since: Long): Boolean {
+    var past by remember(since) { mutableStateOf(android.os.SystemClock.uptimeMillis() - since >= SourceAnswers.PLACE_AFTER_MS) }
+    LaunchedEffect(since) {
+        val left = SourceAnswers.PLACE_AFTER_MS - (android.os.SystemClock.uptimeMillis() - since)
+        if (left > 0) delay(left)
+        past = true
+    }
+    return past
+}
+
+/** A source page's own line when it has no rows: what the source gave, or its sentence and "Try again". */
+@Composable
+fun SourcePageLine(line: String, failed: Boolean, retry: (() -> Unit)?, web: Pair<String, String>? = null) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = Edge, vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(line, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (failed && retry != null) FilledTonalButton(onClick = retry) {
+                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Try again")
+            }
+            web?.let { (label, url) -> TextButton(onClick = { openInBrowser(url) }) { Text(label) } }
+        }
+    }
+}
+
+/** "Open in <source>" for an item with its own page there. */
+fun openIn(sourceName: String, url: String): Pair<String, String>? = url.takeIf { it.startsWith("https://") }?.let { "Open in $sourceName" to it }
+
+// ---------- A source's album, in the app's album page
+
+@Composable
+fun SourceAlbumScreen(route: Route.SourceAlbum, open: (Route) -> Unit) {
+    val page = rememberSourcePage(route) { Sources.api.album(route.source, route.id) }
+    val load = page.load
+    val came = (load as? SourceLoad.Came)?.value
+    val songs = came?.songs.orEmpty()
+    val rows = remember(came) { songs.map { it.asSong() } }
+    val album = came?.album
+    val name = Sources.named(route.source)?.name ?: album?.source?.name ?: route.source
+    val title = (album?.title ?: route.title).ifBlank { "Unknown album" }
+    val artist = album?.artist ?: route.artist
+    val art = (album?.cover ?: route.cover).ifEmpty { null } ?: songs.firstNotNullOfOrNull { it.cover.ifEmpty { null } }
+    val year = album?.year ?: route.year
+    val playingNow = NeedleApp.instance.playback.collectAsState().value?.current
+    val state = rememberLazyListState()
+    var menu by remember { mutableStateOf(false) }
+    val wide = isWide()
+    val playable = songs.any { it.playable }
+    val buttons: (@Composable () -> Unit)? = if (!playable) null else {
+        {
+            PlayRow(rows, inline = wide, onPlay = { shuffle -> playSourceSongs(if (shuffle) songs.filter { it.playable }.shuffled() else songs) }) {
+                // The rest of it into the library at once: one press.
+                val missing = songs.filter { it.libraryId == null && it.playable }
+                if (missing.isNotEmpty()) RoundAction(Icons.Rounded.LibraryAdd, "Add to library") { addSourceSongs(missing) }
+            }
+        }
+    }
+    if (menu && album != null) SourceAlbumSheet(album, songs, open) { menu = false }
+    androidx.compose.runtime.CompositionLocalProvider(LocalSourceAlbumHere provides route.id) {
+    DetailFrame(art, title, { state.headerScroll() }, if (album != null) ({ menu = true }) else null) {
+        LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(bottom = 32.dp + LocalBottomInset.current)) {
+            item {
+                DetailHeader(
+                    art, title, artist.ifBlank { null },
+                    listOfNotNull(
+                        // What it is, as its tile said, so the header does not change when it comes.
+                        (album ?: SourceItems.album(SourceRowPrefix + "${route.source}:${route.id}"))?.release?.let(::releaseLabel) ?: "Album",
+                        year.takeIf { it > 0 }?.toString(),
+                        rows.takeIf { it.isNotEmpty() }?.let { sourceLength(it) },
+                    ),
+                    { state.headerScroll() },
+                    onSub = album?.artistId?.takeIf { it.isNotEmpty() }?.let { id -> { open(Route.SourceArtist(route.source, id, artist)) } },
+                    key = "album-${SourceRowPrefix}${route.source}:${route.id}",
+                    buttons = buttons?.takeIf { wide },
+                    // Its source's mark, also while it loads or when it failed.
+                    source = album?.source ?: Sources.named(route.source)?.source,
+                )
+            }
+            if (!wide && buttons != null) item { buttons() }
+            when (load) {
+                // Its own state: placeholders after 300 ms, never the library's empty state.
+                is SourceLoad.Out -> item { if (pastPlaceholderTime(load.since)) Column { repeat(6) { SongPlaceholder() } } }
+                is SourceLoad.Failed -> item { SourcePageLine(plainSourceError(name, load.sentence), failed = true, retry = page.retry) }
+                is SourceLoad.Came -> if (songs.isEmpty()) {
+                    item { SourcePageLine("$name gave no songs for this album.", failed = false, retry = null) }
+                } else {
+                    // Drawn once, whole.
+                    songList(
+                        rows, null, open, numbered = true,
+                        onPlay = { i -> playSourceSongs(songs, i) },
+                        isPlaying = { row -> playingNow != null && SourceSongs.of(row.id)?.let { playingNow.isPlayingAs(it) } ?: (playingNow.id == row.id) },
+                    )
+                    item {
+                        Text(
+                            listOfNotNull(year.takeIf { it > 0 }?.let { "Released $it" }, songsAndLength(rows)).joinToString("\n"),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = Edge, vertical = 20.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+    }
+}
+
+/** Minutes, as the top of a page says them; nothing while a length is not known. */
+private fun sourceLength(songs: List<Song>): String? {
+    if (songs.any { it.duration <= 0 }) return null
+    val minutes = (songs.sumOf { it.duration } / 60).toInt()
+    return if (minutes >= 60) "${minutes / 60} h ${minutes % 60} min" else "$minutes min"
+}
+
+// ---------- A source's playlist, in the app's playlist page
+
+@Composable
+fun SourcePlaylistScreen(route: Route.SourcePlaylist, open: (Route) -> Unit) {
+    val page = rememberSourcePage(route) { Sources.api.playlist(route.source, route.id, 0u) }
+    val load = page.load
+    val first = (load as? SourceLoad.Came)?.value
+    // Later pages come at the end, so nothing shown moves.
+    var later by remember(first) { mutableStateOf(emptyList<CatalogueSong>()) }
+    LaunchedEffect(first) {
+        var more = first?.more == true
+        var at = 1u
+        while (more && at < 20u) {
+            val next = offMain { Sources.api.playlist(route.source, route.id, at) }.getOrNull() ?: break
+            later = later + next.songs
+            more = next.more
+            at++
+        }
+    }
+    val songs = first?.songs.orEmpty() + later
+    val rows = remember(first, later) { songs.map { it.asSong() } }
+    val playlist = first?.playlist
+    val name = Sources.named(route.source)?.name ?: playlist?.source?.name ?: route.source
+    val title = (playlist?.title ?: route.title).ifBlank { "Playlist" }
+    val art = (playlist?.cover ?: route.cover).ifEmpty { null } ?: songs.firstNotNullOfOrNull { it.cover.ifEmpty { null } }
+    val playingNow = NeedleApp.instance.playback.collectAsState().value?.current
+    val state = rememberLazyListState()
+    var menu by remember { mutableStateOf(false) }
+    val wide = isWide()
+    val buttons: (@Composable () -> Unit)? = if (songs.none { it.playable }) null else {
+        { PlayRow(rows, inline = wide, onPlay = { shuffle -> playSourceSongs(if (shuffle) songs.filter { it.playable }.shuffled() else songs) }) }
+    }
+    if (menu && playlist != null) SourcePlaylistSheet(playlist, songs) { menu = false }
+    DetailFrame(art, title, { state.headerScroll() }, if (playlist != null) ({ menu = true }) else null) {
+        LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(bottom = 32.dp + LocalBottomInset.current)) {
+            item {
+                DetailHeader(
+                    art, title, playlist?.owner?.ifBlank { null },
+                    listOfNotNull("Playlist", first?.let { count(songs.size, "song") }),
+                    { state.headerScroll() },
+                    buttons = buttons?.takeIf { wide },
+                    source = playlist?.source ?: Sources.named(route.source)?.source,
+                )
+            }
+            if (!wide && buttons != null) item { buttons() }
+            when (load) {
+                is SourceLoad.Out -> item { if (pastPlaceholderTime(load.since)) Column { repeat(6) { SongPlaceholder() } } }
+                is SourceLoad.Failed -> item { SourcePageLine(plainSourceError(name, load.sentence), failed = true, retry = page.retry) }
+                is SourceLoad.Came -> if (songs.isEmpty()) {
+                    item { SourcePageLine("$name gave no songs for this playlist.", failed = false, retry = null) }
+                } else {
+                    songList(
+                        rows, null, open, numbered = false,
+                        onPlay = { i -> playSourceSongs(songs, i) },
+                        isPlaying = { row -> playingNow != null && SourceSongs.of(row.id)?.let { playingNow.isPlayingAs(it) } ?: (playingNow.id == row.id) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+// ---------- A source's artist, in the app's artist page
+
+@Composable
+fun SourceArtistScreen(route: Route.SourceArtist, open: (Route) -> Unit) {
+    val page = rememberSourcePage(route) { Sources.api.artist(route.source, route.id) }
+    val load = page.load
+    val came = (load as? SourceLoad.Came)?.value
+    val source = Sources.named(route.source)
+    val sourceName = source?.name ?: came?.artist?.source?.name ?: route.source
+    val songs = came?.songs.orEmpty()
+    val rows = remember(came) { songs.map { it.asSong() } }
+    val playingNow = NeedleApp.instance.playback.collectAsState().value?.current
+    val artist = came?.artist
+    val name = (artist?.name ?: route.name).ifBlank { "Unknown artist" }
+    val art = (artist?.cover ?: route.cover).ifEmpty { null } ?: came?.albums?.firstNotNullOfOrNull { it.cover.ifEmpty { null } }
+    // Play and Shuffle: all their songs (a few requests, in the background); those that play.
+    fun playAll(shuffle: Boolean) {
+        showMessage(if (shuffle) "Shuffling $name…" else "Playing $name…")
+        NeedleApp.instance.scope.launch {
+            offMain { Sources.api.artistSongs(route.source, route.id) }
+                .onSuccess { all ->
+                    val list = all.filter { it.playable }.ifEmpty { songs.filter { it.playable } }
+                    playSourceSongs(if (shuffle) list.shuffled() else list)
+                }
+                .onFailure { showMessage(plainSourceError(sourceName, it.message ?: "")) }
+        }
+    }
+    var menu by remember { mutableStateOf(false) }
+    if (menu && artist != null) SourceArtistSheet(artist) { menu = false }
+    // Albums as the source gives them; singles and EPs with their label, then "Appears on".
+    val albums = remember(came) { came?.albums.orEmpty().map { it.tile() } }
+    ArtistLayout(
+        name = name,
+        art = art,
+        logo = null,
+        albumCount = came?.let { it.albums.size + it.singles.size },
+        top = rows,
+        isPlaying = { row -> playingNow != null && SourceSongs.of(row.id)?.let { playingNow.isPlayingAs(it) } ?: (playingNow.id == row.id) },
+        playTop = { i -> playSourceSongs(songs, i) },
+        buttons = if (came == null || songs.none { it.playable }) null else ArtistActions(
+            onPlay = { playAll(false) },
+            onShuffle = { playAll(true) },
+            onRadio = if (source?.canRadio == true && songs.isNotEmpty()) ({ sourceRadio(route.source, "artist", route.id, name) }) else null,
+            blend = false,
+        ),
+        latest = null,
+        albums = albums,
+        openAlbum = { a -> SourceItems.album(a.key)?.let { open(it.route()) } },
+        menu = if (artist != null) ({ menu = true }) else null,
+        open = open,
+        source = artist?.source,
+        instead = when (load) {
+            is SourceLoad.Out -> ({ if (pastPlaceholderTime(load.since)) Column { repeat(5) { SongPlaceholder() } } })
+            is SourceLoad.Failed -> ({ SourcePageLine(plainSourceError(sourceName, load.sentence), failed = true, retry = page.retry, web = null) })
+            is SourceLoad.Came -> if (songs.isEmpty() && load.value.albums.isEmpty() && load.value.singles.isEmpty()) {
+                { SourcePageLine("$sourceName gave nothing for this artist.", failed = false, retry = null, web = openIn(sourceName, load.value.artist.webUrl)) }
+            } else null
+        },
+        after = {
+            if (came != null) {
+                albumShelf("Singles and EPs", came.singles, open)
+                albumShelf("Appears on", came.appearsOn, open)
+            }
+        },
+    )
+}
+
+/** A shelf of a source's albums on an artist page, in the page's own grid. */
+private fun LazyGridScope.albumShelf(title: String, albums: List<CatalogueAlbum>, open: (Route) -> Unit) {
+    if (albums.isEmpty()) return
+    item(span = { GridItemSpan(maxLineSpan) }) { SectionHeader(title, top = 12.dp) }
+    items(albums.size) { i ->
+        val album = albums[i]
+        AlbumTile(album.tile(), Modifier.entrance(i), open) { open(album.route()) }
+    }
+}
+
+/** A radio from a source's song, artist or album, where the source has one. */
+fun sourceRadio(source: String, kind: String, id: String, name: String) {
+    showMessage("Tuning in…")
+    NeedleApp.instance.scope.launch {
+        offMain { Sources.api.radio(source, kind, id) }
+            .onSuccess { songs -> if (songs.isEmpty()) showMessage("The source has no radio for this.") else playSourceSongs(songs) }
+            .onFailure { showMessage(it.message ?: "Could not start the radio") }
+    }
+}
+
+// ---------- A library album, whole (DESIGN part 10)
+
+/** A library album whose songs came from a source: the source's whole album in track order. */
+class WholeAlbum(
+    val source: SongSource,
+    /** The rows in their places: the library's own, and the source's for those not added. */
+    val rows: List<Song>,
+    /** The source's songs for the rows, in order (with their library ids where added). */
+    private val songs: List<CatalogueSong>,
+    /** The rows wait for the source's answer (at most 1.5 s): the list is drawn once, whole. */
+    val holding: Boolean,
+    /** Still asking after the wait: a quiet line under the library's rows. */
+    private val waiting: Boolean,
+    private val playingNow: Song?,
+) {
+    val missing: List<CatalogueSong> get() = songs.filter { it.libraryId == null && it.playable }
+
+    val isPlaying: (Song) -> Boolean = { row ->
+        playingNow != null && (playingNow.id == row.id || SourceSongs.of(row.id)?.let { playingNow.isPlayingAs(it) } == true)
+    }
+
+    fun playFrom(i: Int) {
+        if (songs.isEmpty()) playSongs(rows.map { it.id }, i) else playSourceSongs(songs, i)
+    }
+
+    fun play(shuffle: Boolean) {
+        if (songs.isEmpty()) playSongs(rows.map { it.id }.let { if (shuffle) it.shuffled() else it })
+        else playSourceSongs(if (shuffle) songs.filter { it.playable }.shuffled() else songs)
+    }
+
+    /** Under the rows: "Add the rest to library" (one press), or the quiet line while it comes. */
+    fun restLine(scope: LazyListScope) {
+        val rest = missing
+        when {
+            waiting -> scope.item {
+                Text("Getting the rest of this album from ${source.name}…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = Edge, vertical = 12.dp))
+            }
+            rest.isNotEmpty() -> scope.item {
+                Column(Modifier.fillMaxWidth().padding(horizontal = Edge, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "${count(rest.size, "song")} of this album ${if (rest.size == 1) "is" else "are"} not in your library.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FilledTonalButton(onClick = { addSourceSongs(rest) }) { Text("Add the rest to library") }
+                }
+            }
+        }
+    }
+}
+
+/** The first catalogue source a list of library songs came from (Apple Music, a plugin). */
+private fun catalogueSourceOf(songs: List<Song>): SongSource? =
+    songs.firstNotNullOfOrNull { s -> s.source?.takeIf { it.kind == "catalogue" || it.kind == "built_in" } }
+
+/**
+ * A library album whose songs came from a source: the source is asked (once, when the page
+ * opens; only a source that is on and may be asked) for the whole album. Null for an album of
+ * the phone's own songs, or when the source has nothing more.
+ */
+@Composable
+fun rememberWholeAlbum(album: Album, songs: List<Song>?): WholeAlbum? {
+    val source = remember(songs) { songs?.let(::catalogueSourceOf) }
+    val appleIn by Sources.appleSignedIn.collectAsState()
+    val list by Sources.list.collectAsState()
+    val on = source != null && list.any { it.id == source.id && it.canAlbum && Sources.mayAsk(it, appleIn) }
+    val startedAt = remember(album.key) { android.os.SystemClock.uptimeMillis() }
+    var answer by remember(album.key) { mutableStateOf<List<CatalogueSong>?>(null) }
+    var done by remember(album.key) { mutableStateOf(false) }
+    var waited by remember(album.key) { mutableStateOf(false) }
+    LaunchedEffect(album.key, on) {
+        if (!on || source == null) { done = true; return@LaunchedEffect }
+        launch { delay(1500); waited = true }
+        // The album's id on the source: found by its name (the library row does not keep it).
+        answer = offMain {
+            val found = Sources.api.search("${album.title} ${album.artist}")
+                .firstOrNull { it.source.id == source.id }?.albums.orEmpty()
+            val match = found.firstOrNull { it.title.equals(album.title, true) && it.artist.equals(album.artist, true) }
+                ?: found.firstOrNull { it.title.equals(album.title, true) }
+                ?: return@offMain null
+            Sources.api.album(source.id, match.id).songs
+        }.getOrNull()
+        done = true
+    }
+    if (source == null || songs == null) return null
+    val playingNow = NeedleApp.instance.playback.collectAsState().value?.current
+    val whole = answer
+    // No network, nothing found: the library's part alone, with no error.
+    if (done && (whole == null || whole.none { it.libraryId == null })) return null
+    if (!done) {
+        val hold = !waited && android.os.SystemClock.uptimeMillis() - startedAt < 1500
+        return WholeAlbum(source, songs, emptyList(), holding = hold, waiting = !hold, playingNow = playingNow)
+    }
+    val own = songs.associateBy { it.id }
+    val rows = whole!!.map { s -> s.libraryId?.let { own[it] } ?: s.asSong() }
+    return WholeAlbum(source, rows, whole, holding = false, waiting = false, playingNow = playingNow)
+}
+
+// ---------- "More from <source>" on a library artist (DESIGN part 10)
+
+/** What one source has of an artist that the library does not. */
+class MoreFrom(val source: CatalogueSource, val songs: List<CatalogueSong>, val albums: List<CatalogueAlbum>)
+
+/**
+ * A library artist's page opened: each source their library songs came from is asked (once,
+ * now) for the rest of the artist. No network: the library's part alone, with no error.
+ */
+@Composable
+fun rememberMoreFromSources(name: String, top: List<Song>?, albums: List<Album>?): List<MoreFrom> {
+    val appleIn by Sources.appleSignedIn.collectAsState()
+    val list by Sources.list.collectAsState()
+    val from = remember(top, list, appleIn) {
+        val ids = top.orEmpty().mapNotNull { s -> s.source?.takeIf { it.kind == "catalogue" || it.kind == "built_in" }?.id }.toSet()
+        list.filter { it.id in ids && it.canArtist && Sources.mayAsk(it, appleIn) }
+    }
+    val more by produceState(emptyList<MoreFrom>(), name, from, top != null, albums != null) {
+        if (top == null || albums == null || from.isEmpty()) return@produceState
+        val ownTitles = top.map { it.title.lowercase() }.toSet()
+        val ownAlbums = albums.map { it.title.lowercase() }.toSet()
+        value = from.mapNotNull { source ->
+            offMain {
+                val found = Sources.api.search(name).firstOrNull { it.source.id == source.id }?.artists.orEmpty()
+                val artist = found.firstOrNull { it.name.equals(name, true) } ?: return@offMain null
+                val page = Sources.api.artist(source.id, artist.id)
+                val songs = page.songs.filter { it.libraryId == null && it.title.lowercase() !in ownTitles }
+                val rest = (page.albums + page.singles).filter { it.title.lowercase() !in ownAlbums }
+                MoreFrom(source, songs, rest).takeIf { songs.isNotEmpty() || rest.isNotEmpty() }
+            }.getOrNull()
+        }
+    }
+    return more
+}
+
+/** Under a library artist's own parts: one group per source, in the page's own rows and tiles. */
+fun LazyGridScope.moreFromSources(more: List<MoreFrom>, open: (Route) -> Unit) {
+    more.forEach { m ->
+        item(key = "more-${m.source.id}", span = { GridItemSpan(maxLineSpan) }) {
+            // The page's own section title (in line with "Albums"), its one action under it.
+            Column(Modifier.fillMaxWidth().padding(top = 20.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SourceMark(m.source.source, 18.dp)
+                    Text("More from ${m.source.name}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
+                }
+                if (m.songs.any { it.playable }) TextButton(onClick = { addSourceSongs(m.songs.filter { it.playable }) }, modifier = Modifier.padding(start = 14.dp)) { Text("Add these songs to library") }
+            }
+        }
+        if (m.songs.isNotEmpty()) {
+            val rows = m.songs.take(5).map { it.asSong() }
+            item(key = "more-songs-${m.source.id}", span = { GridItemSpan(maxLineSpan) }) {
+                val playingNow = NeedleApp.instance.playback.collectAsState().value?.current
+                Column(Modifier.bleed(Edge)) {
+                    rows.forEachIndexed { i, row ->
+                        SongRow(row, playingNow?.isPlayingAs(m.songs[i]) == true, open, place = rows.place(i)) { playSourceSongs(m.songs, i) }
+                    }
+                }
+            }
+        }
+        items(m.albums.size, key = { "more-album-${m.source.id}-${m.albums[it].id}" }) { i ->
+            val album = m.albums[i]
+            AlbumTile(album.tile(), Modifier, open) { open(album.route()) }
+        }
+    }
+}
+
+// ---------- Tiles
+
+/** A source's artist: their picture in a circle, the name under it (the library's artist tile). */
+@Composable
+fun SourceArtistTile(artist: CatalogueArtist, modifier: Modifier, open: (Route) -> Unit, lit: String? = null) {
+    val interaction = remember { MutableInteractionSource() }
+    Column(
+        modifier.pressScale(interaction).clickable(interactionSource = interaction, indication = null) { open(artist.route()) },
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Cover(artist.cover.ifEmpty { null }, Modifier.fillMaxWidth().aspectRatio(1f), artistShape(), seed = artist.name)
+        Text(
+            litText(artist.name.ifBlank { "Unknown artist" }, lit, MaterialTheme.colorScheme.primary),
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+    }
+}
+
+/** A source's playlist: its cover, its name, its owner (the library's tile look). */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun SourcePlaylistTile(playlist: CataloguePlaylist, modifier: Modifier, open: (Route) -> Unit, lit: String? = null) {
+    val interaction = remember { MutableInteractionSource() }
+    var menu by remember { mutableStateOf(false) }
+    if (menu) SourcePlaylistSheet(playlist, null) { menu = false }
+    Column(modifier.pressScale(interaction).combinedClickable(interactionSource = interaction, indication = null, onClick = { open(playlist.route()) }, onLongClick = { menu = true })) {
+        Cover(playlist.cover.ifEmpty { null }, Modifier.fillMaxWidth().aspectRatio(1f), seed = playlist.title)
+        Text(litText(playlist.title.ifBlank { "Playlist" }, lit, MaterialTheme.colorScheme.primary), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            SongMark(playlist.source)
+            Text(playlist.owner.ifBlank { "Playlist" }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** A source's song as a tile on a shelf: a press plays it and the songs after it. */
+@Composable
+fun SourceSongTile(songs: List<CatalogueSong>, i: Int, modifier: Modifier) {
+    val song = songs[i]
+    val interaction = remember { MutableInteractionSource() }
+    Column(modifier.pressScale(interaction).clickable(interactionSource = interaction, indication = null) { playSourceSongs(songs, i) }) {
+        Cover(song.cover.ifEmpty { null }, Modifier.fillMaxWidth().aspectRatio(1f), seed = song.album + song.artist)
+        Text(song.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            SongMark(song.source)
+            Text(song.artist, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+// ---------- Search: one group per source (the shape Search has since 2.0.7)
+
+/** A source group's parts opened with "All N" (source id + part). */
+class SourceSearchUi {
+    val expanded = androidx.compose.runtime.mutableStateListOf<String>()
+}
+
+/** The quiet blocks a source still searching shows (no spinner, no motion). */
+@Composable
+private fun Quiet(modifier: Modifier) = Box(modifier.clip(RoundedCornerShape(6.dp)).background(MaterialTheme.colorScheme.surfaceContainer))
+
+/**
+ * Search: one group for each source that answered, after the library's own results; a source
+ * still out shows its head and quiet rows once 300 ms have passed. A group comes in once with
+ * one short fade (none with Reduce motion); nothing above it moves.
+ */
+fun LazyGridScope.sourceGroups(
+    shown: List<CatalogueGroup>,
+    placeholders: List<CatalogueSource>,
+    ui: SourceSearchUi,
+    lit: String?,
+    reduce: Boolean,
+    open: (Route) -> Unit,
+) {
+    val fade = if (reduce) null else tween<Float>(150)
+    shown.forEach { group ->
+        val id = group.source.id
+        item(key = "src-head-$id", span = { GridItemSpan(maxLineSpan) }) {
+            Box(Modifier.animateItem(fadeInSpec = fade, placementSpec = null, fadeOutSpec = null).bleed(16.dp)) { GroupHead(group.source) }
+        }
+        group.error?.let { error ->
+            item(key = "src-error-$id", span = { GridItemSpan(maxLineSpan) }) {
+                Text(plainSourceError(group.source.name, error), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.animateItem(fadeInSpec = fade, placementSpec = null, fadeOutSpec = null).padding(horizontal = 4.dp, vertical = 8.dp))
+            }
+            return@forEach
+        }
+        if (!group.hasAny()) {
+            item(key = "src-none-$id", span = { GridItemSpan(maxLineSpan) }) {
+                Text("Nothing on ${group.source.name} for this.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
+            }
+            return@forEach
+        }
+        val songsOpen = "$id/songs" in ui.expanded
+        if (group.songs.isNotEmpty()) {
+            item(key = "src-songs-title-$id", span = { GridItemSpan(maxLineSpan) }) {
+                Box(Modifier.animateItem(fadeInSpec = fade, placementSpec = null, fadeOutSpec = null).bleed(16.dp)) {
+                    PartTitle("Songs", group.songs.size, 5, songsOpen) { ui.toggle("$id/songs") }
+                }
+            }
+            val list = if (songsOpen) group.songs else group.songs.take(5)
+            val rows = list.map { it.asSong() }
+            items(list.size, key = { "src-song-$id-${list[it].key}" }, span = { GridItemSpan(maxLineSpan) }) { i ->
+                val playingNow = NeedleApp.instance.playback.collectAsState().value?.current
+                Box(Modifier.animateItem(fadeInSpec = fade, placementSpec = null, fadeOutSpec = null).bleed(16.dp)) {
+                    SongRow(rows[i], playingNow?.isPlayingAs(list[i]) == true, open, place = rows.place(i), lit = lit) { playSourceSongs(list, i) }
+                }
+            }
+        }
+        shelfPart(id, "Albums", group.albums, ui, fade) { album, w -> AlbumTile(album.tile(), Modifier.width(w), open, lit = lit) { open(album.route()) } }
+        shelfPart(id, "Artists", group.artists, ui, fade, round = true) { artist, w -> SourceArtistTile(artist, Modifier.width(w), open, lit) }
+        shelfPart(id, "Playlists", group.playlists, ui, fade) { playlist, w -> SourcePlaylistTile(playlist, Modifier.width(w), open, lit) }
+    }
+    placeholders.filter { p -> shown.none { it.source.id == p.id } }.forEach { source ->
+        item(key = "src-wait-${source.id}", span = { GridItemSpan(maxLineSpan) }) {
+            Column(Modifier.bleed(16.dp)) {
+                GroupHead(source)
+                repeat(5) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = Edge, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Quiet(Modifier.size(48.dp))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Quiet(Modifier.fillMaxWidth(0.55f).height(12.dp))
+                            Quiet(Modifier.fillMaxWidth(0.3f).height(10.dp))
+                        }
+                    }
+                }
+                Row(Modifier.padding(horizontal = Edge, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    repeat(3) { Quiet(Modifier.size(if (isWide()) 176.dp else 148.dp)) }
+                }
+            }
+        }
+    }
+}
+
+private fun SourceSearchUi.toggle(part: String) {
+    if (part in expanded) expanded.remove(part) else expanded.add(part)
+}
+
+/** A part of a source's group shown as a shelf (Albums, Artists, Playlists), with "All N ›". */
+private fun <T> LazyGridScope.shelfPart(
+    id: String,
+    title: String,
+    list: List<T>,
+    ui: SourceSearchUi,
+    fade: androidx.compose.animation.core.FiniteAnimationSpec<Float>?,
+    round: Boolean = false,
+    tile: @Composable (T, Dp) -> Unit,
+) {
+    if (list.isEmpty()) return
+    val part = "$id/${title.lowercase()}"
+    item(key = "src-$part", span = { GridItemSpan(maxLineSpan) }) {
+        val all = part in ui.expanded
+        Column(Modifier.animateItem(fadeInSpec = fade, placementSpec = null, fadeOutSpec = null).bleed(16.dp)) {
+            PartTitle(title, list.size, 8, all) { ui.toggle(part) }
+            val w = if (round) (if (isWide()) 132.dp else 112.dp) else (if (isWide()) 176.dp else 148.dp)
+            if (all) {
+                // All of them, in whole lines, as the app's grids.
+                androidx.compose.foundation.layout.FlowRow(
+                    Modifier.padding(horizontal = Edge),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) { list.forEach { tile(it, w) } }
+            } else {
+                LazyRow(contentPadding = PaddingValues(horizontal = Edge), horizontalArrangement = Arrangement.spacedBy(if (round) 18.dp else 16.dp)) {
+                    items(list.take(8)) { tile(it, w) }
+                }
+            }
+        }
+    }
+}
+
+/** A part's small title in a source's group, with "All N ›" when it shows fewer than it found. */
+@Composable
+private fun PartTitle(title: String, total: Int, shows: Int, open: Boolean, toggle: () -> Unit) {
+    ShelfTitle(title, null, more = if (open) "Fewer" else "All $total ›", onMore = if (total > shows) toggle else null)
+}
+
+/** A source's group's head in Search: its mark and name, and where its songs play from. */
+@Composable
+private fun GroupHead(source: CatalogueSource) {
+    Column(Modifier.fillMaxWidth().padding(start = Edge, end = 16.dp, top = 28.dp, bottom = 2.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            SourceMark(source.source, 20.dp, tint = MaterialTheme.colorScheme.onSurface)
+            Text(source.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
+        }
+        Text(
+            if (source.streamOnly) "Plays from ${source.name}. Not in your library." else "Not in your library until you add it.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 2.dp),
+        )
+    }
+}
+
+// ---------- Home: each source's shelves, at the end of Home
+
+/** Each source's home shelves, asked once when Home opens (only sources that may be asked). */
+@Composable
+fun rememberSourceHome(): List<Pair<CatalogueSource, CatalogueShelf>> {
+    val appleIn by Sources.appleSignedIn.collectAsState()
+    val list by Sources.list.collectAsState()
+    val asking = remember(list, appleIn) { list.filter { it.canHome && Sources.mayAsk(it, appleIn) } }
+    val shelves by produceState(emptyList<Pair<CatalogueSource, CatalogueShelf>>(), asking) {
+        value = asking.flatMap { source ->
+            offMain { Sources.api.home(source.id) }.getOrDefault(emptyList()).take(4).map { source to it }
+        }
+    }
+    return shelves
+}
+
+/** A source's shelf: the app's own shelf, its title with the source's mark. */
+fun LazyListScope.sourceShelves(shelves: List<Pair<CatalogueSource, CatalogueShelf>>, open: (Route) -> Unit) {
+    shelves.forEach { (source, shelf) ->
+        val key = "${source.id}/${shelf.title}"
+        if (shelf.songs.isEmpty() && shelf.albums.isEmpty() && shelf.artists.isEmpty() && shelf.playlists.isEmpty()) return@forEach
+        item(key = "source-shelf-title/$key") {
+            Row(Modifier.fillMaxWidth().padding(start = Edge, end = 8.dp, top = 26.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(shelf.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        SourceMark(source.source, 14.dp)
+                        Text(source.name, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+        item(key = "source-shelf/$key") {
+            val tile = if (isWide()) 176.dp else 148.dp
+            LazyRow(contentPadding = PaddingValues(horizontal = Edge), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                items(shelf.songs.size) { i -> SourceSongTile(shelf.songs, i, Modifier.width(tile)) }
+                items(shelf.albums, key = { "a-" + it.key }) { album -> AlbumTile(album.tile(), Modifier.width(tile), open) { open(album.route()) } }
+                items(shelf.playlists, key = { "p-" + it.key }) { p -> SourcePlaylistTile(p, Modifier.width(tile), open) }
+                items(shelf.artists, key = { "r-" + it.key }) { a -> SourceArtistTile(a, Modifier.width(if (isWide()) 132.dp else 112.dp), open) }
+            }
+        }
+    }
+}
+
+// ---------- Menus
+
+/**
+ * The menu of a source's song that is not in the library: Play, Add to library, Open in
+ * <source>, Start radio where the source has one, Go to its album and artist on the source.
+ * No Keep, no Save, no file rows for a stream-only source (the core says so for library rows).
+ */
+@Composable
+fun ColumnScope.SourceSongMenuRows(song: CatalogueSong, open: ((Route) -> Unit)?, act: (Boolean, () -> Unit) -> Unit) {
+    val source = Sources.named(song.source.id)
+    MenuGroup {
+        if (song.playable) MenuRow(Icons.Rounded.PlayArrow, "Play") { act(false) { playSourceSongs(listOf(song)) } }
+        if (song.playable) MenuRow(Icons.Rounded.QueuePlayNext, "Play next") { act(false) { queueSourceSongs(listOf(song), next = true) } }
+        if (song.playable) MenuRow(Icons.AutoMirrored.Rounded.QueueMusic, "Add to queue") { act(false) { queueSourceSongs(listOf(song), next = false) } }
+        if (song.playable) MenuRow(Icons.Rounded.LibraryAdd, "Add to library") { act(false) { addSourceSongs(listOf(song)) } }
+        if (source?.canRadio == true) MenuRow(Icons.Rounded.Radio, "Start radio") { act(false) { sourceRadio(song.source.id, "song", song.id, song.title) } }
+    }
+    val albumHere = LocalSourceAlbumHere.current == song.albumId
+    if (open != null && ((song.albumId.isNotEmpty() && !albumHere) || song.artistId.isNotEmpty())) {
+        MenuGroup {
+            if (song.albumId.isNotEmpty() && !albumHere) MenuRow(Icons.Rounded.Album, "Go to album") { act(false) { open(Route.SourceAlbum(song.source.id, song.albumId, song.album, song.artist, song.cover)) } }
+            if (song.artistId.isNotEmpty()) MenuRow(Icons.Rounded.Person, "Go to artist") { act(false) { open(Route.SourceArtist(song.source.id, song.artistId, song.artist)) } }
+        }
+    }
+    openIn(song.source.name, song.webUrl)?.let { (label, url) ->
+        MenuGroup { MenuRow(Icons.AutoMirrored.Rounded.OpenInNew, label) { act(false) { openInBrowser(url) } } }
+    }
+}
+
+/** A source album's menu: Play, Shuffle, Add to library, Open in <source>, Go to artist. */
+@Composable
+fun SourceAlbumSheet(album: CatalogueAlbum, songs: List<CatalogueSong>?, open: ((Route) -> Unit)?, onDismiss: () -> Unit) {
+    fun withSongs(then: (List<CatalogueSong>) -> Unit) {
+        if (songs != null) return then(songs)
+        NeedleApp.instance.scope.launch {
+            offMain { Sources.api.album(album.source.id, album.id).songs }
+                .onSuccess(then).onFailure { showMessage(plainSourceError(album.source.name, it.message ?: "")) }
+        }
+    }
+    ActionSheet(album.cover.ifEmpty { null }, album.title.ifBlank { "Unknown album" }, album.artist, onDismiss) { act ->
+        MenuGroup {
+            MenuRow(Icons.Rounded.PlayArrow, "Play") { act { withSongs { playSourceSongs(it) } } }
+            MenuRow(Icons.Rounded.Shuffle, "Shuffle") { act { withSongs { playSourceSongs(it.filter { s -> s.playable }.shuffled()) } } }
+        }
+        MenuGroup {
+            MenuRow(Icons.Rounded.QueuePlayNext, "Play next") { act { withSongs { queueSourceSongs(it, next = true) } } }
+            MenuRow(Icons.AutoMirrored.Rounded.QueueMusic, "Add to queue") { act { withSongs { queueSourceSongs(it, next = false) } } }
+            MenuRow(Icons.Rounded.LibraryAdd, "Add to library") { act { withSongs { addSourceSongs(it.filter { s -> s.libraryId == null && s.playable }) } } }
+        }
+        if (open != null && album.artistId.isNotEmpty()) MenuGroup {
+            MenuRow(Icons.Rounded.Person, "Go to artist") { act { open(Route.SourceArtist(album.source.id, album.artistId, album.artist)) } }
+        }
+        openIn(album.source.name, album.webUrl)?.let { (label, url) ->
+            MenuGroup { MenuRow(Icons.AutoMirrored.Rounded.OpenInNew, label) { act { openInBrowser(url) } } }
+        }
+    }
+}
+
+/** A source playlist's menu: Play, Shuffle, Add its songs to library, Open in <source>. */
+@Composable
+fun SourcePlaylistSheet(playlist: CataloguePlaylist, songs: List<CatalogueSong>?, onDismiss: () -> Unit) {
+    fun withSongs(then: (List<CatalogueSong>) -> Unit) {
+        if (songs != null) return then(songs)
+        NeedleApp.instance.scope.launch {
+            offMain { Sources.api.playlist(playlist.source.id, playlist.id, 0u).songs }
+                .onSuccess(then).onFailure { showMessage(plainSourceError(playlist.source.name, it.message ?: "")) }
+        }
+    }
+    ActionSheet(playlist.cover.ifEmpty { null }, playlist.title.ifBlank { "Playlist" }, playlist.owner.ifBlank { null }, onDismiss) { act ->
+        MenuGroup {
+            MenuRow(Icons.Rounded.PlayArrow, "Play") { act { withSongs { playSourceSongs(it) } } }
+            MenuRow(Icons.Rounded.Shuffle, "Shuffle") { act { withSongs { playSourceSongs(it.filter { s -> s.playable }.shuffled()) } } }
+            MenuRow(Icons.Rounded.LibraryAdd, "Add its songs to library") { act { withSongs { addSourceSongs(it.filter { s -> s.libraryId == null && s.playable }) } } }
+        }
+        openIn(playlist.source.name, playlist.webUrl)?.let { (label, url) ->
+            MenuGroup { MenuRow(Icons.AutoMirrored.Rounded.OpenInNew, label) { act { openInBrowser(url) } } }
+        }
+    }
+}
+
+/** A source artist's menu: Add their top songs to library, Open in <source>. */
+@Composable
+fun SourceArtistSheet(artist: CatalogueArtist, onDismiss: () -> Unit) {
+    ActionSheet(artist.cover.ifEmpty { null }, artist.name.ifBlank { "Unknown artist" }, artist.source.name, onDismiss) { act ->
+        MenuGroup {
+            MenuRow(Icons.Rounded.LibraryAdd, "Add their songs to library") {
+                act {
+                    NeedleApp.instance.scope.launch {
+                        offMain { Sources.api.artistSongs(artist.source.id, artist.id) }
+                            .onSuccess { addSourceSongs(it.filter { s -> s.libraryId == null && s.playable }) }
+                            .onFailure { showMessage(plainSourceError(artist.source.name, it.message ?: "")) }
+                    }
+                }
+            }
+        }
+        openIn(artist.source.name, artist.webUrl)?.let { (label, url) ->
+            MenuGroup { MenuRow(Icons.AutoMirrored.Rounded.OpenInNew, label) { act { openInBrowser(url) } } }
+        }
+    }
+}
+
+// ---------- Links from a playing song (PHONES.md point 9)
+
+/**
+ * Where a press on a song's artist goes: a source's song that is not in the library opens the
+ * SOURCE's artist page (found by the artist's name on the source: the playing song does not
+ * carry the source's ids); anything else, the library's.
+ */
+fun openArtistOf(song: Song, open: (Route) -> Unit) = openFromSong(song, open, { Route.Artist(song.artist) }) { source ->
+    val id = song.sourceArtistId.ifEmpty { askedIds(source, song)?.first.orEmpty() }
+    id.takeIf { it.isNotEmpty() }?.let { Route.SourceArtist(source.id, it, song.artist) }
+}
+
+/** The same for a song's album (a video has none). */
+fun openAlbumOf(song: Song, open: (Route) -> Unit) = openFromSong(song, open, { Route.AlbumOf(song.album, song.id) }) { source ->
+    val id = song.sourceAlbumId.ifEmpty { askedIds(source, song)?.second.orEmpty() }
+    id.takeIf { it.isNotEmpty() }?.let { Route.SourceAlbum(source.id, it, song.album, song.artist, song.shownCover.orEmpty().takeIf { a -> a.startsWith("http") }.orEmpty()) }
+}
+
+/**
+ * An older library row has no source ids: the source is asked for the one song (one request),
+ * only when the link is pressed. A video has no album.
+ */
+private fun askedIds(source: SongSource, song: Song): Pair<String, String>? {
+    val item = song.sourceItemId.takeIf { it.isNotEmpty() && !it.startsWith("video:") } ?: return null
+    return runCatching { Sources.api.song(source.id, item) }.getOrNull()?.let { it.artistId to it.albumId }
+}
+
+private fun openFromSong(song: Song, open: (Route) -> Unit, library: () -> Route, find: (SongSource) -> Route?) {
+    val source = song.source?.takeIf { it.kind == "catalogue" || it.kind == "built_in" }
+    if (source == null) return open(library())
+    NeedleApp.instance.scope.launch(kotlinx.coroutines.Dispatchers.Main) {
+        // In the library (a row of it): the library's page.
+        val inLibrary = offMain { core.songSources(listOf(song.id)).firstOrNull() != null }.getOrDefault(true)
+        val route = if (inLibrary) null else offMain { find(source) }.getOrNull()
+        open(route ?: library())
+    }
+}

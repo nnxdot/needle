@@ -84,7 +84,9 @@ internal class AudioFocus(private val context: Context) {
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
         scope.launch {
-            combine(NeedleApp.instance.playback, NeedleApp.instance.remoteShown) { playback, pc -> playback?.playing == true && !pc }
+            // An Apple Music song is in its own player, which asks for the audio itself
+            // (applemusic/AppleMusicFocus): two asks from one app would take it from each other.
+            combine(NeedleApp.instance.playback, NeedleApp.instance.remoteShown) { playback, pc -> playback?.playing == true && !pc && playback.outside == null }
                 .distinctUntilChanged()
                 .collectLatest { playing ->
                     if (playing) {

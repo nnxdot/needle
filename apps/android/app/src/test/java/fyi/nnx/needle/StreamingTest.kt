@@ -1,0 +1,207 @@
+package fyi.nnx.needle
+
+import fyi.nnx.needle.applemusic.AppleMusicToken
+import fyi.nnx.needle.applemusic.TokenAnswer
+import fyi.nnx.needle.applemusic.TokenCache
+import fyi.nnx.needle.applemusic.TokenState
+import fyi.nnx.needle.core.CatalogueGroup
+import fyi.nnx.needle.core.CatalogueSong
+import fyi.nnx.needle.core.CatalogueSource
+import fyi.nnx.needle.core.SongAbilities
+import fyi.nnx.needle.core.SongSource
+import fyi.nnx.needle.ui.SourceAnswers
+import fyi.nnx.needle.ui.asSong
+import fyi.nnx.needle.ui.shownCover
+import fyi.nnx.needle.ui.Sources
+import fyi.nnx.needle.ui.Tool
+import fyi.nnx.needle.ui.fileRows
+import fyi.nnx.needle.ui.playableFrom
+import fyi.nnx.needle.ui.plainSourceError
+import fyi.nnx.needle.ui.restLine
+import fyi.nnx.needle.ui.rests
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Streaming in the Android app (PHONES.md): what the app decides, with no device and no network. */
+class StreamingTest {
+    private val am = SongSource("apple-music", "Apple Music", null, "built_in")
+    private val lantern = SongSource("lantern", "Lantern", "M3 2l10 6-10 6z", "catalogue")
+
+    private fun source(s: SongSource, builtIn: Boolean) = CatalogueSource(
+        id = s.id, name = s.name, streamOnly = true, signIn = if (builtIn) "web_page" else "none",
+        canSearch = true, canAlbum = true, canArtist = true, canPlaylist = true, canHome = true,
+        canRadio = false, canSong = true, canLibrary = builtIn, builtIn = builtIn, source = s,
+    )
+
+    private fun group(s: CatalogueSource, vararg titles: String) = CatalogueGroup(
+        s,
+        titles.map { song(s.source, it) },
+        emptyList(), emptyList(), emptyList(), false, null,
+    )
+
+    private fun song(s: SongSource, title: String, playable: Boolean = true) = CatalogueSong(
+        key = "${s.id}:$title", source = s, id = title, title = title, artist = "A", artistId = "", album = "B", albumId = "",
+        duration = 100.0, cover = "", year = 0, track = 0, disc = 0, format = "", explicit = false, libraryId = null,
+        playable = playable,
+    )
+
+    // ---- No request to Apple and no pass asked when not signed in
+
+    @Test
+    fun notSignedInAsksAppleNothingAndAsksForNoPass() {
+        var asked = 0
+        AppleMusicToken.ask = { asked++; TokenAnswer.Token("made-up", Long.MAX_VALUE) }
+        try {
+            AppleMusicToken.gate.signedIn = false
+            AppleMusicToken.gate.signingIn = false
+            // The core's Apple Music client sends nothing without a pass: the provider gives none.
+            assertNull(AppleMusicToken.developerToken(false))
+            assertNull(AppleMusicToken.developerToken(true))
+            assertEquals("the token service was not asked", 0, asked)
+        } finally {
+            AppleMusicToken.ask = null
+        }
+        // Search and Home do not ask Apple Music at all while not signed in; plugins they do.
+        val apple = source(am, builtIn = true)
+        val plugin = source(lantern, builtIn = false)
+        assertFalse(Sources.mayAsk(apple, appleSignedIn = false))
+        assertTrue(Sources.mayAsk(plugin, appleSignedIn = false))
+        assertTrue(Sources.mayAsk(apple, appleSignedIn = true))
+        Sources.appleSignedIn.value = false
+        assertEquals(listOf("lantern"), Sources.searching(listOf(apple, plugin)).map { it.id })
+        Sources.appleSignedIn.value = true
+        assertEquals(listOf("apple-music", "lantern"), Sources.searching(listOf(apple, plugin)).map { it.id })
+        Sources.appleSignedIn.value = false
+    }
+
+    @Test
+    fun thePassIsKeptRenewedAndAskedAtMostOnceAMinute() {
+        val cache = TokenCache()
+        assertEquals("a", cache.get(false, 0, 0) { TokenAnswer.Token("a", 6 * 3600) })
+        // Plenty left: not asked again.
+        assertEquals("a", cache.get(false, 3600, 3_600_000) { TokenAnswer.Token("b", 0) })
+        assertEquals(1, cache.asks)
+        // Under 30 minutes left: asked again.
+        val late = 6 * 3600L - 20 * 60
+        assertEquals("c", cache.get(false, late, late * 1000) { TokenAnswer.Token("c", late + 6 * 3600) })
+        // Refused by Apple: dropped, but the service is not asked twice in one minute.
+        assertNull(cache.get(true, late + 10, late * 1000 + 10_000) { TokenAnswer.Token("d", late + 9999) })
+        assertEquals(2, cache.asks)
+        assertEquals("e", cache.get(true, late + 61, late * 1000 + 61_000) { TokenAnswer.Token("e", late + 7 * 3600) })
+        assertEquals(3, cache.asks)
+    }
+
+    @Test
+    fun theServiceAnswersAreReadPlainly() {
+        val cache = TokenCache()
+        assertNull(cache.get(false, 0, 0) { TokenAnswer.NotSetUp })
+        assertEquals(TokenState.NotSetUp, cache.state)
+        val offline = TokenCache()
+        assertNull(offline.get(false, 0, 0) { TokenAnswer.NoNetwork })
+        assertEquals(TokenState.NoNetwork, offline.state)
+        // A pass near its end still works while the service cannot be reached.
+        val near = TokenCache()
+        near.get(false, 0, 0) { TokenAnswer.Token("a", 1000) }
+        assertEquals("a", near.get(false, 900, 120_000) { TokenAnswer.NoNetwork })
+        assertTrue(AppleMusicToken.readAnswer("""{"token":"x","expires":12}""") is TokenAnswer.Token)
+        assertTrue(AppleMusicToken.readAnswer("""{"nope":1}""") is TokenAnswer.Failed)
+        // The pass never shows in a printed answer.
+        assertFalse(TokenAnswer.Token("secret-pass", 1).toString().contains("secret-pass"))
+    }
+
+    // ---- Search: each source on its own; an answer for an older text is dropped
+
+    @Test
+    fun aLateSearchAnswerForAnOlderTextIsDropped() {
+        val apple = source(am, builtIn = true)
+        val plugin = source(lantern, builtIn = false)
+        val answers = SourceAnswers()
+        val older = answers.begin(listOf(apple, plugin), now = 0)
+        val newer = answers.begin(listOf(apple, plugin), now = 100)
+        // Apple's answer for the older text comes late: never shown.
+        assertFalse(answers.arrive(older, group(apple, "Old")))
+        assertTrue(answers.shown.isEmpty())
+        assertEquals(2, answers.waiting.size)
+        // The newer text's answers come one at a time; the first stays where it is.
+        assertTrue(answers.arrive(newer, group(plugin, "New 1")))
+        assertTrue(answers.arrive(newer, group(apple, "New 2")))
+        assertEquals(listOf("lantern", "apple-music"), answers.shown.map { it.source.id })
+        // The next text: what is shown stays in its place until each answers again.
+        val next = answers.begin(listOf(apple, plugin), now = 200)
+        assertTrue(answers.arrive(next, group(apple, "Next")))
+        assertEquals(listOf("lantern", "apple-music"), answers.shown.map { it.source.id })
+        assertEquals("Next", answers.shown[1].songs.single().title)
+        assertFalse(answers.arrive(newer, group(plugin, "Too late")))
+        assertEquals("New 1", answers.shown[0].songs.single().title)
+    }
+
+    @Test
+    fun placeholdersShowOnlyAfter300Ms() {
+        val answers = SourceAnswers()
+        answers.begin(listOf(source(lantern, builtIn = false)), now = 1000)
+        assertTrue(answers.placeholders(now = 1299).isEmpty())
+        assertEquals(1, answers.placeholders(now = 1300).size)
+        // A source turned off since its group showed: its group goes.
+        val g = answers.begin(listOf(source(lantern, builtIn = false)), now = 2000)
+        answers.arrive(g, group(source(lantern, builtIn = false), "x"))
+        answers.begin(emptyList(), now = 3000)
+        assertTrue(answers.shown.isEmpty())
+    }
+
+    // ---- Stream-only refusals come from the core
+
+    @Test
+    fun keepAndSaveRowsFollowOnlyTheCoresAnswer() {
+        // The same kind of song, different answers from the core: the rows follow the answer.
+        assertEquals(listOf("Keep on this phone", "Save to my music"), fileRows(keep = true, save = true, kept = false))
+        assertEquals(emptyList<String>(), fileRows(keep = false, save = false, kept = false))
+        // A song kept before may always be let go.
+        assertEquals(listOf("Stop keeping on this phone"), fileRows(keep = false, save = false, kept = true))
+    }
+
+    @Test
+    fun aToolRestsOnlyWhereTheCoreSaysAndSaysItOneWay() {
+        val outside = SongAbilities(
+            eqAndEffects = false, crossfade = false, gapless = false, speed = false, pitch = false, stems = false,
+            realVisualizer = false, abLoop = true, needleSpeakers = false, save = false, keep = false,
+            lyricsTimingEditor = true, needleVolume = false,
+        )
+        assertTrue(rests(outside, Tool.Eq))
+        assertTrue(rests(outside, Tool.Speakers))
+        assertFalse(rests(outside, Tool.AbLoop))
+        // Nothing plays: nothing rests.
+        assertFalse(rests(null, Tool.Eq))
+        assertEquals("Not for Apple Music songs. It comes back with the next song that can use it.", restLine("Apple Music"))
+    }
+
+    // ---- Pages and errors
+
+    @Test
+    fun songsNotOutYetNeverPlay() {
+        val songs = listOf(song(am, "a"), song(am, "soon", playable = false), song(am, "b"))
+        assertNull(playableFrom(songs, 1))
+        val (list, at) = playableFrom(songs, 2)!!
+        assertEquals(listOf("a", "b"), list.map { it.title })
+        assertEquals(1, at)
+    }
+
+    @Test
+    fun aSourcesOwnSentenceShowsAlone() {
+        assertEquals("Lantern has no such album.", plainSourceError("Lantern", "Lantern has no such album."))
+        assertEquals("Lantern cannot be reached. Check the network.", plainSourceError("Lantern", "could not reach the server"))
+    }
+
+    // ---- One rule for a small cover: the song's own cover, else the core's link as it is, else none
+
+    @Test
+    fun theSmallCoverFollowsOneRule() {
+        val row = song(am, "Copper Wire").asSong().copy(artwork = null)
+        assertNull(row.shownCover) // the letter tile
+        val restored = row.copy(coverUrl = "https://example.invalid/a/600x600bb.jpg")
+        assertEquals("https://example.invalid/a/600x600bb.jpg", restored.shownCover) // as it is, no size asked
+        assertEquals("/covers/x.jpg", restored.copy(artwork = "/covers/x.jpg").shownCover) // its own cover first
+    }
+}

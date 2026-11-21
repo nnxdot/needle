@@ -805,7 +805,7 @@ private fun DuoSongRow(song: Song, lit: String?, playing: Boolean, open: (Route)
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Cover(song.artwork, Modifier.size(42.dp), SmallCoverShape, seed = song.album + song.artist)
+        Cover(song.shownCover, Modifier.size(42.dp), SmallCoverShape, seed = song.album + song.artist)
         Column(Modifier.weight(1f)) {
             Text(
                 litText(song.title, lit, MaterialTheme.colorScheme.primary),
@@ -833,7 +833,7 @@ private fun LyricHitRow(hit: LyricHit, query: String, playing: Boolean) {
         Column(Modifier.weight(1f)) {
             Text(litText("“" + hit.line.trim() + "”", query, lit), style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Row(Modifier.padding(top = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                Cover(hit.song.artwork, Modifier.size(18.dp), RoundedCornerShape(4.dp), seed = hit.song.album + hit.song.artist)
+                Cover(hit.song.shownCover, Modifier.size(18.dp), RoundedCornerShape(4.dp), seed = hit.song.album + hit.song.artist)
                 Text(
                     "${hit.song.title} · ${hit.song.artist}",
                     style = MaterialTheme.typography.bodyMedium,

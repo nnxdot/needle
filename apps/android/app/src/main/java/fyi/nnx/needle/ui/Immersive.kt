@@ -107,9 +107,9 @@ fun ImmersiveCover(
                 }
                 .clipToBounds(),
         ) {
-            if (song.artwork != null) {
+            if (song.shownCover != null) {
                 AsyncImage(
-                    model = coverRequest(fileUri(song.artwork)),
+                    model = coverRequest(fileUri(song.shownCover)),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),

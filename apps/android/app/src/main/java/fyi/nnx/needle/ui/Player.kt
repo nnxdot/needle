@@ -136,6 +136,9 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.ui.Modifier
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.LibraryAdd
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
@@ -198,7 +201,7 @@ fun MiniPlayer(onOpen: () -> Unit, docked: Boolean = false) {
     val song = remember(current) { current } ?: last ?: return
     androidx.compose.runtime.SideEffect { if (current != null) last = current }
     val app by NeedleApp.instance.app.collectAsState()
-    CoverTheme(if (app.miniPlayerColored) song.artwork else null) { MiniPlayerBody(playing, song, onOpen, app.miniPlayerColored, app.miniPlayerLyrics, docked) }
+    CoverTheme(if (app.miniPlayerColored) song.shownCover else null) { MiniPlayerBody(playing, song, onOpen, app.miniPlayerColored, app.miniPlayerLyrics, docked) }
 }
 
 @OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
@@ -249,9 +252,9 @@ private fun MiniPlayerBody(playing: Boolean, song: Song, onOpen: () -> Unit, col
         val under = !wide && showsLine
         val info: @Composable (Modifier) -> Unit = { modifier ->
             Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Cover(song.artwork, Modifier.size(44.dp).sharedCover("now-${song.id}"), SmallCoverShape, seed = song.album + song.artist)
+                Cover(song.shownCover, Modifier.size(44.dp).sharedCover("now-${song.id}"), SmallCoverShape, seed = song.album + song.artist)
                 Column(Modifier.weight(1f)) {
-                    Text(song.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(song.shownTitle.ifEmpty { song.title }, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         if (song.onComputer()) "On your computer · ${song.artist}" else song.artist,
                         style = MaterialTheme.typography.bodySmall,
@@ -354,7 +357,7 @@ private fun miniLyricLines(song: Song): List<fyi.nnx.needle.core.LyricLine>? {
             runCatching {
                 if (song.onComputer()) {
                     core.pcLyrics(fyi.nnx.needle.core.PcSong(song.id.removePrefix(PcPrefix), song.title, song.artist, song.album, song.duration, song.format, song.artwork))
-                } else core.lyrics(song.id)
+                } else core.lyrics(song.id)?.forItem(song.id)
             }.getOrNull()?.lines.orEmpty()
         }
     }
@@ -418,11 +421,11 @@ internal fun coverColor(path: String?): Color {
 @Composable
 internal fun PlayerBackdrop(song: Song, reading: Boolean = false) {
     // The cover's colour only here, where it shows: it blends at each song change.
-    val tone = coverColor(song.artwork)
+    val tone = coverColor(song.shownCover)
     Box(Modifier.fillMaxSize().background(tone)) {
         val app by NeedleApp.instance.app.collectAsState()
-        if (app.coverBackdrop && Build.VERSION.SDK_INT >= 31 && song.artwork != null) {
-            CoverBackdrop(song.artwork, Modifier.fillMaxSize(), dim = 0.14f, fade = false, player = true)
+        if (app.coverBackdrop && Build.VERSION.SDK_INT >= 31 && song.shownCover != null) {
+            CoverBackdrop(song.shownCover, Modifier.fillMaxSize(), dim = 0.14f, fade = false, player = true)
             // The veil: the cover's colour, more of it toward the foot, where the words are.
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(tone.copy(alpha = 0.34f), tone.copy(alpha = 0.66f)))))
         }
@@ -529,6 +532,8 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
     // Kept through a change in the library (it would go back to the song's old rating for a
     // moment), and read again then.
     var favorite by remember(song.id) { mutableStateOf(song.rating >= 4) }
+    // A source's song that is not in the library has no heart (the heart is a library row's).
+    val notInLibrary = rememberNotInLibrary(song)
     var hearting by remember { mutableStateOf(false) }
     // The library's own answer, read off the main thread.
     LaunchedEffect(song.id, version) {
@@ -662,7 +667,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
         onDispose { playerShowing.value = false }
     }
 
-    CoverTheme(song.artwork, dark = true) {
+    CoverTheme(song.shownCover, dark = true) {
     // What the player's own glass blurs: its backdrop (and the immersive cover on it).
     val playerHaze = dev.chrisbanes.haze.rememberHazeState()
     BoxWithConstraints(
@@ -767,7 +772,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                 }
             }
         }
-        val glassTint = glassCover(song.artwork)
+        val glassTint = glassCover(song.shownCover)
         CompositionLocalProvider(LocalContentColor provides Color.White, LocalHaze provides playerHaze) {
             // What comes and goes with the view (the small song over the lyrics, the name under
             // the cover, the lyric line): it opens or closes its room, so the rest moves instead
@@ -830,10 +835,10 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                 }
             }
             val title: @Composable (TitleSize) -> Unit = { size ->
-                SongTitle(song, favorite.takeIf { !song.onComputer() }, toggleFavorite, size) { open(Route.Artist(song.artist)) }
+                SongTitle(song, favorite.takeIf { !song.onComputer() && !notInLibrary }, toggleFavorite, size) { openArtistOf(song, open) }
             }
             val head: @Composable () -> Unit = {
-                PlayerHead(song, favorite.takeIf { !song.onComputer() }, toggleFavorite)
+                PlayerHead(song, favorite.takeIf { !song.onComputer() && !notInLibrary }, toggleFavorite)
             }
             val line: @Composable (Boolean, Modifier) -> Unit = { start, modifier ->
                 LyricLine(timedLines.orEmpty(), start, openLyrics, modifier)
@@ -842,7 +847,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                 val shape = rememberShape(song)
                 // The format between the times (Settings › Appearance › Player › Song format).
                 val format = if (look.formatChip) song.quality.ifEmpty { song.format } else ""
-                AtPosition { at -> SeekBar(position = at, duration = song.duration, playing = playing, heights = shape, format = format) }
+                AtPosition { at -> SeekBar(position = at, duration = song.duration, playing = playing, heights = shape, format = format, source = song.source) }
                 androidx.compose.animation.AnimatedVisibility(stopped != null) {
                     Text(
                         stopped.orEmpty(),
@@ -1101,7 +1106,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                     PlayerSheet.UpNext -> UpNextSheet(
                         version = queueVersion,
                         count = upNextCount,
-                        art = song.artwork,
+                        art = song.shownCover,
                         onAddSongs = { searching = true },
                         onDismiss = { sheet = null },
                     )
@@ -1127,14 +1132,14 @@ fun SidePane(kind: SideKind, open: (Route) -> Unit, modifier: Modifier = Modifie
     val shape = RoundedCornerShape(22.dp)
     // Glass over the page where it can blur it (Glass.kt); elsewhere the player's backdrop, solid.
     val glassy = LocalHaze.current != null && blurAllowed(large = true)
-    CoverTheme(song.artwork) {
+    CoverTheme(song.shownCover) {
         Box(
             modifier
                 .width(320.dp)
                 .fillMaxHeight()
                 .then(
                     if (glassy) {
-                        Modifier.coverGlass(shape, coverColor(song.artwork))
+                        Modifier.coverGlass(shape, coverColor(song.shownCover))
                     } else {
                         Modifier
                             .shadow(18.dp, shape, ambientColor = Color.Black.copy(alpha = 0.4f), spotColor = Color.Black.copy(alpha = 0.4f))
@@ -1207,7 +1212,7 @@ private fun SongTitle(song: Song, favorite: Boolean?, toggleFavorite: () -> Unit
         if (centered) Spacer(Modifier.size(48.dp))
         Column(Modifier.weight(1f), horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start) {
             Text(
-                song.title,
+                song.shownTitle.ifEmpty { song.title },
                 style = titleStyle,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
@@ -1244,13 +1249,13 @@ private fun PlayerHead(song: Song, favorite: Boolean?, toggleFavorite: () -> Uni
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Cover(
-            song.artwork,
+            song.shownCover,
             Modifier.size(48.dp).shadow(10.dp, RoundedCornerShape(10.dp), ambientColor = Color.Black.copy(alpha = 0.3f), spotColor = Color.Black.copy(alpha = 0.3f)),
             RoundedCornerShape(10.dp),
             seed = song.album + song.artist,
         )
         Column(Modifier.weight(1f)) {
-            Text(song.title, style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp), fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(song.shownTitle.ifEmpty { song.title }, style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp), fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(song.artist, style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.72f), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (favorite != null) {
@@ -1766,6 +1771,11 @@ private fun PlayerMoreSheet(
         scope.launch { state.hide() }.invokeOnCompletion { onDismiss(); if (then) work() }
     }
     val mine = !song.onComputer()
+    // A source's song that is not in the library: what acts on library rows (stars, a playlist,
+    // the library's radio, timing its lyrics, plugins' commands) is not offered; the source's
+    // own ways are (Add to library, the source's radio).
+    val outside = mine && rememberNotInLibrary(song)
+    val fromSource = if (outside) song.asCatalogueSong() else null
     // The speed, when the player is not the computer's: read once, off the main thread.
     val speed by androidx.compose.runtime.produceState<String?>(null, song.id) {
         if (mine) value = withContext(Dispatchers.IO) { runCatching { core.speedAndPitch() }.getOrNull() }?.takeIf { it.available }?.let { speedText(it.speed) }
@@ -1778,14 +1788,14 @@ private fun PlayerMoreSheet(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Cover(
-                song.artwork,
+                song.shownCover,
                 Modifier.size(56.dp).shadow(10.dp, RoundedCornerShape(10.dp), ambientColor = Color.Black.copy(alpha = 0.3f), spotColor = Color.Black.copy(alpha = 0.3f)),
                 RoundedCornerShape(10.dp),
                 seed = song.album + song.artist,
             )
             Column(Modifier.weight(1f)) {
                 Text(
-                    song.title,
+                    song.shownTitle.ifEmpty { song.title },
                     style = MaterialTheme.typography.titleMedium.copy(fontSize = 19.sp, lineHeight = 24.sp),
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -1793,23 +1803,35 @@ private fun PlayerMoreSheet(
                     modifier = Modifier.semantics { heading() },
                 )
                 // The stars' first touch room starts under the name's first letter.
-                if (mine) SongStars(song, Modifier.offset(x = (-12).dp), size = 24.dp, arrangement = Arrangement.Start)
+                if (mine && !outside) SongStars(song, Modifier.offset(x = (-12).dp), size = 24.dp, arrangement = Arrangement.Start)
+                else if (outside) Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    song.source?.let { SourceMark(it, 14.dp) }
+                    Text("Not in your library", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
         if (mine) {
             // Four pills, two by two: what is done with the song, and where it goes.
             Column(Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MorePill(Icons.AutoMirrored.Rounded.PlaylistAdd, "Playlist", "Add to a playlist", Modifier.weight(1f)) {
-                        act(then = true) { Ui.sheet.value = Sheet.AddToPlaylist(listOf(song.id)) }
+                    if (fromSource != null) {
+                        // As on the computer: a source's song goes into the library first.
+                        MorePill(Icons.Rounded.LibraryAdd, "Add to library", "Add to library", Modifier.weight(1f)) { act { addSourceSongs(listOf(fromSource)) } }
+                        if (Sources.named(fromSource.source.id)?.canRadio == true) {
+                            MorePill(Icons.Rounded.Radio, "Radio", "Start radio", Modifier.weight(1f)) { act { sourceRadio(fromSource.source.id, "song", song.sourceItemId, song.title) } }
+                        }
+                    } else if (!outside) {
+                        MorePill(Icons.AutoMirrored.Rounded.PlaylistAdd, "Playlist", "Add to a playlist", Modifier.weight(1f)) {
+                            act(then = true) { Ui.sheet.value = Sheet.AddToPlaylist(listOf(song.id)) }
+                        }
+                        MorePill(Icons.Rounded.Radio, "Radio", "Start radio", Modifier.weight(1f)) { act { startRadioFrom(song) } }
                     }
-                    MorePill(Icons.Rounded.Radio, "Radio", "Start radio", Modifier.weight(1f)) { act { startRadioFrom(song) } }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val album = song.album.ifBlank { "Unknown album" }
                     val artist = song.artist.ifBlank { "Unknown artist" }
-                    MorePill(Icons.Rounded.Album, album, "Go to the album, $album", Modifier.weight(1f)) { act { open(Route.AlbumOf(song.album, song.id)) } }
-                    MorePill(Icons.Rounded.Person, artist, "Go to the artist, $artist", Modifier.weight(1f)) { act { open(Route.Artist(song.artist)) } }
+                    MorePill(Icons.Rounded.Album, album, "Go to the album, $album", Modifier.weight(1f)) { act { openAlbumOf(song, open) } }
+                    MorePill(Icons.Rounded.Person, artist, "Go to the artist, $artist", Modifier.weight(1f)) { act { openArtistOf(song, open) } }
                 }
             }
         }
@@ -1818,8 +1840,12 @@ private fun PlayerMoreSheet(
         if (mine) {
             Box(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 4.dp).height(1.dp).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.13f)))
             SongFileRows(song, { then, work -> act(then, work) }) { icon, label, click -> MoreRow({ Icon(icon, contentDescription = null) }, label, onClick = click) }
-            MoreRow({ Icon(Icons.Rounded.Lyrics, contentDescription = null) }, "Time the lyrics") { act { open(Route.Timing(song.id)) } }
-            songCommands().forEach { (plugin, command) ->
+            if (!outside) MoreRow({ Icon(Icons.Rounded.Lyrics, contentDescription = null) }, "Time the lyrics", rest = restNote(Tool.TimingEditor)) { act { open(Route.Timing(song.id)) } }
+            // "Open in <source>", where the source gave the song's own page.
+            fromSource?.let { s -> openIn(s.source.name, s.webUrl) }?.let { (label, url) ->
+                MoreRow({ Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null) }, label) { act { openInBrowser(url) } }
+            }
+            if (!outside) songCommands().forEach { (plugin, command) ->
                 MoreRow({ Icon(Icons.Rounded.Extension, contentDescription = null) }, command.title) { act(then = true) { core.runPluginCommand(plugin, command.id, listOf(song.id)) } }
             }
         }
@@ -1828,16 +1854,16 @@ private fun PlayerMoreSheet(
     val playerPart: @Composable (Dp) -> Unit = { top ->
         Text("Look", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 10.dp, top = top))
         Segments(BigLooks.map { lookName(it) }, BigLooks.indexOf(bigLook), 40.dp, Modifier.padding(top = 6.dp, bottom = 4.dp)) { onLook(BigLooks[it]) }
-        MoreRow({ Text("A-B", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }, "A-B loop", loopText) { act(work = onLoop) }
-        if (mine) MoreRow({ Icon(Icons.Rounded.Speed, contentDescription = null) }, "Speed and pitch", speed) { act(then = true) { Ui.sheet.value = Sheet.SpeedPitch } }
+        MoreRow({ Text("A-B", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }, "A-B loop", loopText, rest = restNote(Tool.AbLoop)) { act(work = onLoop) }
+        if (mine) MoreRow({ Icon(Icons.Rounded.Speed, contentDescription = null) }, "Speed and pitch", speed, rest = restNote(Tool.Speed)) { act(then = true) { Ui.sheet.value = Sheet.SpeedPitch } }
         MoreRow({ Icon(Icons.Rounded.Fullscreen, contentDescription = null) }, "Full screen") { act(work = onFull) }
         // Nothing is lost: where the pill of tools is not on the screen, its rows stay here.
         if (!tools) {
             MoreRow({ Icon(Icons.Rounded.Bedtime, contentDescription = null) }, "Sleep timer", sleepText) { act(then = true, work = onSleep) }
-            MoreRow({ Icon(Icons.Rounded.Cast, contentDescription = null) }, "Play on", speaker) { act(then = true, work = onPlayOn) }
+            MoreRow({ Icon(Icons.Rounded.Cast, contentDescription = null) }, "Play on", speaker, rest = restNote(Tool.Speakers)) { act(then = true, work = onPlayOn) }
         }
     }
-    GlassSheet(onDismissRequest = onDismiss, sheetState = state, art = song.artwork, maxWidth = if (twoColumns) 720.dp else androidx.compose.material3.BottomSheetDefaults.SheetMaxWidth) {
+    GlassSheet(onDismissRequest = onDismiss, sheetState = state, art = song.shownCover, maxWidth = if (twoColumns) 720.dp else androidx.compose.material3.BottomSheetDefaults.SheetMaxWidth) {
         // Scrolled where it is taller than the screen (a phone on its side, a TV, large text).
         Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
             if (twoColumns) {
@@ -1891,7 +1917,24 @@ private fun MorePill(icon: ImageVector, label: String, job: String, modifier: Mo
 
 /** A plain row of More: an icon, the words, and at the right what it is set to. */
 @Composable
-private fun MoreRow(icon: @Composable () -> Unit, label: String, value: String? = null, onClick: () -> Unit) {
+private fun MoreRow(icon: @Composable () -> Unit, label: String, value: String? = null, rest: String? = null, onClick: () -> Unit) {
+    // A tool the playing song cannot use rests: greyed, with its one quiet line (Resting.kt).
+    if (rest != null) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(horizontal = 10.dp).semantics(mergeDescendants = true) {},
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            Box(Modifier.size(28.dp).alpha(0.45f), contentAlignment = Alignment.Center) {
+                CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)) { icon() }
+            }
+            Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
+                Text(label, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f))
+                Text(rest, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        return
+    }
     Row(
         Modifier
             .fillMaxWidth()
@@ -2105,7 +2148,7 @@ private fun PlayerSearch(computer: Boolean, onDismiss: () -> Unit) {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Cover(song.artwork, Modifier.size(48.dp), SmallCoverShape)
+                        Cover(song.shownCover, Modifier.size(48.dp), SmallCoverShape)
                         Column(Modifier.weight(1f)) {
                             Text(song.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(song.artist, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -2184,7 +2227,7 @@ private fun PlayerCover(song: Song, playing: Boolean, haptics: (Boolean) -> Unit
         if (record) Disc(Modifier.size(side).graphicsLayer { scaleX = scale; scaleY = scale })
         val face = if (record) side * 0.38f else side
         Cover(
-            song.artwork,
+            song.shownCover,
             Modifier
                 .size(face)
                 .sharedCover("now-${song.id}")
@@ -2277,7 +2320,7 @@ private fun Disc(modifier: Modifier) {
  */
 @Composable
 private fun BigLyrics(song: Song, position: () -> Double, time: () -> Unit, onHas: (Boolean) -> Unit, none: @Composable () -> Unit) {
-    val load = rememberLoaded(song.id) { if (song.onComputer()) null else lyrics(song.id) }
+    val load = rememberLoaded(song.id) { if (song.onComputer()) null else lyrics(song.id)?.forItem(song.id) }
     val found by load
     val has = found?.let { it.lines.isNotEmpty() || it.plain.isNotBlank() } == true
     // The player shows the song small at the top only while the words take the cover's place.
@@ -2308,9 +2351,12 @@ private fun OnComputerChip(modifier: Modifier = Modifier) {
  * the song moves only when it lets go.
  */
 @Composable
-private fun SeekBar(position: Double, duration: Double, playing: Boolean, heights: List<Float> = emptyList(), format: String = "") {
+private fun SeekBar(position: Double, duration: Double, playing: Boolean, heights: List<Float> = emptyList(), format: String = "", source: fyi.nnx.needle.core.SongSource? = null) {
     var held by remember { mutableStateOf<Float?>(null) }
     val length = duration.coerceAtLeast(1.0).toFloat()
+    // A length not known (a source that does not say, until its player does): no time and no
+    // knob, never "0:00", and nothing to seek on.
+    val unknown = duration <= 0.0
     // Where it was just sent: shown until the player is there (a moment later, at its next
     // report), so the bar does not jump back to the old place first.
     var sought by remember { mutableStateOf<Float?>(null) }
@@ -2320,9 +2366,10 @@ private fun SeekBar(position: Double, duration: Double, playing: Boolean, height
             sought = null
         }
     }
-    val at = (position.toFloat() / length).coerceIn(0f, 1f)
+    val at = if (unknown) 0f else (position.toFloat() / length).coerceIn(0f, 1f)
     val shown = held ?: sought?.takeIf { kotlin.math.abs(at - it) * length >= 1.5f } ?: at
     fun seekTo(fraction: Float) {
+        if (unknown) return
         sought = fraction.coerceIn(0f, 1f)
         Controls.seek(sought!! * length.toDouble())
     }
@@ -2372,7 +2419,7 @@ private fun SeekBar(position: Double, duration: Double, playing: Boolean, height
             if (held == null && !focused || heights.isNotEmpty()) {
                 ProgressLine(shown, playing, accent, Color.White.copy(alpha = 0.24f), heights = heights)
                 // A line (thin or thick) has a small white handle where the song is.
-                if (style == SeekStyle.Line || style == SeekStyle.Thick) {
+                if (!unknown && (style == SeekStyle.Line || style == SeekStyle.Thick)) {
                     androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(20.dp)) {
                         val w = 6.dp.toPx()
                         val x = (shown * size.width - w / 2).coerceIn(0f, (size.width - w).coerceAtLeast(0f))
@@ -2391,10 +2438,17 @@ private fun SeekBar(position: Double, duration: Double, playing: Boolean, height
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val faint = Color.White.copy(alpha = 0.62f)
-            Text(time((shown * length).toDouble()), style = MaterialTheme.typography.labelMedium, color = faint)
+            if (!unknown) Text(time((shown * length).toDouble()), style = MaterialTheme.typography.labelMedium, color = faint)
             Spacer(Modifier.weight(1f))
-            if (format.isNotBlank()) {
-                Text(format, style = MaterialTheme.typography.labelMedium, color = faint, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 8.dp).weight(1f, fill = false))
+            // Where the song is from (its mark, beside the format), and the format.
+            val mark = source?.takeIf { marksOn() }
+            if (format.isNotBlank() || mark != null) {
+                // Its own width (at most a third of the line), centred by the two spacers, so
+                // the times stay at the two ends.
+                Row(Modifier.padding(horizontal = 8.dp).widthIn(max = 220.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    if (mark != null) SourceMark(mark, 13.dp, tint = faint)
+                    if (format.isNotBlank()) Text(format, style = MaterialTheme.typography.labelMedium, color = faint, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                }
                 Spacer(Modifier.weight(1f))
             }
             // A song whose length is not known has no time left to show.
@@ -2410,8 +2464,8 @@ private fun LyricsPanel(song: Song, position: () -> Double, compact: Boolean = f
     var askingNetEase by remember(song.id) { mutableStateOf(false) }
     val lyricsLoad = rememberLoaded(song.id, retry) {
         if (song.onComputer()) {
-            pcLyrics(fyi.nnx.needle.core.PcSong(song.id.removePrefix(PcPrefix), song.title, song.artist, song.album, song.duration, song.format, song.artwork))
-        } else lyrics(song.id)
+            pcLyrics(fyi.nnx.needle.core.PcSong(song.id.removePrefix(PcPrefix), song.title, song.artist, song.album, song.duration, song.format, song.shownCover))
+        } else lyrics(song.id)?.forItem(song.id)
     }
     val lyrics by lyricsLoad
     val lines = lyrics?.lines.orEmpty()
@@ -2476,7 +2530,7 @@ private fun LyricsPanel(song: Song, position: () -> Double, compact: Boolean = f
           val context = androidx.compose.ui.platform.LocalContext.current
           val scheme = MaterialTheme.colorScheme
           card?.let { text ->
-              ActionSheet(song.artwork, song.title, song.artist, { card = null }) { act ->
+              ActionSheet(song.shownCover, song.title, song.artist, { card = null }) { act ->
                   Text("“$text”", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp))
                   MenuGroup {
                       MenuRow(Icons.Rounded.IosShare, "Share as a lyric card") {
@@ -2640,10 +2694,14 @@ private fun UpNextPanel(version: ULong, titled: Boolean = true, top: (@Composabl
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Cover(song.artwork, Modifier.size(44.dp), SmallCoverShape, seed = song.album + song.artist)
+                        Cover(song.shownCover, Modifier.size(44.dp), SmallCoverShape, seed = song.album + song.artist)
                         Column(Modifier.weight(1f)) {
                             Text(song.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(song.artist, style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.6f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                // Where it is from, as every song row shows it.
+                                song.source?.takeIf { marksOn() }?.let { SourceMark(it, 13.dp, tint = Color.White.copy(alpha = 0.6f)) }
+                                Text(song.artist, style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.6f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                         if (!onComputer) DragHandle(reorder, i, tint = Color.White.copy(alpha = 0.7f))
                     }

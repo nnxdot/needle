@@ -192,6 +192,19 @@ class NeedleApp : Application() {
             override fun onLost(network: android.net.Network) = artistPicturesAllowed()
         })
         core.setDecoder(File(applicationInfo.nativeLibraryDir, "libneedle_ffmpeg.so").absolutePath)
+        // The phone's real memory, for the plugins' heavy work (refused under 3 GB).
+        runCatching {
+            val memory = android.app.ActivityManager.MemoryInfo()
+            getSystemService(android.app.ActivityManager::class.java).getMemoryInfo(memory)
+            core.setDeviceMemory(memory.totalMem.toULong())
+        }
+        // Debug builds only: made-up sources for pictures and tests, when asked for (src/debug).
+        if (BuildConfig.DEBUG) runCatching {
+            Class.forName("fyi.nnx.needle.debug.DemoSources").getMethod("install", android.app.Application::class.java).invoke(null, this)
+        }
+        startAppleMusic()
+        // Which sources are on, and the marks of library albums and artists, follow the library.
+        scope.launch { fyi.nnx.needle.ui.followSources() }
         // The Discord status, when this build can show it and Discord is on the phone: once
         // Needle is opened or plays.
         Discord.load(this)
@@ -231,6 +244,7 @@ class NeedleApp : Application() {
                     (pc.playing || local.current == null || _remoteShown.value)
                 _remoteShown.value = showPc
                 val playback = if (showPc) fyi.nnx.needle.ui.Live.shape(pc!!).asPlayback() else local
+                // A source's song plays with the cover its source gave (a link).
                 _playback.value = playback
                 if (local.error != error) {
                     error = local.error
@@ -306,6 +320,21 @@ class NeedleApp : Application() {
                 while (runCatching { core.scanStatus().running }.getOrDefault(false)) delay(500)
                 libraryChanged()
             }
+        }
+    }
+
+    /**
+     * Apple Music: its source in the core and the kept sign-in. Apple's pass is asked for only
+     * while the listener is signed in (or signing in): with no sign-in, Apple is sent nothing.
+     */
+    private fun startAppleMusic() {
+        if (fyi.nnx.needle.applemusic.AppleMusicHost.stand != null) return
+        fyi.nnx.needle.applemusic.AppleMusicToken.gate.signedIn = runCatching { core.appleMusicUserToken() != null }.getOrDefault(false)
+        fyi.nnx.needle.ui.Sources.appleSignedIn.value = fyi.nnx.needle.applemusic.AppleMusicToken.gate.signedIn
+        runCatching {
+            core.appleMusicStart(object : fyi.nnx.needle.core.AppleMusicTokens {
+                override fun developerToken(refused: Boolean): String? = fyi.nnx.needle.applemusic.AppleMusicToken.developerToken(refused)
+            })
         }
     }
 

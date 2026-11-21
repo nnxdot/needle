@@ -100,6 +100,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -205,11 +206,13 @@ fun DetailHeader(
     buttons: (@Composable () -> Unit)? = null,
     /** A song of the album, whose moving cover moves over the still one (an album's page). */
     moving: Song? = null,
+    /** Where it is from (a source's mark before the facts); none for the phone's own. */
+    source: fyi.nnx.needle.core.SongSource? = null,
 ) {
     val density = androidx.compose.ui.platform.LocalDensity.current
     val squeeze by remember { derivedStateOf { (scrolled() / with(density) { 260.dp.toPx() }).coerceIn(0f, 1f) } }
     if (isWide()) {
-        WideDetailHeader(art, title, sub, meta, squeeze, onSub, key, mosaic, buttons, moving)
+        WideDetailHeader(art, title, sub, meta, squeeze, onSub, key, mosaic, buttons, moving, source)
         return
     }
     Box(Modifier.fillMaxWidth()) {
@@ -267,7 +270,7 @@ fun DetailHeader(
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                 )
             }
-            if (meta.isNotEmpty()) MetaLine(meta, Modifier.padding(top = 6.dp))
+            if (meta.isNotEmpty()) MetaLine(meta, Modifier.padding(top = 6.dp), source)
         }
     }
 }
@@ -307,6 +310,7 @@ private fun WideDetailHeader(
     mosaic: List<String>,
     buttons: (@Composable () -> Unit)?,
     moving: Song?,
+    source: fyi.nnx.needle.core.SongSource?,
 ) {
     val cover = (LocalPageWidth.current * 0.28f).coerceIn(200.dp, 320.dp)
     Box(Modifier.fillMaxWidth()) {
@@ -352,7 +356,7 @@ private fun WideDetailHeader(
                             .padding(horizontal = 10.dp, vertical = 4.dp),
                     )
                 }
-                if (meta.isNotEmpty()) MetaLine(meta, Modifier.padding(top = 6.dp))
+                if (meta.isNotEmpty()) MetaLine(meta, Modifier.padding(top = 6.dp), source)
                 buttons?.invoke()
             }
         }
@@ -361,8 +365,10 @@ private fun WideDetailHeader(
 
 /** Small facts in a row: "Album · 2026 · 16 min". */
 @Composable
-fun MetaLine(parts: List<String>, modifier: Modifier = Modifier) {
+fun MetaLine(parts: List<String>, modifier: Modifier = Modifier, source: fyi.nnx.needle.core.SongSource? = null) {
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Where it is from, as the songs' rows show it (Settings › Mark where songs are from).
+        if (source != null && marksOn()) SourceMark(source, 16.dp)
         parts.forEachIndexed { i, part ->
             if (i > 0) Box(Modifier.size(3.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)))
             Text(part, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -375,7 +381,7 @@ fun MetaLine(parts: List<String>, modifier: Modifier = Modifier) {
  * Shuffle pill beside it, and the page's own button (if any) as a round glass button.
  */
 @Composable
-fun PlayRow(songs: List<Song>, inline: Boolean = false, side: (@Composable () -> Unit)? = null) {
+fun PlayRow(songs: List<Song>, inline: Boolean = false, onPlay: ((shuffle: Boolean) -> Unit)? = null, side: (@Composable () -> Unit)? = null) {
     val haptics = rememberHaptics()
     Row(
         // Inline: under the name beside a tablet's cover, from its left edge.
@@ -383,8 +389,9 @@ fun PlayRow(songs: List<Song>, inline: Boolean = false, side: (@Composable () ->
         horizontalArrangement = if (inline) Arrangement.spacedBy(12.dp) else Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        PlayPill(Modifier.weight(1f, fill = false).firstFocus()) { haptics(false); play(songs) }
-        ShufflePill(Modifier.weight(1f, fill = false)) { haptics(false); play(songs.shuffled()) }
+        // A source's page plays its songs from the source (onPlay); the library's, its rows.
+        PlayPill(Modifier.weight(1f, fill = false).firstFocus()) { haptics(false); onPlay?.invoke(false) ?: play(songs) }
+        ShufflePill(Modifier.weight(1f, fill = false)) { haptics(false); onPlay?.invoke(true) ?: play(songs.shuffled()) }
         side?.invoke()
     }
 }
@@ -483,13 +490,16 @@ fun RoundAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: St
     }
 }
 
-private fun LazyListScope.songList(
+internal fun LazyListScope.songList(
     list: List<Song>,
     playing: String?,
     open: (Route) -> Unit,
     numbered: Boolean,
     remove: ((Int) -> Unit)? = null,
     reorder: Reorder? = null,
+    /** A source's rows: what a tap plays, and whether a row is the song playing. */
+    onPlay: ((Int) -> Unit)? = null,
+    isPlaying: ((Song) -> Boolean)? = null,
 ) {
     // Keys that follow each song, so a row moved with a remote keeps its focus as it moves.
     val keys = songKeys(list)
@@ -499,12 +509,12 @@ private fun LazyListScope.songList(
         val moving = if (reorder != null || remove != null) Modifier.movingRow(this, reorder) else Modifier
         Box(moving.entrance(i).then(if (reorder != null) Modifier.reorderRow(reorder, i) else Modifier)) {
             SongRow(
-                song, playing == song.id, open,
+                song, isPlaying?.invoke(song) ?: (playing == song.id), open,
                 number = numbered,
                 remove = remove?.let { r -> { r(i) } },
                 trailing = reorder?.let { r -> { DragHandle(r, i) } },
                 place = list.place(i),
-            ) { play(list, i) }
+            ) { onPlay?.invoke(i) ?: play(list, i) }
         }
     }
 }
@@ -547,34 +557,52 @@ private fun AlbumPage(album: Album, open: (Route) -> Unit) {
     val art = album.artwork ?: list.firstNotNullOfOrNull { it.artwork }
     val title = album.title.ifBlank { "Unknown album" }
     val wide = isWide()
+    // An album whose songs came from a source and are only partly in the library: the source's
+    // whole album, the missing songs in their place (DESIGN part 10). Its rows wait for it (at
+    // most 1.5 s) so the list is drawn once, whole.
+    val whole = rememberWholeAlbum(album, songs)
+    val shownList = whole?.rows ?: list
+    val holding = whole?.holding == true
     val buttons: (@Composable () -> Unit)? = if (list.isEmpty()) null else {
-        { PlayRow(list, inline = wide) { RoundAction(Icons.AutoMirrored.Rounded.PlaylistAdd, "Add to a playlist") { Ui.sheet.value = Sheet.AddToPlaylist(list.map { it.id }) } } }
+        {
+            PlayRow(shownList, inline = wide, onPlay = whole?.let { w -> { shuffle -> w.play(shuffle) } }) {
+                RoundAction(Icons.AutoMirrored.Rounded.PlaylistAdd, "Add to a playlist") { Ui.sheet.value = Sheet.AddToPlaylist(list.map { it.id }) }
+            }
+        }
     }
     DetailFrame(art, title, { state.headerScroll() }, { menu = true }) {
         LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(bottom = 32.dp + LocalBottomInset.current)) {
             item {
                 DetailHeader(
                     art, title, album.artist,
-                    listOfNotNull(if (list.size in 2..6) "EP" else "Album", album.year.takeIf { it > 0 }?.toString(), songs?.let { length(it) }),
+                    listOfNotNull(if (list.size in 2..6) "EP" else "Album", album.year.takeIf { it > 0 }?.toString(), songs?.let { length(shownList) }),
                     { state.headerScroll() },
                     onSub = { open(Route.Artist(album.artist)) },
                     key = "album-${album.key}",
                     buttons = buttons?.takeIf { wide },
                     moving = list.firstOrNull(),
+                    source = whole?.source ?: albumSource(album),
                 )
             }
             if (!wide && buttons != null) item { buttons() }
-            if (songsLoad.loading) items(6) { SongPlaceholder() }
+            if (songsLoad.loading || holding) items(6) { SongPlaceholder() }
             // Its songs were given another album name (in their tags), or taken out.
             if (songs != null && list.isEmpty()) item { GoneNote("This album is no longer in your library.") }
             // No cover found: it may be a picture in the album's folder that Needle may not see yet.
             if (art == null && list.isNotEmpty()) item { FolderCoversAccess(Modifier.padding(horizontal = Edge, vertical = 8.dp)) }
-            songList(list, playing, open, numbered = true)
-            if (list.isNotEmpty()) {
+            if (!holding) {
+                if (whole != null) {
+                    songList(shownList, playing, open, numbered = true, onPlay = { i -> whole.playFrom(i) }, isPlaying = whole.isPlaying)
+                    whole.restLine(this)
+                } else {
+                    songList(list, playing, open, numbered = true)
+                }
+            }
+            if (list.isNotEmpty() && !holding) {
                 item {
                     val year = album.year.takeIf { it > 0 }?.let { "Released $it\n" } ?: ""
                     Text(
-                        year + songsAndLength(list),
+                        year + songsAndLength(shownList),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = Edge, vertical = 20.dp),
@@ -689,7 +717,7 @@ fun PlaylistScreen(route: Route.Playlist, open: (Route) -> Unit) {
     val wide = isWide()
     // No Play or Shuffle for a playlist with nothing in it (its menu still edits it).
     val buttons: (@Composable () -> Unit)? = if (d == null || list.isEmpty()) null else {
-        { PlayRow(list, inline = wide) { if (!readOnly) RoundAction(Icons.Rounded.Edit, "Edit") { Ui.sheet.value = Sheet.EditPlaylist(d.id) } } }
+        { PlayRow(list, inline = wide) { if (!readOnly && d.canRename) RoundAction(Icons.Rounded.Edit, "Edit") { Ui.sheet.value = Sheet.EditPlaylist(d.id) } } }
     }
     DetailFrame(art, name, { state.headerScroll() }, { menu = true }) {
         LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(bottom = 32.dp + LocalBottomInset.current)) {
@@ -735,13 +763,14 @@ fun PlaylistScreen(route: Route.Playlist, open: (Route) -> Unit) {
                     }
                 }
             }
-            songList(list, playing, open, numbered = false, remove = if (d?.rule == null && !readOnly) { i ->
+            // A playlist on a service: only what the service allows (Apple Music takes adds only).
+            songList(list, playing, open, numbered = false, remove = if (d?.rule == null && !readOnly && d?.canRemoveSongs != false) { i ->
                 if (!writing) d?.positions?.getOrNull(i)?.let { position ->
                     writing = true
                     val song = d.songs.getOrNull(i)?.id.orEmpty()
                     libraryWrite({ core.removeFromPlaylist(route.id, position, song) }, { writing = false; showMessage(it.message ?: "Could not remove it") }, written)
                 }
-            } else null, reorder = if (d?.rule == null && !readOnly && arranging) reorder else null)
+            } else null, reorder = if (d?.rule == null && !readOnly && d?.canReorder != false && arranging) reorder else null)
         }
         if (menu && d != null) PlaylistSheet(
             d, art,
@@ -749,7 +778,7 @@ fun PlaylistScreen(route: Route.Playlist, open: (Route) -> Unit) {
             onPicture = { tryOpen("file picker") { picture.launch(arrayOf("image/*")) } },
             onCovers = { libraryWrite({ core.setPlaylistPicture(d.id, null) }) },
             onExport = { tryOpen("file picker") { export.launch("${d.name}.m3u8") } },
-            onArrange = if (d.rule == null && !readOnly && list.size > 1) ({ arranging = true }) else null,
+            onArrange = if (d.rule == null && !readOnly && d.canReorder && list.size > 1) ({ arranging = true }) else null,
         ) { menu = false }
     }
     if (deleting && d != null && !readOnly) {
@@ -807,15 +836,76 @@ fun ArtistScreen(name: String, open: (Route) -> Unit) {
     val logo by logoLoad
     val playing = playingId()
     val songs = top.orEmpty()
-    val state = rememberLazyGridState()
     val art = banner ?: photo ?: albums?.firstNotNullOfOrNull { it.artwork }
-    val shown = name.ifBlank { "Unknown artist" }
     // The newest album with a year, for its own box under the buttons.
     val latest = albums?.filter { it.year > 0 }?.maxWithOrNull(compareBy({ it.year }, { it.title }))
     var pictures by remember { mutableStateOf(false) }
     ArtistPictures(name, pictures, { pictures = it }) { pictureVersion++ }
-    // Their pictures can be chosen (More › Pictures), not for songs with no artist.
-    DetailFrame(art, shown, { state.headerScroll() }, if (real) ({ pictures = true }) else null) {
+    // The rest of the artist from each source their library songs came from (DESIGN part 10):
+    // "More from <source>" under the library's own parts.
+    val more = rememberMoreFromSources(name, top, albums)
+    ArtistLayout(
+        name = name,
+        art = art,
+        logo = logo,
+        albumCount = albums?.size,
+        top = songs,
+        isPlaying = { it.id == playing },
+        playTop = { i -> play(songs, i) },
+        buttons = if (songs.isEmpty()) null else ArtistActions(
+            onPlay = { play(songs, 0) },
+            onShuffle = { play(songs.shuffled(), 0) },
+            onRadio = {
+                showMessage("Starting radio from $name…")
+                NeedleApp.instance.scope.launch { runCatching { core.startArtistRadio(name) }.onFailure { showMessage(it.message ?: "Could not start the radio") } }
+            },
+            blend = true,
+        ),
+        latest = latest,
+        albums = albums.orEmpty(),
+        openAlbum = { open(Route.AlbumPage(it)) },
+        // Their pictures can be chosen (More › Pictures), not for songs with no artist.
+        menu = if (real) ({ pictures = true }) else null,
+        open = open,
+        source = artistSource(name, songs.size),
+        // Not for songs with no artist in their tags: their page is simply empty.
+        gone = name.isNotBlank() && top != null && albums != null && songs.isEmpty() && albums.orEmpty().isEmpty() && more.isEmpty(),
+        after = { moreFromSources(more, open) },
+    )
+}
+
+/** An artist page's buttons: Play, Shuffle, a round Radio, and (the library's) a Blend. */
+class ArtistActions(val onPlay: () -> Unit, val onShuffle: () -> Unit, val onRadio: (() -> Unit)?, val blend: Boolean)
+
+/**
+ * An artist page, for an artist of the library and for a source's artist alike: their picture
+ * and name, the buttons, their latest release, top songs, albums; then what the page adds
+ * ([after]: a source's singles and "Appears on", or "More from <source>").
+ */
+@Composable
+internal fun ArtistLayout(
+    name: String,
+    art: String?,
+    logo: String?,
+    albumCount: Int?,
+    top: List<Song>,
+    isPlaying: (Song) -> Boolean,
+    playTop: (Int) -> Unit,
+    buttons: ArtistActions?,
+    latest: Album?,
+    albums: List<Album>,
+    openAlbum: (Album) -> Unit,
+    menu: (() -> Unit)?,
+    open: (Route) -> Unit,
+    source: fyi.nnx.needle.core.SongSource? = null,
+    gone: Boolean = false,
+    /** Shown in place of the songs and albums (a source's page still loading, or failed). */
+    instead: (@Composable () -> Unit)? = null,
+    after: LazyGridScope.() -> Unit = {},
+) {
+    val state = rememberLazyGridState()
+    val shown = name.ifBlank { "Unknown artist" }
+    DetailFrame(art, shown, { state.headerScroll() }, menu) {
         // Two covers across on a phone, more on a tablet; the rows and the photo run to the edges.
         KeepTop(state) {
         LazyVerticalGrid(
@@ -827,27 +917,23 @@ fun ArtistScreen(name: String, open: (Route) -> Unit) {
             modifier = Modifier.fillMaxSize(),
         ) {
             edgeToEdge(Edge) {
-                ArtistHero(art, logo, shown, albums?.size, songs.size, { state.headerScroll() }) {
-                    if (songs.isNotEmpty()) ArtistButtons(
-                        name = name,
-                        onShuffle = { play(songs.shuffled(), 0) },
-                        onPlay = { play(songs, 0) },
-                        onRadio = {
-                            showMessage("Starting radio from $name…")
-                            NeedleApp.instance.scope.launch { runCatching { core.startArtistRadio(name) }.onFailure { showMessage(it.message ?: "Could not start the radio") } }
-                        },
-                    )
+                ArtistHero(art, logo, shown, albumCount, top.size, { state.headerScroll() }, source) {
+                    if (buttons != null) ArtistButtons(name, buttons)
                 }
             }
-            if (latest != null) edgeToEdge(Edge) { LatestRelease(latest, open) }
-            if (songs.isNotEmpty()) {
+            if (instead != null) {
+                edgeToEdge(Edge) { instead() }
+                return@LazyVerticalGrid
+            }
+            if (latest != null) edgeToEdge(Edge) { LatestRelease(latest, open, openAlbum) }
+            if (top.isNotEmpty()) {
                 // The title and the songs as one group, as in a song list, not apart by the grid's
                 // gap for covers; the grid's own gap above is space enough.
                 edgeToEdge(Edge) {
                 Column {
                 SectionHeader("Top songs", top = 0.dp)
-                repeat(minOf(5, songs.size)) { i ->
-                    val song = songs[i]
+                repeat(minOf(5, top.size)) { i ->
+                    val song = top[i]
                     Row(Modifier.entrance(i), verticalAlignment = Alignment.CenterVertically) {
                         // The rank, as charts show it.
                         Text(
@@ -857,23 +943,19 @@ fun ArtistScreen(name: String, open: (Route) -> Unit) {
                             textAlign = TextAlign.Center,
                             modifier = Modifier.padding(start = 8.dp).width(28.dp),
                         )
-                        Box(Modifier.weight(1f)) { SongRow(song, playing == song.id, open, place = songs.place(i, minOf(5, songs.size))) { play(songs, i) } }
+                        Box(Modifier.weight(1f)) { SongRow(song, isPlaying(song), open, place = top.place(i, minOf(5, top.size))) { playTop(i) } }
                     }
                 }
                 }
                 }
             }
-            // Not for songs with no artist in their tags: their page is simply empty.
-            if (name.isNotBlank() && top != null && albums != null && songs.isEmpty() && albums.orEmpty().isEmpty()) {
-                edgeToEdge(Edge) { GoneNote("This artist is no longer in your library.") }
+            if (gone) edgeToEdge(Edge) { GoneNote("This artist is no longer in your library.") }
+            if (albums.isNotEmpty()) edgeToEdge(Edge) { SectionHeader("Albums", top = 12.dp) }
+            items(albums.size) { i ->
+                val album = albums[i]
+                AlbumTile(album, Modifier.entrance(i + 5), open) { openAlbum(album) }
             }
-            if (albums.orEmpty().isNotEmpty()) edgeToEdge(Edge) { SectionHeader("Albums", top = 12.dp) }
-            // One list, read once: a reload that fails leaves it, not a null, to the rows.
-            val albumList = albums.orEmpty()
-            items(albumList.size) { i ->
-                val album = albumList[i]
-                AlbumTile(album, Modifier.entrance(i + 5), open) { open(Route.AlbumPage(album)) }
-            }
+            after()
         }
         }
     }
@@ -885,7 +967,7 @@ fun ArtistScreen(name: String, open: (Route) -> Unit) {
  * name) in the middle near its foot, and under it the page's buttons.
  */
 @Composable
-private fun ArtistHero(art: String?, logo: String?, name: String, albums: Int?, songs: Int, scrolled: () -> Float, buttons: @Composable () -> Unit) {
+private fun ArtistHero(art: String?, logo: String?, name: String, albums: Int?, songs: Int, scrolled: () -> Float, source: fyi.nnx.needle.core.SongSource?, buttons: @Composable () -> Unit) {
     val density = androidx.compose.ui.platform.LocalDensity.current
     val squeeze by remember { derivedStateOf { (scrolled() / with(density) { 240.dp.toPx() }).coerceIn(0f, 1f) } }
     val page = MaterialTheme.colorScheme.background
@@ -947,7 +1029,7 @@ private fun ArtistHero(art: String?, logo: String?, name: String, albums: Int?, 
                     modifier = Modifier.semantics { heading() },
                 )
             }
-            MetaLine(listOfNotNull("Artist", albums?.let { count(it, "album") }, songs.takeIf { it > 0 }?.let { count(it, "top song") }))
+            MetaLine(listOfNotNull("Artist", albums?.let { count(it, "album") }, songs.takeIf { it > 0 }?.let { count(it, "top song") }), source = source)
             buttons()
         }
     }
@@ -993,7 +1075,9 @@ private fun rememberDarkLogo(path: String): Boolean {
  * four stay in view (the Play pill gives way a little on the narrowest phones).
  */
 @Composable
-private fun ArtistButtons(name: String, onShuffle: () -> Unit, onPlay: () -> Unit, onRadio: () -> Unit) {
+private fun ArtistButtons(name: String, actions: ArtistActions) {
+    val onShuffle = actions.onShuffle
+    val onPlay = actions.onPlay
     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp)) {
         // Two pills (about 137 dp each), two round buttons (50 dp), and three gaps of 12 dp.
         val narrow = maxWidth < 420.dp
@@ -1003,8 +1087,8 @@ private fun ArtistButtons(name: String, onShuffle: () -> Unit, onPlay: () -> Uni
         ) {
             PlayPill(Modifier.firstFocus().weight(1f, fill = false), onPlay)
             if (narrow) RoundAction(Icons.Rounded.Shuffle, "Shuffle", onShuffle) else ShufflePill(onClick = onShuffle)
-            RoundAction(Icons.Rounded.Radio, "Artist radio", onRadio)
-            BlendButton(name)
+            actions.onRadio?.let { RoundAction(Icons.Rounded.Radio, "Artist radio", it) }
+            if (actions.blend) BlendButton(name)
         }
     }
 }
@@ -1045,14 +1129,14 @@ private fun BlendButton(name: String) {
 
 /** Their newest album in a box of its own: its cover, year, name, and a Play. */
 @Composable
-private fun LatestRelease(album: Album, open: (Route) -> Unit) {
+private fun LatestRelease(album: Album, open: (Route) -> Unit, openAlbum: (Album) -> Unit = { open(Route.AlbumPage(it)) }) {
     Column(Modifier.padding(horizontal = Edge)) {
         Text("Latest release", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 8.dp))
         Row(
             Modifier
                 .fillMaxWidth()
                 .clip(RowShape)
-                .clickable(onClickLabel = "Open ${album.title}") { open(Route.AlbumPage(album)) }
+                .clickable(onClickLabel = "Open ${album.title}") { openAlbum(album) }
                 .padding(vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -1096,6 +1180,8 @@ fun HomeScreen(open: (Route) -> Unit) {
     val scan by NeedleApp.instance.scan.collectAsState()
     val daysLoad = rememberLoaded { onThisDay(java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 1000, 12u) }
     val days by daysLoad
+    // Each catalogue source's shelves (its recently played, its picks), at the end of Home.
+    val sourceHome = rememberSourceHome()
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp + LocalBottomInset.current)) {
         item {
             Row(
@@ -1142,6 +1228,7 @@ fun HomeScreen(open: (Route) -> Unit) {
         }
         shelf("Favorites", "Albums with the songs you love", h.favorites, open)
         artistShelf(h.artists, open)
+        sourceShelves(sourceHome, open)
     }
 }
 
@@ -1469,6 +1556,41 @@ fun SearchScreen(open: (Route) -> Unit) {
             }
         }
     }
+    // The catalogue sources (Apple Music when signed in, plugins): one group each, each on its
+    // own, once typing pauses. An answer for an older text is never shown.
+    val answers = remember { SourceAnswers() }
+    val sourceUi = remember { SourceSearchUi() }
+    var sourceTick by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    LaunchedEffect(query) {
+        sourceUi.expanded.clear()
+        if (query.isBlank()) {
+            answers.clear()
+            sourceTick++
+            return@LaunchedEffect
+        }
+        delay(350)
+        // Which sources are on now (a plugin turned on a moment ago searches too).
+        val asked = Sources.searching(withContext(Dispatchers.IO) { runCatching { Sources.api.sources() }.getOrNull() } ?: Sources.list.value)
+        val generation = answers.begin(asked, android.os.SystemClock.uptimeMillis())
+        sourceTick++
+        if (asked.isEmpty()) return@LaunchedEffect
+        // The placeholders of the sources still out, 300 ms after they were asked.
+        launch { delay(SourceAnswers.PLACE_AFTER_MS); sourceTick++ }
+        val words = query
+        // Each source on its own: a slow one does not hold back the others. A new text
+        // cancels these, and an answer that still comes is for an older text: dropped.
+        asked.map { source ->
+            launch {
+                val group = withContext(Dispatchers.IO) { runCatching { Sources.api.searchSource(source.id, words) }.getOrNull() }
+                if (group != null && answers.arrive(generation, group)) sourceTick++
+                else if (group == null && answers.waiting.removeAll { it.id == source.id }) sourceTick++
+            }
+        }.forEach { it.join() }
+    }
+    val sourcesShown = remember(sourceTick) { answers.shown.toList() }
+    val sourcesOut = remember(sourceTick) { answers.placeholders(android.os.SystemClock.uptimeMillis()) }
+    val sourcesHave = sourcesShown.any { it.hasAny() } || sourcesOut.isNotEmpty() || answers.waiting.isNotEmpty()
+    val reduce = reduceMotion()
     // Off the main thread, as each letter is typed.
     val hints by produceState(emptyList<fyi.nnx.needle.core.Suggestion>(), query) {
         value = if (query.isBlank()) emptyList() else withContext(Dispatchers.IO) { runCatching { core.suggest(query, query.length.toUInt()) }.getOrDefault(emptyList()) }
@@ -1588,7 +1710,7 @@ fun SearchScreen(open: (Route) -> Unit) {
                     }
                 } else {
                     shown?.let { a ->
-                        searchResults(a, kind, { kind = it }, rules.orEmpty(), { query = it }, recent, looksLikeRule(a.query, hints.isNotEmpty()), duo, playing, open, serverHas = server != null)
+                        searchResults(a, kind, { kind = it }, rules.orEmpty(), { query = it }, recent, looksLikeRule(a.query, hints.isNotEmpty()), duo, playing, open, serverHas = server != null || sourcesHave)
                     }
                     // Also when the library itself has nothing: the server's songs are the answer then.
                     if (kind == SearchKind.All || kind == SearchKind.Songs) server?.let { (number, list) ->
@@ -1599,6 +1721,10 @@ fun SearchScreen(open: (Route) -> Unit) {
                                 NeedleApp.instance.openPlayer.tryEmit(Unit)
                             }
                         }
+                    }
+                    // One group per catalogue source, under the library's own results.
+                    if (kind == SearchKind.All) {
+                        sourceGroups(sourcesShown, sourcesOut, sourceUi, query.takeUnless { looksLikeRule(it, hints.isNotEmpty()) }, reduce, open)
                     }
                 }
             }
@@ -1655,7 +1781,7 @@ private fun fyi.nnx.needle.core.Needle.playlistOrGone(id: String): fyi.nnx.needl
 
 /** A page whose album, artist, or playlist has gone from the library (new tags, or taken out). */
 @Composable
-private fun GoneNote(text: String) {
+internal fun GoneNote(text: String) {
     Text(
         text,
         color = MaterialTheme.colorScheme.onSurfaceVariant,

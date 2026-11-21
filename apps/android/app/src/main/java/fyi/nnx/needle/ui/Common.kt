@@ -60,6 +60,8 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.Modifier
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.luminance
@@ -439,7 +441,11 @@ fun Cover(path: String?, modifier: Modifier = Modifier, shape: Shape = CoverShap
 @Composable
 fun PlaylistLine(playlist: fyi.nnx.needle.core.Playlist, style: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.bodyMedium) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (playlist.readOnly || (playlist.server && NeedleApp.instance.app.collectAsState().value.serverMark)) {
+        // Where it lives (a music server, Apple Music), with the source's own mark.
+        val source = playlist.source
+        if (source != null && (playlist.readOnly || NeedleApp.instance.app.collectAsState().value.serverMark)) {
+            SourceMark(source, 14.dp)
+        } else if (playlist.readOnly || (playlist.server && NeedleApp.instance.app.collectAsState().value.serverMark)) {
             Icon(
                 Icons.Rounded.Dns,
                 contentDescription = if (playlist.readOnly) "Read-only on the server" else "On your music server",
@@ -572,7 +578,11 @@ fun AlbumTile(album: Album, modifier: Modifier = Modifier, open: ((Route) -> Uni
     var menu by remember { mutableStateOf(false) }
     val haptics = rememberHaptics()
     val tile = rememberTileId()
-    if (menu) AlbumSheet(album, open) { menu = false }
+    if (menu) {
+        // A source's album (Search, Home, a source's artist) has the source's menu.
+        val fromSource = SourceItems.album(album.key)
+        if (fromSource != null) SourceAlbumSheet(fromSource, null, open) { menu = false } else AlbumSheet(album, open) { menu = false }
+    }
     Column(
         modifier
             .pressScale(interaction)
@@ -587,13 +597,17 @@ fun AlbumTile(album: Album, modifier: Modifier = Modifier, open: ((Route) -> Uni
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = if (small) 6.dp else 8.dp),
         )
-        Text(
-            album.artist,
-            style = if (small) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            // Where it is from, when all its songs come from one source.
+            (SourceItems.album(album.key)?.source ?: albumSource(album))?.let { SongMark(it, if (small) 12.dp else 14.dp) }
+            Text(
+                album.artist,
+                style = if (small) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -684,8 +698,11 @@ fun SongRow(
     // Not the whole playback: a row would redraw at every tick of the playing position.
     val isPlaying = playing && NeedleApp.instance.isPlaying.collectAsState().value
     val colors = MaterialTheme.colorScheme
+    // A source's song not out yet: greyed, and a press starts nothing (it is left out of Play).
+    val notOut = song.isSourceRow() && SourceSongs.of(song.id)?.playable == false
     Column(
         modifier
+            .then(if (notOut) Modifier.alpha(0.42f) else Modifier)
             .fillMaxWidth()
             .then(
                 if (place == null) {
@@ -732,7 +749,7 @@ fun SongRow(
                 }
             } else {
                 Box(Modifier.size(rows.cover), contentAlignment = Alignment.Center) {
-                    Cover(song.artwork, Modifier.fillMaxSize(), SmallCoverShape, seed = song.album + song.artist)
+                    Cover(song.shownCover, Modifier.fillMaxSize(), SmallCoverShape, seed = song.album + song.artist)
                     if (playing) {
                         Box(Modifier.fillMaxSize().clip(SmallCoverShape).background(Color.Black.copy(alpha = 0.45f)))
                         PlayingBars(isPlaying, color = Color.White)
@@ -749,17 +766,11 @@ fun SongRow(
                 )
                 if (!number) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        // A song on a music server (Navidrome, Subsonic), not on the phone, while
-                        // Settings › Appearance › Mark server songs is on. Only a server song's row
-                        // reads the setting.
-                        if (song.fromServer() && NeedleApp.instance.app.collectAsState().value.serverMark) {
-                            Icon(
-                                Icons.Rounded.Dns,
-                                contentDescription = "On your music server",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(14.dp),
-                            )
-                        }
+                        // Where the song is from (a music server, Apple Music, a plugin), while
+                        // Settings › Appearance › Mark where songs are from is on. A file on the
+                        // phone has none. Only a row with a source reads the setting.
+                        val from = song.source ?: if (song.fromServer()) ServerSource else null
+                        if (from != null) SongMark(from)
                         Text(
                             if (detail == null) song.artist else "${song.artist} · $detail",
                             style = MaterialTheme.typography.bodyMedium,
@@ -786,13 +797,23 @@ fun SongRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                // An unknown length shows no time (never "0:00").
                 androidx.compose.foundation.text.BasicText(
-                    time(song.duration),
+                    if (song.duration > 0) time(song.duration) else "",
                     Modifier.width(56.dp).wrapContentWidth(Alignment.End),
                     style = small,
                     color = { quiet },
                     maxLines = 1,
                 )
+            }
+            // A source's song not in the library yet: its "+" adds it (as on the computer), so
+            // the songs that are not the listener's are plain to see in any list.
+            if (!choosing && song.isSourceRow() && !notOut) {
+                SourceSongs.of(song.id)?.let { s ->
+                    IconButton(onClick = { addSourceSongs(listOf(s)) }) {
+                        Icon(androidx.compose.material.icons.Icons.Rounded.Add, contentDescription = "Add to library", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
             }
             when {
                 // The row is the one stop that chooses; the box only shows it.

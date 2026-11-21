@@ -628,6 +628,8 @@ private fun PlaybackSettingsPage() {
             onChange = { fade = it },
             onDone = { save(s.copy(crossfade = fade)) },
         )
+        // The playing song cannot have it (an Apple Music song): the setting stays as it is.
+        RestNote(Tool.Crossfade)
         // Smart mixes: only while there is a crossfade to time (SETTINGS-STYLE.md, a dependent row).
         if (fade >= 0.5f) {
             val more by NeedleApp.instance.more.collectAsState()
@@ -763,6 +765,7 @@ private fun SoundSettingsPage() {
     val off = soundToolsOff()
     Group("Equalizer", footer = if (s.eq && !off && s.mode == "parametric") "Loads AutoEq (ParametricEQ.txt) or Equalizer APO files." else null) {
         SwitchRow("Equalizer", if (off) OffWithUsb else "Shape the sound", s.eq && !off, enabled = !off, icon = Icons.Rounded.Equalizer) { save(s.copy(eq = it)) }
+        RestNote(Tool.Eq)
         AnimatedVisibility(s.eq && !off) {
             Column {
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -1202,7 +1205,7 @@ private fun AppearanceSettings(open: (Route) -> Unit) {
             }
         }, app.density) { id -> update { it.copy(density = id) } }
         Divider()
-        SwitchRow("Mark server songs", "A small server icon beside the artist", app.serverMark, icon = Icons.Rounded.Dns) { on -> update { it.copy(serverMark = on) } }
+        SwitchRow("Mark where songs are from", "A small mark beside a song from a music server, Apple Music, or a plugin.", app.serverMark, icon = Icons.Rounded.Dns) { on -> update { it.copy(serverMark = on) } }
     }
     Group("Text and motion") {
         val fonts by NeedleApp.instance.more.collectAsState()

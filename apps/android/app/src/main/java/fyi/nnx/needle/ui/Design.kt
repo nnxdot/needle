@@ -235,17 +235,21 @@ fun SongSheet(song: Song, open: ((Route) -> Unit)?, remove: (() -> Unit)?, onDis
         if (!then) work()
         scope.launch { state.hide() }.invokeOnCompletion { onDismiss(); if (then) work() }
     }
-    GlassSheet(onDismissRequest = onDismiss, sheetState = state, art = song.artwork) {
+    GlassSheet(onDismissRequest = onDismiss, sheetState = state, art = song.shownCover) {
         // Scrolled where it is taller than the screen (a phone on its side, a TV, large text).
         Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 16.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(horizontal = 4.dp)) {
-                Cover(song.artwork, Modifier.size(56.dp), SmallCoverShape)
+                Cover(song.shownCover, Modifier.size(56.dp), SmallCoverShape)
                 Column(Modifier.weight(1f)) {
                     Text(song.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(song.artist, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            SongMenuRows(song, open, remove) { then, work -> act(then, work) }
+            // A source's song that is not in the library has the source's menu.
+            // Also the playing song or a queued one from a source that is not a library row.
+            val fromSource = if (song.isSourceRow()) SourceSongs.of(song.id) else if (rememberNotInLibrary(song)) song.asCatalogueSong() else null
+            if (fromSource != null) SourceSongMenuRows(fromSource, open) { then, work -> act(then, work) }
+            else SongMenuRows(song, open, remove) { then, work -> act(then, work) }
         }
     }
 }
@@ -350,10 +354,15 @@ fun SongFileRows(song: Song, act: (Boolean, () -> Unit) -> Unit, row: @Composabl
         val kept by androidx.compose.runtime.produceState<Boolean?>(null, song.id) {
             value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { core.isKept(song.id) }.getOrDefault(false) }
         }
+        // A stream-only source's song may not be kept or saved: the core says so, and the rows
+        // are not offered (none of Needle's own rule).
+        val (keep, save) = keepAndSave(song.id) ?: (false to false)
         kept?.let { k ->
-            row(Icons.Rounded.DownloadForOffline, if (k) "Stop keeping on this phone" else "Keep on this phone") { act(false) { keepOffline(listOf(song.id), !k) } }
+            fileRows(keep, save, k).forEach { label ->
+                if (label == "Save to my music") row(Icons.Rounded.SaveAlt, label) { act(false) { saveToMusic(listOf(song.id)) } }
+                else row(Icons.Rounded.DownloadForOffline, label) { act(false) { keepOffline(listOf(song.id), !k) } }
+            }
         }
-        row(Icons.Rounded.SaveAlt, "Save to my music") { act(false) { saveToMusic(listOf(song.id)) } }
     } else {
         row(Icons.Rounded.Edit, "Edit tags") { act(true) { Ui.sheet.value = Sheet.EditTags(listOf(song.id)) } }
     }
@@ -510,8 +519,8 @@ fun PlaylistSheet(
             }
         }
         // One the server lets you only read keeps its name and songs: no Edit, order, or Delete.
-        if (!detail.readOnly) MenuGroup {
-            MenuRow(Icons.Rounded.Edit, "Edit") { act.after { Ui.sheet.value = Sheet.EditPlaylist(detail.id) } }
+        if (!detail.readOnly && (detail.canRename || onArrange != null)) MenuGroup {
+            if (detail.canRename) MenuRow(Icons.Rounded.Edit, "Edit") { act.after { Ui.sheet.value = Sheet.EditPlaylist(detail.id) } }
             if (onArrange != null) MenuRow(Icons.Rounded.SwapVert, "Put in order") { act(onArrange) }
         }
         MenuGroup {
@@ -519,7 +528,7 @@ fun PlaylistSheet(
             MenuRow(Icons.Rounded.GridView, "Use its songs' covers") { act(onCovers) }
             MenuRow(Icons.Rounded.IosShare, "Export as a playlist file") { act(onExport) }
         }
-        if (!detail.readOnly) MenuGroup {
+        if (!detail.readOnly && detail.canDelete) MenuGroup {
             MenuRow(Icons.Rounded.Delete, "Delete playlist", tint = MaterialTheme.colorScheme.error) { act(onDelete) }
         }
     }

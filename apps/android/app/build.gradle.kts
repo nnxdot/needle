@@ -32,12 +32,8 @@ android {
             // -PneedleIdSuffix=.dev: a build that installs beside Needle from the website, which
             // has another signature.
             providers.gradleProperty("needleIdSuffix").orNull?.let { applicationIdSuffix = it }
-            // The Apple Music test screen's developer token (src/debug, debug builds only), from
-            // a private file outside the code; without the file the test screen says so. Never
-            // in a release build.
-            val amTestToken = File(System.getProperty("user.home"), ".needle-musickit/dev-token.txt")
-                .takeIf { it.isFile }?.readText()?.trim()?.takeIf { it.matches(Regex("[A-Za-z0-9._-]+")) } ?: ""
-            buildConfigField("String", "AM_TEST_TOKEN", "\"$amTestToken\"")
+            // No Apple Music pass is put in any build: the app asks Needle's token service at
+            // run time (applemusic/AppleMusicToken), the test screen too.
         }
         release {
             isMinifyEnabled = false
@@ -54,7 +50,7 @@ android {
 
     buildFeatures {
         compose = true
-        // For the debug build's Apple Music test token (see debug above).
+        // BuildConfig.DEBUG and the version, for the app's own code.
         buildConfig = true
     }
 
