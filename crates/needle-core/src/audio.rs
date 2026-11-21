@@ -1500,18 +1500,24 @@ impl Worker {
                 self.tempo
                     .set(self.library.settings().unwrap_or_default().tempo());
             }
+            // A video of a song is a play of the song: a switch between the two goes on in the
+            // same play.
+            let key = crate::video::listen_key(&item.track);
             let continuing = self
                 .listen
                 .as_ref()
-                .is_some_and(|listen| listen.track_id == item.track.id)
+                .is_some_and(|listen| listen.track_id == key)
                 && self.queue.active.is_none();
+            if continuing && let Some(listen) = self.listen.as_mut() {
+                listen.duration = item.track.duration;
+            }
             if !continuing {
                 self.finish_listen();
                 // A video's play is its own; it goes out under its song's names.
                 let (title, artist, album) = crate::video::told_names(&item.track);
                 self.listen = Some(Listen {
                     id: uuid::Uuid::new_v4().to_string(),
-                    track_id: item.track.id.clone(),
+                    track_id: key,
                     title,
                     artist,
                     album,
@@ -3005,11 +3011,8 @@ impl Worker {
             && position > active.track.duration
         {
             active.track.duration = position;
-            if let Some(listen) = self
-                .listen
-                .as_mut()
-                .filter(|l| l.track_id == active.track.id)
-            {
+            let key = crate::video::listen_key(&active.track);
+            if let Some(listen) = self.listen.as_mut().filter(|l| l.track_id == key) {
                 listen.duration = position;
             }
         }

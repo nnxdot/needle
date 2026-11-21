@@ -31,6 +31,8 @@ impl Needle {
             "clock": state.clock,
             "switch_state": state.switch.name(),
             "switch_picture": state.switch_other.as_ref().and_then(video::picture_for),
+            // A video of a song shows (and sends) the song's title.
+            "shown_title": track.filter(|t| video::song_id_of(t).is_some()).map(video::shown_title),
         });
         serde_json::to_string(&value).map_err(failed)
     }

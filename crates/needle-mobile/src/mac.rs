@@ -144,6 +144,10 @@ pub struct MacPlayback {
     /// "Open in <source name>" and open it in the browser.
     #[uniffi(default = "")]
     pub web_url: String,
+    /// For a music video of a song: the SONG's title, to show and to give the media controls
+    /// (`title` stays the video's upload title); "" for anything else.
+    #[uniffi(default = "")]
+    pub shown_title: String,
 }
 
 /// One song up next.
@@ -865,6 +869,12 @@ impl Needle {
             error_kind: s.error_kind.name().into(),
             web_url: web_url(track)
                 .or_else(|| web_url(s.current.as_ref().map(|c| &c.track)))
+                .unwrap_or_default(),
+            shown_title: s
+                .current
+                .as_ref()
+                .filter(|c| needle_core::video::song_id_of(&c.track).is_some())
+                .map(|c| needle_core::video::shown_title(&c.track))
                 .unwrap_or_default(),
         }
     }

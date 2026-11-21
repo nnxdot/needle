@@ -8,8 +8,8 @@
 //! after `video::HOLD_MAX`), the worker hands it to the output, which blends the two in
 //! `switch::BLEND` seconds (also with crossfade off; the crossfade setting is not used or
 //! changed). Then the other version is the playing item: the place in the queue is kept, the
-//! version left behind ends its listen (two recordings), and the old stream closes. The output
-//! is never restarted.
+//! play goes on (a song and its video are one play, of the song), and the old stream closes.
+//! The output is never restarted.
 //!
 //! **A second press** while it gets ready lets the other version go (nothing restarts); in the
 //! blend it blends back. **If the other version cannot start** (refused, no network: the sound
@@ -362,8 +362,13 @@ impl Worker {
         {
             other.track.duration = length;
         }
-        // The version left behind ends its listen; the other starts its own.
-        self.finish_listen();
+        // A song and its video are one play (of the song): it goes on. Anything else: the one
+        // left behind ends its play here.
+        let key = video::listen_key(&other.track);
+        let continuing = self.listen.as_ref().is_some_and(|l| l.track_id == key);
+        if !continuing {
+            self.finish_listen();
+        }
         // Another length: the song's ending (for a crossfade into the next) was measured for
         // the old one; the next song starts after this one's real end instead.
         if !switching.same_place
@@ -374,18 +379,24 @@ impl Worker {
         if let Some(playing) = self.switch.playing.as_mut() {
             playing.heard = other.track.id.clone();
         }
-        let (title, artist, album) = video::told_names(&other.track);
-        self.listen = Some(Listen {
-            id: uuid::Uuid::new_v4().to_string(),
-            track_id: other.track.id.clone(),
-            title,
-            artist,
-            album,
-            started_at: chrono::Utc::now().timestamp(),
-            listened_seconds: 0.0,
-            duration: other.track.duration,
-            qualified: false,
-        });
+        if continuing {
+            if let Some(listen) = self.listen.as_mut() {
+                listen.duration = other.track.duration;
+            }
+        } else {
+            let (title, artist, album) = video::told_names(&other.track);
+            self.listen = Some(Listen {
+                id: uuid::Uuid::new_v4().to_string(),
+                track_id: key,
+                title,
+                artist,
+                album,
+                started_at: chrono::Utc::now().timestamp(),
+                listened_seconds: 0.0,
+                duration: other.track.duration,
+                qualified: false,
+            });
+        }
         if let Some(control) = self.network() {
             control.set_meta(speaker_meta(&other.track));
         }
@@ -609,11 +620,12 @@ mod tests {
         );
         assert_eq!(clocked.opened.load(Ordering::SeqCst), opened, "no reopen");
         assert!(s.rig.state().playing);
-        // Two recordings: the video's listen now.
+        // One play, of the song, going on in the video.
         assert_eq!(
             s.rig.worker.listen.as_ref().unwrap().track_id,
-            video.track.id
+            song.track.id
         );
+        assert_ne!(song.track.id, video.track.id);
     }
 
     /// Another length: the other version starts at its beginning (with the blend).
@@ -1128,7 +1140,9 @@ mod tests {
                     .as_ref()
                     .is_some_and(|i| i.track.id == "next")
             });
-            let listens = listens_of(&s, &video.track.id);
+            // One play, of the song (it went on in the video), counted by what played last.
+            assert!(listens_of(&s, &video.track.id).is_empty());
+            let listens = listens_of(&s, &song.track.id);
             assert_eq!(listens.len(), 1, "one item, one listen");
             assert!(
                 (listens[0].duration - seconds as f64).abs() < 0.1,
@@ -1136,5 +1150,82 @@ mod tests {
                 listens[0].duration
             );
         }
+    }
+
+    /// A song switched to its video and back is ONE play, of the song (DESIGN part 14).
+    #[test]
+    fn a_switch_and_back_is_one_play_of_the_song() {
+        let mut s = setup();
+        let (song, video) = pair_items_as("90", 30.);
+        let mut list = vec![song.clone()];
+        list.extend(s.rig.items(&["next"]));
+        s.rig.run(Command::PlayAt(list, 0));
+        until_active(&mut s, &song.track.id);
+        s.rig.run(Command::SwitchVersion);
+        until_active(&mut s, &video.track.id);
+        assert_eq!(
+            s.rig.worker.listen.as_ref().unwrap().track_id,
+            song.track.id
+        );
+        s.rig.run(Command::SwitchVersion);
+        until_active(&mut s, &song.track.id);
+        s.rig.until("the next song", |w| {
+            w.queue
+                .active
+                .as_ref()
+                .is_some_and(|i| i.track.id == "next")
+        });
+        assert_eq!(
+            listens_of(&s, &song.track.id).len(),
+            1,
+            "one play, of the song"
+        );
+        assert!(
+            listens_of(&s, &video.track.id).is_empty(),
+            "none of the video"
+        );
+    }
+
+    /// Paused (no blend): the switch goes on in the same play too.
+    #[test]
+    fn a_paused_switch_keeps_the_play() {
+        let mut s = setup();
+        let (song, video) = pair_items_as("91", 30.);
+        s.rig.run(Command::PlayAt(vec![song.clone()], 0));
+        until_active(&mut s, &song.track.id);
+        let play = s.rig.worker.listen.as_ref().unwrap().id.clone();
+        s.rig.run(Command::Toggle);
+        s.rig.run(Command::SwitchVersion);
+        s.rig.run(Command::Toggle);
+        until_active(&mut s, &video.track.id);
+        let listen = s.rig.worker.listen.as_ref().unwrap();
+        assert_eq!(
+            (listen.id.as_str(), listen.track_id.as_str()),
+            (play.as_str(), song.track.id.as_str())
+        );
+        assert!(
+            listens_of(&s, &song.track.id).is_empty(),
+            "nothing ended yet"
+        );
+    }
+
+    /// A video with no song has only its own things: its own title out, its own play, no heart
+    /// of a song.
+    #[test]
+    fn a_video_with_no_song_has_its_own_things() {
+        let mut s = setup();
+        let (_, mut video) = pair_items_as("92", 30.);
+        video.track.title = "Solo (Official Video)".into();
+        video.track.catalogue.as_mut().unwrap().song_id.clear();
+        assert_eq!(video::song_id_of(&video.track), None);
+        assert_eq!(video::shown_title(&video.track), "Solo (Official Video)");
+        assert_eq!(video::told_names(&video.track).0, "Solo (Official Video)");
+        assert_eq!(video::listen_key(&video.track), video.track.id);
+        assert_eq!(video::heart_id(&s.rig.worker.library, &video.track), None);
+        s.rig.run(Command::PlayAt(vec![video.clone()], 0));
+        until_active(&mut s, &video.track.id);
+        let listen = s.rig.worker.listen.as_ref().unwrap();
+        assert_eq!(listen.track_id, video.track.id);
+        assert_eq!(listen.title, "Solo (Official Video)");
     }
 }

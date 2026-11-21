@@ -387,35 +387,50 @@ pub fn song_of(library: &crate::database::Library, track: &Track) -> Option<Trac
 /// The names that go out for an item (Last.fm, ListenBrainz, Discord, the listen's names): a
 /// video of a song goes out as the song (the services know the song, not "(Official MV)").
 pub fn told_names(track: &Track) -> (String, String, String) {
-    let song_title = track
-        .catalogue
-        .as_ref()
-        .filter(|_| is_video(track))
-        .map(|c| c.song_title.clone())
-        .filter(|t| !t.trim().is_empty());
-    let title = song_title.unwrap_or_else(|| {
-        if is_video(track) {
-            clean_title(&track.title)
-        } else {
-            track.title.clone()
-        }
-    });
-    (title, track.artist.clone(), track.album.clone())
+    (
+        shown_title(track),
+        track.artist.clone(),
+        track.album.clone(),
+    )
 }
 
-/// What the heart and the stars on an item act on: its own library row, else (a video of a
-/// song) the song's row; `None` when neither is in the library.
-pub fn heart_id(library: &crate::database::Library, track: &Track) -> Option<String> {
-    if library.track(&track.id).ok().flatten().is_some() {
-        return Some(track.id.clone());
+/// The title to show and send for an item: a video of a song shows its SONG's title (kept from
+/// the song, else its own cleaned of words such as "(Official Video)"); anything else, and a
+/// video with no song, its own title. The video's own upload title stays in its data.
+pub fn shown_title(track: &Track) -> String {
+    if song_id_of(track).is_none() {
+        return track.title.clone();
     }
-    let song = other_version(track).filter(|_| is_video(track))?;
-    library
-        .track(&song.id)
-        .ok()
-        .flatten()
-        .filter(|r| !r.missing)
-        .map(|r| r.id)
+    track
+        .catalogue
+        .as_ref()
+        .map(|c| c.song_title.clone())
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| clean_title(&track.title))
+}
+
+/// A video's song's library id, when it has a song.
+pub fn song_id_of(track: &Track) -> Option<String> {
+    if !is_video(track) {
+        return None;
+    }
+    other_version(track).map(|song| song.id)
+}
+
+/// What a play of an item is a play of: a video of a song is a play of the SONG (one play,
+/// also across switches between the two); anything else, of itself.
+pub fn listen_key(track: &Track) -> String {
+    song_id_of(track).unwrap_or_else(|| track.id.clone())
+}
+
+/// What the heart and the stars on an item act on: a video of a song acts on the SONG (its
+/// library row when it has one; a song not in the library does what a heart on that song does
+/// today); anything else on its own row; `None` for an item with no row and no song.
+pub fn heart_id(library: &crate::database::Library, track: &Track) -> Option<String> {
+    if let Some(song) = song_id_of(track) {
+        return Some(song);
+    }
+    library.track(&track.id).ok().flatten().map(|row| row.id)
 }
 
 /// The radio seed for an item: a video of a song starts the song's radio.
