@@ -34,6 +34,8 @@ mod mac;
 mod mac_catalogue;
 #[cfg(feature = "desktop")]
 mod mac_outside;
+#[cfg(feature = "desktop")]
+mod mac_video;
 mod media;
 mod more;
 mod outside;
@@ -44,6 +46,7 @@ mod settings;
 mod shared;
 mod tools;
 mod usb_dac;
+mod video;
 
 /// Android's log (logcat), for crashes on the Rust side, which would otherwise go nowhere.
 #[cfg(target_os = "android")]
@@ -116,6 +119,9 @@ pub struct Song {
     /// songs up next; `None` in other lists (ask `song_abilities`).
     #[uniffi(default = None)]
     pub abilities: Option<outside::SongAbilities>,
+    /// A music video (its picture: `Playback.picture`), not a song.
+    #[uniffi(default = false)]
+    pub is_video: bool,
 }
 
 impl From<&Track> for Song {
@@ -133,6 +139,7 @@ impl From<&Track> for Song {
             quality: track.quality(),
             source: needle_core::catalogue::source_of(track).map(Into::into),
             abilities: None,
+            is_video: needle_core::video::is_video(track),
         }
     }
 }
@@ -369,6 +376,12 @@ pub struct Playback {
     /// "file" (a file here that cannot be read), or "playback" (anything else).
     #[uniffi(default = "playback")]
     pub error_kind: String,
+    /// The playing video's picture link, for the app to show (see `video.rs`).
+    #[uniffi(default = None)]
+    pub picture: Option<video::PictureLink>,
+    /// The other version of the playing item: offer the Song | Video switch.
+    #[uniffi(default = None)]
+    pub other_version: Option<video::OtherVersion>,
 }
 
 #[derive(Clone, Default, uniffi::Record)]
@@ -1057,6 +1070,15 @@ impl Needle {
             network_output: state.network_output,
             outside: state.outside.clone().map(Into::into),
             error_kind: state.error_kind.name().into(),
+            picture: state
+                .current
+                .as_ref()
+                .and_then(|c| needle_core::video::picture_for(&c.track))
+                .map(Into::into),
+            other_version: state
+                .current
+                .as_ref()
+                .and_then(|c| video::other_of(&c.track)),
         }
     }
 

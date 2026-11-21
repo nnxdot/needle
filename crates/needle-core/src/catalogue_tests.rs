@@ -882,3 +882,6 @@ fn a_plugin_from_a_link_is_shown_installed_after_a_yes_and_updated() {
     let error = plugin_link::look(&folder, &link).unwrap_err().to_string();
     assert!(error.contains("comes with Needle"), "{error}");
 }
+
+#[path = "catalogue_video_tests.rs"]
+mod video_tests;

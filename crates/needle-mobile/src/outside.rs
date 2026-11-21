@@ -125,6 +125,9 @@ pub struct SongAbilities {
     /// volume.
     #[uniffi(default = true)]
     pub needle_volume: bool,
+    /// The item has a picture this app shows (a music video): offer the "Video" look.
+    #[uniffi(default = false)]
+    pub video: bool,
 }
 
 impl From<core::Abilities> for SongAbilities {
@@ -143,6 +146,7 @@ impl From<core::Abilities> for SongAbilities {
             keep: a.keep,
             lyrics_timing_editor: a.lyrics_timing_editor,
             needle_volume: a.needle_volume,
+            video: a.video,
         }
     }
 }

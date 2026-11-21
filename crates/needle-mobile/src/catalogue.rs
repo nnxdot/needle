@@ -39,6 +39,9 @@ impl From<ItemSource> for SongSource {
 }
 
 impl SongSource {
+    pub(crate) fn to_core_source(&self) -> ItemSource {
+        self.to_core()
+    }
     fn to_core(&self) -> ItemSource {
         ItemSource {
             id: self.id.clone(),
@@ -71,6 +74,9 @@ pub struct CatalogueSource {
     pub built_in: bool,
     /// What its items carry as their source (its name and mark).
     pub source: SongSource,
+    /// It has music videos (`videos` on its pages, `play_catalogue_videos`).
+    #[uniffi(default = false)]
+    pub can_video: bool,
 }
 
 impl From<core::CatalogueInfo> for CatalogueSource {
@@ -97,6 +103,7 @@ impl From<core::CatalogueInfo> for CatalogueSource {
             can_song: c.song,
             can_library: c.library,
             built_in: info.built_in,
+            can_video: c.video,
         }
     }
 }
@@ -123,6 +130,11 @@ pub struct CatalogueSong {
     pub explicit: bool,
     /// Its id in the library, when it was added.
     pub library_id: Option<String>,
+    /// Its music video on the source ("" when not known): offer the Song | Video switch.
+    #[uniffi(default = "")]
+    pub video_id: String,
+    #[uniffi(default = 0.0)]
+    pub video_duration: f64,
 }
 
 impl CatalogueSong {
@@ -142,6 +154,8 @@ impl CatalogueSong {
             disc: self.disc,
             format: self.format.clone(),
             explicit: self.explicit,
+            video_id: self.video_id.clone(),
+            video_duration: self.video_duration,
         }
     }
 }
@@ -194,12 +208,18 @@ pub struct CatalogueGroup {
     pub more: bool,
     /// What went wrong with this source (its lists are then empty).
     pub error: Option<String>,
+    /// Music videos (a kind of their own; never in a song list).
+    #[uniffi(default = [])]
+    pub videos: Vec<crate::video::CatalogueVideo>,
 }
 
 #[derive(Clone, uniffi::Record)]
 pub struct CatalogueAlbumPage {
     pub album: CatalogueAlbum,
     pub songs: Vec<CatalogueSong>,
+    /// Music videos (a kind of their own; never in a song list).
+    #[uniffi(default = [])]
+    pub videos: Vec<crate::video::CatalogueVideo>,
 }
 
 #[derive(Clone, uniffi::Record)]
@@ -209,6 +229,9 @@ pub struct CatalogueArtistPage {
     pub albums: Vec<CatalogueAlbum>,
     pub singles: Vec<CatalogueAlbum>,
     pub related: Vec<CatalogueArtist>,
+    /// Music videos (a kind of their own; never in a song list).
+    #[uniffi(default = [])]
+    pub videos: Vec<crate::video::CatalogueVideo>,
 }
 
 #[derive(Clone, uniffi::Record)]
@@ -216,6 +239,9 @@ pub struct CataloguePlaylistPage {
     pub playlist: CataloguePlaylist,
     pub songs: Vec<CatalogueSong>,
     pub more: bool,
+    /// Music videos (a kind of their own; never in a song list).
+    #[uniffi(default = [])]
+    pub videos: Vec<crate::video::CatalogueVideo>,
 }
 
 #[derive(Clone, uniffi::Record)]
@@ -225,6 +251,9 @@ pub struct CatalogueShelf {
     pub albums: Vec<CatalogueAlbum>,
     pub artists: Vec<CatalogueArtist>,
     pub playlists: Vec<CataloguePlaylist>,
+    /// Music videos (a kind of their own; never in a song list).
+    #[uniffi(default = [])]
+    pub videos: Vec<crate::video::CatalogueVideo>,
 }
 
 #[derive(Clone, uniffi::Record)]
@@ -340,6 +369,8 @@ impl Needle {
             format: song.format,
             explicit: song.explicit,
             library_id,
+            video_id: song.video_id,
+            video_duration: song.video_duration,
         }
     }
 
@@ -423,6 +454,7 @@ impl Needle {
                     playlists: found.playlists.into_iter().map(playlist).collect(),
                     more: found.more,
                     error,
+                    videos: crate::video::videos(found.videos),
                 }
             })
             .collect()
@@ -433,6 +465,7 @@ impl Needle {
         Ok(CatalogueAlbumPage {
             album: album(page.album),
             songs: self.bridge_songs(page.songs),
+            videos: crate::video::videos(page.videos),
         })
     }
 
@@ -444,6 +477,7 @@ impl Needle {
             albums: albums(page.albums),
             singles: albums(page.singles),
             related: page.related.into_iter().map(artist).collect(),
+            videos: crate::video::videos(page.videos),
         })
     }
 
@@ -458,6 +492,7 @@ impl Needle {
             playlist: playlist(found.playlist),
             songs: self.bridge_songs(found.songs),
             more: found.more,
+            videos: crate::video::videos(found.videos),
         })
     }
 
@@ -472,6 +507,7 @@ impl Needle {
                 albums: albums(shelf.albums),
                 artists: shelf.artists.into_iter().map(artist).collect(),
                 playlists: shelf.playlists.into_iter().map(playlist).collect(),
+                videos: crate::video::videos(shelf.videos),
             })
             .collect())
     }

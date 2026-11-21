@@ -176,6 +176,13 @@ pub fn set_shape(shape: Shape) {
     SHAPE.store(shape as u8, Ordering::SeqCst);
 }
 
+/// Tests that change the shape take this, one at a time (it is one value for the process).
+#[cfg(test)]
+pub(crate) fn shape_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub fn shape() -> Shape {
     match SHAPE.load(Ordering::SeqCst) {
         1 => Shape::Apart,
