@@ -379,6 +379,9 @@ pub struct Abilities {
     pub lyrics_timing_editor: bool,
     /// Needle's own volume works for the song (false: the system's volume is the one).
     pub needle_volume: bool,
+    /// The item has a picture this app shows (a music video, in an app that shows pictures):
+    /// the player offers its "Video" look. Without it the sound plays as a song's.
+    pub video: bool,
 }
 
 /// What `track` can do (see [`Abilities`]).
@@ -404,6 +407,7 @@ pub fn abilities_for(track: &Track, kind: &StreamKind) -> Abilities {
             keep: false,
             lyrics_timing_editor: true,
             needle_volume: true,
+            video: false,
         },
         StreamKind::Link => {
             let may_keep = !crate::sources::is_stream_only(track);
@@ -422,6 +426,7 @@ pub fn abilities_for(track: &Track, kind: &StreamKind) -> Abilities {
                 keep: may_keep,
                 lyrics_timing_editor: true,
                 needle_volume: true,
+                video: crate::video::shows_picture(track),
             }
         }
         StreamKind::Outside(player) => {

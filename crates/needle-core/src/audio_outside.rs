@@ -357,6 +357,7 @@ impl Worker {
         if let Some(slot) = &run.slot {
             slot.player.seek(seconds);
         }
+        self.clock.dirty = true;
         run.position = seconds;
         run.counted = seconds;
         run.at = Instant::now();

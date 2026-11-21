@@ -1,0 +1,389 @@
+//! Music videos for the apps (UniFFI; the Mac's JSON is in `mac_video.rs`): video items from
+//! catalogue sources, playing them, the picture link of the playing video, the switch between a
+//! song and its video, and the clock the picture follows (a plain read and a listener).
+//!
+//! The SOUND of a video plays in Needle's engine, as a song's. The app decodes and draws only
+//! the PICTURE: it reads `Playback.picture` (or `playing_picture()`), keeps it in time with the
+//! clock, and asks `fresh_picture` when the link expires or the server refuses it.
+use crate::{Needle, NeedleError, Result, catalogue::SongSource};
+use needle_core::{
+    audio::{Command, QueueItem},
+    catalogue as core,
+    video::{self, Clock},
+};
+use std::sync::Arc;
+
+fn failed(error: impl std::fmt::Display) -> NeedleError {
+    NeedleError::Failed(error.to_string())
+}
+
+/// A music video of a catalogue source (a kind of its own: never in a song list). Give it back
+/// as it is to play it.
+#[derive(Clone, uniffi::Record)]
+pub struct CatalogueVideo {
+    /// `<source id>:<video id>`.
+    pub key: String,
+    pub source: SongSource,
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub artist_id: String,
+    pub duration: f64,
+    /// Its wide (16:9) picture.
+    pub cover: String,
+    /// Its song on the source ("" when not known): offer the Song | Video switch.
+    pub song_id: String,
+    pub song_duration: f64,
+    /// The source's word for it ("omv" for an official video), when it says one.
+    pub kind: String,
+    pub explicit: bool,
+}
+
+impl From<core::CatalogueVideo> for CatalogueVideo {
+    fn from(v: core::CatalogueVideo) -> Self {
+        Self {
+            key: core::catalogue_id(&v.source.id, &v.id),
+            source: v.source.into(),
+            id: v.id,
+            title: v.title,
+            artist: v.artist,
+            artist_id: v.artist_id,
+            duration: v.duration,
+            cover: v.cover,
+            song_id: v.song_id,
+            song_duration: v.song_duration,
+            kind: v.kind,
+            explicit: v.explicit,
+        }
+    }
+}
+
+impl CatalogueVideo {
+    fn to_core(&self) -> core::CatalogueVideo {
+        core::CatalogueVideo {
+            source: self.source.to_core_source(),
+            id: self.id.clone(),
+            title: self.title.clone(),
+            artist: self.artist.clone(),
+            artist_id: self.artist_id.clone(),
+            duration: self.duration,
+            cover: self.cover.clone(),
+            song_id: self.song_id.clone(),
+            song_duration: self.song_duration,
+            kind: self.kind.clone(),
+            explicit: self.explicit,
+        }
+    }
+}
+
+pub(crate) fn videos(list: Vec<core::CatalogueVideo>) -> Vec<CatalogueVideo> {
+    list.into_iter().map(Into::into).collect()
+}
+
+/// One header to send with every request for a picture link.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct HttpHeader {
+    pub name: String,
+    pub value: String,
+}
+
+/// The playing video's picture: H.264 in fragmented MP4, picture only. Read it with these
+/// headers on every request (ranges), and ask `fresh_picture` past `expires_at` or when the
+/// server refuses it.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct PictureLink {
+    pub url: String,
+    pub headers: Vec<HttpHeader>,
+    /// Unix seconds.
+    pub expires_at: Option<i64>,
+    /// Such as "avc1.4d401f".
+    pub codec: String,
+    pub mime: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+    pub bitrate: u64,
+    pub size: u64,
+}
+
+impl From<video::PictureLink> for PictureLink {
+    fn from(p: video::PictureLink) -> Self {
+        Self {
+            url: p.url,
+            headers: p
+                .headers
+                .into_iter()
+                .map(|(name, value)| HttpHeader { name, value })
+                .collect(),
+            expires_at: p.expires_at,
+            codec: p.codec,
+            mime: p.mime,
+            width: p.width,
+            height: p.height,
+            fps: p.fps,
+            bitrate: p.bitrate,
+            size: p.size,
+        }
+    }
+}
+
+/// The other version of the playing item: a song's music video, or a video's song.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct OtherVersion {
+    /// The other one is the video (the switch reads "Song | Video" with Song on now).
+    pub is_video: bool,
+    pub title: String,
+}
+
+/// The clock a video's picture follows: `position` (seconds) was true at host time `at_ns`,
+/// and moves at `rate` while `playing` and not `waiting`. Host time, in nanoseconds:
+/// Windows `QueryPerformanceCounter` (ticks × 10⁹ / frequency), Apple `mach_absolute_time` in
+/// nanoseconds (`CACurrentMediaTime()` × 10⁹), Android `System.nanoTime()`. Show the frame of
+/// `position + (now − at_ns) × rate − output_latency`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, uniffi::Record)]
+pub struct PlaybackClock {
+    pub position: f64,
+    pub at_ns: u64,
+    pub rate: f64,
+    pub playing: bool,
+    pub waiting: bool,
+    pub output_latency: f64,
+    /// Grows with each change.
+    pub generation: u64,
+}
+
+impl From<Clock> for PlaybackClock {
+    fn from(c: Clock) -> Self {
+        Self {
+            position: c.position,
+            at_ns: c.at_ns,
+            rate: c.rate,
+            playing: c.playing,
+            waiting: c.waiting,
+            output_latency: c.output_latency,
+            generation: c.generation,
+        }
+    }
+}
+
+/// Told the clock at once on each change (play, pause, seek, rate, a stall and its end, a new
+/// item). Called on Needle's playback thread: copy the clock and return.
+#[uniffi::export(with_foreign)]
+pub trait ClockListener: Send + Sync {
+    fn changed(&self, clock: PlaybackClock);
+}
+
+/// The other version of a track, for the bridges.
+pub(crate) fn other_of(track: &needle_core::model::Track) -> Option<OtherVersion> {
+    video::other_version(track).map(|other| OtherVersion {
+        is_video: video::is_video(&other),
+        title: other.title,
+    })
+}
+
+#[uniffi::export]
+impl Needle {
+    /// Play catalogue music videos from `start` (their sound in Needle's engine; the picture
+    /// is the app's to show: `Playback.picture`).
+    pub fn play_catalogue_videos(&self, videos: Vec<CatalogueVideo>, start: u32) {
+        let items: Vec<QueueItem> = videos
+            .iter()
+            .map(|v| QueueItem {
+                track: core::video_track(&v.to_core()),
+                reason: "From a music source".into(),
+            })
+            .collect();
+        if items.is_empty() {
+            return;
+        }
+        let start = (start as usize).min(items.len() - 1);
+        self.player.send(Command::PlayAt(items, start));
+    }
+
+    /// "Switch to the other version" (Song | Video): the place in the queue is kept; the other
+    /// starts at the same place when the two lengths are within 2 seconds, else at its start.
+    pub fn switch_version(&self) {
+        self.player.send(Command::SwitchVersion);
+    }
+
+    /// The other version of the playing item, when its source knows the pair.
+    pub fn other_version(&self) -> Option<OtherVersion> {
+        other_of(&self.player.state().current?.track)
+    }
+
+    /// The playing video's picture link (none for a song, before the source gave one, or when
+    /// the app said it shows no pictures).
+    pub fn playing_picture(&self) -> Option<PictureLink> {
+        video::picture_for(&self.player.state().current?.track).map(Into::into)
+    }
+
+    /// A fresh picture link for the playing video: when the old one expired, or (`refused`)
+    /// when the server refused it. After a refusal one fresh link is given; a second refusal
+    /// fails with a plain line (the sound plays on). Asks the source: call off the main thread.
+    pub fn fresh_picture(&self, refused: bool) -> Result<Option<PictureLink>> {
+        let Some(current) = self.player.state().current else {
+            return Ok(None);
+        };
+        let Some((source, _)) = video::video_of(&current.track) else {
+            return Ok(None);
+        };
+        let source = core::source(&self.plugins, &source)
+            .ok_or_else(|| failed("That music source is not on."))?;
+        Ok(Some(
+            video::fresh_picture(&*source, &current.track, refused)?.into(),
+        ))
+    }
+
+    /// The clock now (a plain read; `set_clock_listener` tells each change).
+    pub fn playback_clock(&self) -> PlaybackClock {
+        self.player.state().clock.into()
+    }
+
+    /// Be told the clock on each change.
+    pub fn set_clock_listener(&self, listener: Arc<dyn ClockListener>) {
+        self.player
+            .on_clock(Some(Arc::new(move |clock| listener.changed(clock.into()))));
+    }
+
+    pub fn clear_clock_listener(&self) {
+        self.player.on_clock(None);
+    }
+
+    /// How far the sound output plays behind, in seconds, as the device reports it
+    /// (`AVAudioSession.outputLatency`, Android's `AudioTrack` latency, Bluetooth): the clock
+    /// carries it.
+    pub fn set_output_latency(&self, seconds: f64) {
+        video::set_output_latency(seconds);
+    }
+
+    /// What this app can do with a video's picture: "apart" (it shows the picture in time with
+    /// Needle's clock), "together" (it can only play picture and sound together in its own
+    /// player: videos are then outside streams, not built yet), or "none" (no video part, or
+    /// no decoder: the sound plays alone). "none" until said.
+    pub fn set_video_shape(&self, shape: String) {
+        video::set_shape(match shape.as_str() {
+            "apart" => video::Shape::Apart,
+            "together" => video::Shape::Together,
+            _ => video::Shape::None,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use needle_core::catalogue::{
+        AlbumPage, ArtistPage, Catalogue, CatalogueInfo, CatalogueSong, HomePage, ItemSource, Kind,
+        LibraryPage, PlaylistPage, SearchResults, Seed, SourceKind, Stream,
+    };
+
+    /// A built-in source with one song and its video.
+    struct Pair;
+    fn tag() -> ItemSource {
+        ItemSource {
+            id: "bridge-video-test".into(),
+            name: "Pretend Videos".into(),
+            mark: None,
+            kind: SourceKind::BuiltIn,
+        }
+    }
+    impl Catalogue for Pair {
+        fn info(&self) -> CatalogueInfo {
+            CatalogueInfo {
+                id: "bridge-video-test".into(),
+                name: "Pretend Videos".into(),
+                built_in: true,
+                capabilities: needle_core::catalogue::Capabilities {
+                    search: true,
+                    artist: true,
+                    video: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        }
+        fn search(&self, _: &str, _: &[Kind], _: u32) -> anyhow::Result<SearchResults> {
+            Ok(SearchResults {
+                songs: vec![CatalogueSong {
+                    source: tag(),
+                    id: "s1".into(),
+                    title: "Girls".into(),
+                    video_id: "v1".into(),
+                    video_duration: 200.,
+                    ..Default::default()
+                }],
+                videos: vec![core::CatalogueVideo {
+                    source: tag(),
+                    id: "v1".into(),
+                    title: "Girls".into(),
+                    song_id: "s1".into(),
+                    duration: 200.,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+        }
+        fn album(&self, _: &str) -> anyhow::Result<AlbumPage> {
+            anyhow::bail!("no")
+        }
+        fn artist(&self, _: &str) -> anyhow::Result<ArtistPage> {
+            anyhow::bail!("Not on this service any more.")
+        }
+        fn playlist(&self, _: &str, _: u32) -> anyhow::Result<PlaylistPage> {
+            anyhow::bail!("no")
+        }
+        fn home(&self) -> anyhow::Result<HomePage> {
+            anyhow::bail!("no")
+        }
+        fn radio(&self, _: &Seed) -> anyhow::Result<Vec<CatalogueSong>> {
+            anyhow::bail!("no")
+        }
+        fn song(&self, _: &str) -> anyhow::Result<CatalogueSong> {
+            anyhow::bail!("no")
+        }
+        fn stream(&self, _: &str, _: Option<u16>) -> anyhow::Result<Stream> {
+            anyhow::bail!("no")
+        }
+        fn library(&self, _: u32) -> anyhow::Result<LibraryPage> {
+            anyhow::bail!("no")
+        }
+    }
+
+    #[test]
+    fn videos_through_the_bridge() {
+        let dir = tempfile::tempdir().unwrap();
+        let needle = Needle::new(dir.path().to_string_lossy().into()).unwrap();
+        needle_core::catalogue::register(Arc::new(Pair));
+        let source = needle
+            .catalogue_sources()
+            .into_iter()
+            .find(|s| s.id == "bridge-video-test")
+            .unwrap();
+        assert!(source.can_video);
+        let group = needle
+            .catalogue_search("girls".into(), 0)
+            .into_iter()
+            .find(|g| g.source.id == "bridge-video-test")
+            .unwrap();
+        assert_eq!(group.songs.len(), 1);
+        assert_eq!(group.songs[0].video_id, "v1");
+        assert_eq!(group.videos.len(), 1);
+        assert_eq!(group.videos[0].key, "bridge-video-test:v1");
+        assert_eq!(group.videos[0].song_id, "s1");
+        // A page's own sentence comes back as it is.
+        let error = needle
+            .catalogue_artist("bridge-video-test".into(), "r1".into())
+            .err()
+            .unwrap()
+            .to_string();
+        assert_eq!(error, "Not on this service any more.");
+        // Nothing plays: no picture, no other version; the clock reads.
+        assert!(needle.playing_picture().is_none());
+        assert!(needle.other_version().is_none());
+        assert!(needle.fresh_picture(true).unwrap().is_none());
+        assert!(!needle.playback_clock().playing);
+        needle.set_output_latency(0.15);
+        needle.set_video_shape("none".into());
+        needle.shutdown();
+    }
+}

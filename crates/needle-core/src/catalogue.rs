@@ -243,16 +243,25 @@ pub enum Kind {
     Album,
     Artist,
     Playlist,
+    /// Music videos (a kind of their own: never in a song's place).
+    Video,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 4] = [Kind::Song, Kind::Album, Kind::Artist, Kind::Playlist];
+    pub const ALL: [Kind; 5] = [
+        Kind::Song,
+        Kind::Album,
+        Kind::Artist,
+        Kind::Playlist,
+        Kind::Video,
+    ];
     pub fn name(self) -> &'static str {
         match self {
             Kind::Song => "song",
             Kind::Album => "album",
             Kind::Artist => "artist",
             Kind::Playlist => "playlist",
+            Kind::Video => "video",
         }
     }
 }
@@ -283,6 +292,9 @@ pub struct Capabilities {
     pub radio: bool,
     pub song: bool,
     pub library: bool,
+    /// It has music videos (`video(id)`).
+    #[serde(default)]
+    pub video: bool,
 }
 
 impl Capabilities {
@@ -297,6 +309,7 @@ impl Capabilities {
             radio: has("radio"),
             song: has("song"),
             library: has("library"),
+            video: has("video"),
         }
     }
 }
@@ -382,6 +395,34 @@ pub struct CatalogueSong {
     /// File type, such as "m4a", when the source knows it.
     pub format: String,
     pub explicit: bool,
+    /// The song's music video on the source, when the source knows the pair.
+    #[serde(default)]
+    pub video_id: String,
+    /// That video's length, when the same answer gave it.
+    #[serde(default)]
+    pub video_duration: f64,
+}
+
+/// A music video: a kind of its own, never in a song's place.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CatalogueVideo {
+    pub source: ItemSource,
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub artist_id: String,
+    /// Seconds.
+    pub duration: f64,
+    /// A link to its wide (16:9) picture.
+    pub cover: String,
+    /// Its song on the source, when the source knows the pair.
+    pub song_id: String,
+    /// That song's length, when the same answer gave it.
+    pub song_duration: f64,
+    /// The source's word for it ("omv", an official video), when it says one.
+    pub kind: String,
+    pub explicit: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -423,12 +464,17 @@ pub struct SearchResults {
     pub playlists: Vec<CataloguePlaylist>,
     /// Another page has more.
     pub more: bool,
+    #[serde(default)]
+    pub videos: Vec<CatalogueVideo>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AlbumPage {
     pub album: CatalogueAlbum,
     pub songs: Vec<CatalogueSong>,
+    /// The album's tracks the source has only as music videos.
+    #[serde(default)]
+    pub videos: Vec<CatalogueVideo>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -439,6 +485,9 @@ pub struct ArtistPage {
     pub albums: Vec<CatalogueAlbum>,
     pub singles: Vec<CatalogueAlbum>,
     pub related: Vec<CatalogueArtist>,
+    /// The artist's music videos (a shelf of their own).
+    #[serde(default)]
+    pub videos: Vec<CatalogueVideo>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -446,6 +495,8 @@ pub struct PlaylistPage {
     pub playlist: CataloguePlaylist,
     pub songs: Vec<CatalogueSong>,
     pub more: bool,
+    #[serde(default)]
+    pub videos: Vec<CatalogueVideo>,
 }
 
 /// One row of a home page.
@@ -456,6 +507,8 @@ pub struct Shelf {
     pub albums: Vec<CatalogueAlbum>,
     pub artists: Vec<CatalogueArtist>,
     pub playlists: Vec<CataloguePlaylist>,
+    #[serde(default)]
+    pub videos: Vec<CatalogueVideo>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -517,6 +570,11 @@ pub trait Catalogue: Send + Sync {
     /// playing (403), when this asks again.
     fn stream(&self, id: &str, failed: Option<u16>) -> Result<Stream>;
     fn library(&self, page: u32) -> Result<LibraryPage>;
+    /// A music video's links: its sound (for Needle's engine) and its picture (for the app).
+    /// A source without music videos has none.
+    fn video(&self, _id: &str) -> Result<crate::video::VideoLinks> {
+        bail!("{} has no music videos", self.info().name)
+    }
     /// When the source cannot make this change to the listener's own music on the service:
     /// one plain line for the listener (ending in where to do it instead).
     fn refuses(&self, _change: Change) -> Option<String> {
@@ -593,7 +651,93 @@ fn list<T>(value: &Value, key: &str, read: impl Fn(&Value) -> Option<T>) -> Vec<
         .unwrap_or_default()
 }
 
+/// The source's words for a music video (a song's own sound recording is none of these).
+const VIDEO_KINDS: [&str; 5] = ["omv", "uvc", "ugc", "video", "music_video"];
+
+/// Whether a list item the source gave is a music video, by its `type`.
+fn is_video_item(value: &Value) -> bool {
+    text(value, "type").is_some_and(|t| VIDEO_KINDS.contains(&t.to_lowercase().as_str()))
+}
+
+fn video_from(source: &ItemSource, value: &Value) -> Option<CatalogueVideo> {
+    let video = CatalogueVideo {
+        source: source.clone(),
+        id: text(value, "id")?,
+        title: text(value, "title")?,
+        artist: text(value, "artist").unwrap_or_default(),
+        artist_id: text(value, "artist_id").unwrap_or_default(),
+        duration: number(value, "duration"),
+        cover: text(value, "thumbnail")
+            .filter(|c| !c.is_empty())
+            .or_else(|| text(value, "picture"))
+            .or_else(|| text(value, "cover"))
+            .unwrap_or_default(),
+        song_id: text(value, "song_id").unwrap_or_default(),
+        song_duration: 0.,
+        kind: text(value, "type").unwrap_or_default().to_lowercase(),
+        explicit: value["explicit"].as_bool().unwrap_or(false),
+    };
+    (!video.id.is_empty() && !video.title.is_empty()).then_some(video)
+}
+
+/// An answer's songs and its music videos: a song list never holds a video (an item whose
+/// `type` says video goes with the videos), and the pairs know each other's length.
+fn songs_and_videos(
+    source: &ItemSource,
+    value: &Value,
+    key: &str,
+) -> (Vec<CatalogueSong>, Vec<CatalogueVideo>) {
+    let mut songs = vec![];
+    let mut videos: Vec<CatalogueVideo> = vec![];
+    for item in value[key].as_array().into_iter().flatten() {
+        if is_video_item(item) {
+            videos.extend(video_from(source, item));
+        } else if let Some(song) = song_from(source, item) {
+            songs.push(song);
+        }
+    }
+    for video in list(value, "videos", |v| video_from(source, v)) {
+        if !videos.iter().any(|v| v.id == video.id) {
+            videos.push(video);
+        }
+    }
+    songs.truncate(MAX_ITEMS);
+    videos.truncate(MAX_ITEMS);
+    for song in &mut songs {
+        if let Some(video) = videos
+            .iter()
+            .find(|v| !song.video_id.is_empty() && v.id == song.video_id)
+        {
+            song.video_duration = video.duration;
+        }
+    }
+    for video in &mut videos {
+        if let Some(song) = songs
+            .iter()
+            .find(|s| !video.song_id.is_empty() && s.id == video.song_id)
+        {
+            video.song_duration = song.duration;
+        }
+    }
+    (songs, videos)
+}
+
+/// The source's own "this cannot be shown now" for a page: `{ error, retry_after }`.
+fn page_error(value: &Value) -> Option<crate::sources::SourceError> {
+    let message = value["error"].as_str().filter(|m| !m.trim().is_empty())?;
+    Some(crate::sources::SourceError {
+        message: message.trim().to_string(),
+        retry_after: value["retry_after"]
+            .as_f64()
+            .filter(|s| s.is_finite() && *s > 0.)
+            .map(|s| s.ceil() as u64),
+    })
+}
+
 fn song_from(source: &ItemSource, value: &Value) -> Option<CatalogueSong> {
+    if is_video_item(value) {
+        return None;
+    }
     let song = CatalogueSong {
         source: source.clone(),
         id: text(value, "id")?,
@@ -609,6 +753,8 @@ fn song_from(source: &ItemSource, value: &Value) -> Option<CatalogueSong> {
         disc: number(value, "disc") as i64,
         format: text(value, "format").unwrap_or_default().to_lowercase(),
         explicit: value["explicit"].as_bool().unwrap_or(false),
+        video_id: text(value, "video_id").unwrap_or_default(),
+        video_duration: 0.,
     };
     (!song.id.is_empty() && !song.title.is_empty()).then_some(song)
 }
@@ -654,38 +800,46 @@ fn songs(source: &ItemSource, value: &Value, key: &str) -> Vec<CatalogueSong> {
 }
 
 pub fn parse_search(source: &ItemSource, value: &Value) -> SearchResults {
+    let (songs, videos) = songs_and_videos(source, value, "songs");
     SearchResults {
-        songs: songs(source, value, "songs"),
+        songs,
         albums: list(value, "albums", |v| album_from(source, v)),
         artists: list(value, "artists", |v| artist_from(source, v)),
         playlists: list(value, "playlists", |v| playlist_from(source, v)),
         more: value["more"].as_bool().unwrap_or(false),
+        videos,
     }
 }
 
 pub fn parse_album(source: &ItemSource, value: &Value) -> Result<AlbumPage> {
+    let (songs, videos) = songs_and_videos(source, value, "songs");
     Ok(AlbumPage {
         album: album_from(source, value).ok_or_else(|| anyhow!("The source gave no album"))?,
-        songs: songs(source, value, "songs"),
+        songs,
+        videos,
     })
 }
 
 pub fn parse_artist(source: &ItemSource, value: &Value) -> Result<ArtistPage> {
+    let (songs, videos) = songs_and_videos(source, value, "songs");
     Ok(ArtistPage {
         artist: artist_from(source, value).ok_or_else(|| anyhow!("The source gave no artist"))?,
-        songs: songs(source, value, "songs"),
+        songs,
         albums: list(value, "albums", |v| album_from(source, v)),
         singles: list(value, "singles", |v| album_from(source, v)),
         related: list(value, "related", |v| artist_from(source, v)),
+        videos,
     })
 }
 
 pub fn parse_playlist(source: &ItemSource, value: &Value) -> Result<PlaylistPage> {
+    let (songs, videos) = songs_and_videos(source, value, "songs");
     Ok(PlaylistPage {
         playlist: playlist_from(source, value)
             .ok_or_else(|| anyhow!("The source gave no playlist"))?,
-        songs: songs(source, value, "songs"),
+        songs,
         more: value["more"].as_bool().unwrap_or(false),
+        videos,
     })
 }
 
@@ -696,17 +850,20 @@ pub fn parse_home(source: &ItemSource, value: &Value) -> HomePage {
         .map(|list| {
             list.iter()
                 .filter_map(|shelf| {
+                    let (songs, videos) = songs_and_videos(source, shelf, "songs");
                     let shelf = Shelf {
                         title: text(shelf, "title").unwrap_or_default(),
-                        songs: songs(source, shelf, "songs"),
+                        songs,
                         albums: self::list(shelf, "albums", |v| album_from(source, v)),
                         artists: self::list(shelf, "artists", |v| artist_from(source, v)),
                         playlists: self::list(shelf, "playlists", |v| playlist_from(source, v)),
+                        videos,
                     };
                     let empty = shelf.songs.is_empty()
                         && shelf.albums.is_empty()
                         && shelf.artists.is_empty()
-                        && shelf.playlists.is_empty();
+                        && shelf.playlists.is_empty()
+                        && shelf.videos.is_empty();
                     (!empty).then_some(shelf)
                 })
                 .take(MAX_SHELVES)
@@ -804,11 +961,23 @@ impl PluginCatalogue {
         Self { host, info, tag }
     }
 
+    /// Ask the plugin one of its page functions. What it says when it cannot answer (an error
+    /// it throws, or `{ error, retry_after }`) is its own sentence, shown as it is.
     fn ask(&self, function: &'static str, can: bool, args: Vec<Value>) -> Result<Value> {
         if !can {
             bail!("{} cannot do that", self.info.name);
         }
-        self.host.catalogue_call(&self.info.id, function, args)
+        let value = self
+            .host
+            .catalogue_call(&self.info.id, function, args)
+            .map_err(|error| crate::sources::SourceError {
+                message: format!("{error:#}"),
+                retry_after: None,
+            })?;
+        if let Some(error) = page_error(&value) {
+            return Err(error.into());
+        }
+        Ok(value)
     }
 }
 
@@ -875,6 +1044,10 @@ impl Catalogue for PluginCatalogue {
     fn library(&self, page: u32) -> Result<LibraryPage> {
         let value = self.ask("library", self.info.capabilities.library, vec![page.into()])?;
         Ok(parse_library(&self.tag, &value))
+    }
+    fn video(&self, id: &str) -> Result<crate::video::VideoLinks> {
+        let value = self.ask("video", self.info.capabilities.video, vec![id.into()])?;
+        crate::video::parse_video(&value)
     }
 }
 
@@ -982,10 +1155,31 @@ pub fn resolve(
     failed: Option<u16>,
 ) -> Option<Result<Resolved>> {
     let catalogue = self::source(host, source)?;
+    if let Some(video) = id.strip_prefix(crate::video::PREFIX) {
+        return Some(resolve_video(&*catalogue, source, video));
+    }
     Some(catalogue.stream(id, failed).map(|stream| match stream {
         Stream::Link(link) => Resolved::Link(link),
         Stream::Outside { player, id } => Resolved::Outside { player, id },
     }))
+}
+
+/// How a music video plays: its own sound through Needle's engine (a link, as a song's), its
+/// picture kept for the app. Asked again (an expired or refused sound link), the picture comes
+/// fresh too. A video with only picture and sound in one file, or an app that can only play
+/// them together, is an outside stream for the video player (not built).
+pub fn resolve_video(catalogue: &dyn Catalogue, source: &str, id: &str) -> Result<Resolved> {
+    let links = catalogue.video(id)?;
+    crate::video::keep(source, id, &links);
+    match links.sound {
+        Some(sound) if crate::video::shape() != crate::video::Shape::Together => {
+            Ok(Resolved::Link(sound))
+        }
+        _ => Ok(Resolved::Outside {
+            player: crate::video::OUTSIDE_PLAYER.into(),
+            id: catalogue_id(source, id),
+        }),
+    }
 }
 
 /// The name of a catalogue item across the bridges: `<source id>:<service id>`.
@@ -999,8 +1193,48 @@ pub fn parse_catalogue_id(name: &str) -> Option<(&str, &str)> {
         .filter(|(s, i)| !s.is_empty() && !i.is_empty())
 }
 
-/// A library track for a catalogue song (not stored): it plays through its source.
+/// A library track for a catalogue song (not stored): it plays through its source. It keeps the
+/// source's artist and album ids and its music video's id.
 pub fn song_track(song: &CatalogueSong) -> Track {
+    let mut track = song_track_plain(song);
+    let ids = crate::model::CatalogueIds {
+        artist_id: song.artist_id.clone(),
+        album_id: song.album_id.clone(),
+        video_id: song.video_id.clone(),
+        other_length: song.video_duration,
+        ..Default::default()
+    };
+    if ids != crate::model::CatalogueIds::default() {
+        track.catalogue = Some(ids);
+    }
+    track
+}
+
+/// A queue item for a music video (never a library row): its sound plays through its source
+/// (`video(id)`), and it knows its song.
+pub fn video_track(video: &CatalogueVideo) -> Track {
+    let mut track = crate::sources::to_track(
+        &video.source.id,
+        &crate::sources::Song {
+            id: format!("{}{}", crate::video::PREFIX, video.id),
+            title: video.title.clone(),
+            artist: video.artist.clone(),
+            duration: video.duration,
+            ..Default::default()
+        },
+        chrono::Utc::now().timestamp(),
+    );
+    track.catalogue = Some(crate::model::CatalogueIds {
+        artist_id: video.artist_id.clone(),
+        song_id: video.song_id.clone(),
+        other_length: video.song_duration,
+        picture: video.cover.clone(),
+        ..Default::default()
+    });
+    track
+}
+
+fn song_track_plain(song: &CatalogueSong) -> Track {
     crate::sources::to_track(
         &song.source.id,
         &crate::sources::Song {

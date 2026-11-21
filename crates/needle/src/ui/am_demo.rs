@@ -135,6 +135,8 @@ const TITLES: [&str; 18] = [
 fn song(n: usize) -> CatalogueSong {
     let (album, artist, year) = ALBUMS[n % ALBUMS.len()];
     CatalogueSong {
+        video_id: String::new(),
+        video_duration: 0.,
         source: source(),
         id: format!("demo{}", 1000 + n),
         title: TITLES[n % TITLES.len()].into(),
@@ -272,6 +274,7 @@ impl Catalogue for Fake {
             id: am::ID.into(),
             name: am::NAME.into(),
             capabilities: Capabilities {
+                video: false,
                 search: true,
                 album: true,
                 artist: true,
@@ -298,6 +301,7 @@ impl Catalogue for Fake {
             songs = (0..5).map(song).collect();
         }
         Ok(SearchResults {
+            videos: vec![],
             songs,
             albums: (0..4).map(album).collect(),
             artists: vec![artist("Juniper Hale", 0), artist("Ostra Wilde", 2)],
@@ -312,6 +316,7 @@ impl Catalogue for Fake {
             .filter(|s| s.album == ALBUMS[n].0)
             .collect();
         Ok(AlbumPage {
+            videos: vec![],
             album: album(n),
             songs,
         })
@@ -323,6 +328,7 @@ impl Catalogue for Fake {
             .find(|a| format!("artist-{}", a.len()) == id)
             .unwrap_or("Juniper Hale");
         Ok(ArtistPage {
+            videos: vec![],
             artist: artist(name, 0),
             songs: (0..18).map(song).filter(|s| s.artist == name).collect(),
             albums: (0..6).map(album).filter(|a| a.artist == name).collect(),
@@ -333,6 +339,7 @@ impl Catalogue for Fake {
     fn playlist(&self, id: &str, _page: u32) -> Result<PlaylistPage> {
         let n: usize = id.trim_start_matches("p.demo").parse().unwrap_or(0);
         Ok(PlaylistPage {
+            videos: vec![],
             playlist: playlist(n),
             songs: (0..12).map(|i| song(i * 5 + n)).collect(),
             more: false,

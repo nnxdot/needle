@@ -611,6 +611,10 @@ pub fn set_stream_only(source: &str, on: bool) {
 
 /// Whether a song comes from a source whose songs only stream.
 pub fn is_stream_only(track: &Track) -> bool {
+    // A music video only streams, whatever its source.
+    if crate::video::is_video(track) {
+        return true;
+    }
     track.source().is_some_and(|(source, _)| {
         STREAM_ONLY
             .read()
