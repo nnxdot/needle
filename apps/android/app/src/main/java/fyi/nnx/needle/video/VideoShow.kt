@@ -16,6 +16,9 @@ import kotlinx.coroutines.flow.StateFlow
  * stopped (no decoding, no request) and the sound goes on. Back in front, the picture comes back
  * at the clock's place, with its last frame (or the cover) until then.
  */
+// The views are held only while a screen shows them (detach takes each away), and the engine is
+// released when none is left: nothing outlives the screen that holds it.
+@android.annotation.SuppressLint("StaticFieldLeak")
 object VideoShow {
     /** What the screen shows of the picture now. */
     data class Shown(

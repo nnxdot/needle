@@ -1,7 +1,7 @@
 package fyi.nnx.needle.video
 
 import android.content.Context
-import android.net.Uri
+import androidx.core.net.toUri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -162,7 +162,7 @@ class PictureEngine(
             .setReadTimeoutMs(8000)
             .setTransferListener(Counter)
         // Every request goes to the link now (a fresh one after a refusal or its end).
-        val source = ResolvingDataSource.Factory(http) { spec -> spec.withUri(Uri.parse(link.url)) }
+        val source = ResolvingDataSource.Factory(http) { spec -> spec.withUri(link.url.toUri()) }
         val media = ProgressiveMediaSource.Factory(source, androidx.media3.extractor.ExtractorsFactory { arrayOf(FragmentedMp4Extractor()) })
             .setLoadErrorHandlingPolicy(Policy)
             .createMediaSource(MediaItem.fromUri(link.url))

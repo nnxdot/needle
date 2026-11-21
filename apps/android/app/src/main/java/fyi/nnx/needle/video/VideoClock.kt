@@ -59,11 +59,7 @@ object VideoClock : ClockListener {
     }
 
     /** Where the clock is at host time `now` (nanoseconds). */
-    fun at(c: PlaybackClock, now: Long = System.nanoTime()): Double {
-        if (!c.playing || c.waiting) return c.position
-        val since = (now - c.atNs.toLong()).coerceAtLeast(0L) / 1e9
-        return c.position + since * c.rate
-    }
+    fun at(c: PlaybackClock, now: Long = System.nanoTime()): Double = clockAt(c, now)
 
     /** Where the sound is now, as heard: the frame of this time shows. */
     fun heard(): Double = clock.let { at(it) - it.outputLatency }
@@ -78,4 +74,14 @@ object VideoClock : ClockListener {
             !info.isEncoder && info.supportedTypes.any { it.equals("video/avc", ignoreCase = true) }
         }
     }.getOrDefault(false)
+}
+
+/**
+ * Where Needle's clock is at host time `now` (nanoseconds, `System.nanoTime()`): its place at
+ * `at_ns`, moved on by the time since at its rate; standing while paused or waiting.
+ */
+fun clockAt(c: PlaybackClock, now: Long): Double {
+    if (!c.playing || c.waiting) return c.position
+    val since = (now - c.atNs.toLong()).coerceAtLeast(0L) / 1e9
+    return c.position + since * c.rate
 }

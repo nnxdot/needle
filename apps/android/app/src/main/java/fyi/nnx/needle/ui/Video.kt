@@ -68,7 +68,6 @@ import fyi.nnx.needle.core.Song
 import fyi.nnx.needle.video.VideoClock
 import fyi.nnx.needle.video.VideoShow
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 
 /**
@@ -184,7 +183,7 @@ fun VersionSwitch(modifier: Modifier = Modifier) {
     // The side pressed, until the core's switch is done (or turned round, or failed).
     var pressed by remember { mutableStateOf<Boolean?>(null) }
     var seen by remember { mutableStateOf(false) }
-    var pressedAt by remember { mutableStateOf(0L) }
+    var pressedAt by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
     LaunchedEffect(state, isVideo, pressed) {
         val p = pressed ?: return@LaunchedEffect
         if (state != "none") seen = true
@@ -244,7 +243,7 @@ fun VersionSwitch(modifier: Modifier = Modifier) {
 @Composable
 private fun Breathing() {
     val reduce = reduceMotion()
-    val a = if (reduce) remember { mutableStateOf(0.7f) }.value else androidx.compose.animation.core.rememberInfiniteTransition(label = "getting ready").animateFloat(
+    val a = if (reduce) 0.7f else androidx.compose.animation.core.rememberInfiniteTransition(label = "getting ready").animateFloat(
         0.35f, 1f,
         androidx.compose.animation.core.infiniteRepeatable(tween(900), androidx.compose.animation.core.RepeatMode.Reverse),
         label = "breath",
@@ -325,13 +324,6 @@ fun videoKind(kind: String): String = when (kind.trim().lowercase()) {
 fun playSourceVideos(videos: List<CatalogueVideo>, start: Int) {
     if (videos.isEmpty()) return
     core.playCatalogueVideos(videos, start.coerceIn(0, videos.size - 1).toUInt())
-    if (fyi.nnx.needle.BuildConfig.DEBUG) NeedleApp.instance.scope.launch {
-        repeat(4) {
-            kotlinx.coroutines.delay(700)
-            val p = core.playback()
-            fyi.nnx.needle.video.PictureEngine.note("play videos: ${videos.size} from $start; now ${p.current?.id} video=${p.current?.isVideo} playing=${p.playing} loading=${p.loading} error=${p.error}")
-        }
-    }
 }
 
 /**
