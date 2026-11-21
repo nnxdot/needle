@@ -276,6 +276,14 @@ struct RootView: View {
         .task { await StreamingChecks.shared.run(store) }
         // Test builds: needle://test?root=1: every tab back to its first page.
         .onReceive(NotificationCenter.default.publisher(for: .testRoot)) { _ in paths = [:]; opened = [:] }
+        // Test builds with -frame-watch: frame times while the full player opens and closes.
+        .onChange(of: window.showPlayer) { _, on in FrameWatch.shared.core = store.core; FrameWatch.shared.begin(on ? "open" : "close") }
+        .overlay(alignment: .topTrailing) {
+            if CommandLine.arguments.contains("-frame-watch") {
+                Text(FrameWatch.shared.text).font(.system(size: 2)).opacity(0.05).allowsHitTesting(false)
+                    .accessibilityIdentifier("frame-watch")
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .testTab)) { note in
             if let name = note.object as? String, let next = ["home": Place.home, "search": .search, "library": .library][name] { place = next }
         }

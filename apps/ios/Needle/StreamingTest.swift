@@ -450,6 +450,15 @@ extension Store {
                     try? await Task.sleep(for: .seconds(2))
                     NotificationCenter.default.post(name: .testSearch, object: value)
                 }
+            case "play-source":
+                // A plugin's song through Needle's own engine (the test server's audio is silence).
+                let id = value
+                Task {
+                    try? await Task.sleep(for: .seconds(5))
+                    if let group = await load({ try $0.catalogueSearchSource(source: id, query: "harbour", page: 0) }), !group.songs.isEmpty {
+                        streaming.play(group.songs, from: 0)
+                    }
+                }
             case "link-sheet":
                 UserDefaults.standard.set(value, forKey: "plugin-link")
                 window.opening = .plugins
@@ -511,5 +520,69 @@ extension Notification.Name {
     /// Test builds: a tab (needle://test?tab=home), and Search's words (search=…).
     static let testTab = Notification.Name("needle-test-tab")
     static let testSearch = Notification.Name("needle-test-search")
+}
+#endif
+
+#if DEBUG
+/// Test builds: frame times while the full player opens and closes (DESIGN part 17). From the
+/// screen's own frame clock (CADisplayLink): for one second after the change, the longest frame
+/// and how many frames took more than two frame times. A UI test reads "frame-watch".
+@MainActor @Observable
+final class FrameWatch {
+    static let shared = FrameWatch()
+    private(set) var text = "frames:"
+    @ObservationIgnored private var link: CADisplayLink?
+    @ObservationIgnored private var last: CFTimeInterval = 0
+    @ObservationIgnored private var start: CFTimeInterval = 0
+    @ObservationIgnored private var worst: CFTimeInterval = 0
+    @ObservationIgnored private var long = 0
+    @ObservationIgnored private var frames = 0
+    @ObservationIgnored private var what = ""
+    @ObservationIgnored private var target: Target?
+
+    private final class Target: NSObject {
+        weak var watch: FrameWatch?
+        @objc func tick(_ link: CADisplayLink) { MainActor.assumeIsolated { watch?.tick(link) } }
+    }
+
+    func begin(_ name: String) {
+        guard CommandLine.arguments.contains("-frame-watch") else { return }
+        link?.invalidate()
+        let t = Target()
+        t.watch = self
+        target = t
+        let l = CADisplayLink(target: t, selector: #selector(Target.tick(_:)))
+        l.add(to: .main, forMode: .common)
+        link = l
+        what = name
+        last = 0
+        start = CACurrentMediaTime()
+        worst = 0
+        long = 0
+        frames = 0
+    }
+
+    fileprivate func tick(_ link: CADisplayLink) {
+        let now = link.timestamp
+        let budget = link.targetTimestamp - link.timestamp
+        if last > 0 {
+            let gap = now - last
+            frames += 1
+            worst = max(worst, gap)
+            if gap > 2 * max(budget, 1.0 / 120) { long += 1 }
+        }
+        last = now
+        if now - start >= 1.0 {
+            link.invalidate()
+            self.link = nil
+            let line = String(format: "%@: worst %.0f ms, %d of %d frames over two frame times (frame %.1f ms)",
+                              what, worst * 1000, long, frames, budget * 1000)
+            text += "\n" + line
+            core?.logInfo(message: "Frame watch: " + line)
+        }
+    }
+
+    /// The core, for the log line.
+    @ObservationIgnored var core: Needle?
 }
 #endif
