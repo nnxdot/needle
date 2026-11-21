@@ -3014,6 +3014,15 @@ impl AppView {
 
     /// Play everything the current view matches — across pages — starting at `index` of the shown page.
     fn play_view(&mut self, index: usize, shuffle: bool, cx: &mut Context<Self>) {
+        // A source's song not out yet does not start.
+        if !shuffle
+            && self
+                .tracks
+                .get(index)
+                .is_some_and(|t| catalogue_ui::not_out(&t.id))
+        {
+            return;
+        }
         let reason = if shuffle {
             format!("Shuffled · {}", self.reason(cx))
         } else {
@@ -3032,7 +3041,7 @@ impl AppView {
             if !shuffle {
                 // Keep earlier tracks in the list so Repeat all comes back round to them.
                 let first = tracks.get(start).map(|t| t.id.clone());
-                tracks.retain(|t| !t.missing);
+                tracks.retain(|t| !t.missing && !catalogue_ui::not_out(&t.id));
                 let start = first
                     .and_then(|id| tracks.iter().position(|t| t.id == id))
                     .unwrap_or(tracks.len());
@@ -3059,7 +3068,7 @@ impl AppView {
             } else {
                 tracks.drain(start.min(tracks.len())..).collect()
             };
-            tracks.retain(|t| !t.missing);
+            tracks.retain(|t| !t.missing && !catalogue_ui::not_out(&t.id));
             let items = tracks
                 .into_iter()
                 .map(|track| QueueItem {

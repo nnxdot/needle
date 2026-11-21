@@ -1124,6 +1124,95 @@ async fn colours_run(
     let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
 }
 
+/// A source's artist page (Part B): its songs not out yet greyed, Play and Shuffle from all
+/// its songs (none not out), "Single" / "EP", the "Appears on" shelf.
+async fn artist_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::Path) {
+    let page = Page::Catalogue {
+        source: "sample-catalogue".into(),
+        kind: super::catalogue_ui::CatKind::Artist,
+        id: "ar0".into(),
+        title: "Field Choir".into(),
+    };
+    let _ = view.update_in(cx, |v, window, cx| {
+        v.big = false;
+        v.navigate(page, window, cx)
+    });
+    sleep(cx, 3.).await;
+    if let Ok(l) = view.update(cx, |v, _| {
+        let top: Vec<String> = v
+            .artist_view
+            .top
+            .iter()
+            .map(|t| {
+                format!(
+                    "{}{}",
+                    t.title,
+                    if super::catalogue_ui::not_out(&t.id) {
+                        " (not out)"
+                    } else {
+                        ""
+                    }
+                )
+            })
+            .collect();
+        let groups: Vec<String> = v
+            .groups
+            .iter()
+            .map(|g| format!("{} [{}]", g.title, g.subtitle))
+            .collect();
+        let appears: Vec<String> = v
+            .artist_view
+            .appears_on
+            .iter()
+            .map(|g| g.title.clone())
+            .collect();
+        format!("top: {top:?}; albums: {groups:?}; appears on: {appears:?}")
+    }) {
+        log(dir, l);
+    }
+    shot(cx, dir, "artist-source-top").await;
+    let _ = view.update(cx, |v, cx| {
+        v.artist_scroll
+            .set_offset(gpui::point(gpui::px(0.), gpui::px(-640.)));
+        cx.notify();
+    });
+    sleep(cx, 1.).await;
+    shot(cx, dir, "artist-source-albums").await;
+    for shuffle in [false, true] {
+        let _ = view.update(cx, |v, _| v.play_source_artist(shuffle));
+        let _ = wait(view, cx, Duration::from_secs(10), |v, _| {
+            v.playback.current.as_ref().map(|_| ())
+        })
+        .await;
+        sleep(cx, 1.).await;
+        if let Ok(l) = view.update(cx, |v, _| {
+            let all: Vec<String> = v
+                .playback
+                .current
+                .iter()
+                .chain(v.playback.queue.iter())
+                .map(|i| i.track.title.clone())
+                .collect();
+            let out = v
+                .playback
+                .current
+                .iter()
+                .chain(v.playback.queue.iter())
+                .filter(|i| super::catalogue_ui::not_out(&i.track.id))
+                .count();
+            format!(
+                "{}: {} in the queue, not out among them: {out}: {all:?}",
+                if shuffle { "Shuffle" } else { "Play" },
+                all.len()
+            )
+        }) {
+            log(dir, l);
+        }
+        let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
+        sleep(cx, 0.5).await;
+    }
+}
+
 /// A song, its video and back, to the end: the history shows one play, of the song (DESIGN
 /// part 14), and what the bar shows as the video's title.
 async fn history_run(
@@ -1734,6 +1823,10 @@ async fn switch_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::P
     }
     if plan == "time-text" {
         time_text_run(view, cx, dir, &songs).await;
+        return;
+    }
+    if plan == "artist" {
+        artist_run(view, cx, dir).await;
         return;
     }
     if plan == "history" {
