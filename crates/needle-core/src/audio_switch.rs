@@ -1617,4 +1617,66 @@ mod tests {
         assert_ne!(active(&s), video.track.id);
         assert_eq!(s.rig.state().switch, SwitchState::None);
     }
+
+    /// "Now playing" from a real player (the silent fake output), by the one rule every app
+    /// uses: a source song once; its switch to the video and back nothing again; the next song
+    /// (a file) once; a file that cannot be read nothing.
+    #[test]
+    fn now_playing_goes_out_once_per_play() {
+        let mut s = setup();
+        let (song, video) = pair_items_as("120", 30.);
+        let mut missing = s.rig.items(&["missing"]).remove(0);
+        missing.track.path = "Z:/not/here.flac".into();
+        missing.track.title = "Not Here".into();
+        let mut list = vec![song.clone()];
+        list.extend(s.rig.items(&["next"]));
+        s.rig.run(Command::PlayAt(list, 0));
+        let settings = Settings {
+            lastfm_enabled: true,
+            listenbrainz_enabled: true,
+            ..Default::default()
+        };
+        let turn = std::cell::RefCell::new(crate::integrations::NowPlayingTurn::default());
+        let told = std::cell::RefCell::new(Vec::<String>::new());
+        let watch = |w: &Worker| {
+            let state = w.state.lock().unwrap().clone();
+            if let Some(song) = turn.borrow_mut().next(&state, &settings) {
+                told.borrow_mut().push(song.title);
+            }
+        };
+        let active =
+            |w: &Worker, id: &str| w.queue.active.as_ref().is_some_and(|i| i.track.id == id);
+        s.rig.until("the song", |w| {
+            watch(w);
+            active(w, &song.track.id) && w.playing && w.loading.is_none()
+        });
+        s.rig.run(Command::SwitchVersion);
+        s.rig.until("the video", |w| {
+            watch(w);
+            active(w, &video.track.id)
+        });
+        s.rig.run(Command::SwitchVersion);
+        s.rig.until("the song again", |w| {
+            watch(w);
+            active(w, &song.track.id)
+        });
+        s.rig.until("the next song", |w| {
+            watch(w);
+            active(w, "next") && w.loading.is_none()
+        });
+        for _ in 0..20 {
+            s.rig.worker.tick().unwrap();
+            watch(&s.rig.worker);
+        }
+        assert_eq!(*told.borrow(), ["Girls", "next"], "once per play");
+        // A file that cannot be read: nothing for it.
+        told.borrow_mut().clear();
+        s.rig.run(Command::PlayAt(vec![missing], 0));
+        for _ in 0..200 {
+            s.rig.worker.tick().unwrap();
+            watch(&s.rig.worker);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(told.borrow().is_empty(), "{:?}", told.borrow());
+    }
 }

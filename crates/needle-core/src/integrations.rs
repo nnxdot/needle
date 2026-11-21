@@ -1088,6 +1088,101 @@ impl NowPlaying {
     }
 }
 
+/// When "now playing" goes out, for every app (the phones, the Mac; the Windows app has the same
+/// rule in `ui/discord.rs`): once per play, a song and its music video being one play
+/// (`video::listen_key`), so a Song | Video switch sends nothing again; again when it plays
+/// after a pause; never while the item is still loading or has failed (a song that never starts
+/// sends nothing); only while Last.fm or ListenBrainz is on.
+#[derive(Debug, Default)]
+pub struct NowPlayingTurn {
+    sent: Option<String>,
+}
+
+impl NowPlayingTurn {
+    /// What to send now for this playback state, if anything.
+    pub fn next(
+        &mut self,
+        state: &crate::audio::PlaybackState,
+        settings: &crate::model::Settings,
+    ) -> Option<NowPlaying> {
+        // Still opening (a song, a switch getting ready), or it failed: wait; what was sent stays.
+        if state.loading || state.error.is_some() {
+            return None;
+        }
+        let on = settings.lastfm_enabled || settings.listenbrainz_enabled;
+        let track = state
+            .current
+            .as_ref()
+            .filter(|_| on && state.playing)
+            .map(|c| &c.track);
+        let key = track.map(crate::video::listen_key);
+        if key == self.sent {
+            return None;
+        }
+        self.sent = key;
+        // A video of a song goes out as the song.
+        track.map(NowPlaying::of)
+    }
+}
+
+/// Follows playback and tells Last.fm and ListenBrainz what plays (see [`NowPlayingTurn`]), on a
+/// thread of its own: it never holds up playback, and a failure goes to the log only (nothing is
+/// shown, nothing is retried). Stops when dropped.
+pub struct NowPlayingWorker {
+    stop: crossbeam_channel::Sender<()>,
+}
+
+impl NowPlayingWorker {
+    pub fn start(player: crate::audio::Player, library: Library) -> Self {
+        Self::start_with(
+            move || player.state(),
+            library,
+            Duration::from_secs(1),
+            |settings, song| {
+                std::thread::spawn(move || {
+                    let credentials = Credentials::load();
+                    if let Err(error) = send_now_playing(&settings, &credentials, &song) {
+                        crate::logfile::error(format!("Now playing: {error:#}"));
+                    }
+                });
+            },
+        )
+    }
+
+    /// `start` with its parts given (tests).
+    pub(crate) fn start_with(
+        state: impl Fn() -> crate::audio::PlaybackState + Send + 'static,
+        library: Library,
+        every: Duration,
+        send: impl Fn(crate::model::Settings, NowPlaying) + Send + 'static,
+    ) -> Self {
+        let (stop, receiver) = crossbeam_channel::bounded(1);
+        std::thread::spawn(move || {
+            let mut turn = NowPlayingTurn::default();
+            loop {
+                // The listener's settings as they are now (a service turned off sends nothing).
+                let settings = library.settings().unwrap_or_default();
+                if let Some(song) = turn.next(&state(), &settings) {
+                    send(settings, song);
+                }
+                if !matches!(
+                    receiver.recv_timeout(every),
+                    Err(crossbeam_channel::RecvTimeoutError::Timeout)
+                ) {
+                    break;
+                }
+            }
+        });
+        Self { stop }
+    }
+}
+
+impl Drop for NowPlayingWorker {
+    fn drop(&mut self) {
+        let _ = self.stop.try_send(());
+    }
+}
+
 /// Tell each turned-on service what is playing. Errors are only returned, not queued.
 pub fn send_now_playing(
     settings: &crate::model::Settings,
@@ -1962,6 +2057,177 @@ mod tests {
             crate::video::listen_key(&song),
             crate::video::listen_key(&video)
         );
+        *TEST_SERVICES.lock().unwrap() = None;
+    }
+
+    /// The phones' and the Mac's "now playing": the worker follows playback and sends once per
+    /// play to the fake Last.fm and ListenBrainz, with the song's names (a video of a song as
+    /// the song); a switch to the video sends nothing; a pause and play again sends again; a
+    /// song still loading or failed sends nothing; each service by its own setting; all off,
+    /// nothing.
+    #[test]
+    fn the_worker_says_now_playing_once_per_play() {
+        use crate::audio::{PlaybackState, QueueItem};
+        let _turn = services_turn();
+        let services = fake_services();
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path().join("library")).unwrap();
+        let only = |lastfm: bool, brainz: bool| {
+            library
+                .update_settings(|s| {
+                    s.lastfm_enabled = lastfm;
+                    s.listenbrainz_enabled = brainz;
+                    s.scrobble_corrections = false;
+                })
+                .unwrap()
+        };
+        only(true, true);
+        let song = crate::catalogue::song_track(&crate::catalogue::CatalogueSong {
+            source: crate::catalogue::ItemSource::plain("now-playing-test"),
+            id: "s1".into(),
+            title: "BANG BANG".into(),
+            artist: "IVE".into(),
+            album: "REVIVE+".into(),
+            duration: 179.,
+            video_id: "v1".into(),
+            ..Default::default()
+        });
+        let mut video = crate::video::other_version(&song).unwrap();
+        video.title = "IVE 'BANG BANG' MV".into();
+        crate::video::fill_from_song(&mut video, &song);
+        let state: std::sync::Arc<Mutex<PlaybackState>> = Default::default();
+        let set = |track: Option<&crate::model::Track>, playing: bool, loading: bool| {
+            let mut s = state.lock().unwrap();
+            s.current = track.map(|t| QueueItem {
+                track: t.clone(),
+                reason: String::new(),
+            });
+            s.playing = playing;
+            s.loading = loading;
+            s.error = None;
+        };
+        // How many times the worker has read the state: a wait is two whole turns after a change
+        // (its sends are done by then; they are made on its own thread here).
+        let reads: std::sync::Arc<std::sync::atomic::AtomicUsize> = Default::default();
+        let (read, count) = (state.clone(), reads.clone());
+        let worker = NowPlayingWorker::start_with(
+            move || {
+                let now = read.lock().unwrap().clone();
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                now
+            },
+            library.clone(),
+            Duration::from_millis(5),
+            |settings, song| {
+                let _ = send_now_playing(&settings, &fake_credentials(), &song);
+            },
+        );
+        let wait = || {
+            let from = reads.load(std::sync::atomic::Ordering::SeqCst);
+            let start = Instant::now();
+            while reads.load(std::sync::atomic::Ordering::SeqCst) < from + 3 {
+                assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "the worker turns"
+                );
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let sent = || {
+            let seen = services.seen.lock().unwrap().clone();
+            services.seen.lock().unwrap().clear();
+            seen
+        };
+        let titles = |seen: &[(String, String)]| -> Vec<String> {
+            seen.iter()
+                .filter(|(p, _)| p.starts_with("/lastfm"))
+                .map(|(_, b)| field(b, "track").unwrap_or_default())
+                .collect()
+        };
+        // Loading: nothing yet. Playing: once, to both, with the song's names.
+        set(Some(&song), true, true);
+        wait();
+        assert!(sent().is_empty(), "not while it loads");
+        set(Some(&song), true, false);
+        wait();
+        let seen = sent();
+        assert_eq!(titles(&seen), ["BANG BANG"]);
+        let lastfm = seen.iter().find(|(p, _)| p.starts_with("/lastfm")).unwrap();
+        assert_eq!(
+            field(&lastfm.1, "method").as_deref(),
+            Some("track.updateNowPlaying")
+        );
+        assert_eq!(field(&lastfm.1, "artist").as_deref(), Some("IVE"));
+        assert_eq!(field(&lastfm.1, "album").as_deref(), Some("REVIVE+"));
+        assert!(
+            seen.iter()
+                .any(|(p, b)| p.starts_with("/listenbrainz") && b.contains("playing_now"))
+        );
+        // A switch to the video (it gets ready, then plays): nothing again.
+        set(Some(&song), true, true);
+        wait();
+        set(Some(&video), true, false);
+        wait();
+        set(Some(&song), true, false);
+        wait();
+        assert!(sent().is_empty(), "a switch sends nothing");
+        // Paused, then playing again: said again (as the Windows app does).
+        set(Some(&song), false, false);
+        wait();
+        set(Some(&song), true, false);
+        wait();
+        assert_eq!(titles(&sent()), ["BANG BANG"]);
+        // A video of a song played on its own: the song's names, never the upload's title.
+        set(None, false, false);
+        wait();
+        set(Some(&video), true, false);
+        wait();
+        assert_eq!(titles(&sent()), ["BANG BANG"]);
+        // A song that fails to start: nothing.
+        let failed = crate::model::Track {
+            id: "failed".into(),
+            title: "Never Played".into(),
+            artist: "Nobody".into(),
+            ..Default::default()
+        };
+        set(Some(&failed), true, true);
+        wait();
+        {
+            let mut s = state.lock().unwrap();
+            s.loading = false;
+            s.error = Some("That song is not available".into());
+        }
+        wait();
+        assert!(sent().is_empty(), "a failed song sends nothing");
+        // Each service by its own setting; both off: nothing.
+        only(false, true);
+        set(None, false, false);
+        wait();
+        set(Some(&song), true, false);
+        wait();
+        let seen = sent();
+        assert!(!seen.is_empty() && seen.iter().all(|(p, _)| p.starts_with("/listenbrainz")));
+        only(false, false);
+        set(None, false, false);
+        wait();
+        set(Some(&song), true, false);
+        wait();
+        assert!(sent().is_empty(), "off: nothing");
+        // Dropped: it stops.
+        drop(worker);
+        std::thread::sleep(Duration::from_millis(50));
+        let stopped_at = reads.load(std::sync::atomic::Ordering::SeqCst);
+        only(true, true);
+        set(None, false, false);
+        std::thread::sleep(Duration::from_millis(50));
+        set(Some(&song), true, false);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            reads.load(std::sync::atomic::Ordering::SeqCst),
+            stopped_at,
+            "stopped"
+        );
+        assert!(sent().is_empty(), "stopped");
         *TEST_SERVICES.lock().unwrap() = None;
     }
 }

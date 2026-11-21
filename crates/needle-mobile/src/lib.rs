@@ -472,6 +472,9 @@ pub struct Needle {
     plugin_state: Arc<plugins::PluginState>,
     /// Sends listens to Last.fm and ListenBrainz when they are on.
     _scrobbler: needle_core::integrations::ScrobbleWorker,
+    /// Tells Last.fm and ListenBrainz what plays now (each play once), on its own thread: no
+    /// call from the app, in the background too.
+    _now_playing: needle_core::integrations::NowPlayingWorker,
 }
 
 impl Needle {
@@ -525,6 +528,10 @@ impl Needle {
             plugins: host,
             plugin_state,
             _scrobbler: needle_core::integrations::ScrobbleWorker::start(library.clone()),
+            _now_playing: needle_core::integrations::NowPlayingWorker::start(
+                player.clone(),
+                library.clone(),
+            ),
             library,
             player,
             scan: Arc::default(),
