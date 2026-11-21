@@ -113,7 +113,8 @@ final class Streaming {
         songsByID[id] = c
         return Song(id: id, title: c.title, artist: c.artist, album: c.album, duration: c.duration, trackNumber: c.track,
                     format: c.format, artwork: c.cover.isEmpty ? nil : c.cover, rating: 0, quality: "", source: c.source,
-                    abilities: nil, isVideo: false, webUrl: c.webUrl, shownTitle: "")
+                    abilities: nil, isVideo: false, webUrl: c.webUrl, shownTitle: "", sourceItemId: c.id,
+                    sourceArtistId: c.artistId, sourceAlbumId: c.albumId)
     }
 
     func songs(_ list: [CatalogueSong]) -> [Song] { list.map(song) }
@@ -191,6 +192,20 @@ final class Streaming {
         store.played()
     }
 
+    /// "Play next" (`next`) or "Add to queue" for a source's songs, in the library or not. With
+    /// nothing playing they start to play (the core's rule). The words are the Windows app's.
+    func queue(_ list: [CatalogueSong], next: Bool) {
+        let songs = list.filter(\.playable)
+        guard !songs.isEmpty else { return }
+        list.forEach { _ = song($0) }
+        Task {
+            let n = Int(await store.load { $0.queueCatalogueSongs(songs: songs, next: next) } ?? 0)
+            guard n > 0 else { return }
+            store.message = next ? (n == 1 ? "Playing next." : "\(n) tracks play next.")
+                : (n == 1 ? "Added to the queue." : "Added \(n) tracks to the queue.")
+        }
+    }
+
     /// "Add to library": the songs become library songs (rows keep their source).
     func add(_ list: [CatalogueSong]) {
         guard !list.isEmpty else { return }
@@ -227,8 +242,22 @@ final class Streaming {
             return groups
         }
         #endif
-        let groups = await store.load { $0.catalogueSearch(query: query, page: 0) } ?? []
-        return groups.filter { ids.contains($0.source.id) }
+        var groups: [CatalogueGroup] = []
+        await withTaskGroup(of: CatalogueGroup?.self) { all in
+            for id in ids { all.addTask { [store] in await store.load { try $0.catalogueSearchSource(source: id, query: query, page: 0) } } }
+            for await group in all { if let group { groups.append(group) } }
+        }
+        // In the core's order of sources.
+        let order = sources.map(\.id)
+        return groups.sorted { (order.firstIndex(of: $0.source.id) ?? 99) < (order.firstIndex(of: $1.source.id) ?? 99) }
+    }
+
+    /// One source's search, on its own (each group shows when it comes).
+    func searchOne(_ query: String, source id: String) async -> CatalogueGroup? {
+        #if DEBUG
+        if let fake, fake.answers(id), let info = sources.first(where: { $0.id == id }) { return await fake.search(query, source: info) }
+        #endif
+        return await store.load { try $0.catalogueSearchSource(source: id, query: query, page: 0) }
     }
 
     // MARK: Home
@@ -315,11 +344,31 @@ final class Streaming {
         return inLibrary ? nil : source
     }
 
+    /// The song's ids on its source (artist, album): the core's fields on the song, what a list
+    /// said of it, else (an older library row) one `catalogue_song` request, made only now that
+    /// a link was pressed. Empty when none is known: the page then finds it by name.
+    private func sourceIDs(_ song: Song, _ source: SongSource) async -> (artist: String, album: String) {
+        var artist = song.sourceArtistId, album = song.sourceAlbumId
+        if let c = songsByID[song.id] {
+            if artist.isEmpty { artist = c.artistId }
+            if album.isEmpty { album = c.albumId }
+        }
+        if artist.isEmpty || album.isEmpty, !song.sourceItemId.isEmpty, !song.sourceItemId.hasPrefix("video:"),
+           sources.first(where: { $0.id == source.id })?.canSong == true {
+            let (s, id) = (source.id, song.sourceItemId)
+            if let found = await store.load({ try $0.catalogueSong(source: s, id: id) }) {
+                if artist.isEmpty { artist = found.artistId }
+                if album.isEmpty { album = found.albumId }
+            }
+        }
+        return (artist, album)
+    }
+
     /// Where a press on a song's artist goes.
     func artistRoute(_ song: Song) async -> Route? {
         guard !isPlaceholderArtist(song.artist) else { return nil }
         guard let source = await outsideSource(song) else { return .artist(song.artist) }
-        var id = songsByID[song.id]?.artistId ?? ""
+        var id = await sourceIDs(song, source).artist
         if id.isEmpty { id = await find("artist", named: song.artist, on: source.id) ?? "" }
         return .sourceArtist(source.id, id, song.artist)
     }
@@ -327,10 +376,11 @@ final class Streaming {
     /// Where a press on a song's album goes.
     func albumRoute(_ song: Song) async -> Route {
         guard let source = await outsideSource(song) else { return .albumOf(song.id) }
-        var id = songsByID[song.id]?.albumId ?? ""
+        let ids = await sourceIDs(song, source)
+        var id = ids.album
         if id.isEmpty { id = await find("album", named: song.album, on: source.id) ?? "" }
         let made = CatalogueAlbum(key: source.id + ":" + id, source: source, id: id, title: song.album, artist: song.artist,
-                                  artistId: songsByID[song.id]?.artistId ?? "", cover: song.artwork ?? "", year: 0, count: 0,
+                                  artistId: ids.artist, cover: song.artwork ?? "", year: 0, count: 0,
                                   webUrl: "", release: "")
         return .album(album(made))
     }

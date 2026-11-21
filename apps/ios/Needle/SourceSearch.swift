@@ -105,26 +105,16 @@ final class SourceSearch {
             try? await Task.sleep(for: .milliseconds(320))
             tick += 1
         }
-        let ids = Set(sources.map(\.id))
-        #if DEBUG
-        // Test builds: made-up Apple Music answers on their own time.
-        if let fake = streaming.fake, let apple = sources.first(where: { fake.answers($0.id) }) {
-            Task {
-                let group = await fake.search(words, source: apple)
-                arrive(group, for: words)
+        // Each source on its own (`catalogue_search_source`): its group shows when it comes.
+        await withTaskGroup(of: Void.self) { all in
+            for source in sources {
+                all.addTask { @MainActor in
+                    let group = await streaming.searchOne(words, source: source.id)
+                    // A source that gave no group (it went off meanwhile) is no longer waited for.
+                    self.arrive(group ?? CatalogueGroup(source: source, songs: [], albums: [], artists: [], playlists: [], more: false, error: nil, videos: []),
+                                for: words)
+                }
             }
-        }
-        let fakeIDs = Set(sources.filter { streaming.fake?.answers($0.id) == true }.map(\.id))
-        #else
-        let fakeIDs: Set<String> = []
-        #endif
-        let rest = ids.subtracting(fakeIDs)
-        guard !rest.isEmpty else { return }
-        let groups = await streaming.search(words, among: rest)
-        for group in groups { arrive(group, for: words) }
-        // A source that gave no group at all (it went off meanwhile) is no longer waited for.
-        for source in sources where rest.contains(source.id) && !groups.contains(where: { $0.source.id == source.id }) {
-            arrive(CatalogueGroup(source: source, songs: [], albums: [], artists: [], playlists: [], more: false, error: nil, videos: []), for: words)
         }
     }
 
