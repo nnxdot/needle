@@ -522,7 +522,7 @@ impl AppView {
                                         .items_center()
                                         .gap_1()
                                         .child(
-                                            super::widgets::display(track.title.clone(), 32.)
+                                            super::widgets::display(needle_core::video::shown_title(&track), 32.)
                                                 .max_w_full()
                                                 .truncate(),
                                         )

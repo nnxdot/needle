@@ -484,7 +484,9 @@ enum Event {
     ),
     /// Covers for the sidebar's playlists (`playlist_art`).
     PlaylistArt(std::collections::HashMap<String, Vec<String>>),
-    Lyrics(String, Option<needle_core::media::Lyrics>),
+    /// The playing item's lyrics: its id, the lyrics, and whose they are (`belongs_to`: the
+    /// item's own id, or for a video showing its song's lyrics, the song's).
+    Lyrics(String, Option<needle_core::media::Lyrics>, String),
     ArtistImage(String, Option<String>),
     ArtistImages(Vec<(String, Option<String>)>),
     /// An artist page's top songs, wide picture, and logo (white, and in dark ink).
@@ -862,6 +864,8 @@ pub struct AppView {
     home: Option<Box<needle_core::browse::Home>>,
     subfolders: Option<(String, Vec<needle_core::browse::Subfolder>)>,
     lyrics: Option<(String, Option<needle_core::media::Lyrics>)>,
+    /// Whose the shown lyrics are (an edit saves there).
+    lyrics_owner: String,
     lyric_line: Option<usize>,
     lyrics_scroll: ScrollHandle,
     /// The lyrics in the side panel, which scroll on their own.
@@ -1626,6 +1630,7 @@ impl AppView {
             home: None,
             subfolders: None,
             lyrics: None,
+            lyrics_owner: String::new(),
             lyric_line: None,
             lyrics_scroll: ScrollHandle::new(),
             panel_lyrics_scroll: ScrollHandle::new(),
@@ -2161,12 +2166,13 @@ impl AppView {
                         Err(error) => self.fail(error),
                     }
                 }
-                Event::Lyrics(id, lyrics) => {
+                Event::Lyrics(id, lyrics, owner) => {
                     // A late answer for a song that is no longer playing (a lookup started
                     // again after turning a plugin on, say) must not replace this song's.
                     let current = self.playback.current.as_ref().map(|c| &c.track.id);
                     if current.is_none_or(|current| *current == id) {
                         self.lyrics = Some((id, lyrics));
+                        self.lyrics_owner = owner;
                         self.lyric_line = None;
                     }
                 }
@@ -3163,7 +3169,18 @@ impl AppView {
             let serial = self.heart_pop.as_ref().map_or(0, |(_, n)| n + 1);
             self.heart_pop = Some((id.clone(), serial));
         }
-        for id in ids {
+        // A music video of a song: the heart and stars are the song's (one heart for both).
+        // The playing copy shows the new stars at once.
+        if let Some(item) = self
+            .playback
+            .current
+            .as_mut()
+            .filter(|c| ids.contains(&c.track.id))
+        {
+            item.track.rating = rating;
+        }
+        let ids: Vec<String> = ids.iter().map(|id| self.heart_target(id)).collect();
+        for id in &ids {
             if let Err(e) = self.library.rate(id, rating) {
                 self.fail(e.to_string());
                 return;
@@ -3184,6 +3201,21 @@ impl AppView {
             // The player's copies too: the Details panel shows the playing song from them.
             self.player.send(Command::Rated(id.clone(), rating));
         }
+    }
+
+    /// What a heart or stars on `id` act on: its own row; for a music video of a song in the
+    /// queue, the song (`video::heart_id`), as the phones do.
+    fn heart_target(&self, id: &str) -> String {
+        if self.library.track(id).ok().flatten().is_some() {
+            return id.to_string();
+        }
+        self.playback
+            .current
+            .iter()
+            .chain(self.playback.queue.iter())
+            .find(|i| i.track.id == id)
+            .and_then(|i| needle_core::video::heart_id(&self.library, &i.track))
+            .unwrap_or_else(|| id.to_string())
     }
 
     fn add_to_playlist(&mut self, playlist_id: &str, tracks: Vec<Track>) {

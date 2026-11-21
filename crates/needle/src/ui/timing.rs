@@ -34,6 +34,9 @@ pub fn bind_keys(cx: &mut App) {
 /// system.
 pub struct Timing {
     pub track: Track,
+    /// Where the timed lyrics are saved: the playing item, or for a video showing its song's
+    /// lyrics, the song (`belongs_to`).
+    pub saves_to: Track,
     pub editor: LyricTiming,
     /// Asking for the words first, when the song has none.
     pub writing: Option<Entity<InputState>>,
@@ -69,6 +72,22 @@ impl AppView {
             Some((id, lyrics)) if *id == track.id => lyrics.clone(),
             _ => None,
         };
+        // The lyrics shown are the song's (a video showing its song's): the edit is the song's.
+        let owner = self.lyrics_owner.clone();
+        let saves_to = if lyrics.is_some() && !owner.is_empty() && owner != track.id {
+            self.library
+                .track(&owner)
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| track.clone())
+        } else {
+            track.clone()
+        };
+        // Saved lyrics are a .lrc file beside the song's file: a song that streams has none.
+        if saves_to.is_streamed() || needle_core::video::is_video(&saves_to) {
+            self.notify("Lyrics are saved beside a song's file. This song streams, so its lyrics cannot be saved here yet.");
+            return;
+        }
         let editor = match &lyrics {
             Some(l) => LyricTiming::from_lyrics(l),
             None => LyricTiming::default(),
@@ -83,6 +102,7 @@ impl AppView {
         let focus = self.timing_focus.clone();
         self.timing = Some(Timing {
             track,
+            saves_to,
             editor,
             writing,
         });
@@ -145,7 +165,7 @@ impl AppView {
             cx.notify();
             return;
         };
-        match media::save_lrc(&timing.track, &lines) {
+        match media::save_lrc(&timing.saves_to, &lines) {
             Ok(path) => {
                 timing.changed = false;
                 let plain = lines

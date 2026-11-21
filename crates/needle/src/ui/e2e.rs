@@ -1090,6 +1090,68 @@ async fn colours_run(
     let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
 }
 
+/// A song, its video and back, to the end: the history shows one play, of the song (DESIGN
+/// part 14), and what the bar shows as the video's title.
+async fn history_run(
+    view: &View,
+    cx: &mut AsyncWindowContext,
+    dir: &std::path::Path,
+    songs: &[CatalogueSong],
+) {
+    let Some(song) = songs.iter().find(|s| s.video_id == "v1").cloned() else {
+        log(dir, "no song with v1");
+        return;
+    };
+    let before = view
+        .update(cx, |v, _| v.library.history(20).map(|h| h.len()).unwrap_or(0))
+        .unwrap_or(0);
+    let _ = view.update(cx, |v, _| v.play_catalogue(std::slice::from_ref(&song), 0, "From the test"));
+    let _ = wait(view, cx, Duration::from_secs(20), |v, _| {
+        (v.playback.playing && v.playback.position > 3.).then_some(())
+    })
+    .await;
+    let pressed = Instant::now();
+    press(view, cx, dir, true).await;
+    until_switched(view, cx, dir, true, pressed).await;
+    sleep(cx, 2.).await;
+    if let Ok(l) = view.update(cx, |v, _| {
+        let c = v.playback.current.as_ref().map(|c| c.track.clone());
+        c.map(|t| {
+            format!(
+                "as the video: title \"{}\", shown \"{}\", artist \"{}\", length {:.1}",
+                t.title,
+                needle_core::video::shown_title(&t),
+                t.artist,
+                t.duration
+            )
+        })
+    }) {
+        log(dir, l.unwrap_or_default());
+    }
+    let pressed = Instant::now();
+    press(view, cx, dir, false).await;
+    until_switched(view, cx, dir, false, pressed).await;
+    // To the end (the song is 20 s), and the listen written.
+    let _ = wait(view, cx, Duration::from_secs(40), |v, _| {
+        v.playback.current.is_none().then_some(())
+    })
+    .await;
+    sleep(cx, 2.).await;
+    let listens = view
+        .update(cx, |v, _| v.library.history(20).unwrap_or_default())
+        .unwrap_or_default();
+    log(dir, format!("new listens: {}", listens.len().saturating_sub(before)));
+    for l in listens.iter().take(listens.len().saturating_sub(before)) {
+        log(
+            dir,
+            format!(
+                "listen: \"{}\" by {} (item {}), heard {:.0} of {:.0} s, counted {}",
+                l.title, l.artist, l.track_id, l.listened_seconds, l.duration, l.qualified
+            ),
+        );
+    }
+}
+
 /// The owner's bar case: a song whose video is not in the same answer (its length unknown to
 /// the core until it opens). Song at 0:05, then Video: every 100 ms for 3 s, what the app draws
 /// as the time text (`format_duration(playback.position)`, the one expression the bar, the big
@@ -1627,6 +1689,10 @@ async fn switch_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::P
     }
     if plan == "time-text" {
         time_text_run(view, cx, dir, &songs).await;
+        return;
+    }
+    if plan == "history" {
+        history_run(view, cx, dir, &songs).await;
         return;
     }
     if let Some(mode) = plan.strip_prefix("glow-") {

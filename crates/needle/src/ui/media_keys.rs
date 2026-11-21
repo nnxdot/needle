@@ -120,8 +120,10 @@ impl AppView {
             let new_song = keys.shown.as_ref().is_none_or(|(id, _, _)| *id != track.id);
             if new_song {
                 let artist = track.display_artist().to_string();
+                // A video of a song shows the song's title, not its upload's.
+                let title = needle_core::video::shown_title(track);
                 let base = MediaMetadata {
-                    title: Some(&track.title),
+                    title: Some(&title),
                     artist: Some(&artist),
                     album: Some(&track.album),
                     duration: (track.duration > 0.)

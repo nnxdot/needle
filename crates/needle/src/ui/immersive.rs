@@ -293,7 +293,7 @@ impl AppView {
                     .when(!lyrics, |el| el.items_center())
                     .gap_1()
                     .child(
-                        display(track.title.clone(), if lyrics { 30. } else { 38. })
+                        display(needle_core::video::shown_title(&track), if lyrics { 30. } else { 38. })
                             .max_w_full()
                             .truncate(),
                     )

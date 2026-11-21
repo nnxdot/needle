@@ -83,6 +83,7 @@ impl AppView {
     /// Find lyrics and any missing cover for `track`, in the background.
     pub(super) fn lookup_media(&mut self, track: &Track) {
         self.lyrics = None;
+        self.lyrics_owner.clear();
         self.lyric_line = None;
         let library = self.library.clone();
         let sender = self.sender.clone();
@@ -90,12 +91,18 @@ impl AppView {
         let plugins = self.plugins.clone();
         let track = track.clone();
         std::thread::spawn(move || {
-            let lyrics =
-                media::lyrics(&library, &track, online, Some(&plugins)).unwrap_or_else(|e| {
+            // A video shows its own lyrics, else its song's (timed only when the two lengths
+            // are within 2 s: the core clears the times otherwise, so nothing lights).
+            let found = media::shown_lyrics(&library, &track, online, Some(&plugins))
+                .unwrap_or_else(|e| {
                     eprintln!("Lyrics lookup failed: {e:#}");
                     None
                 });
-            let _ = sender.send(Event::Lyrics(track.id.clone(), lyrics));
+            let (lyrics, owner) = match found {
+                Some((lyrics, owner)) => (Some(lyrics), owner),
+                None => (None, track.id.clone()),
+            };
+            let _ = sender.send(Event::Lyrics(track.id.clone(), lyrics, owner));
             if online
                 && track.artwork.is_none()
                 && media::fetch_album_art(&library, &track).unwrap_or(0) > 0

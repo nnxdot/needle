@@ -621,7 +621,7 @@ impl Render for MiniView {
                                     .child(
                                         current
                                             .as_ref()
-                                            .map(|c| c.track.title.clone())
+                                            .map(|c| needle_core::video::shown_title(&c.track))
                                             .unwrap_or_else(|| "Nothing playing".into()),
                                     ),
                             )
