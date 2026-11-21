@@ -434,6 +434,20 @@ extension Store {
                 window.sheet = value == "speed" ? .speed : nil
             case "theme":
                 updateApp { $0.theme = value }
+            case "close":
+                NotificationCenter.default.post(name: .testClose, object: nil)
+                window.sheet = nil
+                window.showPlayer = false
+                window.showSettings = false
+            case "install-link":
+                // The plugin from its link without the sheet (the iPad run): look, then yes.
+                Task {
+                    guard let offer = await load({ try $0.lookAtPluginLink(link: value) }) else { return }
+                    _ = await load { try $0.installPluginOffer(token: offer.token) }
+                    libraryChanged()
+                }
+            case "root":
+                NotificationCenter.default.post(name: .testRoot, object: nil)
             case "delay":
                 streaming.fake?.setDelay((Double(value) ?? 900) / 1000)
             case "enable":
@@ -462,5 +476,14 @@ extension Store {
 extension Notification.Name {
     /// Test builds: the player opens More.
     static let testShowMore = Notification.Name("needle-test-show-more")
+}
+#endif
+
+#if DEBUG
+extension Notification.Name {
+    /// Test builds: sheets close (needle://test?close=1).
+    static let testClose = Notification.Name("needle-test-close")
+    /// Test builds: each tab goes back to its first page (needle://test?root=1).
+    static let testRoot = Notification.Name("needle-test-root")
 }
 #endif

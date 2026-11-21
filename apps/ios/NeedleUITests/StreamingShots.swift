@@ -115,6 +115,7 @@ final class StreamingShots: XCTestCase {
         } else {
             XCTFail("the plugin's offer never came")
         }
+        go("close=1&root=1", wait: 4)
         go("enable=harbour-tunes", wait: 8)
         go("add-plugin-songs=harbour-tunes", wait: 10)
         assertChecks("sources")
@@ -138,6 +139,7 @@ final class StreamingShots: XCTestCase {
         for look in ["", "-light"] {
             if look == "-light" { go("theme=day", wait: 4) }
             search(look)
+            go("close=1&root=1", wait: 3)
             tab("Home")
             for _ in 0..<5 { app.swipeUp() }
             sleep(3)
@@ -188,7 +190,7 @@ final class StreamingShots: XCTestCase {
 
     /// Search: the plugin answers at once, Apple Music (made up) after 3 s: each group on its own.
     private func search(_ look: String) {
-        go("delay=3000", wait: 1)
+        go("close=1&root=1&delay=3000", wait: 3)
         tab("Search")
         let field = app.searchFields.firstMatch
         guard field.waitForExistence(timeout: 30) else { XCTFail("no search field"); return }
@@ -212,10 +214,13 @@ final class StreamingShots: XCTestCase {
     func test3PadWithSources() {
         XCUIDevice.shared.orientation = .landscapeLeft
         launch(sources + ["-tab", "search", "-theme", "night"], settle: 12)
+        go("install-link=\(link)", wait: 15)
+        go("enable=harbour-tunes", wait: 8)
+        go("add-plugin-songs=harbour-tunes", wait: 10)
         for way in ["side", "standing"] {
             if way == "standing" { XCUIDevice.shared.orientation = .portrait; sleep(4) }
             let p = "ipad-\(way)"
-            go("delay=3000", wait: 1)
+            go("close=1&root=1&delay=3000", wait: 3)
             tab("Search")
             let field = app.searchFields.firstMatch
             if field.waitForExistence(timeout: 30) {
@@ -229,6 +234,7 @@ final class StreamingShots: XCTestCase {
                 shot("\(p)-search-arrived")
             }
             go("delay=900", wait: 1)
+            go("close=1&root=1", wait: 3)
             tab("Home")
             for _ in 0..<5 { app.swipeUp() }
             sleep(3)

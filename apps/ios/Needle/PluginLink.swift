@@ -30,6 +30,7 @@ struct PluginLinkSheet: View {
                         .accessibilityLabel("The plugin's link")
                     Button(busy && offer == nil ? "Looking…" : "Look", action: look)
                         .disabled(busy || link.trimmingCharacters(in: .whitespaces).isEmpty)
+                        .foregroundStyle(store.colors.accent)
                 } footer: {
                     Text("Needle shows what the plugin is and what it may do. Nothing is added or run until you say yes.")
                 }
@@ -93,6 +94,7 @@ struct PluginLinkSheet: View {
             Button(update ? "Update" : "Add") { install(offer) }
                 .disabled(busy)
                 .bold()
+                .foregroundStyle(store.colors.accent)
         } footer: {
             if !update { Text("It comes turned off. Turn it on in the list below.") }
         }

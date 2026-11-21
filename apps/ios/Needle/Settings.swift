@@ -945,6 +945,10 @@ struct DiscordView: View {
 // MARK: - Plugins
 
 struct PluginsView: View {
+    #if DEBUG
+    /// Test builds: the link sheet of -plugin-link opens once a run.
+    static var linkShown = false
+    #endif
     @Environment(Store.self) private var store
     @State private var plugins: [PluginItem]?
     /// "Add from a link…" is open, or an update waiting for a yes.
@@ -998,13 +1002,14 @@ struct PluginsView: View {
         .themed()
         .task(id: store.libraryVersion) { await reload() }
         .sheet(isPresented: $adding) {
-            NavigationStack { PluginLinkSheet { Task { await reload() } } }
+            NavigationStack { PluginLinkSheet { Task { await reload(); try? await Task.sleep(for: .seconds(1.5)); await reload() } } }
         }
         .sheet(item: $shownUpdate) { offer in
             NavigationStack { PluginLinkSheet(waiting: offer) { Task { await reload() } } }
         }
         #if DEBUG
-        .task { if UserDefaults.standard.string(forKey: "plugin-link") != nil { adding = true } }
+        .task { if UserDefaults.standard.string(forKey: "plugin-link") != nil, !Self.linkShown { Self.linkShown = true; adding = true } }
+        .onReceive(NotificationCenter.default.publisher(for: .testClose)) { _ in adding = false; shownUpdate = nil }
         #endif
     }
 
