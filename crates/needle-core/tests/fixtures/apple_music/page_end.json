@@ -1,0 +1,11 @@
+{
+ "errors": [
+  {
+   "id": "M4YQUSJYZVAKTTXSBWBJEVHDIA",
+   "title": "No related resources",
+   "detail": "No related resources found for tracks",
+   "status": "404",
+   "code": "40403"
+  }
+ ]
+}

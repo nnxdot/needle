@@ -1,0 +1,61 @@
+{
+ "data": [
+  {
+   "id": "1097862231",
+   "type": "songs",
+   "href": "/v1/catalog/us/songs/1097862231",
+   "attributes": {
+    "albumName": "Pablo Honey",
+    "artistName": "Radiohead",
+    "artwork": {
+     "bgColor": "ded9d2",
+     "height": 4000,
+     "textColor1": "0e0a03",
+     "textColor2": "3e2217",
+     "textColor3": "38332c",
+     "textColor4": "5e473c",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/78/a4/ec/78a4ec7b-c6d6-c9c8-441b-660486e56a89/634904077969.png/{w}x{h}bb.jpg",
+     "width": 4000
+    },
+    "contentRating": "explicit",
+    "discNumber": 1,
+    "durationInMillis": 238640,
+    "genreNames": [
+     "Alternative",
+     "Music"
+    ],
+    "isrc": "GBAYE9200070",
+    "name": "Creep",
+    "playParams": {
+     "id": "1097862231",
+     "kind": "song"
+    },
+    "releaseDate": "1992-09-21",
+    "trackNumber": 2,
+    "url": "https://music.apple.com/us/album/creep/1097862062?i=1097862231"
+   },
+   "relationships": {
+    "albums": {
+     "href": "/v1/catalog/us/songs/1097862231/albums",
+     "data": [
+      {
+       "id": "1097862062",
+       "type": "albums",
+       "href": "/v1/catalog/us/albums/1097862062"
+      }
+     ]
+    },
+    "artists": {
+     "href": "/v1/catalog/us/songs/1097862231/artists",
+     "data": [
+      {
+       "id": "657515",
+       "type": "artists",
+       "href": "/v1/catalog/us/artists/657515"
+      }
+     ]
+    }
+   }
+  }
+ ]
+}
