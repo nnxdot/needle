@@ -544,10 +544,13 @@ impl PluginHost {
             });
             // One song's own data, for the switch from a video to its song.
             let host_for_songs = host.clone();
+            // Only a source with music videos is asked (a song's video is what is looked for).
             crate::catalogue::set_song_finder(move |source, id| {
-                crate::catalogue::source(&host_for_songs, source)?
-                    .song(id)
-                    .ok()
+                let source = crate::catalogue::source(&host_for_songs, source)?;
+                if !source.info().capabilities.video {
+                    return None;
+                }
+                source.song(id).ok()
             });
             let stream_only: BTreeSet<String> = library
                 .get_json(STREAM_ONLY_KEY)

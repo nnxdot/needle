@@ -1396,6 +1396,12 @@ pub fn add_to_library(library: &Library, songs: &[CatalogueSong]) -> Result<Vec<
                 track.replay_gain = old.replay_gain;
                 track.replay_peak = old.replay_peak;
                 track.bpm = old.bpm;
+                // Added again from a list that does not carry its video (an album page, say):
+                // the pair, the page and the ids it had stay.
+                track.catalogue = crate::model::CatalogueIds::merged(
+                    old.catalogue.as_ref(),
+                    track.catalogue.as_ref(),
+                );
                 if old.artwork.is_none() && !song.cover.is_empty() {
                     covers.push((track.id.clone(), song.cover.clone(), song.cover.clone()));
                 }

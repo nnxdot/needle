@@ -115,7 +115,10 @@ impl Worker {
         item: &QueueItem,
         source: Box<dyn Source + Send>,
     ) -> (Box<dyn Source + Send>, Option<Arc<SwitchControl>>) {
-        if video::other_version(&item.track).is_none() {
+        // Every source's song: its pair may be found while it plays (see `rows_run`).
+        if video::other_version(&item.track).is_none()
+            && !crate::catalogue::is_catalogue_track(&item.track)
+        {
             return (source, None);
         }
         let control = SwitchControl::new(source.channels(), source.sample_rate());

@@ -36,9 +36,15 @@ struct Session {
     /// Shuffle stays on (see [`Command::SetShuffle`]).
     #[serde(default)]
     shuffle: bool,
+    /// The catalogue items in it as they were (a song or a video of a source that is not a
+    /// library row has nothing else to come back from): with their pair, page and ids.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    catalogue: Vec<Track>,
 }
 /// How many played songs a saved session keeps for Previous.
 const PREVIOUS_KEPT: usize = 500;
+/// How many catalogue items a saved session keeps whole.
+const CATALOGUE_KEPT: usize = 1000;
 /// A session's songs, found in the library.
 struct Restored {
     /// The current song, then the ones after it.
@@ -51,9 +57,28 @@ impl Session {
         self.resolve_with(|id| library.track(id).ok().flatten())
     }
     fn resolve_with(&self, lookup: impl Fn(&str) -> Option<Track>) -> Restored {
+        let kept: HashMap<&str, &Track> =
+            self.catalogue.iter().map(|t| (t.id.as_str(), t)).collect();
+        // The library's row when there is one (its ratings, its plays), with what the kept
+        // item knew of its source put under it; else the kept catalogue item.
+        let restore = |id: &str| -> Option<Track> {
+            let saved = kept.get(id);
+            match lookup(id) {
+                Some(mut row) => {
+                    if let Some(saved) = saved {
+                        row.catalogue = crate::model::CatalogueIds::merged(
+                            saved.catalogue.as_ref(),
+                            row.catalogue.as_ref(),
+                        );
+                    }
+                    Some(row)
+                }
+                None => saved.map(|t| (*t).clone()),
+            }
+        };
         let find = |list: &mut dyn Iterator<Item = &(String, String)>| -> Vec<QueueItem> {
             list.filter_map(|(id, reason)| {
-                lookup(id).filter(|t| !t.missing).map(|track| QueueItem {
+                restore(id).filter(|t| !t.missing).map(|track| QueueItem {
                     track,
                     reason: reason.clone(),
                 })
@@ -190,6 +215,9 @@ mod video_run;
 
 #[path = "audio_switch.rs"]
 mod switch_run;
+
+#[path = "audio_rows.rs"]
+mod rows_run;
 pub use links::ErrorKind;
 pub use switch_run::SwitchState;
 
@@ -555,7 +583,24 @@ impl Queue {
                 .collect(),
             cycle: self.cycle.iter().map(identity).collect(),
             shuffle: self.shuffle,
+            catalogue: self.catalogue_items(),
         }
+    }
+    /// The catalogue items in the queue, once each (see `Session::catalogue`).
+    fn catalogue_items(&self) -> Vec<Track> {
+        let mut seen = std::collections::HashSet::new();
+        self.active
+            .iter()
+            .chain(self.staged.iter())
+            .chain(self.pending.iter())
+            .chain(self.repeat_tail.iter())
+            .chain(self.previous.iter().rev().take(PREVIOUS_KEPT))
+            .chain(self.cycle.iter())
+            .map(|i| &i.track)
+            .filter(|t| crate::catalogue::is_catalogue_track(t) && seen.insert(t.id.clone()))
+            .take(CATALOGUE_KEPT)
+            .cloned()
+            .collect()
     }
     fn touch(&mut self) {
         self.version += 1;
@@ -1153,6 +1198,8 @@ struct Worker {
     clock: video_run::ClockState,
     /// The smooth switch between a song and its video.
     switch: switch_run::SwitchRun,
+    /// A song's pair, found for a row that did not keep one.
+    rows: rows_run::RowsRun,
     /// Tests open streamed songs their own way (their own cache and links).
     #[cfg(test)]
     stream_opener: Option<StreamOpener>,
@@ -1273,6 +1320,7 @@ impl Worker {
             links: links::Links::default(),
             clock: video_run::ClockState::default(),
             switch: switch_run::SwitchRun::default(),
+            rows: rows_run::RowsRun::default(),
             #[cfg(test)]
             stream_opener: None,
             stem_mix: Arc::default(),
@@ -1481,7 +1529,9 @@ impl Worker {
             {
                 self.loading = None;
             }
+            let track = item.track.clone();
             self.queue.started(item);
+            self.find_pair(&track);
             // The next song is already loading for a gapless start; fetch the one after it
             // too if it is on a server, so skipping ahead does not wait for the network.
             if let Some(after) = self.queue.pending.front().filter(|i| {
@@ -2924,6 +2974,7 @@ impl Worker {
             }
         }
         self.take_opened()?;
+        self.take_pairs();
         self.switch_tick();
         self.outside_tick()?;
         if self.last_session_save.elapsed() > Duration::from_secs(10) {

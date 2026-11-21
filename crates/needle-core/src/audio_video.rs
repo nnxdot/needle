@@ -205,6 +205,21 @@ impl Worker {
     /// The other version as fully as it is known (see the notes at the top); a song known only
     /// by its id is asked of its source, on a helper thread.
     fn known_version(&mut self, other: Track) -> Track {
+        // A song in the library plays as the listener's own row (its ratings, its plays),
+        // which learns its video from here.
+        if !video::is_video(&other)
+            && let Ok(Some(mut row)) = self.library.track(&other.id)
+            && !row.missing
+        {
+            if let Some(ids) = &other.catalogue {
+                self.keep_on_row(&row.id, ids);
+            }
+            row.catalogue = crate::model::CatalogueIds::merged(
+                row.catalogue.as_ref(),
+                other.catalogue.as_ref(),
+            );
+            return row;
+        }
         // What played before the switch.
         if let Some(before) = self.clock.left_behind.get(&other.id) {
             return before.clone();
@@ -224,17 +239,6 @@ impl Worker {
             return item.track.clone();
         }
         let is_video = video::is_video(&other);
-        // The library's own row (its ratings, its plays).
-        if !is_video
-            && let Ok(Some(row)) = self.library.track(&other.id)
-            && !row.missing
-        {
-            let ids = other.catalogue.clone();
-            return Track {
-                catalogue: row.catalogue.clone().or(ids),
-                ..row
-            };
-        }
         let Some((source, id)) = other.source().map(|(s, i)| (s.to_string(), i)) else {
             return other;
         };
