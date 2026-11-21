@@ -61,6 +61,8 @@ struct MainWindow: View {
             // AppKit drew the field's ring over the cover, and keys went into the hidden field
             // instead of playing and pausing. They take the focus from the field when they open.
             .onChange(of: store.big || store.immersive) { _, covered in
+                // The big player's More is closed with it (⌘P, the menu), not open next time.
+                if !covered { store.bigMore = nil }
                 guard covered else { return }
                 searchFocused = false
                 // Only a search field's editor: a field being typed in Settings stays as it is.

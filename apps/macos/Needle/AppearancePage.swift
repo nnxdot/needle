@@ -10,6 +10,7 @@ struct AppearanceSettings: View {
     @State private var newTheme = false
     /// The film grain's slider is held.
     @State private var grainHeld = false
+    @AppStorage(SongFormat.key) private var songFormat = true
 
     var body: some View {
         let s = store.settings
@@ -137,7 +138,7 @@ struct AppearanceSettings: View {
             GroupHeader(title: "Layout")
         }
         Section {
-            SettingRow(title: "Immersive cover", detail: "In the big player, the cover fills the left side.", icon: "rectangle.lefthalf.inset.filled") {
+            SettingRow(title: "Immersive cover", detail: "In the big player, the cover fills the top.", icon: "rectangle.tophalf.inset.filled") {
                 SettingSwitch(key: "immersive_cover", on: s.immersiveCover)
             }
             SettingRow(title: "Seek bar", detail: "In the big player and full screen.", icon: "slider.horizontal.below.rectangle") {
@@ -149,6 +150,12 @@ struct AppearanceSettings: View {
                 }
                 .labelsHidden()
                 .fixedSize()
+            }
+            // Six styles of Play in the big player (the other buttons stay plain signs), as on
+            // the phone.
+            PlayStyleRow()
+            SettingRow(title: "Song format", detail: "Such as FLAC 24/48, under the seek bar.", icon: "waveform") {
+                RowToggle(isOn: $songFormat).toggleStyle(.switch).labelsHidden()
             }
             SettingRow(title: "Lyrics under the player", detail: "The line being sung, under the player.", icon: "quote.bubble") {
                 SettingSwitch(key: "player_lyrics", on: s.playerLyrics)
@@ -345,6 +352,82 @@ private struct SketchChoice: View {
         .buttonStyle(.plain)
         .accessibilityLabel(caption)
         .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+}
+
+/// "Buttons": Play's six styles in the big player, one row of six small sketches (the phone's
+/// names and order), the chosen one with an accent edge.
+private struct PlayStyleRow: View {
+    private var store: Store { .shared }
+    @AppStorage(PlayStyle.key) private var saved = PlayStyle.accent.rawValue
+
+    var body: some View {
+        let chosen = PlayStyle.of(saved)
+        let p = store.plainColors
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                RowIcon(name: "playpause")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Buttons")
+                    Text("Play, pause, and skip.").font(.needle(.callout)).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            HStack(spacing: 8) {
+                ForEach(PlayStyle.allCases, id: \.self) { style in
+                    Button { saved = style.rawValue } label: {
+                        VStack(spacing: 4) {
+                            PlaySketch(style: style)
+                                .frame(width: 70, height: 40)
+                                .clipShape(RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: Radius.small, style: .continuous)
+                                    .strokeBorder(chosen == style ? p.accent : p.line.opacity(0.6), lineWidth: chosen == style ? 2 : 1))
+                            Text(style.name).font(.needle(.caption)).foregroundStyle(chosen == style ? .primary : .secondary).lineLimit(1)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(style.name)
+                    .accessibilityLabel(style.name)
+                    .accessibilityAddTraits(chosen == style ? .isSelected : [])
+                }
+            }
+            .padding(.leading, 34)
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Buttons")
+    }
+}
+
+/// A sketch of the main buttons: a grey skip at each side of Play, the part that changes.
+private struct PlaySketch: View {
+    let style: PlayStyle
+
+    var body: some View {
+        let ink = Ink.now
+        HStack(spacing: style == .wide ? 3 : 5) {
+            Image(systemName: "backward.fill").font(.system(size: 7, weight: .bold)).foregroundStyle(ink.part)
+            play(ink)
+            Image(systemName: "forward.fill").font(.system(size: 7, weight: .bold)).foregroundStyle(ink.part)
+        }
+        .padding(.horizontal, style == .trio ? 5 : 0)
+        .padding(.vertical, style == .trio ? 3 : 0)
+        .overlay { if style == .trio { Capsule().strokeBorder(ink.part, lineWidth: 1) } }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(ink.back)
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private func play(_ ink: Ink) -> some View {
+        switch style {
+        case .accent: Circle().fill(ink.accent).frame(width: 18, height: 18)
+        case .glass: Circle().fill(ink.accent.opacity(0.22)).overlay(Circle().strokeBorder(ink.accent.opacity(0.7), lineWidth: 1)).frame(width: 18, height: 18)
+        case .wide: Capsule().fill(ink.accent).frame(width: 28, height: 16)
+        case .ring: Circle().strokeBorder(ink.accent, lineWidth: 2).frame(width: 18, height: 18)
+        case .square: RoundedRectangle(cornerRadius: 6, style: .continuous).fill(ink.accent).frame(width: 18, height: 18)
+        case .trio: Capsule().fill(ink.accent).frame(width: 18, height: 13)
+        }
     }
 }
 

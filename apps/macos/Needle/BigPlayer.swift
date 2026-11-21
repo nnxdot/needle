@@ -88,6 +88,10 @@ struct BigPlayer: View {
                 if resting { resting = false }
                 return
             }
+            #if DEBUG
+            // Test pictures of full screen with its controls.
+            if CommandLine.arguments.contains("--no-rest") { return }
+            #endif
             try? await Task.sleep(for: .seconds(3))
             guard !Task.isCancelled else { return }
             resting = true
@@ -534,7 +538,7 @@ struct TopCover: View {
             // its sides fade into the backdrop (as the old immersive cover did), so a square
             // cover is not cut to a thin band.
             let side = min(geo.size.width, height * 1.35)
-            let fade = side < geo.size.width - 1 ? 0.22 : 0
+            let fade = side < geo.size.width - 1 ? 0.3 : 0
             Artwork(path: path, seed: seed, size: 1800)
                 .overlay { MovingCoverLayer(songID: songID, on: animated) }
                 .aspectRatio(1, contentMode: .fill)
@@ -550,8 +554,11 @@ struct TopCover: View {
                                            .init(color: .black.opacity(0.55), location: 0.78), .init(color: .clear, location: 1)],
                                    startPoint: .top, endPoint: .bottom)
                         .mask {
-                            LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: fade),
-                                                   .init(color: .black, location: 1 - fade), .init(color: .clear, location: 1)],
+                            // Eased, so no line shows where the fade starts.
+                            LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black.opacity(0.25), location: fade * 0.35),
+                                                   .init(color: .black.opacity(0.75), location: fade * 0.7), .init(color: .black, location: fade),
+                                                   .init(color: .black, location: 1 - fade), .init(color: .black.opacity(0.75), location: 1 - fade * 0.7),
+                                                   .init(color: .black.opacity(0.25), location: 1 - fade * 0.35), .init(color: .clear, location: 1)],
                                            startPoint: .leading, endPoint: .trailing)
                         }
                 }
@@ -569,9 +576,10 @@ extension BigPlayer {
     /// `--big-look <look>`, `--seek-style <style>`, `--immersive-cover 0|1`, `--big-pane
     /// lyrics|queue|stems|none`, `--big-more top|pill` (6 s in), `--big-full` (full screen, 5 s
     /// in), `--lights-log <file>` (the window's buttons and what a click at them reaches, 8 s in).
+    /// A flag given twice: the last one counts.
     @MainActor static func testFlags(_ arguments: [String]) {
         let store = Store.shared
-        let value = { (flag: String) in arguments.firstIndex(of: flag).flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil } }
+        let value = { (flag: String) in arguments.lastIndex(of: flag).flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil } }
         if let style = value("--play-style") { UserDefaults.standard.set(style, forKey: PlayStyle.key) }
         if let on = value("--song-format") { UserDefaults.standard.set(on == "1", forKey: SongFormat.key) }
         if let look = value("--big-look") { store.set(["big_look": look]) }
