@@ -5,7 +5,7 @@
 //! `artwork/catalogue`.
 use super::{
     AppView, Event, Page, QueueItem, pal,
-    widgets::{SidewaysOnly as _, cover, display, faint, glyph, heading, meta},
+    widgets::{cover, display, faint, glyph, heading, meta},
 };
 use gpui::{prelude::*, *};
 use gpui_component::button::ButtonVariants;
@@ -748,10 +748,6 @@ impl AppView {
         if who != name || !matches!(self.page, Page::Artist(_)) {
             return vec![];
         }
-        let gap = 22.;
-        let inner = (width - 48.).max(200.);
-        let columns = ((inner + gap) / (172. + gap)).floor().max(1.) as usize;
-        let size = (inner - gap * (columns as f32 - 1.)) / columns as f32;
         pages
             .iter()
             .enumerate()
@@ -836,15 +832,7 @@ impl AppView {
                     .chain(&page.singles)
                     .map(group_of)
                     .collect();
-                let mut grid = div().flex().flex_col().gap(px(26.));
-                for (r, chunk) in groups.chunks(columns).enumerate() {
-                    grid = grid.child(div().flex().gap(px(gap)).children(
-                        chunk.iter().enumerate().map(|(j, g)| {
-                            self.tile_of(g, 50_000 + k * 1000 + r * columns + j, size, false, cx)
-                                .into_any_element()
-                        }),
-                    ));
-                }
+                let grid = self.albums_grid(&groups, 50_000 + k * 1000, width, cx);
                 div()
                     .flex()
                     .flex_col()
@@ -1324,13 +1312,7 @@ impl AppView {
                         .children(tiles)
                         .into_any_element()
                 } else {
-                    let fit = (((width - 64.) + 20.) / (TILE + 20.)).floor().max(1.) as usize;
-                    div()
-                        .px_8()
-                        .flex()
-                        .gap(px(20.))
-                        .overflow_hidden()
-                        .children(tiles.into_iter().take(fit))
+                    this.shelf(&format!("source-search-{g}-{kind}"), TILE, tiles, cx)
                         .into_any_element()
                 };
                 let fit = (((width - 64.) + 20.) / (TILE + 20.)).floor().max(1.) as usize;
@@ -1737,7 +1719,7 @@ impl AppView {
                                 .children(super::marks::mark(Some(&source), 16., cx))
                                 .child(display(shelf_data.title.clone(), 22.)),
                         )
-                        .child(shelf(("cat-home", base), tiles))
+                        .child(self.shelf(&format!("source-home-{base}"), HOME_TILE, tiles, cx))
                         .into_any_element(),
                 );
             }
@@ -1897,14 +1879,6 @@ pub fn plain_error(name: &str, error: &str) -> String {
     } else {
         format!("{name} could not search: {error}")
     }
-}
-
-fn shelf(id: impl Into<ElementId>, tiles: Vec<AnyElement>) -> Stateful<Div> {
-    div()
-        .id(id)
-        .overflow_x_scroll()
-        .sideways_only()
-        .child(div().px_8().flex().gap(px(20.)).children(tiles))
 }
 
 #[cfg(test)]
