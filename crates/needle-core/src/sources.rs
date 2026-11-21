@@ -531,6 +531,55 @@ pub fn resting(source: &str) -> Option<SourceError> {
     })
 }
 
+/// Links got ready before a switch was pressed (see `ready_link`), by source and id, with when.
+type ReadyLinks = HashMap<(String, String), (Link, Instant)>;
+static READY: LazyLock<Mutex<ReadyLinks>> = LazyLock::new(Default::default);
+/// How long a link with no end time is kept.
+const READY_KEPT: Duration = Duration::from_secs(300);
+
+/// Ask the song's catalogue source for its link now (one request; none while the source rests)
+/// and keep it for the song's next open, until it expires. Links only: nothing is downloaded.
+/// `links`: the way to ask (the plugin host's when `None`).
+pub fn ready_link(track: &Track, links: Option<Arc<LinkResolver>>) -> bool {
+    let Some((plugin, id)) = track.source() else {
+        return false;
+    };
+    let Some(links) = links.or_else(link_resolver) else {
+        return false;
+    };
+    if resting(plugin).is_some() {
+        return false;
+    }
+    match links(plugin, &id, None) {
+        Some(Ok(Resolved::Link(link))) => {
+            let mut ready = READY.lock().unwrap_or_else(|e| e.into_inner());
+            if ready.len() > 64 {
+                ready.clear();
+            }
+            ready.insert((plugin.to_string(), id), (link, Instant::now()));
+            true
+        }
+        Some(Err(error)) => {
+            note_rest(plugin, &error);
+            false
+        }
+        _ => false,
+    }
+}
+
+/// A link got ready for this song, when it is still good (it is used once).
+fn ready_for(plugin: &str, id: &str) -> Option<Link> {
+    let (link, at) = READY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&(plugin.to_string(), id.to_string()))?;
+    let fresh = match link.expires_at {
+        Some(end) => end > chrono::Utc::now().timestamp() + 30,
+        None => at.elapsed() < READY_KEPT,
+    };
+    fresh.then_some(link)
+}
+
 /// The file type each catalogue song's link said, by library id (for the player's chip).
 static LINK_FORMATS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
 
@@ -1041,7 +1090,9 @@ fn link_for(
         return Err(rest.into());
     }
     if let Some(links) = links
-        && let Some(answer) = links(plugin, id, None)
+        && let Some(answer) = ready_for(plugin, id)
+            .map(|link| Ok(Resolved::Link(link)))
+            .or_else(|| links(plugin, id, None))
     {
         let answer = answer.inspect_err(|error| note_rest(plugin, error));
         return match answer? {

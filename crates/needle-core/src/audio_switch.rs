@@ -1,0 +1,771 @@
+//! The playback worker's part for a smooth switch between a song and its music video (the
+//! engine's part is `crate::switch`).
+//!
+//! **At a press** (playing, in Needle's own engine) the version heard goes on. A helper opens
+//! the other version (its link, its first parts) at its start place: the same second when the
+//! two lengths are within 2 s, else its beginning, and decodes ahead. When it is ready (and, into
+//! a video with the app's picture hold on, when the app says the picture has its first frame or
+//! after `video::HOLD_MAX`), the worker hands it to the output, which blends the two in
+//! `switch::BLEND` seconds (also with crossfade off; the crossfade setting is not used or
+//! changed). Then the other version is the playing item: the place in the queue is kept, the
+//! version left behind ends its listen (two recordings), and the old stream closes. The output
+//! is never restarted.
+//!
+//! **A second press** while it gets ready lets the other version go (nothing restarts); in the
+//! blend it blends back. **If the other version cannot start** (refused, no network: the sound
+//! decides, not the picture), the playing version goes on untouched and one plain sentence shows
+//! (the source's own, or "<Source> could not start the video." / "… the song."), with the error
+//! kind "source"; it does not count toward the stop after failures in a row.
+//!
+//! **Paused**, connecting, in an outside player, or a song put on the output before it could
+//! switch: the switch changes the version as before (no sound while paused).
+//!
+//! **Ready before the press:** `Command::ReadyOther` asks, for the playing item only, its other
+//! version's link of the source once (kept until it expires; nothing is downloaded); not while
+//! the source said to try again later.
+use super::*;
+use crate::switch::{Phase, Prepared, Readiness, SwitchControl};
+use crate::video;
+
+/// Where a switch is, for the apps' control.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SwitchState {
+    #[default]
+    None,
+    /// The other version is being opened (or waits for its picture's first frame).
+    GettingReady,
+    /// The two sounds blend.
+    Blending,
+}
+
+impl SwitchState {
+    pub fn name(self) -> &'static str {
+        match self {
+            SwitchState::None => "none",
+            SwitchState::GettingReady => "getting_ready",
+            SwitchState::Blending => "blending",
+        }
+    }
+}
+
+/// The playing song's switch on the output.
+pub(super) struct Switchable {
+    control: Arc<SwitchControl>,
+    /// The id the speed part marks the place under (the version the song started as).
+    stretch_id: String,
+    /// The version heard now.
+    heard: String,
+}
+
+/// A switch on its way.
+pub(super) struct Switching {
+    number: u64,
+    /// The version heard when it began.
+    from: String,
+    pub(super) other: QueueItem,
+    same_place: bool,
+    prepared: Prepared,
+    ready_at: Option<Instant>,
+    handed: bool,
+    /// The blend goes to the other version (else back).
+    toward: bool,
+}
+
+#[derive(Default)]
+pub(super) struct SwitchRun {
+    /// The switches of the songs put on the output, by their number, until they start.
+    staged: Vec<(u64, String, Arc<SwitchControl>)>,
+    playing: Option<Switchable>,
+    pub(super) switching: Option<Switching>,
+    count: u64,
+    /// The playing item whose other version's link was asked for.
+    readied: Option<String>,
+    /// Tests: their own source's links, and a longer blend.
+    #[cfg(test)]
+    pub(super) links: Option<Arc<crate::sources::LinkResolver>>,
+    #[cfg(test)]
+    pub(super) blend: Option<f64>,
+}
+
+impl SwitchRun {
+    /// The output is gone: so are its switches.
+    pub(super) fn reset(&mut self) {
+        if let (Some(switching), Some(playing)) = (&self.switching, &self.playing)
+            && switching.handed
+        {
+            playing.control.cancel();
+        }
+        self.staged.clear();
+        self.playing = None;
+        self.switching = None;
+    }
+
+    pub(super) fn staged(&mut self, serial: u64, id: &str, control: Arc<SwitchControl>) {
+        if self.staged.len() >= 8 {
+            self.staged.remove(0);
+        }
+        self.staged.push((serial, id.to_string(), control));
+    }
+}
+
+impl Worker {
+    /// A song with another version plays through a switch (see `crate::switch`).
+    pub(super) fn switchable(
+        &mut self,
+        item: &QueueItem,
+        source: Box<dyn Source + Send>,
+    ) -> (Box<dyn Source + Send>, Option<Arc<SwitchControl>>) {
+        if video::other_version(&item.track).is_none() {
+            return (source, None);
+        }
+        let control = SwitchControl::new(source.channels(), source.sample_rate());
+        #[cfg(test)]
+        if let Some(seconds) = self.switch.blend {
+            control.set_blend(seconds);
+        }
+        (
+            Box::new(crate::switch::Switch::new(source, control.clone())),
+            Some(control),
+        )
+    }
+
+    /// A song started on the output: its switch, if it has one, is the playing one.
+    pub(super) fn switch_started(&mut self, serial: u64, item: &QueueItem) {
+        let run = &mut self.switch;
+        let found = run.staged.iter().position(|(s, _, _)| *s == serial);
+        run.playing = found.map(|i| {
+            let (_, id, control) = run.staged.remove(i);
+            Switchable {
+                control,
+                stretch_id: id.clone(),
+                heard: id,
+            }
+        });
+        run.staged.retain(|(s, _, _)| *s > serial);
+        run.readied = None;
+        if run
+            .switching
+            .as_ref()
+            .is_some_and(|s| s.from != item.track.id)
+        {
+            run.switching = None;
+        }
+    }
+
+    /// The playing version's place, after a switch to a version of another length.
+    pub(super) fn switched_position(&self, sink: &Sink) -> Option<f64> {
+        let playing = self.switch.playing.as_ref()?;
+        let active = self.queue.active.as_ref()?;
+        if active.track.id != playing.heard || playing.heard == playing.stretch_id {
+            return None;
+        }
+        let counted = self
+            .tempo
+            .position(&playing.stretch_id)
+            .unwrap_or_else(|| sink.get_pos().as_secs_f64());
+        Some((counted + playing.control.offset()).max(0.))
+    }
+
+    /// Start a smooth switch to `other`, at `start` (`None`: its beginning). False when this
+    /// playback cannot (the caller switches as before).
+    pub(super) fn smooth_switch(
+        &mut self,
+        active: &QueueItem,
+        other: QueueItem,
+        start: Option<f64>,
+    ) -> bool {
+        let can = self.playing
+            && !self.scrub_resume
+            && self.loading.is_none()
+            && self.outside.run.is_none()
+            && self.sink.is_some()
+            && self
+                .switch
+                .playing
+                .as_ref()
+                .is_some_and(|p| p.heard == active.track.id);
+        if !can {
+            return false;
+        }
+        self.prepare_other(active.track.id.clone(), other, start);
+        true
+    }
+
+    fn prepare_other(&mut self, from: String, other: QueueItem, start: Option<f64>) {
+        let Some(control) = self.switch.playing.as_ref().map(|p| p.control.clone()) else {
+            return;
+        };
+        self.switch.count += 1;
+        let number = self.switch.count;
+        let gain = if self.platform.is_some() {
+            1.0
+        } else {
+            replay_gain_factor(&other.track, &self.settings) as f32
+        };
+        let track = other.track.clone();
+        #[cfg(test)]
+        let opener = self.stream_opener.clone();
+        let open = Box::new(move || {
+            #[cfg(test)]
+            if let Some(open) = opener {
+                return open(&track);
+            }
+            crate::audio_file::decode_track(&track)
+        });
+        let prepared =
+            crate::switch::prepare(number, open, start, control.channels, control.rate, gain);
+        self.switch.switching = Some(Switching {
+            number,
+            from,
+            other,
+            same_place: start.is_some(),
+            prepared,
+            ready_at: None,
+            handed: false,
+            toward: true,
+        });
+    }
+
+    /// A press during a switch: before the blend the other version is let go; in the blend it
+    /// turns round. False when no switch is on its way.
+    pub(super) fn switch_turn(&mut self) -> bool {
+        let Some(switching) = self.switch.switching.as_mut() else {
+            return false;
+        };
+        let Some(control) = self.switch.playing.as_ref().map(|p| p.control.clone()) else {
+            self.switch.switching = None;
+            return false;
+        };
+        if switching.handed && control.phase() == Phase::Blending {
+            switching.toward = !switching.toward;
+            control.set_toward(switching.toward);
+        } else {
+            if switching.handed {
+                control.cancel();
+            }
+            self.switch.switching = None;
+        }
+        true
+    }
+
+    /// A seek before the blend: the other version is got ready again at the new place (a seek
+    /// in the blend ends the blend where it was going).
+    pub(super) fn switch_seek(&mut self, position: f64) {
+        let Some(control) = self.switch.playing.as_ref().map(|p| p.control.clone()) else {
+            return;
+        };
+        let Some(switching) = self.switch.switching.as_ref() else {
+            return;
+        };
+        if switching.handed && control.phase() == Phase::Blending {
+            return;
+        }
+        let switching = self.switch.switching.take().unwrap();
+        if switching.handed {
+            control.cancel();
+        }
+        let start = switching.same_place.then_some(position);
+        self.prepare_other(switching.from, switching.other, start);
+    }
+
+    /// Move a switch on: ready, held for the picture, handed over, ended.
+    pub(super) fn switch_tick(&mut self) {
+        let Some(control) = self.switch.playing.as_ref().map(|p| p.control.clone()) else {
+            self.switch.switching = None;
+            return;
+        };
+        let active = self.queue.active.as_ref().map(|i| i.track.id.clone());
+        let Some(switching) = self.switch.switching.as_mut() else {
+            return;
+        };
+        // The song changed under it (it ended, Next): nothing to switch.
+        if active.as_deref() != Some(switching.from.as_str()) {
+            if switching.handed {
+                control.cancel();
+            }
+            self.switch.switching = None;
+            return;
+        }
+        if switching.handed {
+            if control.completed(switching.number) {
+                self.switch_completed();
+            } else if control.returned(switching.number) {
+                self.switch.switching = None;
+            }
+            return;
+        }
+        match switching.prepared.ready() {
+            Readiness::Opening => {}
+            Readiness::Failed(error) => {
+                let other = switching.other.track.clone();
+                self.switch.switching = None;
+                self.switch_failed(&other, &error);
+            }
+            Readiness::Ready => {
+                let since = *switching.ready_at.get_or_insert_with(Instant::now);
+                // Into a video whose picture the app shows: the blend waits for its first frame.
+                #[cfg(test)]
+                let most = self.clock.hold_max.unwrap_or(video::HOLD_MAX);
+                #[cfg(not(test))]
+                let most = video::HOLD_MAX;
+                let other = &switching.other.track;
+                if video::hold_for_picture()
+                    && video::shows_picture(other)
+                    && video::picture_ready(&other.id) != Some(true)
+                    && since.elapsed() < most
+                {
+                    return;
+                }
+                control.hand(&mut switching.prepared);
+                switching.handed = true;
+            }
+        }
+    }
+
+    /// The other version is heard alone: it is the playing item now.
+    fn switch_completed(&mut self) {
+        let Some(switching) = self.switch.switching.take() else {
+            return;
+        };
+        let mut other = switching.other;
+        self.note_format(&mut other);
+        // The version left behind ends its listen; the other starts its own.
+        self.finish_listen();
+        // Another length: the song's ending (for a crossfade into the next) was measured for
+        // the old one; the next song starts after this one's real end instead.
+        if !switching.same_place
+            && let Some(ending) = &self.active_ending
+        {
+            ending.skip();
+        }
+        if let Some(playing) = self.switch.playing.as_mut() {
+            playing.heard = other.track.id.clone();
+        }
+        self.listen = Some(Listen {
+            id: uuid::Uuid::new_v4().to_string(),
+            track_id: other.track.id.clone(),
+            title: other.track.title.clone(),
+            artist: other.track.artist.clone(),
+            album: other.track.album.clone(),
+            started_at: chrono::Utc::now().timestamp(),
+            listened_seconds: 0.0,
+            duration: other.track.duration,
+            qualified: false,
+        });
+        if let Some(control) = self.network() {
+            control.set_meta(speaker_meta(&other.track));
+        }
+        self.switch.readied = None;
+        self.queue.active = Some(other);
+        self.queue.touch();
+        self.clock.dirty = true;
+    }
+
+    /// The other version could not start: the playing one goes on, and one plain line says so.
+    fn switch_failed(&mut self, other: &Track, error: &anyhow::Error) {
+        let name = links::source_name(other);
+        crate::logfile::warn(format!("The switch to {} failed: {error:#}", other.title));
+        let sentence = crate::sources::source_error(error).map_or_else(
+            || {
+                if video::is_video(other) {
+                    format!("{name} could not start the video.")
+                } else {
+                    format!("{name} could not start the song.")
+                }
+            },
+            |e| e.message.clone(),
+        );
+        self.set_error(sentence, ErrorKind::Source);
+    }
+
+    /// The switch's state and the version it goes to, for the apps.
+    pub(super) fn switch_now(&self) -> (SwitchState, Option<Track>) {
+        let Some(switching) = &self.switch.switching else {
+            return (SwitchState::None, None);
+        };
+        let blending = switching.handed
+            && self
+                .switch
+                .playing
+                .as_ref()
+                .is_some_and(|p| p.control.phase() == Phase::Blending);
+        let state = if blending {
+            SwitchState::Blending
+        } else {
+            SwitchState::GettingReady
+        };
+        (state, Some(switching.other.track.clone()))
+    }
+
+    /// Get the playing item's other version's link ready (one request per playing item).
+    pub(super) fn ready_other(&mut self) {
+        if !self.playing {
+            return;
+        }
+        let Some(active) = self.queue.active.as_ref() else {
+            return;
+        };
+        if self.switch.readied.as_deref() == Some(active.track.id.as_str()) {
+            return;
+        }
+        let Some(other) = video::other_version(&active.track) else {
+            return;
+        };
+        let Some((source, _)) = other.source() else {
+            return;
+        };
+        if crate::sources::resting(source).is_some() {
+            return;
+        }
+        self.switch.readied = Some(active.track.id.clone());
+        #[cfg(test)]
+        let links = self.switch.links.clone();
+        #[cfg(not(test))]
+        let links = None;
+        std::thread::spawn(move || {
+            crate::sources::ready_link(&other, links);
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{ClockedOpener, real_time_turn};
+    use super::super::video_run::tests::{
+        Setup, pair_items, pair_items_as, setup, setup_with, wav,
+    };
+    use super::*;
+    use crate::sources::link_tests::Serve;
+    use std::sync::atomic::Ordering;
+
+    /// `setup` with a real-time output (the fake one plays 20 times as fast: a song could end
+    /// before its switch is ready on a busy machine).
+    fn real_time(mut s: Setup) -> (Setup, ClockedOpener) {
+        let clocked = ClockedOpener::default();
+        s.rig.worker.opener = Box::new(clocked.clone());
+        // A busy machine (all the tests at once) is not a stalled output.
+        s.rig.worker.stall_timeout = Duration::from_secs(3);
+        s.rig.worker.seek_timeout = Duration::from_secs(3);
+        (s, clocked)
+    }
+
+    fn tick_for(s: &mut Setup, ms: u64) {
+        let until = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < until {
+            s.rig.worker.tick().unwrap();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn active(s: &Setup) -> String {
+        s.rig.active().unwrap_or_default()
+    }
+
+    fn until_active(s: &mut Setup, id: &str) {
+        let wanted = id.to_string();
+        s.rig.until(id, move |w| {
+            w.queue
+                .active
+                .as_ref()
+                .is_some_and(|i| i.track.id == wanted)
+        });
+    }
+
+    /// A real-time output and a slow server (the video's link takes 0.4 s, its parts come at
+    /// 200 KB/s): the song plays on while the video gets ready, the two blend, and the output
+    /// never had a block with no sound, a late block, or a reopen. Same length: the same place.
+    #[test]
+    fn a_switch_has_no_silence_and_keeps_the_place() {
+        let _turn = real_time_turn();
+        let (mut s, clocked) = real_time(setup_with(Serve {
+            speed: Some(200_000),
+            ..Serve::new(wav(30), "audio/wav")
+        }));
+        *s.pair.slow.lock().unwrap() = Duration::from_millis(400);
+        let (song, video) = pair_items_as("20", 30.);
+        s.rig.run(Command::PlayAt(vec![song.clone()], 0));
+        until_active(&mut s, &song.track.id);
+        tick_for(&mut s, 300);
+        let opened = clocked.opened.load(Ordering::SeqCst);
+        clocked.heard.lock().unwrap().counting = true;
+        let (before, pressed) = (s.rig.state().position, Instant::now());
+        s.rig.run(Command::SwitchVersion);
+        assert_eq!(s.rig.state().switch, SwitchState::GettingReady);
+        assert_eq!(
+            s.rig.state().switch_other.map(|t| t.id).as_deref(),
+            Some(video.track.id.as_str())
+        );
+        assert_eq!(active(&s), song.track.id, "the song plays on meanwhile");
+        let mut blended = false;
+        while active(&s) != video.track.id {
+            assert!(
+                pressed.elapsed() < Duration::from_secs(10),
+                "never switched"
+            );
+            blended |= s.rig.state().switch == SwitchState::Blending;
+            s.rig.worker.tick().unwrap();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let took = pressed.elapsed().as_secs_f64();
+        s.rig.worker.tick().unwrap();
+        let after = s.rig.state().position;
+        assert!(took > 0.4, "it waited for the link: {took}");
+        assert!(blended, "the state said it blends");
+        assert_eq!(s.rig.state().switch, SwitchState::None);
+        // The same place: the video went on from where the song was (no jump back, none
+        // ahead: its own place is the place the output counts).
+        assert!(
+            after > before + 0.3,
+            "on from the place: {before} -> {after}"
+        );
+        let offset = s
+            .rig
+            .worker
+            .switch
+            .playing
+            .as_ref()
+            .unwrap()
+            .control
+            .offset();
+        assert_eq!(offset, 0., "at the song's place");
+        tick_for(&mut s, 300);
+        let heard = std::mem::take(&mut *clocked.heard.lock().unwrap());
+        assert!(heard.blocks > 50, "{} blocks", heard.blocks);
+        assert_eq!(
+            (heard.silent, heard.late, heard.missed),
+            (0, 0, 0),
+            "no silence, no late block, no gap"
+        );
+        assert_eq!(clocked.opened.load(Ordering::SeqCst), opened, "no reopen");
+        assert!(s.rig.state().playing);
+        // Two recordings: the video's listen now.
+        assert_eq!(
+            s.rig.worker.listen.as_ref().unwrap().track_id,
+            video.track.id
+        );
+    }
+
+    /// Another length: the other version starts at its beginning (with the blend).
+    #[test]
+    fn another_length_starts_at_the_beginning() {
+        let (mut s, _output) = real_time(setup());
+        let (song, video) = pair_items(45.);
+        s.rig.run(Command::PlayAt(vec![song.clone()], 0));
+        until_active(&mut s, &song.track.id);
+        s.rig.until("a second in", |w| w.position() > 1.);
+        let pressed = Instant::now();
+        s.rig.run(Command::SwitchVersion);
+        until_active(&mut s, &video.track.id);
+        s.rig.worker.tick().unwrap();
+        // From its beginning: it has played no longer than since the press (the song was
+        // further on), and its place is its own (behind the place the output counts).
+        let at = s.rig.state().position;
+        assert!(
+            at <= pressed.elapsed().as_secs_f64() + 0.05,
+            "from its beginning: {at}"
+        );
+        let offset = s
+            .rig
+            .worker
+            .switch
+            .playing
+            .as_ref()
+            .unwrap()
+            .control
+            .offset();
+        assert!(offset < -0.5, "{offset}");
+        assert_eq!(
+            s.rig.worker.queue.active.as_ref().unwrap().track.duration,
+            45.
+        );
+    }
+
+    /// A press while it gets ready lets it go: the song never stopped; nothing restarts.
+    #[test]
+    fn a_second_press_before_ready_lets_it_go() {
+        let (mut s, _output) = real_time(setup());
+        *s.pair.slow.lock().unwrap() = Duration::from_millis(500);
+        let (song, video) = pair_items_as("21", 30.);
+        s.rig.run(Command::PlayAt(vec![song.clone()], 0));
+        until_active(&mut s, &song.track.id);
+        let output = Arc::as_ptr(s.rig.worker.sink.as_ref().unwrap());
+        s.rig.run(Command::SwitchVersion);
+        assert!(s.rig.worker.switch.switching.is_some());
+        s.rig.run(Command::SwitchVersion);
+        assert!(s.rig.worker.switch.switching.is_none());
+        assert_eq!(s.rig.state().switch, SwitchState::None);
+        tick_for(&mut s, 800);
+        assert_eq!(active(&s), song.track.id);
+        assert_ne!(active(&s), video.track.id);
+        assert!(s.rig.state().playing && s.rig.state().error.is_none());
+        assert_eq!(
+            Arc::as_ptr(s.rig.worker.sink.as_ref().unwrap()),
+            output,
+            "the same output, on"
+        );
+    }
+
+    /// A press in the blend turns it round: it ends on the song again.
+    #[test]
+    fn a_second_press_in_the_blend_blends_back() {
+        let (mut s, clocked) = real_time(setup());
+        // A long blend (2 s), to press in it.
+        s.rig.worker.switch.blend = Some(2.);
+        let (song, video) = pair_items_as("22", 30.);
+        s.rig.run(Command::PlayAt(vec![song.clone()], 0));
+        until_active(&mut s, &song.track.id);
+        let opened = clocked.opened.load(Ordering::SeqCst);
+        s.rig.run(Command::SwitchVersion);
+        s.rig
+            .until("the blend", |w| w.switch_now().0 == SwitchState::Blending);
+        tick_for(&mut s, 300);
+        s.rig.run(Command::SwitchVersion);
+        assert_eq!(
+            s.rig.state().switch,
+            SwitchState::Blending,
+            "it blends back"
+        );
+        s.rig.until("back", |w| w.switch.switching.is_none());
+        tick_for(&mut s, 100);
+        assert_eq!(active(&s), song.track.id);
+        assert_ne!(active(&s), video.track.id);
+        assert_eq!(clocked.opened.load(Ordering::SeqCst), opened, "no reopen");
+        assert!(s.rig.state().playing);
+    }
+
+    /// The other version refused: the song goes on untouched, and one plain sentence shows
+    /// (the source's own, else one that names the source), as the source's kind, not counted
+    /// toward the stop after failures.
+    #[test]
+    fn a_refused_version_leaves_the_playing_one_alone() {
+        let (mut s, _output) = real_time(setup());
+        let (song, video) = pair_items_as("23", 30.);
+        s.rig.run(Command::PlayAt(vec![song.clone()], 0));
+        until_active(&mut s, &song.track.id);
+        let output = Arc::as_ptr(s.rig.worker.sink.as_ref().unwrap());
+        for (refusal, sentence) in [
+            ("Not in your country.", "Not in your country."),
+            ("", "Pretend Videos could not start the video."),
+        ] {
+            *s.pair.refuse.lock().unwrap() = Some(refusal.into());
+            s.rig.run(Command::SwitchVersion);
+            s.rig.until("the sentence", |w| {
+                w.state.lock().unwrap().error.is_some() && w.switch.switching.is_none()
+            });
+            s.rig.worker.tick().unwrap();
+            let state = s.rig.state();
+            assert_eq!(state.error.as_deref(), Some(sentence));
+            assert_eq!(state.error_kind, ErrorKind::Source);
+            assert!(state.playing);
+            assert_eq!(active(&s), song.track.id);
+            assert_ne!(active(&s), video.track.id);
+            assert_eq!(s.rig.worker.outside.failures, 0, "not a failure in a row");
+            assert_eq!(
+                Arc::as_ptr(s.rig.worker.sink.as_ref().unwrap()),
+                output,
+                "the same output, on"
+            );
+            s.rig.worker.state.lock().unwrap().error = None;
+        }
+    }
+
+    /// "Get ready": one request for the playing item's other version, none for an item that
+    /// is not playing; the press then uses the link (no second request).
+    #[test]
+    fn getting_ready_asks_once_for_the_playing_item_only() {
+        let (mut s, _output) = real_time(setup());
+        s.rig.worker.switch.links = Some(s.links.clone());
+        let (song, video) = pair_items_as("24", 30.);
+        let (next, _) = pair_items_as("25", 30.);
+        // Nothing plays: nothing is asked.
+        s.rig.run(Command::ReadyOther);
+        s.rig
+            .run(Command::PlayAt(vec![song.clone(), next.clone()], 0));
+        until_active(&mut s, &song.track.id);
+        // Paused: nothing is asked.
+        s.rig.run(Command::Toggle);
+        s.rig.run(Command::ReadyOther);
+        tick_for(&mut s, 100);
+        assert_eq!(s.pair.given.load(Ordering::SeqCst), 0);
+        s.rig.run(Command::Toggle);
+        s.rig.run(Command::ReadyOther);
+        s.rig.run(Command::ReadyOther);
+        let pair = s.pair.clone();
+        s.rig
+            .until("the link", move |_| pair.given.load(Ordering::SeqCst) == 1);
+        tick_for(&mut s, 100);
+        assert_eq!(s.pair.given.load(Ordering::SeqCst), 1, "one request");
+        s.rig.run(Command::SwitchVersion);
+        until_active(&mut s, &video.track.id);
+        assert_eq!(
+            s.pair.given.load(Ordering::SeqCst),
+            1,
+            "the press used the link got ready (and the next song's was never asked)"
+        );
+    }
+
+    /// Into a video with the app's picture hold on: the picture link is the app's while the
+    /// sound gets ready, and the blend waits for the first frame (at most the longest wait).
+    #[test]
+    fn a_switch_into_a_video_waits_for_its_picture() {
+        let _shape = video::shape_lock();
+        let (mut s, _output) = real_time(setup());
+        video::set_shape(video::Shape::Apart);
+        video::set_hold_for_picture(true);
+        s.rig.worker.clock.hold_max = Some(Duration::from_secs(8));
+        let (song, video_item) = pair_items_as("26", 30.);
+        let id = video_item.track.id.clone();
+        s.rig.run(Command::PlayAt(vec![song.clone()], 0));
+        until_active(&mut s, &song.track.id);
+        s.rig.run(Command::SwitchVersion);
+        s.rig.until("ready", |w| {
+            w.switch
+                .switching
+                .as_ref()
+                .is_some_and(|s| s.ready_at.is_some())
+        });
+        let other = s.rig.state().switch_other.unwrap();
+        assert!(
+            video::picture_for(&other).is_some(),
+            "the picture link is there before the blend"
+        );
+        tick_for(&mut s, 150);
+        assert_eq!(s.rig.state().switch, SwitchState::GettingReady);
+        assert_eq!(
+            active(&s),
+            song.track.id,
+            "the song plays while the picture comes"
+        );
+        video::set_picture_state(&id, true);
+        until_active(&mut s, &id);
+        // No word from the app: it goes on after the longest wait.
+        s.rig.worker.clock.hold_max = Some(Duration::from_millis(150));
+        video::clear_picture_state();
+        s.rig.run(Command::SwitchVersion);
+        until_active(&mut s, &song.track.id);
+        s.rig.run(Command::SwitchVersion);
+        let start = Instant::now();
+        until_active(&mut s, &id);
+        assert!(start.elapsed() >= Duration::from_millis(150));
+        video::set_hold_for_picture(false);
+        video::set_shape(video::Shape::None);
+    }
+
+    /// Paused: the version changes with no sound and stays paused (no switch on the output).
+    #[test]
+    fn paused_it_changes_with_no_sound() {
+        let (mut s, _output) = real_time(setup());
+        let (song, video) = pair_items_as("27", 30.);
+        s.rig.run(Command::PlayAt(vec![song.clone()], 0));
+        until_active(&mut s, &song.track.id);
+        s.rig.run(Command::Toggle);
+        s.rig.run(Command::SwitchVersion);
+        assert!(s.rig.worker.switch.switching.is_none());
+        tick_for(&mut s, 100);
+        assert_eq!(
+            s.rig.state().current.map(|c| c.track.id).as_deref(),
+            Some(video.track.id.as_str())
+        );
+        assert!(!s.rig.state().playing);
+    }
+}

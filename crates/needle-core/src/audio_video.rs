@@ -4,7 +4,8 @@
 //! **The switch** keeps the place in the queue: the other version takes the playing item's
 //! place; it starts at the same position when the two lengths are within 2 seconds of each
 //! other, else at its start; playing or paused as before. A song in the library plays as its
-//! own row. The switch is not kept as a setting: a song starts as a song.
+//! own row. The switch is not kept as a setting: a song starts as a song. Playing in Needle's
+//! engine it is smooth: no silence, no hard cut (see `switch_run` and `crate::switch`).
 //!
 //! **History and plays:** the song and its video are two recordings. What was heard of the one
 //! that played counts for that one, by the usual rule (half of it or 4 minutes); at a switch the
@@ -150,6 +151,10 @@ impl Worker {
 
     /// "Switch to the other version" of the playing item (a song's video, a video's song).
     pub(super) fn switch_version(&mut self) -> Result<()> {
+        // A press while a switch gets ready or blends turns it round.
+        if self.switch_turn() {
+            return Ok(());
+        }
         let Some(active) = self.queue.active.clone().or_else(|| self.loading.clone()) else {
             return Ok(());
         };
@@ -163,11 +168,17 @@ impl Worker {
         self.clock
             .left_behind
             .insert(active.track.id.clone(), active.track.clone());
-        let start = if video::same_length(active.track.duration, other.duration) {
-            self.position()
-        } else {
-            0.
+        let same_place = video::same_length(active.track.duration, other.duration);
+        let start = if same_place { self.position() } else { 0. };
+        // Playing in Needle's engine: the playing version goes on until the other is ready,
+        // then the two blend (see `switch_run`).
+        let item = QueueItem {
+            track: other.clone(),
+            reason: active.reason.clone(),
         };
+        if self.smooth_switch(&active, item, same_place.then_some(start)) {
+            return Ok(());
+        }
         let playing = self.playing || self.loading.is_some();
         // The version left behind ends its listen here; the other starts its own.
         self.finish_listen();
@@ -300,6 +311,9 @@ impl Worker {
             self.queue.pending.iter_mut().for_each(fill);
             self.queue.previous.iter_mut().for_each(fill);
             self.queue.repeat_tail.iter_mut().for_each(fill);
+            if let Some(switching) = self.switch.switching.as_mut() {
+                fill(&mut switching.other);
+            }
             if let Some(listen) = self.listen.as_mut().filter(|l| l.track_id == id) {
                 listen.title = track.title.clone();
                 listen.artist = track.artist.clone();
@@ -371,7 +385,7 @@ fn with_pair(mut found: Track, wanted: &Track) -> Track {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::tests::{FakeOpener, Rig, rig};
     use super::*;
     use crate::{
@@ -389,7 +403,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// A quiet tone, as a WAV file of `seconds`.
-    fn wav(seconds: u32) -> Vec<u8> {
+    pub(in crate::audio) fn wav(seconds: u32) -> Vec<u8> {
         let mut bytes = std::io::Cursor::new(Vec::new());
         let mut writer = hound::WavWriter::new(
             &mut bytes,
@@ -411,9 +425,15 @@ mod tests {
     }
 
     /// A source with one song and its video, whose sound and picture come from a fake server.
-    struct Pair {
+    pub(in crate::audio) struct Pair {
         base: String,
-        given: AtomicUsize,
+        /// The video answers given (`video(id)`, which a video's link comes from).
+        pub(in crate::audio) given: AtomicUsize,
+        /// A video's link is refused: with this sentence of the source's own, or (empty) a
+        /// plain failure.
+        pub(in crate::audio) refuse: Mutex<Option<String>>,
+        /// A video's link takes this long to come.
+        pub(in crate::audio) slow: Mutex<Duration>,
     }
 
     impl Catalogue for Pair {
@@ -457,6 +477,17 @@ mod tests {
         }
         fn video(&self, id: &str) -> Result<VideoLinks> {
             let n = self.given.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(*self.slow.lock().unwrap());
+            if let Some(sentence) = self.refuse.lock().unwrap().clone() {
+                if sentence.is_empty() {
+                    bail!("403 Forbidden");
+                }
+                return Err(crate::sources::SourceError {
+                    message: sentence,
+                    retry_after: None,
+                }
+                .into());
+            }
             Ok(VideoLinks {
                 id: id.into(),
                 sound: Some(Link {
@@ -477,9 +508,9 @@ mod tests {
         }
     }
 
-    const SOURCE: &str = "video-run-test";
+    pub(in crate::audio) const SOURCE: &str = "video-run-test";
 
-    fn source() -> ItemSource {
+    pub(in crate::audio) fn source() -> ItemSource {
         ItemSource {
             id: SOURCE.into(),
             name: "Pretend Videos".into(),
@@ -488,19 +519,28 @@ mod tests {
         }
     }
 
-    struct Setup {
-        rig: Rig,
-        pair: Arc<Pair>,
+    pub(in crate::audio) struct Setup {
+        pub(in crate::audio) rig: Rig,
+        pub(in crate::audio) pair: Arc<Pair>,
+        /// How the source gives its links (for the worker's "get ready").
+        pub(in crate::audio) links: Arc<crate::sources::LinkResolver>,
         _cache: tempfile::TempDir,
     }
 
     /// A worker whose streams come from `Pair` (30 s of sound for the song and for the video).
-    fn setup() -> Setup {
+    pub(in crate::audio) fn setup() -> Setup {
+        setup_with(Serve::new(wav(30), "audio/wav"))
+    }
+
+    /// `setup`, with the fake server answering `how`.
+    pub(in crate::audio) fn setup_with(how: Serve) -> Setup {
         crate::catalogue::describe_sources([source()]);
-        let (base, _) = serve(Serve::new(wav(30), "audio/wav"));
+        let (base, _) = serve(how);
         let pair = Arc::new(Pair {
             base,
             given: AtomicUsize::new(0),
+            refuse: Mutex::new(None),
+            slow: Mutex::new(Duration::ZERO),
         });
         let links: Arc<crate::sources::LinkResolver> = {
             let pair = pair.clone();
@@ -521,35 +561,42 @@ mod tests {
             Settings::default(),
         );
         let no_server = |_: &str, _: &str| -> Result<String> { bail!("not a server song") };
+        let opener_links = links.clone();
         rig.worker.stream_opener = Some(Arc::new(move |track| {
-            crate::sources::open_with_links(track, &folder, &no_server, Some(&links))
+            crate::sources::open_with_links(track, &folder, &no_server, Some(&opener_links))
         }));
         Setup {
             rig,
             pair,
+            links,
             _cache: cache,
         }
     }
 
     /// The song and its video, `video_length` long (the song is 30 s).
-    fn pair_items(video_length: f64) -> (QueueItem, QueueItem) {
+    pub(in crate::audio) fn pair_items(video_length: f64) -> (QueueItem, QueueItem) {
+        pair_items_as("1", video_length)
+    }
+
+    /// `pair_items`, with the ids `s<n>` and `v<n>`.
+    pub(in crate::audio) fn pair_items_as(n: &str, video_length: f64) -> (QueueItem, QueueItem) {
         let song = CatalogueSong {
             source: source(),
-            id: "s1".into(),
+            id: format!("s{n}"),
             title: "Girls".into(),
             artist: "Band".into(),
             duration: 30.,
-            video_id: "v1".into(),
+            video_id: format!("v{n}"),
             video_duration: video_length,
             ..Default::default()
         };
         let video = CatalogueVideo {
             source: source(),
-            id: "v1".into(),
+            id: format!("v{n}"),
             title: "Girls".into(),
             artist: "Band".into(),
             duration: video_length,
-            song_id: "s1".into(),
+            song_id: format!("s{n}"),
             song_duration: 30.,
             ..Default::default()
         };
@@ -746,8 +793,11 @@ mod tests {
         assert!(told.lock().unwrap().last().unwrap().generation > faster.generation);
     }
 
-    /// The item playing now (still opening, or on the output).
+    /// The item a switch goes to, else the one playing now (still opening, or on the output).
     fn now(w: &Worker) -> Track {
+        if let Some(switching) = &w.switch.switching {
+            return switching.other.track.clone();
+        }
         w.loading
             .as_ref()
             .or(w.queue.active.as_ref())
@@ -850,6 +900,13 @@ mod tests {
         assert_eq!(back.id, video_item.track.id);
         assert_eq!(back.title, "Girls (Video)");
         assert_eq!(picture(&back), "http://pictures/wide-7");
+        let video_id = video_item.track.id.clone();
+        s.rig.until("the video plays", |w| {
+            w.queue
+                .active
+                .as_ref()
+                .is_some_and(|i| i.track.id == video_id)
+        });
         // And to the song again: known now, no second question.
         s.rig.run(Command::SwitchVersion);
         assert_eq!(now(&s.rig.worker).title, "Girls");
@@ -911,6 +968,11 @@ mod tests {
     fn a_videos_start_waits_for_its_picture() {
         let _shape = crate::video::shape_lock();
         let mut s = setup();
+        // A real-time output: the fast fake one plays the 30 s video in 1.5 s, which a busy
+        // machine can let run out between two steps.
+        s.rig.worker.opener = Box::new(super::super::tests::ClockedOpener::default());
+        s.rig.worker.stall_timeout = Duration::from_secs(3);
+        s.rig.worker.seek_timeout = Duration::from_secs(3);
         crate::video::set_shape(Shape::Apart);
         crate::video::set_hold_for_picture(true);
         s.rig.worker.clock.hold_max = Some(Duration::from_secs(8));

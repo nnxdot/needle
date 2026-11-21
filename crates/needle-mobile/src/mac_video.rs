@@ -16,7 +16,8 @@ fn failed(error: impl std::fmt::Display) -> NeedleError {
 #[uniffi::export]
 impl Needle {
     /// The playing item's video part: `{ is_video, picture: PictureLink | null, other_version:
-    /// { is_video, title } | null, clock: Clock }` (the core's types).
+    /// { is_video, title } | null, clock: Clock, switch_state: "none" | "getting_ready" |
+    /// "blending", switch_picture: PictureLink | null }` (the core's types).
     pub fn playing_video_json(&self) -> Result<String> {
         let state = self.player.state();
         let track = state.current.as_ref().map(|c| &c.track);
@@ -28,6 +29,8 @@ impl Needle {
             "picture": track.and_then(video::picture_for),
             "other_version": other,
             "clock": state.clock,
+            "switch_state": state.switch.name(),
+            "switch_picture": state.switch_other.as_ref().and_then(video::picture_for),
         });
         serde_json::to_string(&value).map_err(failed)
     }

@@ -202,8 +202,20 @@ impl Needle {
 
     /// "Switch to the other version" (Song | Video): the place in the queue is kept; the other
     /// starts at the same place when the two lengths are within 2 seconds, else at its start.
+    /// Playing, the version heard goes on until the other is ready, then the two blend
+    /// (`Playback.switch_state`); a second press while it gets ready lets it go, in the blend
+    /// it blends back. If the other cannot start, the playing one goes on and `Playback.error`
+    /// says why (`error_kind` "source").
     pub fn switch_version(&self) {
         self.player.send(Command::SwitchVersion);
+    }
+
+    /// Get the playing item's other version ready (its link only, kept until it expires;
+    /// nothing is downloaded), so a later press starts at once. At most one request for each
+    /// playing item; nothing while paused, for other items, or while the source said to try
+    /// again later. Call it when the player opens on a song or video that has a pair.
+    pub fn ready_other_version(&self) {
+        self.player.send(Command::ReadyOther);
     }
 
     /// The other version of the playing item, when its source knows the pair.
@@ -265,9 +277,12 @@ impl Needle {
     }
 
     /// The playing video's picture: waiting (false) or ready with its first frame (true).
+    /// During a switch into a video, it is that video's picture (`Playback.switch_picture`).
     pub fn picture_state(&self, ready: bool) {
-        if let Some(current) = self.player.state().current {
-            video::set_picture_state(&current.track.id, ready);
+        let state = self.player.state();
+        let into = state.switch_other.filter(video::is_video);
+        if let Some(track) = into.or(state.current.map(|c| c.track)) {
+            video::set_picture_state(&track.id, ready);
         }
     }
 
@@ -401,6 +416,9 @@ mod tests {
         needle.set_output_latency(-1.);
         needle.set_picture_hold(false);
         needle.picture_state(true);
+        needle.ready_other_version();
+        assert_eq!(needle.playback().switch_state, "none");
+        assert!(needle.playback().switch_picture.is_none());
         needle.set_video_shape("none".into());
         needle.shutdown();
     }

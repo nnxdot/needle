@@ -382,6 +382,15 @@ pub struct Playback {
     /// The other version of the playing item: offer the Song | Video switch.
     #[uniffi(default = None)]
     pub other_version: Option<video::OtherVersion>,
+    /// Where a switch between the song and its video is: "none", "getting_ready" (the other
+    /// version opens, or waits for its picture's first frame), "blending" (the two sounds
+    /// cross over). The control can show it.
+    #[uniffi(default = "none")]
+    pub switch_state: String,
+    /// The picture of the video a switch goes to, from the moment it gets ready: load its
+    /// first frame (and say `picture_state(true)`) before the blend.
+    #[uniffi(default = None)]
+    pub switch_picture: Option<video::PictureLink>,
 }
 
 #[derive(Clone, Default, uniffi::Record)]
@@ -1079,6 +1088,12 @@ impl Needle {
                 .current
                 .as_ref()
                 .and_then(|c| video::other_of(&c.track)),
+            switch_state: state.switch.name().into(),
+            switch_picture: state
+                .switch_other
+                .as_ref()
+                .and_then(needle_core::video::picture_for)
+                .map(Into::into),
         }
     }
 

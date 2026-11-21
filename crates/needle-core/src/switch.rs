@@ -1,0 +1,875 @@
+//! The switch between a song and its music video, inside the engine: no silence, no hard cut.
+//!
+//! A song that has another version plays through a [`Switch`]. At a switch the version heard
+//! goes on while a helper thread opens the other one (its link, its first parts), puts it at its
+//! start place, and decodes ahead into a buffer ([`prepare`]). The worker then hands that sound
+//! to the switch ([`SwitchControl::hand`]). On the output's own thread the switch lines the two
+//! up (the same second when the two are the same length, else the other one's beginning), and
+//! blends them in [`BLEND`] seconds with an equal-power curve. The old sound is then dropped (its
+//! stream closes) and the other one plays on as the song did, read straight from its decoder
+//! again. The output is never restarted, so nothing else in the chain (the sound tools, the
+//! speed, the crossfade, the queue on the output) notices.
+//!
+//! A second press before the blend drops the other sound (the version heard never stopped); a
+//! press during the blend turns it round.
+use anyhow::Result;
+use crossbeam_channel::{Receiver, Sender, TrySendError};
+use rodio::{Source, source::UniformSourceIterator};
+use std::{
+    collections::VecDeque,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+type Boxed = Box<dyn Source + Send>;
+
+/// How long the two sounds blend, in seconds.
+pub const BLEND: f64 = 0.3;
+/// How much of the other version is decoded before it counts as ready, in seconds.
+const READY: f64 = 0.5;
+/// How far ahead the helper decodes, in seconds (the hold for a picture and a slow start wait in
+/// it).
+const AHEAD: f64 = 12.;
+/// Samples in one piece handed from the helper.
+const CHUNK: usize = 2048;
+
+const IDLE: u8 = 0;
+const ALIGNING: u8 = 1;
+const BLENDING: u8 = 2;
+
+/// Where a switch is, as the output's thread last said.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// Nothing handed over (or it ended).
+    Idle,
+    /// Handed over, waiting for the start place.
+    Aligning,
+    /// The two sounds blend.
+    Blending,
+}
+
+/// What the worker and the output's thread share for one playing song.
+pub struct SwitchControl {
+    /// The sound's shape on the output (the other version is made the same).
+    pub channels: u16,
+    pub rate: u32,
+    slot: Mutex<Option<Incoming>>,
+    /// The other version wanted now (its number; 0 for none): any other is let go.
+    wanted: AtomicU64,
+    /// The blend goes to the other version (else back).
+    toward: AtomicBool,
+    phase: AtomicU8,
+    /// The last switch that ended on the other version, and the last that went back.
+    completed: AtomicU64,
+    returned: AtomicU64,
+    /// Seconds from the place the output counts to the heard version's own place, in µs.
+    offset_us: AtomicI64,
+    /// The blend's length in frames (tests may make it longer).
+    blend_frames: AtomicU64,
+}
+
+impl SwitchControl {
+    pub fn new(channels: u16, rate: u32) -> Arc<Self> {
+        let rate = rate.max(1);
+        Arc::new(Self {
+            channels: channels.max(1),
+            rate,
+            slot: Mutex::new(None),
+            wanted: AtomicU64::new(0),
+            toward: AtomicBool::new(true),
+            phase: AtomicU8::new(IDLE),
+            completed: AtomicU64::new(0),
+            returned: AtomicU64::new(0),
+            offset_us: AtomicI64::new(0),
+            blend_frames: AtomicU64::new((BLEND * rate as f64).round() as u64),
+        })
+    }
+
+    /// Give the output the other version (ready: see [`Prepared::ready`]); it blends in at its
+    /// start place.
+    pub fn hand(&self, prepared: &mut Prepared) {
+        let Some(incoming) = prepared.incoming.take() else {
+            return;
+        };
+        self.toward.store(true, Ordering::SeqCst);
+        self.wanted.store(incoming.number, Ordering::SeqCst);
+        *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(incoming);
+    }
+
+    /// Drop the other version, whatever it is doing: before the blend it is let go; in the blend
+    /// it blends back.
+    pub fn cancel(&self) {
+        self.wanted.store(0, Ordering::SeqCst);
+        self.toward.store(false, Ordering::SeqCst);
+        *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Turn the blend round (to the other version, or back).
+    pub fn set_toward(&self, other: bool) {
+        self.toward.store(other, Ordering::SeqCst);
+    }
+
+    pub fn phase(&self) -> Phase {
+        match self.phase.load(Ordering::SeqCst) {
+            ALIGNING => Phase::Aligning,
+            BLENDING => Phase::Blending,
+            _ => Phase::Idle,
+        }
+    }
+
+    /// The switch `number` ended on the other version.
+    pub fn completed(&self, number: u64) -> bool {
+        self.completed.load(Ordering::SeqCst) == number
+    }
+
+    /// The switch `number` blended back.
+    pub fn returned(&self, number: u64) -> bool {
+        self.returned.load(Ordering::SeqCst) == number
+    }
+
+    /// Seconds to add to the place the output counts to get the heard version's own place (0
+    /// until a switch to a version of another length).
+    pub fn offset(&self) -> f64 {
+        self.offset_us.load(Ordering::SeqCst) as f64 / 1e6
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_blend(&self, seconds: f64) {
+        self.blend_frames.store(
+            (seconds * self.rate as f64).round() as u64,
+            Ordering::SeqCst,
+        );
+    }
+}
+
+enum Msg {
+    Samples(Vec<f32>),
+    /// The decoder itself, after the last piece: the output reads it straight again.
+    Source(Boxed),
+}
+
+#[derive(Default)]
+enum Status {
+    #[default]
+    Opening,
+    Ready,
+    Failed(Option<anyhow::Error>),
+}
+
+struct Shared {
+    status: Mutex<Status>,
+    /// Hand the decoder back after the piece being made.
+    stop: AtomicBool,
+    /// The helper has sent everything it will (the decoder is in the pieces).
+    finished: AtomicBool,
+}
+
+/// The other version, opening and decoding ahead on a helper thread.
+pub struct Prepared {
+    number: u64,
+    shared: Arc<Shared>,
+    incoming: Option<Incoming>,
+}
+
+/// What a preparation came to.
+pub enum Readiness {
+    Opening,
+    Ready,
+    Failed(anyhow::Error),
+}
+
+impl Prepared {
+    pub fn number(&self) -> u64 {
+        self.number
+    }
+
+    /// Whether the other version is ready to blend in (or why it cannot start).
+    pub fn ready(&self) -> Readiness {
+        let mut status = self.shared.status.lock().unwrap_or_else(|e| e.into_inner());
+        match &mut *status {
+            Status::Opening => Readiness::Opening,
+            Status::Ready => Readiness::Ready,
+            Status::Failed(error) => Readiness::Failed(
+                error
+                    .take()
+                    .unwrap_or_else(|| anyhow::anyhow!("It could not start")),
+            ),
+        }
+    }
+}
+
+/// Open the other version on a helper thread (`open`), put it at `at` seconds (`None`: its
+/// beginning), make it `channels` × `rate` with its own `gain`, and decode ahead.
+pub fn prepare(
+    number: u64,
+    open: Box<dyn FnOnce() -> Result<Boxed> + Send>,
+    at: Option<f64>,
+    channels: u16,
+    rate: u32,
+    gain: f32,
+) -> Prepared {
+    let channels = channels.max(1);
+    let rate = rate.max(1);
+    let per_second = rate as usize * channels as usize;
+    let capacity = (AHEAD * per_second as f64 / CHUNK as f64).ceil() as usize;
+    let (tx, rx) = crossbeam_channel::bounded(capacity.max(4));
+    let shared = Arc::new(Shared {
+        status: Mutex::new(Status::Opening),
+        stop: AtomicBool::new(false),
+        finished: AtomicBool::new(false),
+    });
+    let start = at.unwrap_or(0.).max(0.);
+    let incoming = Incoming {
+        number,
+        rx,
+        shared: shared.clone(),
+        buffer: VecDeque::new(),
+        source: None,
+        same_place: at.is_some(),
+        frame: (start * rate as f64).round() as u64,
+        sub: 0,
+        channels,
+    };
+    let helper = shared.clone();
+    std::thread::spawn(move || {
+        let mut source = match open() {
+            Ok(source) => source,
+            Err(error) => {
+                *helper.status.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Status::Failed(Some(error));
+                return;
+            }
+        };
+        if start > 0.05
+            && let Err(error) = source.try_seek(Duration::from_secs_f64(start))
+        {
+            *helper.status.lock().unwrap_or_else(|e| e.into_inner()) = Status::Failed(Some(
+                anyhow::anyhow!("The other version could not go to its place: {error}"),
+            ));
+            return;
+        }
+        let shaped: Boxed = Box::new(UniformSourceIterator::new(source, channels, rate));
+        let mut source: Boxed = Box::new(shaped.amplify(gain));
+        decode_ahead(
+            &mut source,
+            &tx,
+            &helper,
+            (READY * per_second as f64) as usize,
+        );
+        // Hand the decoder back, so the output reads it straight once the pieces are played.
+        helper.finished.store(true, Ordering::SeqCst);
+        if send(&tx, Msg::Source(source)).is_err() {
+            // Let go: the decoder (and its stream) closes here.
+        }
+        let mut status = helper.status.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(*status, Status::Opening) {
+            *status = Status::Ready;
+        }
+    });
+    Prepared {
+        number,
+        shared,
+        incoming: Some(incoming),
+    }
+}
+
+/// Decode pieces until told to stop, the end, or nobody wants them.
+fn decode_ahead(source: &mut Boxed, tx: &Sender<Msg>, shared: &Shared, ready_after: usize) {
+    let mut made = 0usize;
+    loop {
+        if shared.stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut piece = Vec::with_capacity(CHUNK);
+        for _ in 0..CHUNK {
+            match source.next() {
+                Some(sample) => piece.push(sample),
+                None => break,
+            }
+        }
+        let ended = piece.len() < CHUNK;
+        made += piece.len();
+        if !piece.is_empty() && send(tx, Msg::Samples(piece)).is_err() {
+            return;
+        }
+        if made >= ready_after || ended {
+            let mut status = shared.status.lock().unwrap_or_else(|e| e.into_inner());
+            if matches!(*status, Status::Opening) {
+                *status = Status::Ready;
+            }
+        }
+        if ended {
+            return;
+        }
+    }
+}
+
+/// Send one message, waiting while the buffer is full (a piece is never dropped: the pieces
+/// play in order); `Err` when nobody wants it any more.
+fn send(tx: &Sender<Msg>, mut msg: Msg) -> Result<(), ()> {
+    loop {
+        match tx.try_send(msg) {
+            Ok(()) => return Ok(()),
+            Err(TrySendError::Disconnected(_)) => return Err(()),
+            Err(TrySendError::Full(back)) => {
+                msg = back;
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+}
+
+/// The other version on the output's side: the helper's pieces, then its decoder.
+struct Incoming {
+    number: u64,
+    rx: Receiver<Msg>,
+    shared: Arc<Shared>,
+    buffer: VecDeque<f32>,
+    source: Option<Boxed>,
+    /// Lined up with the heard version's place (else it starts from its beginning).
+    same_place: bool,
+    /// Its own place, in frames, of the next sample.
+    frame: u64,
+    sub: u16,
+    channels: u16,
+}
+
+impl Incoming {
+    /// The next sample. `wait`: as a song does when its stream is slow; else only what is here.
+    fn next(&mut self, wait: bool) -> Option<f32> {
+        let sample = loop {
+            if let Some(sample) = self.buffer.pop_front() {
+                break Some(sample);
+            }
+            if let Some(source) = &mut self.source {
+                break source.next();
+            }
+            let msg = if wait {
+                self.rx.recv().ok()
+            } else {
+                self.rx.try_recv().ok()
+            };
+            match msg {
+                Some(Msg::Samples(piece)) => self.buffer.extend(piece),
+                Some(Msg::Source(source)) => self.source = Some(source),
+                None => break None,
+            }
+        };
+        if sample.is_some() {
+            self.sub += 1;
+            if self.sub >= self.channels {
+                self.sub = 0;
+                self.frame += 1;
+            }
+        }
+        sample
+    }
+
+    /// Drop what is here up to the frame `target` (whole pieces at a time; never waits).
+    fn skip_to(&mut self, target: u64) {
+        let channels = self.channels as u64;
+        let mut at = self.frame * channels + self.sub as u64;
+        let want = target * channels;
+        while at < want {
+            if !self.buffer.is_empty() {
+                let n = (self.buffer.len() as u64).min(want - at);
+                self.buffer.drain(..n as usize);
+                at += n;
+                continue;
+            }
+            if let Some(source) = &mut self.source {
+                // All of it was decoded and handed back: a little at a time from the decoder.
+                let n = (want - at).min(4096);
+                let mut read = 0;
+                while read < n && source.next().is_some() {
+                    read += 1;
+                }
+                at += read;
+                break;
+            }
+            match self.rx.try_recv() {
+                Ok(Msg::Samples(piece)) => {
+                    let n = piece.len() as u64;
+                    if at + n <= want {
+                        at += n;
+                    } else {
+                        self.buffer.extend(piece);
+                    }
+                }
+                Ok(Msg::Source(source)) => self.source = Some(source),
+                Err(_) => break,
+            }
+        }
+        self.frame = at / channels;
+        self.sub = (at % channels) as u16;
+    }
+
+    /// Frames here to play without waiting (all of it, once the helper sent everything).
+    fn here(&self) -> u64 {
+        if self.source.is_some() || self.shared.finished.load(Ordering::SeqCst) {
+            return u64::MAX;
+        }
+        ((self.buffer.len() + self.rx.len() * CHUNK) / self.channels as usize) as u64
+    }
+
+    /// Read the decoder straight from now on: what was decoded ahead is dropped.
+    fn take_source(&mut self) -> Option<Boxed> {
+        if self.source.is_none() {
+            self.shared.stop.store(true, Ordering::SeqCst);
+            loop {
+                match self.rx.recv_timeout(Duration::from_secs(5)) {
+                    Ok(Msg::Samples(_)) => {}
+                    Ok(Msg::Source(source)) => {
+                        self.source = Some(source);
+                        break;
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+        self.buffer.clear();
+        self.source.take()
+    }
+}
+
+/// Closing a decoder closes its stream, which may wait (for its download's locks): never on
+/// the output's thread. What the switch lets go is dropped here instead.
+fn drop_elsewhere(gone: impl Send + 'static) {
+    static DROPS: std::sync::LazyLock<Sender<Box<dyn Send>>> = std::sync::LazyLock::new(|| {
+        let (tx, rx) = crossbeam_channel::unbounded::<Box<dyn Send>>();
+        std::thread::spawn(move || {
+            for gone in rx {
+                drop(gone);
+            }
+        });
+        tx
+    });
+    let _ = DROPS.send(Box::new(gone));
+}
+
+/// The version heard: its decoder straight, or the other version taken over from its helper.
+enum Heard {
+    Direct(Boxed),
+    Incoming(Box<Incoming>),
+}
+
+impl Heard {
+    fn next(&mut self) -> Option<f32> {
+        match self {
+            Heard::Direct(source) => source.next(),
+            Heard::Incoming(incoming) => {
+                let sample = incoming.next(true);
+                // The helper handed its decoder back and its pieces are played: straight again.
+                if incoming.buffer.is_empty()
+                    && let Some(source) = incoming.source.take()
+                {
+                    drop_elsewhere(std::mem::replace(self, Heard::Direct(source)));
+                }
+                sample
+            }
+        }
+    }
+
+    fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
+        if let Heard::Incoming(incoming) = self {
+            match incoming.take_source() {
+                Some(source) => *self = Heard::Direct(source),
+                None => {
+                    return Err(rodio::source::SeekError::NotSupported {
+                        underlying_source: "the switched version",
+                    });
+                }
+            }
+        }
+        match self {
+            Heard::Direct(source) => source.try_seek(pos),
+            Heard::Incoming(_) => Ok(()),
+        }
+    }
+}
+
+enum Mode {
+    Plain,
+    Aligning(Box<Incoming>),
+    Blending {
+        other: Box<Incoming>,
+        /// Frames into the blend.
+        at: u64,
+        frames: u64,
+    },
+}
+
+/// A song with another version, as the output plays it.
+pub struct Switch {
+    heard: Heard,
+    control: Arc<SwitchControl>,
+    mode: Mode,
+    /// The place the output counts (from the start, or the last seek), in frames; and the heard
+    /// version's own place.
+    out: u64,
+    own: u64,
+    sub: u16,
+}
+
+impl Switch {
+    /// `source` must already be `control.channels` × `control.rate` (it is the song's own sound,
+    /// whose shape the control was made from).
+    pub fn new(source: Boxed, control: Arc<SwitchControl>) -> Self {
+        Self {
+            heard: Heard::Direct(source),
+            control,
+            mode: Mode::Plain,
+            out: 0,
+            own: 0,
+            sub: 0,
+        }
+    }
+
+    /// At each frame's start: take what was handed over, line it up, move the blend.
+    fn step(&mut self) {
+        enum Next {
+            Stay,
+            LetGo,
+            Blend(u64),
+            Complete,
+            Returned(u64),
+        }
+        let wanted = self.control.wanted.load(Ordering::SeqCst);
+        let next = match &mut self.mode {
+            Mode::Plain => {
+                if wanted != 0
+                    && let Ok(mut slot) = self.control.slot.try_lock()
+                    && let Some(incoming) = slot.take()
+                    && incoming.number == wanted
+                {
+                    drop(slot);
+                    self.mode = Mode::Aligning(Box::new(incoming));
+                    self.control.phase.store(ALIGNING, Ordering::SeqCst);
+                }
+                Next::Stay
+            }
+            Mode::Aligning(other) if other.number != wanted => Next::LetGo,
+            Mode::Aligning(other) => {
+                let own = self.own;
+                if other.same_place && other.frame < own {
+                    // It starts behind: drop what is here (never wait) up to the place.
+                    other.skip_to(own);
+                }
+                let frames = self.control.blend_frames.load(Ordering::SeqCst).max(1);
+                let placed = !other.same_place || other.frame == own;
+                if placed && other.here() >= frames {
+                    Next::Blend(frames)
+                } else {
+                    Next::Stay
+                }
+            }
+            Mode::Blending { other, at, frames } => {
+                let toward = other.number == wanted && self.control.toward.load(Ordering::SeqCst);
+                if toward {
+                    *at += 1;
+                    if *at >= *frames {
+                        Next::Complete
+                    } else {
+                        Next::Stay
+                    }
+                } else if *at == 0 {
+                    Next::Returned(other.number)
+                } else {
+                    *at -= 1;
+                    Next::Stay
+                }
+            }
+        };
+        match next {
+            Next::Stay => {}
+            Next::LetGo => self.let_go(),
+            Next::Blend(frames) => {
+                if let Mode::Aligning(other) = std::mem::replace(&mut self.mode, Mode::Plain) {
+                    self.mode = Mode::Blending {
+                        other,
+                        at: 0,
+                        frames,
+                    };
+                    self.control.phase.store(BLENDING, Ordering::SeqCst);
+                }
+            }
+            Next::Complete => self.complete(),
+            Next::Returned(number) => {
+                self.let_go();
+                self.control.returned.store(number, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// The other version is heard alone now: the old one (and its stream) goes.
+    fn complete(&mut self) {
+        let Mode::Blending { other, .. } = std::mem::replace(&mut self.mode, Mode::Plain) else {
+            return;
+        };
+        // The helper stops decoding ahead; its pieces play, then its decoder straight.
+        other.shared.stop.store(true, Ordering::SeqCst);
+        let number = other.number;
+        self.own = other.frame;
+        // The old version (and its stream) closes on another thread.
+        drop_elsewhere(std::mem::replace(&mut self.heard, Heard::Incoming(other)));
+        let offset = (self.own as f64 - self.out as f64) / self.control.rate as f64;
+        self.control
+            .offset_us
+            .store((offset * 1e6).round() as i64, Ordering::SeqCst);
+        self.control.phase.store(IDLE, Ordering::SeqCst);
+        self.control.completed.store(number, Ordering::SeqCst);
+    }
+
+    fn let_go(&mut self) {
+        let gone = std::mem::replace(&mut self.mode, Mode::Plain);
+        if !matches!(gone, Mode::Plain) {
+            drop_elsewhere(gone);
+        }
+        self.control.phase.store(IDLE, Ordering::SeqCst);
+    }
+}
+
+impl Iterator for Switch {
+    type Item = f32;
+    fn next(&mut self) -> Option<f32> {
+        if self.sub == 0 {
+            self.step();
+        }
+        let sample = match &mut self.mode {
+            Mode::Plain | Mode::Aligning(_) => self.heard.next(),
+            Mode::Blending { other, at, frames } => {
+                let t = *at as f32 / *frames as f32 * std::f32::consts::FRAC_PI_2;
+                let (old, new) = (self.heard.next(), other.next(false));
+                if old.is_none() && new.is_none() {
+                    None
+                } else {
+                    Some(old.unwrap_or(0.) * t.cos() + new.unwrap_or(0.) * t.sin())
+                }
+            }
+        };
+        if sample.is_some() {
+            self.sub += 1;
+            if self.sub >= self.control.channels {
+                self.sub = 0;
+                self.out += 1;
+                self.own += 1;
+            }
+        } else {
+            // The song ended under the switch: nothing more to switch.
+            self.let_go();
+        }
+        sample
+    }
+}
+
+impl Source for Switch {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+    fn channels(&self) -> u16 {
+        self.control.channels
+    }
+    fn sample_rate(&self) -> u32 {
+        self.control.rate
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+    fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
+        // A seek in the blend ends it where it was going; before the blend the other version
+        // is let go (the worker gets it ready again at the new place).
+        match &self.mode {
+            Mode::Blending { other, .. } => {
+                if other.number == self.control.wanted.load(Ordering::SeqCst)
+                    && self.control.toward.load(Ordering::SeqCst)
+                {
+                    self.complete();
+                } else {
+                    let number = other.number;
+                    self.let_go();
+                    self.control.returned.store(number, Ordering::SeqCst);
+                }
+            }
+            Mode::Aligning(_) => self.let_go(),
+            Mode::Plain => {}
+        }
+        self.heard.try_seek(pos)?;
+        let frame = (pos.as_secs_f64() * self.control.rate as f64).round() as u64;
+        self.out = frame;
+        self.own = frame;
+        self.sub = 0;
+        self.control.offset_us.store(0, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rodio::buffer::SamplesBuffer;
+    use std::time::Instant;
+
+    const RATE: u32 = 1000;
+
+    /// A mono ramp: frame `i` is `sign × i / 100 000`.
+    fn ramp(sign: f32, seconds: u32) -> Boxed {
+        let samples: Vec<f32> = (0..RATE * seconds)
+            .map(|i| sign * i as f32 / 100_000.)
+            .collect();
+        Box::new(SamplesBuffer::new(1, RATE, samples))
+    }
+
+    fn ready(prepared: &Prepared) {
+        let start = Instant::now();
+        loop {
+            match prepared.ready() {
+                Readiness::Ready => return,
+                Readiness::Failed(e) => panic!("{e}"),
+                Readiness::Opening => {}
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "never ready");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn take(switch: &mut Switch, n: usize) -> Vec<f32> {
+        (0..n).map(|_| switch.next().unwrap()).collect()
+    }
+
+    /// Same place: the old one plays 2 s, the other is made ready at 1.5 s (behind), and is
+    /// lined up with the place; the blend is 0.3 s long, both sounds are in it, and after it
+    /// the other version plays at the same place.
+    #[test]
+    fn the_blend_lines_up_and_holds_both_sounds() {
+        let control = SwitchControl::new(1, RATE);
+        let mut switch = Switch::new(ramp(1., 20), control.clone());
+        assert!(take(&mut switch, 2000).iter().all(|s| *s >= 0.));
+        let mut prepared = prepare(1, Box::new(|| Ok(ramp(-1., 20))), Some(1.5), 1, RATE, 1.);
+        ready(&prepared);
+        control.hand(&mut prepared);
+        let out = take(&mut switch, 1000);
+        // Frames 2000..3000 of the output: the old ramp, then the blend, then the other ramp.
+        let place = |i: usize| (2000 + i) as f32 / 100_000.;
+        let first_mixed = out
+            .iter()
+            .enumerate()
+            .position(|(i, s)| (s - place(i)).abs() > 1e-6)
+            .unwrap();
+        let first_other = out
+            .iter()
+            .enumerate()
+            .position(|(i, s)| (s + place(i)).abs() < 1e-6 && i > first_mixed)
+            .unwrap();
+        assert!(
+            first_mixed <= 2,
+            "it blends at once: it was ready and lined up"
+        );
+        let length = first_other - first_mixed;
+        assert!((length as i64 - 300).abs() <= 2, "0.3 s: {length} frames");
+        // In the blend both are heard: neither ramp alone.
+        let middle = first_mixed + length / 2;
+        let (s, p) = (out[middle], place(middle));
+        assert!((s - p).abs() > 1e-4 && (s + p).abs() > 1e-4, "{s} {p}");
+        // Equal power at the middle: each at cos(π/4).
+        let expected =
+            p * std::f32::consts::FRAC_PI_4.cos() - p * std::f32::consts::FRAC_PI_4.sin();
+        assert!((s - expected).abs() < 2e-3, "{s} {expected}");
+        assert!(control.completed(1));
+        assert!(control.offset().abs() < 1e-9, "same place: no offset");
+        // After it, the other version alone at the same place.
+        assert!(
+            out[first_other..]
+                .iter()
+                .enumerate()
+                .all(|(i, s)| (s + place(first_other + i)).abs() < 1e-6)
+        );
+    }
+
+    /// Another length: the other version starts at its beginning; the place moves with it.
+    #[test]
+    fn another_length_starts_at_the_beginning() {
+        let control = SwitchControl::new(1, RATE);
+        let mut switch = Switch::new(ramp(1., 20), control.clone());
+        take(&mut switch, 4000);
+        let mut prepared = prepare(2, Box::new(|| Ok(ramp(-1., 20))), None, 1, RATE, 1.);
+        ready(&prepared);
+        control.hand(&mut prepared);
+        let out = take(&mut switch, 1000);
+        // The blend runs 300 frames; then the other plays from its frame 300.
+        assert!((out[400] + 400. / 100_000.).abs() < 3e-5, "{}", out[400]);
+        assert!(control.completed(2));
+        assert!((control.offset() - (400. - 4400.) / RATE as f64).abs() < 0.01);
+    }
+
+    /// A press before the blend lets the other go (the old one never stopped); a press in the
+    /// blend turns it back.
+    #[test]
+    fn a_second_press_lets_go_or_turns_back() {
+        let control = SwitchControl::new(1, RATE);
+        let mut switch = Switch::new(ramp(1., 20), control.clone());
+        take(&mut switch, 100);
+        // Ready at 10 s (ahead): it waits for its place; the press lets it go.
+        let mut prepared = prepare(3, Box::new(|| Ok(ramp(-1., 20))), Some(10.), 1, RATE, 1.);
+        ready(&prepared);
+        control.hand(&mut prepared);
+        let out = take(&mut switch, 200);
+        assert_eq!(control.phase(), Phase::Aligning);
+        control.cancel();
+        let more = take(&mut switch, 2000);
+        assert!(
+            out.iter().chain(&more).all(|s| *s >= 0.),
+            "only the old one"
+        );
+        assert_eq!(control.phase(), Phase::Idle);
+        // In the blend: turned round, it ends on the old one.
+        control.set_blend(1.);
+        let mut prepared = prepare(4, Box::new(|| Ok(ramp(-1., 20))), None, 1, RATE, 1.);
+        ready(&prepared);
+        control.hand(&mut prepared);
+        take(&mut switch, 400);
+        assert_eq!(control.phase(), Phase::Blending);
+        control.set_toward(false);
+        take(&mut switch, 600);
+        assert!(control.returned(4) && !control.completed(4));
+        let after = take(&mut switch, 100);
+        assert!(after.iter().all(|s| *s > 0.), "the old one alone again");
+    }
+
+    /// After a switch the other version seeks as a song does.
+    #[test]
+    fn the_other_version_seeks_after_the_switch() {
+        let control = SwitchControl::new(1, RATE);
+        let mut switch = Switch::new(ramp(1., 20), control.clone());
+        let mut prepared = prepare(5, Box::new(|| Ok(ramp(-1., 20))), Some(0.), 1, RATE, 1.);
+        ready(&prepared);
+        control.hand(&mut prepared);
+        take(&mut switch, 1000);
+        assert!(control.completed(5));
+        switch.try_seek(Duration::from_secs(7)).unwrap();
+        let s = switch.next().unwrap();
+        assert!((s + 7000. / 100_000.).abs() < 1e-6, "{s}");
+        assert_eq!(control.offset(), 0.);
+    }
+
+    /// The other version that cannot open says why.
+    #[test]
+    fn a_failed_open_is_told() {
+        let prepared = prepare(6, Box::new(|| anyhow::bail!("refused")), None, 1, RATE, 1.);
+        let start = Instant::now();
+        loop {
+            match prepared.ready() {
+                Readiness::Failed(e) => {
+                    assert_eq!(e.to_string(), "refused");
+                    break;
+                }
+                Readiness::Ready => panic!("ready"),
+                Readiness::Opening => {}
+            }
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
