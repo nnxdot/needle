@@ -50,8 +50,9 @@ import kotlin.math.abs
  *   sound is (and a little ahead, the time a seek takes here); 20 ms to 0.25 s, its speed moves
  *   a little (at most 25 %) until it is back, in about a second. Without an audio renderer ExoPlayer runs on the
  *   system clock, so it drifts only through stalls.
- * - A refused link (401, 403, 410): one fresh link from the core (`fresh_picture(true)`); the
- *   core gives one after a refusal, and a second refusal ends the picture in its words. A link
+ * - A refused link (401, 403, 410): one fresh link from the core (`fresh_picture(true)`), also
+ *   while a switch into the video gets ready (the core renews the picture the app shows); a
+ *   second refusal ends the picture in its words. A link
  *   past its time: a fresh one before it is read (`fresh_picture(false)`).
  * - A failed read is retried at most twice (1 s, then 2 s apart), then the picture ends with a
  *   plain line: a failure never becomes a run of requests. Every request is counted.
@@ -71,8 +72,6 @@ class PictureEngine(
         fun failed(line: String, noDecoder: Boolean)
         /** The frame drawn is at the clock's place (false: an old place, until a seek is ready). */
         fun placed(at: Boolean) {}
-        /** No first frame comes for now (the sound need not wait for it). */
-        fun later() {}
         /** A frame is drawn on the view now in use (after each new view: until then it is blank). */
         fun drawn() {}
     }
@@ -89,19 +88,10 @@ class PictureEngine(
     var holding = false
         set(value) {
             // Let go (the clock is now this video's): where it is now is looked at at once.
-            val letGo = field && !value
-            if (letGo) lastClock = null
+            if (field && !value) lastClock = null
             field = value
-            // Refused during the switch: the core gives a fresh link for the PLAYING item only,
-            // so it is asked now that the video plays.
-            if (letGo && refusedWhileHeld) {
-                refusedWhileHeld = false
-                fresh(true, VideoClock.heard())
-                return
-            }
             follow(VideoClock.clock)
         }
-    private var refusedWhileHeld = false
     private val main = Handler(Looper.getMainLooper())
     private val began = SystemClock.elapsedRealtime()
     private var firstShown = false
@@ -315,12 +305,6 @@ class PictureEngine(
     private fun fresh(refused: Boolean, at: Double) {
         player?.release()
         player = null
-        if (holding) {
-            note("refused during the switch: a fresh link once the video plays")
-            refusedWhileHeld = true
-            listener.later()
-            return
-        }
         thread(name = "needle-picture-link") {
             val answer = runCatching { NeedleApp.instance.core.freshPicture(refused) }
             main.post {

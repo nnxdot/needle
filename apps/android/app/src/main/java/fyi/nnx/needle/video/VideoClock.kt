@@ -37,9 +37,9 @@ object VideoClock : ClockListener {
         runCatching { core.setVideoShape(shape) }
         // A video's sound waits at its start for the first frame (1.5 s at most).
         runCatching { core.setPictureHold(shape == "apart") }
-        // Android gives no real latency for the core's own output (its AudioTrack is the
-        // core's): nothing is said, so the core's value (0, not known) stands.
         if (shape == "apart") runCatching { core.setClockListener(this) }
+        // The route's delay (speaker, wired, Bluetooth, Needle's USB driver), told to the core.
+        if (shape == "apart") OutputDelay.start(fyi.nnx.needle.NeedleApp.instance)
     }
 
     /** The picture could not be shown on this device at all: videos rest here. */

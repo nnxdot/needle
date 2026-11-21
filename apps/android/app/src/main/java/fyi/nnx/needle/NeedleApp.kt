@@ -206,6 +206,10 @@ class NeedleApp : Application() {
         // Music videos: what this device can do with a picture, and the clock it follows (a TV
         // has no video screens yet: its videos play as sound).
         fyi.nnx.needle.video.VideoClock.start(core, packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK))
+        // Needle's USB driver taking the DAC or giving it back changes the route's delay.
+        if (fyi.nnx.needle.video.VideoClock.offered()) scope.launch {
+            UsbDriver.state.collect { kotlinx.coroutines.withContext(Dispatchers.Main) { fyi.nnx.needle.video.OutputDelay.again() } }
+        }
         // Which sources are on, and the marks of library albums and artists, follow the library.
         scope.launch { fyi.nnx.needle.ui.followSources() }
         // The Discord status, when this build can show it and Discord is on the phone: once
