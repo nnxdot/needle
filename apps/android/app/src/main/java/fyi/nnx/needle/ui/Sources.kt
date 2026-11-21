@@ -118,6 +118,14 @@ object Sources {
     fun searching(all: List<CatalogueSource> = list.value): List<CatalogueSource> =
         all.filter { it.canSearch && mayAsk(it) }
 
+    /** The plugins changed (turned on or off, added): read which sources are on, once they load. */
+    fun refreshSoon() {
+        NeedleApp.instance.scope.launch {
+            kotlinx.coroutines.delay(1500)
+            refresh()
+        }
+    }
+
     /** A source by its id, when it is on. */
     fun named(id: String): CatalogueSource? = list.value.firstOrNull { it.id == id }
 }

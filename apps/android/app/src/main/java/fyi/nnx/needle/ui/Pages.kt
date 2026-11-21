@@ -1569,7 +1569,8 @@ fun SearchScreen(open: (Route) -> Unit) {
             return@LaunchedEffect
         }
         delay(350)
-        val asked = Sources.searching()
+        // Which sources are on now (a plugin turned on a moment ago searches too).
+        val asked = Sources.searching(withContext(Dispatchers.IO) { runCatching { Sources.api.sources() }.getOrNull() } ?: Sources.list.value)
         val generation = answers.begin(asked, android.os.SystemClock.uptimeMillis())
         sourceTick++
         if (asked.isEmpty()) return@LaunchedEffect

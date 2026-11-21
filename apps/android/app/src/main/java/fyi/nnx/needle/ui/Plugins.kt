@@ -100,7 +100,7 @@ fun PluginsScreen(open: (Route) -> Unit) {
         // Needle's own plugins, a plugin from a link (look, say yes, install turned off), and
         // Update now: one line of buttons, wrapping only where it must.
         item {
-            PluginLinks(onChanged = {}) {
+            PluginLinks(onChanged = { Sources.refreshSoon() }) {
                 FilledTonalButton(onClick = {
                     NeedleApp.instance.scope.launch {
                         val added = runCatching { core.installBundledPlugins() }.getOrNull()
@@ -131,7 +131,7 @@ fun PluginsScreen(open: (Route) -> Unit) {
                             maxLines = 2,
                         )
                     }
-                    SoonSwitch(plugin.enabled, plugin.name) { core.setPluginEnabled(plugin.id, it) }
+                    SoonSwitch(plugin.enabled, plugin.name) { core.setPluginEnabled(plugin.id, it); Sources.refreshSoon() }
                     Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(start = Edge))
@@ -162,7 +162,7 @@ fun PluginScreen(id: String) {
             Section(title = "Turned on") {
                 Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(if (plugin.enabled) "On" else "Off", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                    SoonSwitch(plugin.enabled, plugin.name) { core.setPluginEnabled(plugin.id, it) }
+                    SoonSwitch(plugin.enabled, plugin.name) { core.setPluginEnabled(plugin.id, it); Sources.refreshSoon() }
                 }
             }
         }
