@@ -3,12 +3,6 @@
 use super::AppView;
 use needle_core::discord::{Activity, Layout, Presence};
 
-/// What "now playing" is sent once for: one play (a song and its music video are one play,
-/// so a Song | Video switch sends nothing again).
-fn now_playing_key(track: &needle_core::model::Track) -> String {
-    needle_core::video::listen_key(track)
-}
-
 /// The names Discord shows: the song's (a video of a song shows its song's title, artist and
 /// album, so a switch does not flicker to the upload's title and back).
 fn told_names(track: &needle_core::model::Track) -> (String, String, String) {
@@ -33,23 +27,11 @@ impl AppView {
     /// Tells Last.fm and ListenBrainz what is playing when a song starts or plays again after
     /// a pause, so they show it live. Played songs are still scrobbled when they finish.
     pub(super) fn update_now_playing(&mut self) {
-        let enabled = self.settings.lastfm_enabled || self.settings.listenbrainz_enabled;
-        let song = self
-            .playback
-            .current
-            .as_ref()
-            .filter(|_| enabled && self.playback.playing)
-            .map(|item| &item.track);
-        let key = song.map(now_playing_key);
-        if key == self.now_playing_sent {
-            return;
-        }
-        self.now_playing_sent = key;
-        let Some(track) = song else {
+        // The core's one rule for every app: once per play, a song and its video being one
+        // play; nothing while a song still loads or after it failed.
+        let Some(song) = self.now_playing_turn.next(&self.playback, &self.settings) else {
             return;
         };
-        // A video of a song goes out as the song (its title, artist and album).
-        let song = needle_core::integrations::NowPlaying::of(track);
         let settings = self.settings.clone();
         std::thread::spawn(move || {
             let credentials = needle_core::integrations::Credentials::load();
@@ -169,8 +151,8 @@ mod tests {
         let (song, video) = (song_track(&song), video_track(&video));
         assert_ne!(song.id, video.id);
         assert_eq!(
-            super::now_playing_key(&song),
-            super::now_playing_key(&video)
+            needle_core::video::listen_key(&song),
+            needle_core::video::listen_key(&video)
         );
         let (title, artist, _) = super::told_names(&video);
         assert_eq!(title, "Made My Night");
