@@ -150,6 +150,11 @@ impl AppView {
             Entry::item("artists", "Go to artist", None, move |this, window, cx| {
                 this.navigate(artist.clone(), window, cx)
             }),
+        ]);
+        entries.extend(super::catalogue_ui::open_in_entry(
+            super::catalogue_ui::track_page(&track),
+        ));
+        entries.extend([
             Entry::item("radio", "Start radio", None, move |this, _, _| {
                 this.start_radio(seed.clone())
             }),
@@ -425,6 +430,11 @@ impl AppView {
                         Entry::item("artists", "Go to artist", None, move |this, window, cx| {
                             this.navigate(artist.clone(), window, cx)
                         }),
+                    ]);
+                    entries.extend(super::catalogue_ui::open_in_entry(
+                        super::catalogue_ui::track_page(&track),
+                    ));
+                    entries.extend([
                         match track.source().filter(|(s, _)| self.source_has_radio(s)) {
                             // A catalogue source's song: the source's own radio.
                             Some((source, id)) => {

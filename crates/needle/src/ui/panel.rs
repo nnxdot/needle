@@ -500,6 +500,14 @@ impl AppView {
                         div()
                             .flex()
                             .gap_1()
+                            // "Open in <source>": the song or video on its service's own page.
+                            .when_some(super::catalogue_ui::track_page(&track), |el, (label, url)| {
+                                el.child(
+                                    icon_button("details-open", "external", label)
+                                        .small()
+                                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                                )
+                            })
                             .child(
                                 icon_button("details-queue", "queue", "Add to queue")
                                     .small()

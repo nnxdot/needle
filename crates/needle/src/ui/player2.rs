@@ -104,7 +104,14 @@ impl AppView {
                     .children(right.iter().filter_map(|b| self.player_button(b, cx)))
                     // Also for Song | Video, which is a row of its menu.
                     .when(
-                        buttons.len() < BUTTONS.len() || self.version_entry().is_some(),
+                        buttons.len() < BUTTONS.len()
+                            || self.version_entry().is_some()
+                            || self
+                                .playback
+                                .current
+                                .as_ref()
+                                .and_then(|c| super::catalogue_ui::track_page(&c.track))
+                                .is_some(),
                         |el| el.child(self.player_more(narrow, cx)),
                     ),
             )
@@ -402,6 +409,13 @@ impl AppView {
         if let Some(switch) = self.version_entry() {
             entries.push(switch);
         }
+        // "Open in <source>": what plays, on its service's own page.
+        entries.extend(super::catalogue_ui::open_in_entry(
+            self.playback
+                .current
+                .as_ref()
+                .and_then(|c| super::catalogue_ui::track_page(&c.track)),
+        ));
         for &(name, glyph_name, label) in BUTTONS.iter().filter(|b| !shown.contains(&b.0)) {
             let entry = match name {
                 "shuffle" if self.settings.shuffle_stays => Entry::item(

@@ -274,6 +274,31 @@ fn song_ids(track_id: &str) -> Option<(String, String)> {
         .cloned()
 }
 
+/// "Open in <source>": the words and an item's own page on its source's service, when the
+/// source gave one (https only: the core checked it, and it is checked again here).
+pub fn open_in(source_name: &str, url: &str) -> Option<(String, String)> {
+    let url = catalogue::web_url(url);
+    (!url.is_empty()).then(|| (format!("Open in {source_name}"), url))
+}
+
+/// "Open in <source>" for a song or video row (its source and its own page).
+pub fn track_page(track: &Track) -> Option<(String, String)> {
+    let url = track.catalogue.as_ref()?.web_url.clone();
+    let source = catalogue::source_of(track)?;
+    open_in(&source.name, &url)
+}
+
+/// The menu row for it: the system's browser opens the page.
+pub fn open_in_entry(page: Option<(String, String)>) -> Option<super::menus::Entry> {
+    let (label, url) = page?;
+    Some(super::menus::Entry::item(
+        "external",
+        label,
+        None,
+        move |_, _, cx| cx.open_url(&url),
+    ))
+}
+
 /// What a source's album or playlist page shows in its header.
 pub struct SourceHeader {
     /// A track that stands for the cover, the artist line, and the year.
@@ -284,6 +309,8 @@ pub struct SourceHeader {
     pub artist_page: Option<Page>,
     /// A playlist (it shows as the library's playlists do).
     pub playlist: bool,
+    /// "Open in <source>" for the album or playlist itself.
+    pub page: Option<(String, String)>,
 }
 
 /// A video's wide picture, `width` wide and 16 by 9: the cover's own parts (its plain tile while
@@ -597,6 +624,9 @@ impl AppView {
                 },
             ),
         ];
+        if let [song] = songs.as_slice() {
+            entries.extend(open_in_entry(open_in(&song.source.name, &song.web_url)));
+        }
         if let [song] = songs.as_slice()
             && self.source_has_radio(&song.source.id)
         {
@@ -644,6 +674,16 @@ impl AppView {
     }
 
     /// The source of the artist page open now, when it is a source's artist.
+    /// "Open in <source>" for the open source artist page.
+    pub(super) fn artist_web_page(&self) -> Option<(String, String)> {
+        match &self.cat.opened {
+            Some((page, Opened::Artist(a))) if *page == self.page => {
+                open_in(&a.artist.source.name, &a.artist.web_url)
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn artist_page_source(&self) -> Option<catalogue::ItemSource> {
         match &self.cat.opened {
             Some((
@@ -1039,12 +1079,18 @@ impl AppView {
         } else if matches!(opened, Opened::Playlist(_)) {
             cover.artwork = None;
         }
+        let page = match opened {
+            Opened::Album(a) => open_in(&a.album.source.name, &a.album.web_url),
+            Opened::Playlist(p) => open_in(&p.playlist.source.name, &p.playlist.web_url),
+            Opened::Artist(_) => None,
+        };
         Some(SourceHeader {
             playlist: matches!(opened, Opened::Playlist(_)),
             cover,
             songs: opened.songs().to_vec(),
             source,
             artist_page,
+            page,
         })
     }
 
