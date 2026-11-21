@@ -1703,6 +1703,8 @@ impl Worker {
     /// Seeks without trusting the device: a dead stream never acknowledges
     /// Rodio's seek, so give up after a timeout and treat the output as lost.
     fn seek(&mut self, position: f64) -> Result<()> {
+        // A switched-to version of a length not known before keeps the place only when it fits.
+        let position = self.placed(position);
         self.clock.dirty = true;
         self.switch_seek(position);
         let Some(sink) = self.sink.clone() else {
@@ -4546,10 +4548,33 @@ mod tests {
         pub(super) missed: u64,
         last: Option<Instant>,
     }
-    /// Tests that measure a real-time output take turns (they would disturb each other).
-    pub(super) fn real_time_turn() -> std::sync::MutexGuard<'static, ()> {
-        static TURN: Mutex<()> = Mutex::new(());
-        TURN.lock().unwrap_or_else(|e| e.into_inner())
+    /// Tests with a real-time output share a few places (all of them at once starve the
+    /// outputs' threads); a test that measures the output takes every place.
+    pub(super) struct RealTime(usize);
+    const REAL_TIME_PLACES: usize = 2;
+    static PLACES: (Mutex<usize>, std::sync::Condvar) =
+        (Mutex::new(REAL_TIME_PLACES), std::sync::Condvar::new());
+    fn take_places(n: usize) -> RealTime {
+        let mut free = PLACES.0.lock().unwrap_or_else(|e| e.into_inner());
+        while *free < n {
+            free = PLACES.1.wait(free).unwrap_or_else(|e| e.into_inner());
+        }
+        *free -= n;
+        RealTime(n)
+    }
+    impl Drop for RealTime {
+        fn drop(&mut self) {
+            *PLACES.0.lock().unwrap_or_else(|e| e.into_inner()) += self.0;
+            PLACES.1.notify_all();
+        }
+    }
+    /// One place, for a test with a real-time output.
+    pub(super) fn real_time_place() -> RealTime {
+        take_places(1)
+    }
+    /// Every place: a test that measures a real-time output runs alone among them.
+    pub(super) fn real_time_turn() -> RealTime {
+        take_places(REAL_TIME_PLACES)
     }
     /// A fake output that pulls in real time, 10 ms at a time, and opens in 30 ms as a real
     /// device about does. No sound goes anywhere.

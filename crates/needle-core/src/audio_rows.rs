@@ -137,6 +137,7 @@ mod tests {
     /// busy machine can let run out between two steps.
     fn setup() -> super::super::video_run::tests::Setup {
         let mut s = super::super::video_run::tests::setup();
+        s.place = Some(super::super::tests::real_time_place());
         s.rig.worker.opener = Box::new(super::super::tests::ClockedOpener::default());
         s.rig.worker.stall_timeout = Duration::from_secs(3);
         s.rig.worker.seek_timeout = Duration::from_secs(3);

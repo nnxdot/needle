@@ -45,6 +45,13 @@
 //! video too) may give `web_url`: its own page on the service, which the apps offer to open in
 //! the browser ("Open in <source>"). Only a plain https link of at most 500 characters is kept;
 //! the core never opens it.
+//!
+//! A music video is `#{ id, title, artist, artist_id, duration, thumbnail, type, song_id,
+//! song_duration }` (`type` "omv", "uvc", "ugc", "video" or "music_video"). A song may give
+//! `video_id` (its music video) and `video_duration` (that video's length, seconds), a video
+//! `song_id` and `song_duration`: the switch between them keeps the place when the two lengths
+//! are within 2 s. Give the other version's length when it is not in the same answer; when it
+//! is, or when it is missing, the core takes it from the pair in the answer.
 use crate::{
     database::Library,
     model::Track,
@@ -722,7 +729,7 @@ fn video_from(source: &ItemSource, value: &Value) -> Option<CatalogueVideo> {
             .or_else(|| text(value, "cover"))
             .unwrap_or_default(),
         song_id: text(value, "song_id").unwrap_or_default(),
-        song_duration: 0.,
+        song_duration: number(value, "song_duration"),
         kind: text(value, "type").unwrap_or_default().to_lowercase(),
         explicit: value["explicit"].as_bool().unwrap_or(false),
         web_url: page(value),
@@ -753,21 +760,29 @@ fn songs_and_videos(
     }
     songs.truncate(MAX_ITEMS);
     videos.truncate(MAX_ITEMS);
+    // The other version's length, when the item did not give it: from its pair in the same
+    // answer, else from what the source's lists gave lately.
     for song in &mut songs {
-        if let Some(video) = videos
-            .iter()
-            .find(|v| !song.video_id.is_empty() && v.id == song.video_id)
-        {
-            song.video_duration = video.duration;
+        if song.video_duration > 0. || song.video_id.is_empty() {
+            continue;
         }
+        song.video_duration = videos
+            .iter()
+            .find(|v| v.id == song.video_id)
+            .map(|v| v.duration)
+            .or_else(|| seen_video(&source.id, &song.video_id).map(|v| v.duration))
+            .unwrap_or(0.);
     }
     for video in &mut videos {
-        if let Some(song) = songs
-            .iter()
-            .find(|s| !video.song_id.is_empty() && s.id == video.song_id)
-        {
-            video.song_duration = song.duration;
+        if video.song_duration > 0. || video.song_id.is_empty() {
+            continue;
         }
+        video.song_duration = songs
+            .iter()
+            .find(|s| s.id == video.song_id)
+            .map(|s| s.duration)
+            .or_else(|| seen_song(&source.id, &video.song_id).map(|s| s.duration))
+            .unwrap_or(0.);
     }
     remember(&songs, &videos);
     (songs, videos)
@@ -868,7 +883,7 @@ fn song_from(source: &ItemSource, value: &Value) -> Option<CatalogueSong> {
         format: text(value, "format").unwrap_or_default().to_lowercase(),
         explicit: value["explicit"].as_bool().unwrap_or(false),
         video_id: text(value, "video_id").unwrap_or_default(),
-        video_duration: 0.,
+        video_duration: number(value, "video_duration"),
         web_url: page(value),
     };
     (!song.id.is_empty() && !song.title.is_empty()).then_some(song)
@@ -1565,6 +1580,52 @@ mod tests {
         let ids = add_to_library(&library, &found.songs[..1]).unwrap();
         let row = library.track(&ids[0]).unwrap().unwrap();
         assert_eq!(row.catalogue.unwrap().web_url, page("s1"));
+    }
+
+    /// A song may give its video's length and a video its song's: kept when the pair is not in
+    /// the same answer, and the pairing never overwrites a length the item gave.
+    #[test]
+    fn items_give_the_other_versions_length() {
+        let cat = ItemSource::plain("lengths-test");
+        let found = parse_search(
+            &cat,
+            &json!({
+                "songs": [
+                    { "id": "s1", "title": "Love", "duration": 177, "video_id": "v1", "video_duration": "178.5" },
+                    { "id": "s2", "title": "Paired", "duration": 200, "video_id": "v2" },
+                    { "id": "s3", "title": "Own", "duration": 200, "video_id": "v2", "video_duration": 190 },
+                ],
+                "videos": [
+                    { "id": "v2", "title": "Paired (Video)", "duration": 201, "song_id": "s2" },
+                    { "id": "v9", "title": "Lone (Video)", "duration": 60, "song_id": "s9", "song_duration": 58 },
+                ],
+            }),
+        );
+        assert_eq!(
+            found.songs[0].video_duration, 178.5,
+            "given, its video not in the answer"
+        );
+        assert_eq!(
+            found.songs[1].video_duration, 201.,
+            "from the pair in the answer"
+        );
+        assert_eq!(
+            found.songs[2].video_duration, 190.,
+            "a given length is not overwritten"
+        );
+        assert_eq!(found.videos[0].song_duration, 200.);
+        assert_eq!(found.videos[1].song_duration, 58.);
+        let track = song_track(&found.songs[0]);
+        assert_eq!(track.catalogue.as_ref().unwrap().other_length, 178.5);
+        // The video's own track then has a length for the bar and the same-second rule.
+        let other = crate::video::other_version(&track).unwrap();
+        assert_eq!(other.duration, 178.5);
+        // What the lists gave lately fills a later answer that lacks it.
+        let later = parse_search(
+            &cat,
+            &json!({ "songs": [{ "id": "s5", "title": "Later", "video_id": "v2" }] }),
+        );
+        assert_eq!(later.songs[0].video_duration, 201.);
     }
 
     #[test]

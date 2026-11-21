@@ -168,17 +168,35 @@ impl Worker {
         self.clock
             .left_behind
             .insert(active.track.id.clone(), active.track.clone());
-        let same_place = video::same_length(active.track.duration, other.duration);
-        let start = if same_place { self.position() } else { 0. };
+        // The same second when the two lengths are within 2 s; its beginning when they differ;
+        // decided once it is open when its length is not known yet (a video not in the same
+        // answer as its song, an old row).
+        let length = active.track.duration;
+        let at = self.position();
+        let place = if video::same_length(length, other.duration) {
+            crate::switch::Start::Same(at)
+        } else if other.duration <= 0. && length > 0. {
+            crate::switch::Start::Decide { at, length }
+        } else {
+            crate::switch::Start::Beginning
+        };
         // Playing in Needle's engine: the playing version goes on until the other is ready,
         // then the two blend (see `switch_run`).
         let item = QueueItem {
             track: other.clone(),
             reason: active.reason.clone(),
         };
-        if self.smooth_switch(&active, item, same_place.then_some(start)) {
+        if self.smooth_switch(&active, item, place) {
             return Ok(());
         }
+        let start = match place {
+            crate::switch::Start::Same(at) | crate::switch::Start::Decide { at, .. } => at,
+            crate::switch::Start::Beginning => 0.,
+        };
+        self.switch.place = match place {
+            crate::switch::Start::Decide { length, .. } => Some((other.id.clone(), length)),
+            _ => None,
+        };
         let playing = self.playing || self.loading.is_some();
         // The version left behind ends its listen here; the other starts its own.
         self.finish_listen();
@@ -528,6 +546,8 @@ pub(super) mod tests {
         pub(in crate::audio) pair: Arc<Pair>,
         /// How the source gives its links (for the worker's "get ready").
         pub(in crate::audio) links: Arc<crate::sources::LinkResolver>,
+        /// A place among the tests with a real-time output, when it has one.
+        pub(in crate::audio) place: Option<super::super::tests::RealTime>,
         _cache: tempfile::TempDir,
     }
 
@@ -573,6 +593,7 @@ pub(super) mod tests {
             rig,
             pair,
             links,
+            place: None,
             _cache: cache,
         }
     }
@@ -974,6 +995,7 @@ pub(super) mod tests {
         let mut s = setup();
         // A real-time output: the fast fake one plays the 30 s video in 1.5 s, which a busy
         // machine can let run out between two steps.
+        s.place = Some(super::super::tests::real_time_place());
         s.rig.worker.opener = Box::new(super::super::tests::ClockedOpener::default());
         s.rig.worker.stall_timeout = Duration::from_secs(3);
         s.rig.worker.seek_timeout = Duration::from_secs(3);
