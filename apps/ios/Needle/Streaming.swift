@@ -72,6 +72,7 @@ final class Streaming {
             let list = await store.load { $0.catalogueSources() } ?? []
             if list != sources { sources = list }
             apple.refresh()
+            await readLibraryIDs()
             await readIndex()
         }
     }
@@ -122,19 +123,18 @@ final class Streaming {
     /// What a source said of a song shown as a row (none for the library's own rows).
     func catalogueSong(_ id: String) -> CatalogueSong? { songsByID[id] }
 
-    /// A source's song that is not in the library: what a list said of it, or (a restored queue,
-    /// history) the core's own word on the song: a catalogue source, and a cover link, which the
-    /// core gives only for a song not in the library.
+    /// A source's song that is not in the library (its menu is the source's: Add to library).
     func isSourceOnly(_ song: Song) -> Bool {
-        if let c = songsByID[song.id] { return c.libraryId == nil }
-        return SourceMark.isCatalogue(song.source) && !song.coverUrl.isEmpty && !song.sourceItemId.isEmpty
+        // The core's own list of the sources' rows in the library (read at each library change).
+        guard SourceMark.isCatalogue(song.source) && song.fromServer else { return false }
+        return !inLibrary.contains(song.id)
     }
 
     /// The source's record of a song not in the library, for its menu: what a list said, else
     /// made from the core's fields on the song.
     func sourceSong(_ song: Song) -> CatalogueSong? {
-        if let c = songsByID[song.id] { return c.libraryId == nil ? c : nil }
         guard isSourceOnly(song), let source = song.source else { return nil }
+        if let c = songsByID[song.id] { return c }
         let made = CatalogueSong(key: source.id + ":" + song.sourceItemId, source: source, id: song.sourceItemId, title: song.title,
                                  artist: song.artist, artistId: song.sourceArtistId, album: song.album, albumId: song.sourceAlbumId,
                                  duration: song.duration, cover: song.coverUrl, year: 0, track: song.trackNumber, disc: 0,
@@ -358,10 +358,7 @@ final class Streaming {
     /// source's pages. A song in the library, a file, or a server's song goes to the library's.
     func outsideSource(_ song: Song) async -> SongSource? {
         guard let source = song.source, SourceMark.isCatalogue(source), song.fromServer else { return nil }
-        if let c = songsByID[song.id], c.libraryId != nil { return nil }
-        let id = song.id
-        let inLibrary = (await store.load { $0.songSources(ids: [id]) })?.first.flatMap { $0 } != nil
-        return inLibrary ? nil : source
+        return inLibrary.contains(song.id) ? nil : source
     }
 
     /// The song's ids on its source (artist, album): the core's fields on the song, what a list
@@ -409,6 +406,20 @@ final class Streaming {
 
     /// Read where library albums and artists are from (on a library change, at most every 3 s).
     @ObservationIgnored private var indexRead: Date?
+
+    /// The ids of the catalogue sources' songs that are in the library (the core's word).
+    private(set) var inLibrary: Set<String> = []
+
+    /// Reads them again (every library change; one quick call per source).
+    func readLibraryIDs() async {
+        let ids = sources.map(\.id)
+        var found: Set<String> = []
+        for id in ids {
+            let rule = "path starts with \"\(SourceIDs.scheme)\(id)/\""
+            found.formUnion(await store.load { try $0.searchSongIds(query: rule) } ?? [])
+        }
+        if found != inLibrary { inLibrary = found }
+    }
 
     func readIndex() async {
         // Only sources with a catalogue mark tiles; a music server's tiles stay as they were.

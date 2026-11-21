@@ -148,7 +148,7 @@ struct PlaylistView: View {
             } else {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        Button("Select", systemImage: "checkmark.circle") { selecting = true }
+                        if sourceList == nil { Button("Select", systemImage: "checkmark.circle") { selecting = true } }
                         if !readOnly, canRename {
                             Button("Edit", systemImage: "pencil") { editing = true }
                         }

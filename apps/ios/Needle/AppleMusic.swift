@@ -397,7 +397,7 @@ struct AppleMusicSettingsView: View {
                 }
             } footer: {
                 if apple.signedIn {
-                    Text("Songs play from Apple Music. They cannot be kept on this \(Device.name.lowercased()) or saved as files.")
+                    Text("Songs play from Apple Music. They cannot be kept on this \(Device.name) or saved as files.")
                 }
             }
             if apple.signedIn {
@@ -415,7 +415,7 @@ struct AppleMusicSettingsView: View {
                     .foregroundStyle(.primary)
                     .disabled(apple.status.syncing)
                     Button { confirmSignOut = true } label: {
-                        SettingLabel(title: "Sign out", detail: "Its songs stay, marked missing, until you sign in again.",
+                        SettingLabel(title: "Sign out", detail: "Its songs stay, marked missing.",
                                      icon: "rectangle.portrait.and.arrow.right", tint: .red)
                     }
                     .foregroundStyle(.primary)

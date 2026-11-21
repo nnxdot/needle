@@ -815,7 +815,8 @@ struct AlbumView: View {
         .navigationBarTitleDisplayMode(.inline)
         .environment(\.editMode, .constant(selecting ? .active : .inactive))
         .toolbar {
-            SelectToolbar(selecting: $selecting, selected: $selected, songs: songs ?? [], tint: look.ink)
+            // A source's album has no Select: its songs are not the library's yet.
+            SelectToolbar(selecting: $selecting, selected: $selected, songs: source != nil ? [] : songs ?? [], tint: look.ink)
             if !selecting {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu { AlbumMenu(album: album) } label: { Image(systemName: "ellipsis") }
