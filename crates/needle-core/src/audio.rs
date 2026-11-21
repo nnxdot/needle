@@ -2997,6 +2997,22 @@ impl Worker {
         } else {
             (self.position() - lag).max(0.)
         };
+        // Never a clock past the total: a song that plays on past every length known grows its
+        // length with it (and its listen's, which counts by it).
+        if self.loading.is_none()
+            && let Some(active) = self.queue.active.as_mut()
+            && active.track.duration > 0.
+            && position > active.track.duration
+        {
+            active.track.duration = position;
+            if let Some(listen) = self
+                .listen
+                .as_mut()
+                .filter(|l| l.track_id == active.track.id)
+            {
+                listen.duration = position;
+            }
+        }
         let switch = self.switch_now();
         let mut state = self.state.lock().unwrap();
         state.output_device = self.settings.output_device.clone();

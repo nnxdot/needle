@@ -170,15 +170,17 @@ impl Worker {
         self.clock
             .left_behind
             .insert(active.track.id.clone(), active.track.clone());
-        // The same second when the two lengths are within 2 s; its beginning when they differ;
-        // decided once it is open when its length is not known yet (a video not in the same
-        // answer as its song, an old row).
+        // The same second when the two REAL lengths are within 2 s, else its beginning: decided
+        // once the other is open (the playing one's is real by then; a listed length is only a
+        // first guess, used when the stream does not say).
         let length = active.track.duration;
         let at = self.position();
-        let place = if video::same_length(length, other.duration) {
-            crate::switch::Start::Same(at)
-        } else if other.duration <= 0. && length > 0. {
-            crate::switch::Start::Decide { at, length }
+        let place = if length > 0. {
+            crate::switch::Start::Decide {
+                at,
+                length,
+                guess: other.duration,
+            }
         } else {
             crate::switch::Start::Beginning
         };
@@ -191,12 +193,19 @@ impl Worker {
         if self.smooth_switch(&active, item, place) {
             return Ok(());
         }
+        // Paused or connecting (nothing is open yet): the listed length is the first guess. A
+        // listed length that differs starts at 0; one that fits (or none) keeps the place, and
+        // once the other is open its real length can still send it to 0 (`placed`).
+        let guess_fits = other.duration <= 0. || video::same_length(length, other.duration);
         let start = match place {
-            crate::switch::Start::Same(at) | crate::switch::Start::Decide { at, .. } => at,
-            crate::switch::Start::Beginning => 0.,
+            crate::switch::Start::Same(at) => at,
+            crate::switch::Start::Decide { at, .. } if guess_fits => at,
+            _ => 0.,
         };
         self.switch.place = match place {
-            crate::switch::Start::Decide { length, .. } => Some((other.id.clone(), length)),
+            crate::switch::Start::Decide { length, .. } if guess_fits => {
+                Some((other.id.clone(), length))
+            }
             _ => None,
         };
         let playing = self.playing || self.loading.is_some();
@@ -458,6 +467,8 @@ pub(super) mod tests {
         pub(in crate::audio) refuse: Mutex<Option<String>>,
         /// A video's link takes this long to come.
         pub(in crate::audio) slow: Mutex<Duration>,
+        /// A server of its own for the videos' sound (another length than the songs').
+        pub(in crate::audio) video_base: Mutex<Option<String>>,
     }
 
     impl Catalogue for Pair {
@@ -515,7 +526,14 @@ pub(super) mod tests {
             Ok(VideoLinks {
                 id: id.into(),
                 sound: Some(Link {
-                    url: format!("{}/video-sound/{id}", self.base),
+                    url: format!(
+                        "{}/video-sound/{id}",
+                        self.video_base
+                            .lock()
+                            .unwrap()
+                            .as_deref()
+                            .unwrap_or(&self.base)
+                    ),
                     format: Some("wav".into()),
                     ..Default::default()
                 }),
@@ -567,6 +585,7 @@ pub(super) mod tests {
             given: AtomicUsize::new(0),
             refuse: Mutex::new(None),
             slow: Mutex::new(Duration::ZERO),
+            video_base: Mutex::new(None),
         });
         let links: Arc<crate::sources::LinkResolver> = {
             let pair = pair.clone();
@@ -598,6 +617,12 @@ pub(super) mod tests {
             place: None,
             _cache: cache,
         }
+    }
+
+    /// The videos' sound is really `seconds` long (the songs' stays 30 s).
+    pub(in crate::audio) fn videos_last(s: &Setup, seconds: u32) {
+        let (base, _) = serve(Serve::new(wav(seconds), "audio/wav"));
+        *s.pair.video_base.lock().unwrap() = Some(base);
     }
 
     /// The song and its video, `video_length` long (the song is 30 s).
@@ -737,6 +762,8 @@ pub(super) mod tests {
         });
         // A video of another length starts at its start (a new pair with the same ids: what
         // the player keeps of the first one is let go).
+        // Its sound is really 45 s.
+        videos_last(&s, 45);
         let (song, video) = pair_items(45.);
         s.rig.run(Command::PlayAt(vec![song.clone()], 0));
         s.rig.until_active(&song.track.id);

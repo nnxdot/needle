@@ -148,10 +148,12 @@ impl Worker {
     /// A song that came with no length (0) gets the one its opened stream knows, before it is
     /// put on the output (so crossfade, the seek bar, the listen and the sleep timer have it):
     /// on the queue's copy, the one playing, and its library row when that has none.
+    ///
+    /// A catalogue source's song or video from a link stream: the stream's real length wins
+    /// over the length the source listed when the two differ by more than half a second (a
+    /// listed length is a guess; a song and its video differ). Its library row keeps its own
+    /// length (only an empty one is filled, as for a file).
     pub(super) fn note_length(&self, item: &mut QueueItem, source: &dyn Source) {
-        if item.track.duration > 0. {
-            return;
-        }
         let Some(length) = source
             .total_duration()
             .map(|d| d.as_secs_f64())
@@ -159,6 +161,11 @@ impl Worker {
         else {
             return;
         };
+        let listed = item.track.duration;
+        let link = crate::catalogue::is_catalogue_track(&item.track) && item.track.is_streamed();
+        if listed > 0. && !(link && (length - listed).abs() > 0.5) {
+            return;
+        }
         item.track.duration = length;
         if let Ok(Some(mut row)) = self.library.track(&item.track.id)
             && row.duration <= 0.
