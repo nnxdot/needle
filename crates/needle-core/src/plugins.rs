@@ -538,9 +538,16 @@ impl PluginHost {
         }
         {
             // Catalogue sources give links with headers and an end, or outside songs.
-            let host = host.clone();
+            let host_for_links = host.clone();
             crate::sources::set_link_resolver(move |source, id, failed| {
-                crate::catalogue::resolve(&host, source, id, failed)
+                crate::catalogue::resolve(&host_for_links, source, id, failed)
+            });
+            // One song's own data, for the switch from a video to its song.
+            let host_for_songs = host.clone();
+            crate::catalogue::set_song_finder(move |source, id| {
+                crate::catalogue::source(&host_for_songs, source)?
+                    .song(id)
+                    .ok()
             });
             let stream_only: BTreeSet<String> = library
                 .get_json(STREAM_ONLY_KEY)

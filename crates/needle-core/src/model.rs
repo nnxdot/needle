@@ -81,7 +81,8 @@ pub struct CatalogueIds {
     /// The other version's length in seconds, when the source said it (0: not known).
     #[serde(skip_serializing_if = "is_zero")]
     pub other_length: f64,
-    /// The video's wide picture (a link), for a music video.
+    /// A link to its cover (a song's) or its wide picture (a music video's), for a song that is
+    /// not a library row with a cover of its own yet.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub picture: String,
 }

@@ -976,6 +976,9 @@ struct OpenOutput {
     _stream: Box<dyn Any>,
     /// For a speaker on the network.
     network: Option<Arc<crate::cast::output::Control>>,
+    /// Seconds the device plays behind what it is given, as far as the output knows (0: not
+    /// known).
+    latency: f64,
 }
 trait OutputOpener {
     /// Opens the named device, or the default for `None`. `Ok(None)` means the
@@ -1004,6 +1007,8 @@ impl OutputOpener for SystemOutput {
                 failure: network.failure,
                 _stream: Box::new(network.guard),
                 network: Some(network.control),
+                // The speaker's delay is taken off the position already (its lag).
+                latency: 0.,
             }));
         }
         let host = rodio::cpal::default_host();
@@ -1042,6 +1047,12 @@ impl OutputOpener for SystemOutput {
             .open_stream()?;
         stream.log_on_drop(false);
         let sink = Sink::connect_new(stream.mixer());
+        // What the system tells of the shared output's delay: WASAPI's device period on
+        // Windows; elsewhere the output layer does not say (the app may: `video`).
+        #[cfg(windows)]
+        let latency = crate::exclusive::shared_latency(Some(&name)).unwrap_or(0.);
+        #[cfg(not(windows))]
+        let latency = 0.;
         Ok(Some(OpenOutput {
             sink: Arc::new(sink),
             name,
@@ -1050,6 +1061,7 @@ impl OutputOpener for SystemOutput {
             failure,
             _stream: Box::new(stream),
             network: None,
+            latency,
         }))
     }
     fn default_name(&mut self) -> Option<String> {
@@ -1568,6 +1580,7 @@ impl Worker {
         Ok(())
     }
     fn play(&mut self, items: Vec<QueueItem>) -> Result<()> {
+        crate::video::clear_picture_state();
         self.close();
         self.loading = None;
         self.queue.load(items);
@@ -1883,6 +1896,10 @@ impl Worker {
             self.gate.clone(),
             serial,
         );
+        // A video's start may wait for its picture's first frame (see `video_run`).
+        if self.begins_held(&item) {
+            self.sink.as_ref().unwrap().pause();
+        }
         self.queue.staged.push_back(item);
         self.sink.as_ref().unwrap().append(marked);
     }
@@ -3470,6 +3487,7 @@ mod tests {
                 failure,
                 _stream: Box::new(Running(running)),
                 network: None,
+                latency: 0.,
             }))
         }
         fn default_name(&mut self) -> Option<String> {
@@ -4504,6 +4522,7 @@ mod tests {
                 failure: Arc::new(Mutex::new(None)),
                 _stream: Box::new(Running(running)),
                 network: None,
+                latency: 0.,
             }))
         }
         fn default_name(&mut self) -> Option<String> {

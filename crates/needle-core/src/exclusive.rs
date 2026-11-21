@@ -4,7 +4,7 @@ use rodio::{Sink, Source, queue::SourcesQueueOutput};
 use std::{
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::JoinHandle,
     time::Duration,
@@ -64,6 +64,31 @@ impl Drop for Output {
     }
 }
 
+/// The exclusive output's latency, in microseconds: its one buffer at the device's rate (0
+/// before it opened).
+pub(crate) static LATENCY_US: AtomicU64 = AtomicU64::new(0);
+
+/// The shared output's latency on a device (by its name, or the default), as WASAPI tells it:
+/// two of the device's default periods (one buffered on Needle's side, one in the audio
+/// engine), usually 20 ms. A Bluetooth headset's own delay is not in it (WASAPI does not say it).
+pub(crate) fn shared_latency(name: Option<&str>) -> Option<f64> {
+    let _ = initialize_mta();
+    let enumerator = DeviceEnumerator::new().ok()?;
+    let device = match name {
+        Some(name) => {
+            let all = enumerator.get_device_collection(&Direction::Render).ok()?;
+            (&all)
+                .into_iter()
+                .flatten()
+                .find(|d| d.get_friendlyname().is_ok_and(|n| n == name))?
+        }
+        None => enumerator.get_default_device(&Direction::Render).ok()?,
+    };
+    let client = device.get_iaudioclient().ok()?;
+    let (default, _) = client.get_device_period().ok()?;
+    (default > 0).then(|| 2. * default as f64 / 1e7)
+}
+
 struct Endpoint {
     client: AudioClient,
     renderer: AudioRenderClient,
@@ -89,6 +114,9 @@ impl Endpoint {
         let event = client.set_get_eventhandle()?;
         let renderer = client.get_audiorenderclient()?;
         let frames = client.get_buffer_size()? as usize;
+        if rate > 0 {
+            LATENCY_US.store((frames as f64 / rate as f64 * 1e6) as u64, Ordering::SeqCst);
+        }
         Ok(Self {
             client,
             renderer,

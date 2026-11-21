@@ -263,8 +263,10 @@ pub fn fresh_picture(
 // ---- The other version -------------------------------------------------------------------
 
 /// The other version of a playing song or video, when its source knows the pair: a song's
-/// music video, or a video's song. It is built from what the item knows; its length is the
-/// source's when it said one, else found when it opens.
+/// music video, or a video's song. Only what the pair shares is known here (the artist, the
+/// ids, the length when the source said it): its own title and the rest come from what the
+/// player knows or from its source (see `audio`). The title is left empty rather than the
+/// other version's.
 pub fn other_version(track: &Track) -> Option<Track> {
     let ids = track.catalogue.as_ref()?;
     let (source, _) = track.source()?;
@@ -282,13 +284,7 @@ pub fn other_version(track: &Track) -> Option<Track> {
         source,
         &crate::sources::Song {
             id: service_id,
-            title: track.title.clone(),
             artist: track.artist.clone(),
-            album: if video {
-                String::new()
-            } else {
-                track.album.clone()
-            },
             duration: ids.other_length,
             ..Default::default()
         },
@@ -411,16 +407,68 @@ pub fn host_now_ns() -> u64 {
     }
 }
 
-/// Seconds the app says its sound output plays behind (its device's latency).
-static LATENCY_US: AtomicU64 = AtomicU64::new(0);
+/// Seconds the app says its sound output plays behind (its device's latency); `u64::MAX`
+/// while it has said nothing.
+static LATENCY_US: AtomicU64 = AtomicU64::new(u64::MAX);
 
+/// The output's latency as the app knows it (AVAudioSession, AudioTrack, Bluetooth), in
+/// seconds. It wins over the core's own estimate (see `audio`); a negative value goes back to
+/// the core's estimate.
 pub fn set_output_latency(seconds: f64) {
-    let micros = (seconds.clamp(0., 10.) * 1e6) as u64;
+    let micros = if seconds < 0. || !seconds.is_finite() {
+        u64::MAX
+    } else {
+        (seconds.min(10.) * 1e6) as u64
+    };
     LATENCY_US.store(micros, Ordering::SeqCst);
 }
 
-pub fn output_latency() -> f64 {
-    LATENCY_US.load(Ordering::SeqCst) as f64 / 1e6
+/// The latency the app said, if it said one.
+pub fn app_output_latency() -> Option<f64> {
+    let micros = LATENCY_US.load(Ordering::SeqCst);
+    (micros != u64::MAX).then(|| micros as f64 / 1e6)
+}
+
+// ---- The picture's first frame ------------------------------------------------------------
+
+/// The app asked: hold a video's sound at its start until its picture has its first frame.
+static HOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// What the app last said of the playing video's picture: its item (library id) and whether its
+/// first frame is ready.
+static PICTURE_STATE: Mutex<Option<(String, bool)>> = Mutex::new(None);
+
+/// The most a start waits for the picture.
+pub const HOLD_MAX: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// "Hold the sound until the picture has its first frame, for at most 1.5 s", at a video's
+/// start (not at a seek: then the sound goes on and the picture catches up). Off until the app
+/// asks; an app asks once, at start.
+pub fn set_hold_for_picture(on: bool) {
+    HOLD.store(on, Ordering::SeqCst);
+}
+
+pub fn hold_for_picture() -> bool {
+    HOLD.load(Ordering::SeqCst)
+}
+
+/// The app says the playing video's picture is waiting (`ready` false) or has its first frame.
+pub fn set_picture_state(track_id: &str, ready: bool) {
+    *PICTURE_STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some((track_id.to_string(), ready));
+}
+
+/// A new start: what the app said of an earlier picture no longer counts.
+pub(crate) fn clear_picture_state() {
+    *PICTURE_STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// Whether the app said this item's picture is ready (`None`: it said nothing of it yet).
+pub fn picture_ready(track_id: &str) -> Option<bool> {
+    PICTURE_STATE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .filter(|(id, _)| id == track_id)
+        .map(|(_, ready)| *ready)
 }
 
 #[cfg(test)]
@@ -484,9 +532,14 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(20));
         let b = host_now_ns();
         assert!(b > a && b - a >= 15_000_000, "{a} {b}");
+        let _shape = shape_lock();
         set_output_latency(0.2);
-        assert!((output_latency() - 0.2).abs() < 1e-6);
-        set_output_latency(0.);
+        assert!((app_output_latency().unwrap() - 0.2).abs() < 1e-6);
+        set_output_latency(-1.);
+        assert!(
+            app_output_latency().is_none(),
+            "back to the core's estimate"
+        );
     }
 
     #[test]

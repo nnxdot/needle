@@ -719,7 +719,71 @@ fn songs_and_videos(
             video.song_duration = song.duration;
         }
     }
+    remember(&songs, &videos);
     (songs, videos)
+}
+
+/// The songs and music videos the sources' answers gave lately, by source and id: what a switch
+/// between a song and its video knows of the other one without asking.
+type Seen<T> = LazyLock<std::sync::Mutex<HashMap<(String, String), T>>>;
+static SEEN_SONGS: Seen<CatalogueSong> = LazyLock::new(Default::default);
+static SEEN_VIDEOS: Seen<CatalogueVideo> = LazyLock::new(Default::default);
+/// The most of each kept (the oldest are let go all at once past it).
+const SEEN_MOST: usize = 5000;
+
+pub(crate) fn remember(songs: &[CatalogueSong], videos: &[CatalogueVideo]) {
+    {
+        let mut seen = SEEN_SONGS.lock().unwrap_or_else(|e| e.into_inner());
+        if seen.len() + songs.len() > SEEN_MOST {
+            seen.clear();
+        }
+        for song in songs {
+            seen.insert((song.source.id.clone(), song.id.clone()), song.clone());
+        }
+    }
+    let mut seen = SEEN_VIDEOS.lock().unwrap_or_else(|e| e.into_inner());
+    if seen.len() + videos.len() > SEEN_MOST {
+        seen.clear();
+    }
+    for video in videos {
+        seen.insert((video.source.id.clone(), video.id.clone()), video.clone());
+    }
+}
+
+/// A song a source's answers gave lately.
+pub fn seen_song(source: &str, id: &str) -> Option<CatalogueSong> {
+    SEEN_SONGS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&(source.to_string(), id.to_string()))
+        .cloned()
+}
+
+/// A music video a source's answers gave lately.
+pub fn seen_video(source: &str, id: &str) -> Option<CatalogueVideo> {
+    SEEN_VIDEOS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&(source.to_string(), id.to_string()))
+        .cloned()
+}
+
+/// Asks a source for one song's own data (`song(id)`): the plugin host sets it.
+pub type SongFinder = dyn Fn(&str, &str) -> Option<CatalogueSong> + Send + Sync;
+static SONG_FINDER: RwLock<Option<Arc<SongFinder>>> = RwLock::new(None);
+
+pub fn set_song_finder(
+    finder: impl Fn(&str, &str) -> Option<CatalogueSong> + Send + Sync + 'static,
+) {
+    *SONG_FINDER.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(finder));
+}
+
+/// The way to ask a source for one song (the plugin host's), when there is one.
+pub fn song_finder() -> Option<Arc<SongFinder>> {
+    SONG_FINDER
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
 }
 
 /// The source's own "this cannot be shown now" for a page: `{ error, retry_after }`.
@@ -1202,6 +1266,7 @@ pub fn song_track(song: &CatalogueSong) -> Track {
         album_id: song.album_id.clone(),
         video_id: song.video_id.clone(),
         other_length: song.video_duration,
+        picture: song.cover.clone(),
         ..Default::default()
     };
     if ids != crate::model::CatalogueIds::default() {
