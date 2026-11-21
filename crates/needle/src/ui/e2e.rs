@@ -1124,6 +1124,195 @@ async fn colours_run(
     let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
 }
 
+/// A pointer move inside the test window only (no real mouse): hover states for pictures.
+async fn hover_at(view: &View, cx: &mut AsyncWindowContext, x: f32, y: f32) {
+    let _ = view.update_in(cx, |_, window, cx| {
+        window.dispatch_event(
+            gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                position: gpui::point(gpui::px(x), gpui::px(y)),
+                pressed_button: None,
+                modifiers: gpui::Modifiers::default(),
+            }),
+            cx,
+        );
+    });
+}
+
+/// The big player made like the phone (job 12): its pictures, by the brief's names. `mode` ""
+/// is every state at this window size; "-size" only the card and the pane at this size.
+async fn player_run(
+    view: &View,
+    cx: &mut AsyncWindowContext,
+    dir: &std::path::Path,
+    mode: &str,
+    videos: &[catalogue::CatalogueVideo],
+) {
+    // NEEDLE_E2E_SIZE ("1920x1000"): the test window that size first.
+    if let Some((sw, sh)) = std::env::var("NEEDLE_E2E_SIZE").ok().and_then(|s| {
+        let (w, h) = s.split_once('x')?;
+        Some((w.trim().parse::<f32>().ok()?, h.trim().parse::<f32>().ok()?))
+    }) {
+        let _ = view.update_in(cx, |_, window, _| {
+            window.resize(gpui::size(gpui::px(sw), gpui::px(sh)))
+        });
+        sleep(cx, 1.).await;
+    }
+    // A library song with timed lyrics (its .lrc beside it), and its album after it.
+    let tracks = view
+        .update(cx, |v, _| {
+            v.library
+                .find("Mara Quinn", 20)
+                .map(|f| f.songs)
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
+    let Some(at) = tracks.iter().position(|t| t.title == "Opening") else {
+        log(dir, "no \"Opening\" in the test library");
+        return;
+    };
+    let mut list = tracks.clone();
+    list.rotate_left(at);
+    let _ = view.update(cx, |v, cx| {
+        v.big = true;
+        v.big_side = super::now_playing::Side::None;
+        v.settings.immersive_cover = false;
+        v.settings.big_look = "cover".into();
+        v.settings.seek_style = "shape".into();
+        v.set_play_style("accent");
+        v.play_tracks(list, "From the test");
+        cx.notify();
+    });
+    let _ = wait(view, cx, Duration::from_secs(20), |v, _| {
+        (v.playback.playing && v.playback.position > 1.).then_some(())
+    })
+    .await;
+    // The lyric line needs the song's lyrics read and a line reached.
+    let _ = wait(view, cx, Duration::from_secs(20), |v, _| {
+        v.lyric_line.map(|_| ())
+    })
+    .await;
+    sleep(cx, 1.).await;
+    let size = view
+        .update_in(cx, |_, window, _| window.viewport_size())
+        .unwrap_or_default();
+    let (w, _h) = (f32::from(size.width), f32::from(size.height));
+    if mode == "-size" {
+        shot(cx, dir, &format!("size-{}x{}", w as i32, _h as i32)).await;
+        let _ = view.update(cx, |v, cx| {
+            v.big_side = super::now_playing::Side::Lyrics;
+            cx.notify();
+        });
+        sleep(cx, 1.).await;
+        shot(cx, dir, &format!("size-{}x{}-pane", w as i32, _h as i32)).await;
+        return;
+    }
+    shot(cx, dir, "card-song").await;
+    // The window buttons, the pointer on Close, then on Maximise.
+    hover_at(view, cx, w - 12. - 21., 24.).await;
+    sleep(cx, 0.6).await;
+    shot(cx, dir, "window-buttons-close").await;
+    hover_at(view, cx, w - 12. - 42. - 21., 24.).await;
+    sleep(cx, 0.6).await;
+    shot(cx, dir, "window-buttons-maximise").await;
+    hover_at(view, cx, w / 2., 300.).await;
+    // More.
+    let _ = view.update(cx, |v, cx| {
+        v.toggle_big_more(false);
+        cx.notify();
+    });
+    sleep(cx, 1.).await;
+    shot(cx, dir, "more").await;
+    let _ = view.update(cx, |v, cx| {
+        v.big_opts.more = None;
+        cx.notify();
+    });
+    // The pane: Lyrics, then Up next.
+    for (side, name) in [
+        (super::now_playing::Side::Lyrics, "pane-lyrics"),
+        (super::now_playing::Side::Queue, "pane-queue"),
+    ] {
+        let _ = view.update(cx, |v, cx| {
+            v.big_side = side;
+            cx.notify();
+        });
+        sleep(cx, 1.).await;
+        shot(cx, dir, name).await;
+    }
+    let _ = view.update(cx, |v, cx| {
+        v.big_side = super::now_playing::Side::None;
+        v.settings.immersive_cover = true;
+        cx.notify();
+    });
+    sleep(cx, 1.).await;
+    shot(cx, dir, "immersive").await;
+    let _ = view.update(cx, |v, cx| {
+        v.settings.immersive_cover = false;
+        cx.notify();
+    });
+    for (id, _) in super::big_card::PLAY_STYLES {
+        let _ = view.update(cx, |v, cx| {
+            v.set_play_style(id);
+            cx.notify();
+        });
+        sleep(cx, 0.6).await;
+        shot(cx, dir, &format!("buttons-{id}")).await;
+    }
+    let _ = view.update(cx, |v, _| v.set_play_style("accent"));
+    for style in needle_core::model::SEEK_STYLES {
+        let _ = view.update(cx, |v, cx| {
+            v.settings.seek_style = style.into();
+            cx.notify();
+        });
+        sleep(cx, 0.8).await;
+        shot(cx, dir, &format!("seek-{style}")).await;
+    }
+    let _ = view.update(cx, |v, _| v.settings.seek_style = "shape".into());
+    for look in needle_core::model::BIG_LOOKS {
+        let _ = view.update(cx, |v, cx| {
+            v.settings.big_look = look.into();
+            cx.notify();
+        });
+        sleep(cx, 1.2).await;
+        shot(cx, dir, &format!("look-{look}")).await;
+    }
+    let _ = view.update(cx, |v, cx| {
+        v.settings.big_look = "cover".into();
+        cx.notify();
+    });
+    // Full screen.
+    let _ = view.update_in(cx, |v, window, cx| v.set_immersive(true, window, cx));
+    sleep(cx, 1.5).await;
+    shot(cx, dir, "full-screen").await;
+    let _ = view.update_in(cx, |v, window, cx| v.set_immersive(false, window, cx));
+    sleep(cx, 1.).await;
+    // A music video.
+    if let Some(i) = videos.iter().position(|v| v.id == "v1") {
+        let list = videos[i..=i].to_vec();
+        let _ = view.update(cx, |v, _| v.play_videos(&list, 0, "From the test"));
+        let _ = wait(view, cx, Duration::from_secs(20), |v, _| {
+            (v.video.frames_shown > 10).then_some(())
+        })
+        .await;
+        sleep(cx, 1.).await;
+        shot(cx, dir, "card-video").await;
+    }
+    let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
+    // Settings › Appearance › While music plays: Buttons and Song format.
+    let _ = view.update_in(cx, |v, window, cx| {
+        v.big = false;
+        v.settings_tab = 3;
+        v.navigate(Page::Settings, window, cx);
+    });
+    sleep(cx, 1.).await;
+    let _ = view.update(cx, |v, cx| {
+        v.settings_scroll
+            .set_offset(gpui::point(gpui::px(0.), gpui::px(-1500.)));
+        cx.notify();
+    });
+    sleep(cx, 1.).await;
+    shot(cx, dir, "settings-player").await;
+}
+
 /// A source's artist page (Part B): its songs not out yet greyed, Play and Shuffle from all
 /// its songs (none not out), "Single" / "EP", the "Appears on" shelf.
 async fn artist_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::Path) {
@@ -1823,6 +2012,10 @@ async fn switch_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::P
     }
     if plan == "time-text" {
         time_text_run(view, cx, dir, &songs).await;
+        return;
+    }
+    if let Some(mode) = plan.strip_prefix("player") {
+        player_run(view, cx, dir, mode, &videos).await;
         return;
     }
     if plan == "artist" {

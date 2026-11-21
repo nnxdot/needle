@@ -127,8 +127,15 @@ impl AppView {
                 .child(content)
                 .into_any_element();
         }
-        TitleBar::new()
-            .h(px(self.title_height(window)))
+        // Over the big player: the window's own buttons in one pill of glass (choice A).
+        let pill =
+            (over_big && Self::draws_window_buttons(window)).then(|| self.window_pill(window, cx));
+        let bar = TitleBar::new();
+        let bar = match pill {
+            Some(pill) => bar.controls(pill),
+            None => bar,
+        };
+        bar.h(px(self.title_height(window)))
             .pl_0()
             .bg(if over_big {
                 transparent_black()
