@@ -99,11 +99,42 @@ final class StreamingShots: XCTestCase {
     // MARK: With sources: Apple Music made up (signed in) and the plugin on
 
     private let sources = ["-fake-apple", "-fake-apple-library", "-enable-plugin", "harbour-tunes", "-fake-apple-play", "2001"]
+    private let noPlugin = ["-fake-apple", "-fake-apple-library", "-fake-apple-play", "2001"]
 
     func test2PhoneWithSources() {
         XCUIDevice.shared.orientation = .portrait
-        launch(sources + ["-streaming-checks", "-tab", "search", "-theme", "night"], settle: 12)
+        launch(sources + ["-streaming-checks", "-tab", "search", "-theme", "night", "-route", "plugins", "-plugin-link", link], settle: 12)
+        // The made-up plugin from its link (it comes turned off), then on, with two of its songs
+        // in the library.
+        let add = app.buttons["Add"].firstMatch
+        if add.waitForExistence(timeout: 600) {
+            shot("\(prefix)-plugin-link-offer")
+            add.tap()
+            sleep(8)
+            shot("\(prefix)-plugins-added")
+        } else {
+            XCTFail("the plugin's offer never came")
+        }
+        go("enable=harbour-tunes", wait: 8)
+        go("add-plugin-songs=harbour-tunes", wait: 10)
         assertChecks("sources")
+        // "Play next" from a source song's menu, with its message.
+        tab("Search")
+        let field = app.searchFields.firstMatch
+        if field.waitForExistence(timeout: 30) {
+            field.tap()
+            field.typeText("tidewater")
+            sleep(8)
+            let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Tidewater'")).firstMatch
+            if row.waitForExistence(timeout: 30) {
+                row.press(forDuration: 1.2)
+                sleep(2)
+                shot("\(prefix)-source-song-menu")
+                let next = app.buttons["Play Next"].firstMatch
+                if next.waitForExistence(timeout: 10) { next.tap(); sleep(1); shot("\(prefix)-play-next-message") }
+            }
+            field.buttons["Clear text"].firstMatch.tap()
+        }
         for look in ["", "-light"] {
             if look == "-light" { go("theme=day", wait: 4) }
             search(look)
@@ -144,6 +175,8 @@ final class StreamingShots: XCTestCase {
         // system's volume; More with its resting tools; Speed and pitch resting.
         go("player=open", wait: 8)
         shot("\(prefix)-player-apple-music")
+        lockScreen()
+        go("player=open", wait: 6)
         go("more=1", wait: 6)
         shot("\(prefix)-player-more-resting")
         app.swipeUp(); sleep(2)
@@ -211,5 +244,40 @@ final class StreamingShots: XCTestCase {
             go("player=close", wait: 3)
         }
         XCUIDevice.shared.orientation = .portrait
+    }
+
+    /// The lock screen with the playing (made-up) Apple Music song, when the simulator lets a
+    /// test press the lock button; then the phone is woken again.
+    private func lockScreen() {
+        let device = XCUIDevice.shared
+        let lock = NSSelectorFromString("pressLockButton")
+        guard device.responds(to: lock) else { return }
+        device.perform(lock)
+        sleep(2)
+        device.perform(lock)
+        sleep(3)
+        shot("\(prefix)-lock-screen-apple-music")
+        device.press(.home)
+        sleep(3)
+        app.activate()
+        sleep(3)
+    }
+
+    /// No source at all (no Apple Music sign-in, the plugin off): the app as 2.0.7 is.
+    func test4NoSource() {
+        XCUIDevice.shared.orientation = .portrait
+        launch(["-disable-plugin", "harbour-tunes", "-theme", "night"], settle: 10)
+        tab("Home")
+        shot("\(prefix)-no-source-home")
+        tab("Search")
+        let field = app.searchFields.firstMatch
+        if field.waitForExistence(timeout: 30) {
+            field.tap()
+            field.typeText("harbour")
+            sleep(6)
+            shot("\(prefix)-no-source-search")
+        }
+        go("route=settings", wait: 5)
+        shot("\(prefix)-no-source-settings")
     }
 }

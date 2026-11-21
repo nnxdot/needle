@@ -436,6 +436,23 @@ extension Store {
                 updateApp { $0.theme = value }
             case "delay":
                 streaming.fake?.setDelay((Double(value) ?? 900) / 1000)
+            case "enable":
+                // A plugin on, as its switch does; then two of its songs into the library
+                // (`add=1`), for rows of three places.
+                core.setPluginEnabled(id: value, on: true)
+                let streaming = streaming
+                Task {
+                    for wait in [1.0, 3.0] { try? await Task.sleep(for: .seconds(wait)); streaming.refresh() }
+                }
+            case "add-plugin-songs":
+                let id = value
+                Task {
+                    let found = await load { try $0.catalogueSearchSource(source: id, query: "harbour", page: 0) }
+                    if let songs = found?.songs, !songs.isEmpty {
+                        _ = await load { try $0.catalogueAddToLibrary(songs: Array(songs.prefix(2))) }
+                        libraryChanged()
+                    }
+                }
             default: break
             }
         }

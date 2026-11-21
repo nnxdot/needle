@@ -558,6 +558,7 @@ struct RootView: View {
         if args.contains("-open-source-playlist"), let fake = store.streaming.fake {
             Task { try? await Task.sleep(for: .seconds(2)); window.opening = .playlist(store.streaming.playlist(fake.playlistRecord())) }
         }
+        if let id = value("-disable-plugin") { store.core.setPluginEnabled(id: id, on: false) }
         if let id = value("-enable-plugin") {
             store.core.setPluginEnabled(id: id, on: true)
             Task { try? await Task.sleep(for: .seconds(2)); store.streaming.refresh() }
