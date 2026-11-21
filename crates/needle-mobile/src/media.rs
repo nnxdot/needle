@@ -40,6 +40,10 @@ pub struct Lyrics {
     /// timed lyrics shown for its video when the two lengths differ by more than 2 s.
     #[uniffi(default = false)]
     pub timed: bool,
+    /// The item these lyrics were asked for (the `id` given to `lyrics`): an answer that comes
+    /// after another item started is for the old one; drop it.
+    #[uniffi(default = "")]
+    pub item_id: String,
 }
 
 #[derive(Clone, uniffi::Record)]
@@ -104,6 +108,7 @@ impl Needle {
             source: "phone".into(),
             belongs_to: id.to_string(),
             timed: true,
+            item_id: id.to_string(),
         })
     }
 }
@@ -131,6 +136,13 @@ impl Needle {
     /// A music video shows its own lyrics when it has some, else its song's (timed only when
     /// the two lengths are within 2 s); `belongs_to` says whose they are, for an edit.
     pub fn lyrics(&self, id: String) -> Result<Option<Lyrics>> {
+        let found = self.lyrics_of(&id)?;
+        // Each answer names the item it is for.
+        Ok(found.map(|l| Lyrics { item_id: id, ..l }))
+    }
+
+    fn lyrics_of(&self, id: &str) -> Result<Option<Lyrics>> {
+        let id = id.to_string();
         let track = self.track(&id)?;
         if let Some(own) = self.phone_lyrics(&id) {
             return Ok(Some(own));
@@ -624,6 +636,7 @@ fn shown(l: media::Lyrics, belongs_to: String) -> Lyrics {
     Lyrics {
         belongs_to,
         timed: !l.lines.is_empty(),
+        item_id: String::new(),
         source: match l.source {
             media::LyricsSource::Sidecar | media::LyricsSource::Embedded => "file",
             media::LyricsSource::Plugin => "plugin",
@@ -681,5 +694,40 @@ mod tests {
         );
         assert!(!plain.timed);
         assert_eq!(plain.belongs_to, "video-1");
+    }
+
+    /// The phone's answer names the item it was asked for: one item's lyrics never pass for
+    /// another's (two videos one after the other, the second with none).
+    #[test]
+    fn each_answer_names_its_item() {
+        let dir = tempfile::tempdir().unwrap();
+        let needle = Needle::new(dir.path().to_string_lossy().into()).unwrap();
+        let first = needle_core::model::Track {
+            id: "first-video".into(),
+            path: dir.path().join("first.wav").to_string_lossy().into(),
+            title: "First".into(),
+            ..Default::default()
+        };
+        let second = needle_core::model::Track {
+            id: "second-video".into(),
+            path: dir.path().join("second.wav").to_string_lossy().into(),
+            title: "Second".into(),
+            ..Default::default()
+        };
+        std::fs::write(
+            dir.path().join("first.lrc"),
+            "[00:01.00]Only the first's line",
+        )
+        .unwrap();
+        needle.library.upsert(&first).unwrap();
+        needle.library.upsert(&second).unwrap();
+        let one = needle.lyrics("first-video".into()).unwrap().unwrap();
+        assert_eq!(one.item_id, "first-video");
+        assert_eq!(one.lines[0].text, "Only the first's line");
+        assert!(
+            needle.lyrics("second-video".into()).unwrap().is_none(),
+            "none, never the first's"
+        );
+        needle.shutdown();
     }
 }
