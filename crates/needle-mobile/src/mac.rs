@@ -433,7 +433,8 @@ fn follow_status(player: needle_core::audio::Player, library: Library) {
                 .as_ref()
                 .filter(|_| scrobbling && state.playing)
                 .map(|c| &c.track);
-            let key = song.map(|t| t.id.clone());
+            // By the play: a song and its video are one (no second "playing now" at a switch).
+            let key = song.map(needle_core::video::listen_key);
             if key != now_playing {
                 now_playing = key;
                 if let Some(track) = song {

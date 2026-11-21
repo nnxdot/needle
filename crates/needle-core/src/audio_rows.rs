@@ -528,4 +528,118 @@ mod tests {
         assert_eq!(from_list.artist, "Band");
         assert_eq!(from_list.album, "Album");
     }
+
+    /// The plays recorded for an item: (heard seconds, qualified).
+    fn plays_of(s: &super::super::video_run::tests::Setup, id: &str) -> Vec<(f64, bool)> {
+        let db = s.rig.worker.library.connection().unwrap();
+        let mut statement = db
+            .prepare("SELECT data FROM listens WHERE track_id=?1")
+            .unwrap();
+        statement
+            .query_map([id], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|d| {
+                let l: Listen = serde_json::from_str(&d.unwrap()).unwrap();
+                (l.listened_seconds, l.qualified)
+            })
+            .collect()
+    }
+
+    /// A source song from a link stream: what counts as heard is how far its place moved
+    /// while it played. A jump forward is no listening (no false scrobble); a whole play is one
+    /// play that counts.
+    #[test]
+    fn a_link_songs_play_counts_what_was_heard() {
+        // The fast fake output: 30 s songs play in about 1.5 s.
+        let mut s = super::super::video_run::tests::setup();
+        let (song, _) = pair_items_as("110", 30.);
+        let mut list = vec![song.clone()];
+        list.extend(s.rig.items(&["next"]));
+        s.rig.run(Command::PlayAt(list, 0));
+        s.rig.until_active(&song.track.id);
+        s.rig.until("3 s in", |w| w.position() > 3.);
+        s.rig.run(Command::Seek(25.));
+        s.rig.until("the next song", |w| {
+            w.queue
+                .active
+                .as_ref()
+                .is_some_and(|i| i.track.id == "next")
+        });
+        let plays = plays_of(&s, &song.track.id);
+        assert_eq!(plays.len(), 1);
+        assert!(plays[0].0 < 12., "the jump is not heard: {}", plays[0].0);
+        assert!(!plays[0].1, "not half of it: no scrobble");
+        // Played whole: it counts.
+        let (whole, _) = pair_items_as("111", 30.);
+        let mut list = vec![whole.clone()];
+        list.extend(s.rig.items(&["next2"]));
+        s.rig.run(Command::PlayAt(list, 0));
+        s.rig.until("the next song", |w| {
+            w.queue
+                .active
+                .as_ref()
+                .is_some_and(|i| i.track.id == "next2")
+        });
+        let plays = plays_of(&s, &whole.track.id);
+        assert_eq!(plays.len(), 1, "one play");
+        // More than half heard (the fast fake output can end between two ticks of a busy
+        // machine: its last seconds are not counted), so it counts.
+        assert!(plays[0].0 > 15. && plays[0].1, "{plays:?}");
+    }
+
+    /// A play open at the quit goes on after the restart when the same song resumes: one
+    /// play, not two.
+    #[test]
+    fn a_play_goes_on_after_a_restart() {
+        let mut s =
+            super::super::video_run::tests::setup_with(crate::sources::link_tests::Serve::new(
+                super::super::video_run::tests::wav(120),
+                "audio/wav",
+            ));
+        let (mut song, _) = pair_items_as("112", 120.);
+        song.track.duration = 120.;
+        s.rig.run(Command::PlayAt(vec![song.clone()], 0));
+        s.rig.until_active(&song.track.id);
+        s.rig.until("20 s in", |w| w.position() > 20.);
+        let play = s.rig.worker.listen.clone().unwrap();
+        assert!(!s.rig.worker.handle(Command::Shutdown).unwrap());
+        assert!(
+            plays_of(&s, &song.track.id).is_empty(),
+            "kept, not recorded yet"
+        );
+        // Start again on the same library: the play waits with its song.
+        let library = s.rig.worker.library.clone();
+        let opener = s.rig.worker.stream_opener.clone();
+        let mut again = Worker::new(
+            library,
+            Arc::new(Mutex::new(PlaybackState::default())),
+            Settings::default(),
+            Box::new(super::super::tests::FakeOpener::with(
+                &["Speakers"],
+                Some("Speakers"),
+            )),
+        );
+        again.stream_opener = opener;
+        s.rig.worker = again;
+        let kept = s.rig.worker.listen.clone().unwrap();
+        assert_eq!(kept.id, play.id, "the same play");
+        s.rig.run(Command::Toggle);
+        s.rig.until_active(&song.track.id);
+        let id = song.track.id.clone();
+        s.rig.until("the play is recorded at the end", move |w| {
+            w.library
+                .connection()
+                .unwrap()
+                .query_row(
+                    "SELECT count(*) FROM listens WHERE track_id=?1",
+                    [&id],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap()
+                > 0
+        });
+        let plays = plays_of(&s, &song.track.id);
+        assert_eq!(plays.len(), 1, "one play for the whole song: {plays:?}");
+        assert!(plays[0].1);
+    }
 }
