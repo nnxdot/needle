@@ -91,8 +91,8 @@ object VideoUi {
         else runCatching { java.io.File(NeedleApp.instance.filesDir, "fade-ms").readText().trim().toInt() }.getOrNull()
     }
 
-    /** The picture's fade at a switch: 0.25 s, a plainer 0.15 s with Reduce motion. */
-    fun fadeMs(reduce: Boolean): Int = debugFade ?: if (reduce) 150 else 250
+    /** The picture's fade at a switch: 0.25 s; none with Reduce motion (the picture changes at once). */
+    fun fadeMs(reduce: Boolean): Int = debugFade ?: if (reduce) 0 else 250
 }
 
 /** The playing item is a video whose picture this app shows. */
@@ -168,10 +168,11 @@ fun VideoStage(song: Song, edge: Boolean, modifier: Modifier = Modifier, coverUn
 }
 
 /**
- * Song | Video (DESIGN part 12): Needle's own two-part pill, only for an item that has both.
- * The lit side moves at the press; while the other version gets ready a small mark breathes on
- * it (still with Reduce motion); a second press turns it round; a failed switch goes back (the
- * core's one line shows as a message). The place after it is the core's.
+ * Song | Video (DESIGN part 12), only for an item that has both: the app's own row of choices
+ * (More's Look row), smaller. The lit side moves at the press; while the other version gets
+ * ready a small dot breathes on it (it stands still with Reduce motion); a second press turns
+ * it round; a failed switch goes back, and the core's one line shows over the bar's empty band.
+ * The place after it is the core's.
  */
 @Composable
 fun VersionSwitch(modifier: Modifier = Modifier) {
@@ -209,46 +210,26 @@ fun VersionSwitch(modifier: Modifier = Modifier) {
             core.switchVersion()
         }
     }
-    Row(
-        modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.22f)).padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        listOf(false to "Song", true to "Video").forEach { (side, name) ->
-            val on = side == lit
-            Row(
-                Modifier
-                    .clip(CircleShape)
-                    .background(if (on) Color.White.copy(alpha = 0.92f) else Color.Transparent)
-                    .clickable(role = Role.Tab) { press(side) }
-                    .semantics { selected = on }
-                    .heightIn(min = 34.dp)
-                    .padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    name,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (on) Color(0xFF16181C) else Color.White.copy(alpha = 0.75f),
-                )
-                if (on && busy) Breathing()
-            }
-        }
-    }
+    // The app's own row of choices (More's Look row): the same holder, fill and motion.
+    Segments(
+        listOf("Song", "Video"),
+        if (lit) 1 else 0,
+        34.dp,
+        modifier.width(196.dp),
+        after = { i -> if ((i == 1) == lit && busy) Breathing(MaterialTheme.colorScheme.onPrimary) },
+    ) { i -> press(i == 1) }
 }
 
 /** The switch's quiet mark while the other version gets ready: a small dot that breathes. */
 @Composable
-private fun Breathing() {
+private fun Breathing(color: Color) {
     val reduce = reduceMotion()
     val a = if (reduce) 0.7f else androidx.compose.animation.core.rememberInfiniteTransition(label = "getting ready").animateFloat(
         0.35f, 1f,
         androidx.compose.animation.core.infiniteRepeatable(tween(900), androidx.compose.animation.core.RepeatMode.Reverse),
         label = "breath",
     ).value
-    Box(Modifier.size(6.dp).graphicsLayer { alpha = a }.clip(CircleShape).background(MaterialTheme.colorScheme.primary))
+    Box(Modifier.size(6.dp).graphicsLayer { alpha = a }.clip(CircleShape).background(color))
 }
 
 /** The small "Video" sign beside a video's name (rows, the queue, the mini player). */

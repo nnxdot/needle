@@ -527,7 +527,17 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
     val upNextCount by remember { derivedStateOf { playbackState.value?.upNext?.toInt() ?: 0 } }
     val networkOutput by remember { derivedStateOf { playbackState.value?.networkOutput == true } }
     // Why the song stopped, such as a music server that stopped answering: shown until it plays again.
-    val stopped by remember { derivedStateOf { playbackState.value?.error?.takeIf { playbackState.value?.playing != true } } }
+    val errorNow by remember { derivedStateOf { playbackState.value?.let { p -> p.error?.takeIf { p.playing != true || p.errorKind == "source" } } } }
+    // A source's own sentence while the music goes on (a switch that could not start) shows
+    // for 8 s; one that stopped the music stays until it plays again.
+    var errorSeen by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(errorNow) {
+        if (errorNow != null && playbackState.value?.playing == true) {
+            kotlinx.coroutines.delay(8000)
+            errorSeen = errorNow
+        } else if (errorNow == null) errorSeen = null
+    }
+    val stopped = errorNow?.takeIf { it != errorSeen || playbackState.value?.playing != true }
     // A music video (DESIGN part 11): its picture shows in the Video look, chosen by itself while
     // it plays (the look setting never changes), unless the listener chose another look for it;
     // and while a switch into the video gets its first frame ready.
@@ -904,15 +914,27 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                 val shape = rememberShape(song)
                 // The format between the times (Settings › Appearance › Player › Song format).
                 val format = if (look.formatChip) song.quality.ifEmpty { song.format } else ""
-                AtPosition { at -> SeekBar(position = at, duration = song.duration, playing = playing, heights = shape, format = format, source = song.source) }
-                androidx.compose.animation.AnimatedVisibility(stopped != null) {
-                    Text(
-                        stopped.orEmpty(),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.85f),
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp).semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite },
-                    )
+                // The line of a stop or a failed switch floats in the empty band above the bar
+                // (the bar's own room): it takes no room, so nothing moves when it comes or goes.
+                // A lyric line stays where it is, above it.
+                Box(Modifier.fillMaxWidth()) {
+                    AtPosition { at -> SeekBar(position = at, duration = song.duration, playing = playing, heights = shape, format = format, source = song.source) }
+                    androidx.compose.animation.AnimatedVisibility(
+                        stopped != null,
+                        Modifier.align(Alignment.TopCenter).offset(y = (-4).dp),
+                        enter = if (still) androidx.compose.animation.EnterTransition.None else fadeIn(tween(150)),
+                        exit = if (still) androidx.compose.animation.ExitTransition.None else fadeOut(tween(120)),
+                    ) {
+                        Text(
+                            stopped.orEmpty(),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.85f),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth().semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite },
+                        )
+                    }
                 }
             }
             val buttons: @Composable (Dp) -> Unit = { play ->
@@ -1715,9 +1737,12 @@ private fun PlayerPane(
     }
 }
 
-/** A row of choices as one pill, the chosen one filled in the accent (the pane's tabs, More's looks). */
+/**
+ * A row of choices as one pill, the chosen one filled in the accent (the pane's tabs, More's
+ * looks, Song | Video). `after`: a small mark after a choice's name (the switch's breathing dot).
+ */
 @Composable
-private fun Segments(options: List<String>, selected: Int, height: Dp, modifier: Modifier = Modifier, onSelect: (Int) -> Unit) {
+internal fun Segments(options: List<String>, selected: Int, height: Dp, modifier: Modifier = Modifier, after: @Composable (Int) -> Unit = {}, onSelect: (Int) -> Unit) {
     Row(
         modifier
             .fillMaxWidth()
@@ -1738,14 +1763,17 @@ private fun Segments(options: List<String>, selected: Int, height: Dp, modifier:
                     .selectable(selected = on, role = androidx.compose.ui.semantics.Role.Tab) { onSelect(i) },
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    label,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (on) MaterialTheme.colorScheme.onPrimary else Color.White.copy(alpha = 0.7f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 6.dp),
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        label,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (on) MaterialTheme.colorScheme.onPrimary else Color.White.copy(alpha = 0.7f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 6.dp, end = 2.dp),
+                    )
+                    after(i)
+                }
             }
         }
     }
