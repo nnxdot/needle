@@ -143,6 +143,9 @@ pub struct CatalogueSong {
     /// Shuffle).
     #[uniffi(default = true)]
     pub playable: bool,
+    /// The track is its music video's sound (no sound recording of its own); never a pair.
+    #[uniffi(default = false)]
+    pub sound_of_video: bool,
 }
 
 impl CatalogueSong {
@@ -166,6 +169,7 @@ impl CatalogueSong {
             video_duration: self.video_duration,
             web_url: core::web_url(&self.web_url),
             playable: self.playable,
+            sound_of_video: self.sound_of_video,
         }
     }
 }
@@ -269,6 +273,16 @@ pub struct CatalogueArtistPage {
     /// Other artists' albums this artist is on ("Appears on").
     #[uniffi(default = [])]
     pub appears_on: Vec<CatalogueAlbum>,
+    /// Short texts as the service shows them ("15.9M subscribers"); "" when none.
+    #[uniffi(default = "")]
+    pub subscribers: String,
+    #[uniffi(default = "")]
+    pub audience: String,
+    /// Playlists by the artist, and playlists the artist is on ("Featured on").
+    #[uniffi(default = [])]
+    pub playlists: Vec<CataloguePlaylist>,
+    #[uniffi(default = [])]
+    pub featured_on: Vec<CataloguePlaylist>,
 }
 
 #[derive(Clone, uniffi::Record)]
@@ -410,6 +424,7 @@ impl Needle {
             video_duration: song.video_duration,
             web_url: song.web_url,
             playable: song.playable,
+            sound_of_video: song.sound_of_video,
         }
     }
 
@@ -525,6 +540,10 @@ impl Needle {
             banner: page.banner,
             songs_playlist: page.songs_playlist.map(|p| playlist(*p)),
             appears_on: albums(page.appears_on),
+            subscribers: page.subscribers,
+            audience: page.audience,
+            playlists: page.playlists.into_iter().map(playlist).collect(),
+            featured_on: page.featured_on.into_iter().map(playlist).collect(),
         })
     }
 

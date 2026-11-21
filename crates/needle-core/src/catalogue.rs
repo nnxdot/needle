@@ -423,6 +423,10 @@ pub struct CatalogueSong {
     /// source does not say.
     #[serde(default = "plays")]
     pub playable: bool,
+    /// The track has no sound recording of its own: it is its music video's sound (an album
+    /// can hold one). It never has a pair (no Song | Video switch).
+    #[serde(default)]
+    pub sound_of_video: bool,
 }
 
 fn plays() -> bool {
@@ -450,6 +454,7 @@ impl Default for CatalogueSong {
             video_duration: Default::default(),
             web_url: Default::default(),
             playable: true,
+            sound_of_video: false,
         }
     }
 }
@@ -573,6 +578,17 @@ pub struct ArtistPage {
     /// Other artists' albums this artist is on.
     #[serde(default)]
     pub appears_on: Vec<CatalogueAlbum>,
+    /// Short texts as the service shows them ("15.9M subscribers", "20M monthly audience");
+    /// "" when none.
+    #[serde(default)]
+    pub subscribers: String,
+    #[serde(default)]
+    pub audience: String,
+    /// Playlists by the artist, and playlists the artist is on ("Featured on").
+    #[serde(default)]
+    pub playlists: Vec<CataloguePlaylist>,
+    #[serde(default)]
+    pub featured_on: Vec<CataloguePlaylist>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -947,6 +963,17 @@ fn song_from(source: &ItemSource, value: &Value) -> Option<CatalogueSong> {
         video_duration: number(value, "video_duration"),
         web_url: page(value),
         playable: value["playable"].as_bool().unwrap_or(true),
+        sound_of_video: value["sound_of_video"].as_bool().unwrap_or(false),
+    };
+    // A video's sound in a song's place has no pair.
+    let song = if song.sound_of_video {
+        CatalogueSong {
+            video_id: String::new(),
+            video_duration: 0.,
+            ..song
+        }
+    } else {
+        song
     };
     (!song.id.is_empty() && !song.title.is_empty()).then_some(song)
 }
@@ -965,6 +992,19 @@ fn album_from(source: &ItemSource, value: &Value) -> Option<CatalogueAlbum> {
         release: release_of(value),
     };
     (!album.id.is_empty() && !album.title.is_empty()).then_some(album)
+}
+
+/// The most characters of an artist's description, and of a short count text.
+pub const DESCRIPTION_MOST: usize = 5000;
+pub const COUNT_TEXT_MOST: usize = 80;
+
+/// A text cut at `most` characters (on a character, never inside one).
+fn short_text(value: &Value, key: &str, most: usize) -> String {
+    let text = text(value, key).unwrap_or_default();
+    match text.char_indices().nth(most) {
+        Some((cut, _)) => text[..cut].trim_end().to_string(),
+        None => text,
+    }
 }
 
 /// What kind of release an album item says it is: its `release` ("album", "single", "ep",
@@ -1038,15 +1078,15 @@ pub fn parse_artist(source: &ItemSource, value: &Value) -> Result<ArtistPage> {
         singles: list(value, "singles", |v| album_from(source, v)),
         related: list(value, "related", |v| artist_from(source, v)),
         videos,
-        description: text(value, "description").unwrap_or_default(),
-        banner: text(value, "banner").unwrap_or_default(),
+        description: short_text(value, "description", DESCRIPTION_MOST),
+        // A wide picture: a plain https link, as an item's page.
+        banner: text(value, "banner").map_or_else(String::new, |link| web_url(&link)),
         songs_playlist: playlist_from(source, &value["songs_playlist"]).map(Box::new),
-        // The plugin's word is "featured_on"; "appears_on" is read too.
-        appears_on: {
-            let mut on = list(value, "appears_on", |v| album_from(source, v));
-            on.extend(list(value, "featured_on", |v| album_from(source, v)));
-            on
-        },
+        appears_on: list(value, "appears_on", |v| album_from(source, v)),
+        subscribers: short_text(value, "subscribers", COUNT_TEXT_MOST),
+        audience: short_text(value, "audience", COUNT_TEXT_MOST),
+        playlists: list(value, "playlists", |v| playlist_from(source, v)),
+        featured_on: list(value, "featured_on", |v| playlist_from(source, v)),
     })
 }
 

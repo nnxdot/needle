@@ -13,7 +13,7 @@ permissions = ["network"]
 const ARTIST_JS: &str = r#"
 // A catalogue source with artist pages, for Needle's tests.
 function catalogue() {
-  return { name: "Test artists", capabilities: ["artist", "playlist"], stream_only: true };
+  return { name: "Test artists", capabilities: ["artist", "playlist", "album"], stream_only: true };
 }
 function get(path) {
   const answer = http_request({ url: setting("base") + path });
@@ -21,6 +21,7 @@ function get(path) {
   return JSON.parse(answer.body);
 }
 function artist(id) { return get("/artist/" + id); }
+function album(id) { return get("/album/" + id); }
 function playlist(id, page) { return get("/playlist/" + id + "/" + page); }
 function stream(id) { return { url: setting("base") + "/audio/" + id, format: "wav" }; }
 "#;
@@ -39,8 +40,27 @@ fn artist_server() -> (String, Arc<Mutex<Vec<Hit>>>) {
                     { "id": "a2", "title": "Second", "release": "EP" },
                 ],
                 "singles": [{ "id": "a3", "title": "One", "single": true }],
-                "featured_on": [{ "id": "a4", "title": "Friends", "artist": "Others" }],
-                "songs_playlist": { "id": "PL1", "title": "Band: songs", "owner": "Band" },
+                "appears_on": [{ "id": "a4", "title": "Friends", "artist": "Others" }],
+                "songs_playlist": { "id": "PL1", "title": "Band: songs", "owner": "Band",
+                                    "web_url": "https://music.example.com/playlist?list=PL1" },
+                "subscribers": "15.9M subscribers",
+                "audience": "20M monthly audience",
+                "playlists": [{ "id": "PL7", "title": "Band's picks", "owner": "Band" }],
+                "featured_on": [{ "id": "PL8", "title": "Hits of the year", "owner": "Service" },
+                                { "id": "PL9", "title": "Morning", "owner": "Service" }],
+                "videos": [{ "id": "v1", "title": "Song 1 (Official Video)", "type": "omv", "duration": 200 }],
+            })),
+            "/artist/huge" => Reply::json(json!({
+                "id": "huge", "name": "Huge", "description": "word ".repeat(2000),
+                "subscribers": "x".repeat(200), "banner": "http://pictures.example/not-https.jpg",
+                "featured_on": (0..600).map(|n| json!({ "id": format!("P{n}"), "title": "T" })).collect::<Vec<_>>(),
+            })),
+            "/album/a5" => Reply::json(json!({
+                "id": "a5", "title": "Fifth", "release": "album",
+                "songs": [
+                    { "id": "s5", "title": "Fifth song", "video_id": "v5" },
+                    { "id": "s6", "title": "Only a video's sound", "sound_of_video": true, "video_id": "v6" },
+                ],
             })),
             // Three pages; a song shows twice (kept once).
             "/playlist/PL1/0" => Reply::json(json!({
@@ -92,6 +112,49 @@ fn an_artist_page_and_all_its_songs() {
     assert_eq!(releases, ["album", "ep", "single"]);
     assert_eq!(page.appears_on.len(), 1);
     assert_eq!(page.appears_on[0].artist, "Others");
+    assert_eq!(page.subscribers, "15.9M subscribers");
+    assert_eq!(page.audience, "20M monthly audience");
+    assert_eq!(page.playlists.len(), 1);
+    assert_eq!(page.playlists[0].title, "Band's picks");
+    let featured: Vec<&str> = page.featured_on.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(featured, ["PL8", "PL9"], "featured on: playlists");
+    assert_eq!(
+        page.songs_playlist.as_ref().unwrap().web_url,
+        "https://music.example.com/playlist?list=PL1"
+    );
+    // The artist's videos are read from its answer.
+    assert_eq!(page.videos.len(), 1);
+    assert_eq!(page.videos[0].id, "v1");
+    // The limits: a long description and count text are cut, a non-https banner dropped, a
+    // list cut at the item limit.
+    let huge = source.artist("huge").unwrap();
+    assert_eq!(
+        huge.description.chars().count(),
+        catalogue::DESCRIPTION_MOST - 1,
+        "cut, then trimmed"
+    );
+    assert_eq!(huge.subscribers.chars().count(), catalogue::COUNT_TEXT_MOST);
+    assert_eq!(huge.banner, "");
+    assert_eq!(huge.featured_on.len(), catalogue::MAX_ITEMS);
+    // An old answer (none of the new fields): all at their defaults.
+    let solo_page = source.artist("r2").unwrap();
+    assert!(solo_page.description.is_empty() && solo_page.banner.is_empty());
+    assert!(solo_page.subscribers.is_empty() && solo_page.audience.is_empty());
+    assert!(solo_page.playlists.is_empty() && solo_page.featured_on.is_empty());
+    assert!(solo_page.songs_playlist.is_none() && solo_page.appears_on.is_empty());
+    assert!(
+        solo_page
+            .songs
+            .iter()
+            .all(|s| s.playable && !s.sound_of_video)
+    );
+    // An album's track that is its video's sound: marked, and never paired.
+    let fifth = source.album("a5").unwrap();
+    assert_eq!(fifth.album.release, "album");
+    assert!(!fifth.songs[0].sound_of_video && fifth.songs[0].video_id == "v5");
+    assert!(fifth.songs[1].sound_of_video);
+    assert_eq!(fifth.songs[1].video_id, "", "no pair");
+    assert!(crate::video::other_version(&catalogue::song_track(&fifth.songs[1])).is_none());
     // A song not out yet stays in the list, marked.
     assert!(page.songs[0].playable);
     assert!(!page.songs[1].playable);

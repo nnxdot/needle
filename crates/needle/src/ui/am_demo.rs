@@ -136,6 +136,7 @@ fn song(n: usize) -> CatalogueSong {
     let (album, artist, year) = ALBUMS[n % ALBUMS.len()];
     CatalogueSong {
         playable: true,
+        sound_of_video: false,
         web_url: String::new(),
         video_id: String::new(),
         video_duration: 0.,
@@ -338,6 +339,10 @@ impl Catalogue for Fake {
             banner: String::new(),
             songs_playlist: None,
             appears_on: vec![],
+            subscribers: String::new(),
+            audience: String::new(),
+            playlists: vec![],
+            featured_on: vec![],
             videos: vec![],
             artist: artist(name, 0),
             songs: (0..18).map(song).filter(|s| s.artist == name).collect(),

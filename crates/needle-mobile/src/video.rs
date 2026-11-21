@@ -364,8 +364,47 @@ mod tests {
         fn album(&self, _: &str) -> anyhow::Result<AlbumPage> {
             anyhow::bail!("no")
         }
-        fn artist(&self, _: &str) -> anyhow::Result<ArtistPage> {
-            anyhow::bail!("Not on this service any more.")
+        fn artist(&self, id: &str) -> anyhow::Result<ArtistPage> {
+            if id != "r2" {
+                anyhow::bail!("Not on this service any more.")
+            }
+            let list = |id: &str| core::CataloguePlaylist {
+                source: tag(),
+                id: id.into(),
+                title: id.into(),
+                ..Default::default()
+            };
+            Ok(ArtistPage {
+                artist: core::CatalogueArtist {
+                    source: tag(),
+                    id: "r2".into(),
+                    name: "Band".into(),
+                    ..Default::default()
+                },
+                songs: vec![CatalogueSong {
+                    source: tag(),
+                    id: "s3".into(),
+                    title: "Video sound".into(),
+                    sound_of_video: true,
+                    playable: false,
+                    ..Default::default()
+                }],
+                description: "Words.".into(),
+                banner: "https://pictures.example/wide.jpg".into(),
+                subscribers: "1M subscribers".into(),
+                audience: "2M monthly audience".into(),
+                songs_playlist: Some(Box::new(list("all"))),
+                playlists: vec![list("own")],
+                featured_on: vec![list("on")],
+                appears_on: vec![core::CatalogueAlbum {
+                    source: tag(),
+                    id: "a9".into(),
+                    title: "Others".into(),
+                    release: "ep".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
         }
         fn playlist(&self, _: &str, _: u32) -> anyhow::Result<PlaylistPage> {
             anyhow::bail!("no")
@@ -432,6 +471,24 @@ mod tests {
             .unwrap()
             .to_string();
         assert_eq!(error, "Not on this service any more.");
+        // The artist page's new fields reach the app.
+        let page = needle
+            .catalogue_artist("bridge-video-test".into(), "r2".into())
+            .unwrap();
+        assert_eq!(page.description, "Words.");
+        assert_eq!(page.banner, "https://pictures.example/wide.jpg");
+        assert_eq!(
+            (page.subscribers.as_str(), page.audience.as_str()),
+            ("1M subscribers", "2M monthly audience")
+        );
+        assert_eq!(page.songs_playlist.as_ref().unwrap().id, "all");
+        assert_eq!(page.playlists[0].id, "own");
+        assert_eq!(page.featured_on[0].id, "on");
+        assert_eq!(page.appears_on[0].release, "ep");
+        assert!(page.songs[0].sound_of_video && !page.songs[0].playable);
+        // An app handing the song back keeps both.
+        let back = page.songs[0].to_core();
+        assert!(back.sound_of_video && !back.playable);
         // Nothing plays: no picture, no other version; the clock reads.
         assert!(needle.playing_picture().is_none());
         assert!(needle.other_version().is_none());

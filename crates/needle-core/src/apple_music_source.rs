@@ -917,6 +917,7 @@ impl Catalogue for AppleMusicSource {
             // All its songs come from `artist_songs`, not from a playlist.
             songs_playlist: None,
             appears_on: page.appears_on.iter().map(album).collect(),
+            ..Default::default()
         })
     }
 
