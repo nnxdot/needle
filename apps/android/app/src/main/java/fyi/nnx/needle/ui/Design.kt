@@ -245,7 +245,10 @@ fun SongSheet(song: Song, open: ((Route) -> Unit)?, remove: (() -> Unit)?, onDis
                     Text(song.artist, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            SongMenuRows(song, open, remove) { then, work -> act(then, work) }
+            // A source's song that is not in the library has the source's menu.
+            val fromSource = if (song.isSourceRow()) SourceSongs.of(song.id) else null
+            if (fromSource != null) SourceSongMenuRows(fromSource, open) { then, work -> act(then, work) }
+            else SongMenuRows(song, open, remove) { then, work -> act(then, work) }
         }
     }
 }

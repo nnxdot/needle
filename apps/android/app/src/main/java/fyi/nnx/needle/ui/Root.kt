@@ -95,6 +95,13 @@ sealed interface Route {
     data class AlbumOf(val title: String, val songId: String) : Route
     data class Artist(val name: String) : Route
     data class Playlist(val id: String, val name: String) : Route
+    /**
+     * A catalogue source's album, artist, or playlist (Apple Music, a plugin), in the app's own
+     * album, artist, and playlist pages. What its tile said fills the header while it comes.
+     */
+    data class SourceAlbum(val source: String, val id: String, val title: String, val artist: String = "", val cover: String = "", val year: Long = 0) : Route
+    data class SourceArtist(val source: String, val id: String, val name: String, val cover: String = "") : Route
+    data class SourcePlaylist(val source: String, val id: String, val title: String, val cover: String = "") : Route
     data class Genre(val name: String) : Route
     /** The songs a rule finds (Fix my library's cards: songs with no genre, …). */
     data class Rule(val title: String, val query: String) : Route
@@ -457,7 +464,7 @@ fun NeedleRoot() {
                         ) {
                             val route = pages.last()
                             pageStates.SaveableStateProvider(pageKey(pageTab, pages.lastIndex, route)) {
-                            val fullBleed = route is Route.AlbumPage || route is Route.AlbumOf || route is Route.Artist || route is Route.Playlist
+                            val fullBleed = route is Route.AlbumPage || route is Route.AlbumOf || route is Route.Artist || route is Route.Playlist || route is Route.SourceAlbum || route is Route.SourceArtist || route is Route.SourcePlaylist
                             // Every page runs on behind the dock; its list leaves room at the foot.
                             CompositionLocalProvider(LocalBottomInset provides dockRoom) {
                                 // On the page's colour, so a page sliding off over another hides it.
@@ -479,7 +486,7 @@ fun NeedleRoot() {
                 // What scrolls up blurs and fades into the page under the status bar (on a tablet,
                 // under the top of the sheet), rather than stopping at a hard edge. Not on the
                 // album, artist, and playlist pages, which run their cover up under it.
-                val bleeds = stack.last().let { it is Route.AlbumPage || it is Route.AlbumOf || it is Route.Artist || it is Route.Playlist }
+                val bleeds = stack.last().let { it is Route.AlbumPage || it is Route.AlbumOf || it is Route.Artist || it is Route.Playlist || it is Route.SourceAlbum || it is Route.SourceArtist || it is Route.SourcePlaylist }
                 val edge by androidx.compose.animation.core.animateFloatAsState(if (bleeds) 0f else 1f, tween(200), label = "top edge")
                 if (edge > 0f) {
                     val status = if (wide) 0.dp else with(LocalDensity.current) { androidx.compose.foundation.layout.WindowInsets.statusBars.getTop(this).toDp() }
@@ -647,6 +654,9 @@ private fun Page(route: Route, open: (Route) -> Unit) {
         is Route.AlbumOf -> AlbumOfScreen(route, open)
         is Route.Artist -> ArtistScreen(route.name, open)
         is Route.Playlist -> PlaylistScreen(route, open)
+        is Route.SourceAlbum -> SourceAlbumScreen(route, open)
+        is Route.SourceArtist -> SourceArtistScreen(route, open)
+        is Route.SourcePlaylist -> SourcePlaylistScreen(route, open)
         is Route.Genre -> GenreScreen(route.name, open)
         is Route.Rule -> RuleScreen(route.title, route.query, open)
         is Route.SettingsPage -> SettingsSectionScreen(route.section, open)
@@ -793,6 +803,9 @@ private fun routeJson(route: Route): org.json.JSONObject {
         is Route.AlbumOf -> kind("albumOf", "title" to route.title, "song" to route.songId)
         is Route.Artist -> kind("artist", "name" to route.name)
         is Route.Playlist -> kind("playlist", "id" to route.id, "name" to route.name)
+        is Route.SourceAlbum -> kind("sourceAlbum", "source" to route.source, "id" to route.id, "title" to route.title, "artist" to route.artist, "cover" to route.cover, "year" to route.year)
+        is Route.SourceArtist -> kind("sourceArtist", "source" to route.source, "id" to route.id, "name" to route.name, "cover" to route.cover)
+        is Route.SourcePlaylist -> kind("sourcePlaylist", "source" to route.source, "id" to route.id, "title" to route.title, "cover" to route.cover)
         is Route.Genre -> kind("genre", "name" to route.name)
         is Route.Rule -> kind("rule", "title" to route.title, "query" to route.query)
         is Route.SettingsPage -> kind("settingsPage", "section" to route.section.name)
@@ -845,6 +858,9 @@ private fun routeFrom(o: org.json.JSONObject?): Route? {
             "albumOf" -> Route.AlbumOf(o.getString("title"), o.getString("song"))
             "artist" -> Route.Artist(o.getString("name"))
             "playlist" -> Route.Playlist(o.getString("id"), o.getString("name"))
+            "sourceAlbum" -> Route.SourceAlbum(o.getString("source"), o.getString("id"), o.getString("title"), str("artist").orEmpty(), str("cover").orEmpty(), o.optLong("year", 0))
+            "sourceArtist" -> Route.SourceArtist(o.getString("source"), o.getString("id"), o.getString("name"), str("cover").orEmpty())
+            "sourcePlaylist" -> Route.SourcePlaylist(o.getString("source"), o.getString("id"), o.getString("title"), str("cover").orEmpty())
             "genre" -> Route.Genre(o.getString("name"))
             "rule" -> Route.Rule(o.getString("title"), o.getString("query"))
             "settingsPage" -> Route.SettingsPage(SettingsSection.valueOf(o.getString("section")))

@@ -572,7 +572,11 @@ fun AlbumTile(album: Album, modifier: Modifier = Modifier, open: ((Route) -> Uni
     var menu by remember { mutableStateOf(false) }
     val haptics = rememberHaptics()
     val tile = rememberTileId()
-    if (menu) AlbumSheet(album, open) { menu = false }
+    if (menu) {
+        // A source's album (Search, Home, a source's artist) has the source's menu.
+        val fromSource = SourceItems.album(album.key)
+        if (fromSource != null) SourceAlbumSheet(fromSource, null, open) { menu = false } else AlbumSheet(album, open) { menu = false }
+    }
     Column(
         modifier
             .pressScale(interaction)
@@ -587,13 +591,17 @@ fun AlbumTile(album: Album, modifier: Modifier = Modifier, open: ((Route) -> Uni
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = if (small) 6.dp else 8.dp),
         )
-        Text(
-            album.artist,
-            style = if (small) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            // Where it is from, when all its songs come from one source.
+            (SourceItems.album(album.key)?.source ?: albumSource(album))?.let { SongMark(it, if (small) 12.dp else 14.dp) }
+            Text(
+                album.artist,
+                style = if (small) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -749,17 +757,11 @@ fun SongRow(
                 )
                 if (!number) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        // A song on a music server (Navidrome, Subsonic), not on the phone, while
-                        // Settings › Appearance › Mark server songs is on. Only a server song's row
-                        // reads the setting.
-                        if (song.fromServer() && NeedleApp.instance.app.collectAsState().value.serverMark) {
-                            Icon(
-                                Icons.Rounded.Dns,
-                                contentDescription = "On your music server",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(14.dp),
-                            )
-                        }
+                        // Where the song is from (a music server, Apple Music, a plugin), while
+                        // Settings › Appearance › Mark where songs are from is on. A file on the
+                        // phone has none. Only a row with a source reads the setting.
+                        val from = song.source ?: if (song.fromServer()) ServerSource else null
+                        if (from != null) SongMark(from)
                         Text(
                             if (detail == null) song.artist else "${song.artist} · $detail",
                             style = MaterialTheme.typography.bodyMedium,
@@ -786,8 +788,9 @@ fun SongRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                // An unknown length shows no time (never "0:00").
                 androidx.compose.foundation.text.BasicText(
-                    time(song.duration),
+                    if (song.duration > 0) time(song.duration) else "",
                     Modifier.width(56.dp).wrapContentWidth(Alignment.End),
                     style = small,
                     color = { quiet },
