@@ -167,12 +167,12 @@ impl Worker {
         volume.clamp(0., 1.) as f32
     }
 
-    /// Send the outside player its volume, when it changed.
+    /// Send the outside player its volume, when it changed (never to one that cannot set it).
     pub(super) fn outside_apply_volume(&self) {
         let Some(run) = &self.outside.run else {
             return;
         };
-        let Some(slot) = &run.slot else {
+        let Some(slot) = run.slot.as_ref().filter(|s| s.player.can().volume) else {
             return;
         };
         let volume = self.outside_volume(run);
@@ -277,9 +277,11 @@ impl Worker {
                     slot.player.set_rate(rate);
                     run.rate = Some(rate);
                 }
-                let volume = self.outside_volume(&run);
-                run.volume.set(Some(volume));
-                slot.player.set_volume(volume);
+                if slot.player.can().volume {
+                    let volume = self.outside_volume(&run);
+                    run.volume.set(Some(volume));
+                    slot.player.set_volume(volume);
+                }
                 if play {
                     slot.player.play();
                 }
@@ -568,6 +570,23 @@ impl Worker {
                 listen.duration = duration;
             }
         }
+        // A song that came with no length gets the one its player reports (the seek bar, the
+        // sleep timer), and so does an empty library row.
+        if duration > 0.
+            && let Some(active) = self.queue.active.as_mut()
+            && active.track.duration <= 0.
+        {
+            active.track.duration = duration;
+            if let Some(run) = self.outside.run.as_mut() {
+                run.item.track.duration = duration;
+            }
+            if let Ok(Some(mut row)) = self.library.track(&active.track.id)
+                && row.duration <= 0.
+            {
+                row.duration = duration;
+                let _ = self.library.upsert(&row);
+            }
+        }
         self.outside_apply_volume();
         // The speed follows Needle's (when the player can change it).
         let speed = self.tempo.get().speed;
@@ -663,6 +682,7 @@ mod tests {
                     exact_time: true,
                     rate: true,
                     pitch: false,
+                    volume: true,
                 },
                 inner: Mutex::default(),
             })
@@ -951,6 +971,59 @@ mod tests {
         assert_eq!(heard, ["a", "b", "o-1", "o-2"]);
     }
 
+    /// A player that cannot set its own volume gets none: no volume at the start, none for
+    /// a change, none for the soft change or the careful loudness; the song says Needle's
+    /// volume does not work for it, and the next song of Needle's own says it does again.
+    #[test]
+    fn a_player_without_volume_gets_none() {
+        let settings = Settings {
+            crossfade: 6.,
+            replay_gain: true,
+            ..Default::default()
+        };
+        let (mut rig, _, src) = outside_rig("novolume", settings);
+        let player = "novolume-player-fixed";
+        let fixed = Arc::new(FakePlayer {
+            name: player.into(),
+            can: PlayerCan {
+                seek: true,
+                exact_time: true,
+                rate: false,
+                pitch: false,
+                volume: false,
+            },
+            inner: Mutex::default(),
+        });
+        outside::register(player, fixed.clone());
+        outside::set_source_player(&src, player, |id| Some(id.to_string()));
+        let mut list = vec![rig.outside_item(&src, "o-1")];
+        list.extend(rig.items(&["a"]));
+        rig.run(Command::PlayAt(list, 0));
+        rig.until_outside(&fixed, "o-1");
+        assert!(!rig.state().abilities.needle_volume);
+        rig.run(Command::Volume(0.3));
+        fixed.advance(59., 60.);
+        rig.worker.tick().unwrap();
+        assert!(fixed.inner().volumes.is_empty(), "no volume was sent");
+        fixed.advance(5., 60.);
+        rig.worker.tick().unwrap();
+        rig.until_active("a");
+        assert!(rig.state().abilities.needle_volume);
+    }
+
+    /// An outside song that came with no length gets the one its player reports.
+    #[test]
+    fn an_outside_song_with_no_length_gets_the_players() {
+        let (mut rig, fake, src) = outside_rig("nolength", Settings::default());
+        let mut item = rig.outside_item(&src, "o-1");
+        item.track.duration = 0.;
+        rig.run(Command::PlayAt(vec![item], 0));
+        rig.until_outside(&fake, "o-1");
+        fake.advance(1., 200.);
+        rig.worker.tick().unwrap();
+        assert_eq!(rig.state().current.unwrap().track.duration, 200.);
+    }
+
     #[test]
     fn a_play_is_counted_once_from_what_the_player_reports() {
         let (mut rig, fake, src) = outside_rig("count", Settings::default());
@@ -1188,6 +1261,7 @@ mod tests {
                 exact_time: false,
                 rate: false,
                 pitch: false,
+                volume: true,
             },
             inner: Mutex::default(),
         });

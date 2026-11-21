@@ -416,8 +416,12 @@ fn speaker_meta(track: &Track) -> crate::cast::Meta {
     }
 }
 
+/// A song whose length is still not known (0) counts after four minutes heard.
 fn qualifies(listened: f64, duration: f64) -> bool {
-    duration > 0.0 && listened >= (duration * 0.5).min(240.0)
+    if duration <= 0.0 {
+        return listened >= 240.0;
+    }
+    listened >= (duration * 0.5).min(240.0)
 }
 fn validate_loop(range: Option<(f64, f64)>, duration: f64) -> Result<Option<(f64, f64)>> {
     if let Some((a, b)) = range
@@ -1810,6 +1814,7 @@ impl Worker {
     fn append(&mut self, item: QueueItem, source: Box<dyn Source + Send>) {
         let mut item = item;
         self.note_format(&mut item);
+        self.note_length(&mut item, &*source);
         // The app's own output stays bit-exact: no ReplayGain (DoP would be broken by it).
         let gain = if self.platform.is_some() {
             1.0
@@ -2019,7 +2024,15 @@ impl Worker {
             self.sleep_done();
             return;
         }
-        let fade = if sleep.fade && remaining < SLEEP_FADE {
+        // A song whose length is not known has no "time left" to fade over.
+        let known = sleep.deadline.is_some()
+            || self
+                .queue
+                .active
+                .as_ref()
+                .or(self.loading.as_ref())
+                .is_some_and(|i| i.track.duration > 0.);
+        let fade = if sleep.fade && known && remaining < SLEEP_FADE {
             ((remaining / SLEEP_FADE).clamp(0., 1.) as f32).powi(2)
         } else {
             1.
@@ -2243,13 +2256,23 @@ impl Worker {
                 }
             }
             Command::Seek(seconds) => {
+                // The song the seek is for: playing, or (just after a change that opened it
+                // again, or while it connects) about to start. A length not known yet (0)
+                // does not hold the seek back.
                 let duration = self
                     .queue
                     .active
                     .as_ref()
+                    .or(self.loading.as_ref())
+                    .or(self.queue.staged.front())
+                    .or(self.queue.pending.front())
                     .map(|i| i.track.duration)
                     .unwrap_or(0.0);
-                let seconds = seconds.max(0.0).min(duration);
+                let seconds = if duration > 0. {
+                    seconds.max(0.0).min(duration)
+                } else {
+                    seconds.max(0.0)
+                };
                 if self.sink.is_some() {
                     self.seek(seconds)?;
                 } else {
@@ -2668,10 +2691,17 @@ impl Worker {
         // The place the song had reached at the last look (the output may have gone on to the
         // next song since).
         let position = self.state.lock().unwrap().position;
+        let catalogue = crate::catalogue::is_catalogue_track(&active.track);
+        let line = Self::cut_short_line(&active.track);
         let mut items = vec![active];
         items.extend(self.queue.tail());
         self.finish_listen();
         self.suspend(items, position);
+        // A catalogue source's song names its source, as the listener knows it.
+        if catalogue {
+            self.set_error(line, ErrorKind::Source);
+            return;
+        }
         self.state.lock().unwrap().error = Some(
             "The music server stopped answering, so the song paused here. Press Play to try again."
                 .into(),
@@ -4518,5 +4548,133 @@ mod tests {
     #[test]
     fn play_next_and_moves_never_stutter_the_playing_song_with_crossfade() {
         assert_eq!(stutter_count(5.), (0, 0, 0, 0));
+    }
+}
+
+#[cfg(test)]
+mod seek_race_tests {
+    use super::tests::{FakeOpener, rig};
+    use super::*;
+
+    /// A seek and a setting that rebuilds the playing song, sent together: the song goes on
+    /// from the seek, not from where it was before.
+    #[test]
+    fn a_seek_sent_with_a_rebuild_is_kept() {
+        for order in [true, false] {
+            let opener = FakeOpener::with(&["Speakers"], Some("Speakers"));
+            let mut rig = rig(opener, Settings::default());
+            let list = rig.items(&["a", "b"]);
+            rig.run(Command::PlayAt(list, 0));
+            rig.until_active("a");
+            rig.until("playing a little", |w| w.position() > 0.5);
+            let mut crossfade = rig.worker.settings.clone();
+            crossfade.crossfade = 4.;
+            let commands = if order {
+                vec![Command::Seek(40.), Command::Configure(Box::new(crossfade))]
+            } else {
+                vec![Command::Configure(Box::new(crossfade)), Command::Seek(40.)]
+            };
+            for command in commands {
+                rig.worker.handle(command).unwrap();
+            }
+            for _ in 0..20 {
+                rig.worker.tick().unwrap();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let at = rig.state().position;
+            assert!(at >= 39.5, "seek first: {order}; at {at}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod length_tests {
+    use super::tests::{FakeOpener, ids, rig};
+    use super::*;
+
+    /// Songs that come with no length (0): the opened stream's length goes on the song, its
+    /// queue copy and an empty library row; the listen counts by it, the scrobble is queued,
+    /// and crossfade runs into the next song.
+    #[test]
+    fn a_song_with_no_length_gets_its_real_one() {
+        let opener = FakeOpener::with(&["Speakers"], Some("Speakers"));
+        let settings = Settings {
+            crossfade: 3.,
+            lastfm_enabled: true,
+            ..Default::default()
+        };
+        let mut rig = rig(opener, settings);
+        let library = rig.worker.library.clone();
+        let mut settings = library.settings().unwrap();
+        settings.lastfm_enabled = true;
+        library.save_settings(&settings).unwrap();
+        let mut list = rig.items(&["a", "b"]);
+        for item in &mut list {
+            item.track.duration = 0.;
+        }
+        library.upsert(&list[0].track).unwrap();
+        rig.run(Command::PlayAt(list, 0));
+        rig.until_active("a");
+        rig.worker.tick().unwrap();
+        let length = rig.state().current.unwrap().track.duration;
+        assert!((length - 60.).abs() < 0.1, "{length}");
+        let row = library.track("a").unwrap().unwrap();
+        assert!((row.duration - 60.).abs() < 0.1, "an empty row gets it");
+        let listen = rig.worker.listen.as_mut().unwrap();
+        assert!(
+            (listen.duration - 60.).abs() < 0.1,
+            "the listen has the length"
+        );
+        // The fake device plays 20 times faster than real time: count 40 s as heard.
+        listen.listened_seconds = 40.;
+        // The song plays to its end (60 s at the fake device's 20 times speed) into the next.
+        rig.until_active("b");
+        rig.worker.tick().unwrap();
+        assert!(ids(&rig.worker.queue.previous).contains(&"a".to_string()));
+        let (qualified, duration): (bool, f64) = library
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT qualified, json_extract(data, '$.duration') FROM listens WHERE track_id='a'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert!(qualified, "counted as played");
+        assert!((duration - 60.).abs() < 0.1);
+        let scrobbles: i64 = library
+            .connection()
+            .unwrap()
+            .query_row("SELECT count(*) FROM scrobbles", [], |r| r.get(0))
+            .unwrap();
+        assert!(scrobbles >= 1, "the scrobble is queued");
+    }
+
+    /// When even the stream does not know the length: the listen counts after four minutes
+    /// only, and the sleep timer "at the end of the song" does not fade the music to nothing.
+    #[test]
+    fn an_unknown_length_upsets_nothing() {
+        assert!(!qualifies(100., 0.));
+        assert!(qualifies(240., 0.));
+        assert!(qualifies(30., 60.));
+        let opener = FakeOpener::with(&["Speakers"], Some("Speakers"));
+        let mut rig = rig(opener, Settings::default());
+        let list = rig.items(&["a", "b"]);
+        rig.run(Command::PlayAt(list, 0));
+        rig.until_active("a");
+        if let Some(active) = &mut rig.worker.queue.active {
+            active.track.duration = 0.;
+        }
+        rig.run(Command::Sleep(Some(SleepTimer {
+            kind: SleepKind::EndOfSong,
+            fade: true,
+        })));
+        for _ in 0..10 {
+            rig.worker.tick().unwrap();
+        }
+        assert_eq!(rig.worker.fade, 1., "no fade without a time left");
+        // A seek is not held at 0 by the unknown length.
+        rig.run(Command::Seek(20.));
+        rig.until("the seek", |w| w.position() > 19.);
     }
 }

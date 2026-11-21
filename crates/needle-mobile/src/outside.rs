@@ -56,6 +56,10 @@ pub struct OutsideCan {
     pub exact_time: bool,
     pub rate: bool,
     pub pitch: bool,
+    /// It can set its own volume (the iPhone's MusicKit player cannot: say false; the web
+    /// player page: what its `volumeApplied` says). False: no volume is sent for its songs.
+    #[uniffi(default = true)]
+    pub volume: bool,
 }
 
 struct Host(Arc<dyn OutsidePlayerHost>);
@@ -89,6 +93,7 @@ impl core::OutsidePlayer for Host {
             exact_time: can.exact_time,
             rate: can.rate,
             pitch: can.pitch,
+            volume: can.volume,
         }
     }
 }
@@ -116,6 +121,10 @@ pub struct SongAbilities {
     /// "Keep on this device".
     pub keep: bool,
     pub lyrics_timing_editor: bool,
+    /// Needle's own volume slider works for the song. False: grey it and use the system's
+    /// volume.
+    #[uniffi(default = true)]
+    pub needle_volume: bool,
 }
 
 impl From<core::Abilities> for SongAbilities {
@@ -133,6 +142,7 @@ impl From<core::Abilities> for SongAbilities {
             save: a.save,
             keep: a.keep,
             lyrics_timing_editor: a.lyrics_timing_editor,
+            needle_volume: a.needle_volume,
         }
     }
 }
@@ -420,6 +430,7 @@ mod tests {
                 exact_time: true,
                 rate: false,
                 pitch: false,
+                volume: true,
             }
         }
     }

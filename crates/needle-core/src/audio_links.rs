@@ -43,6 +43,14 @@ pub(super) struct Links {
     shown: Option<(String, ErrorKind)>,
 }
 
+/// What the listener calls a song's source ("The music source" when it is not known).
+fn source_name(track: &Track) -> String {
+    track
+        .source()
+        .and_then(|(id, _)| crate::catalogue::source_name(id))
+        .unwrap_or_else(|| "The music source".into())
+}
+
 impl Worker {
     /// Show `text` as the player's error.
     pub(super) fn set_error(&mut self, text: String, kind: ErrorKind) {
@@ -70,11 +78,18 @@ impl Worker {
         if popped {
             self.queue.pending.push_front(item.clone());
         }
-        let source = crate::sources::source_error(&error);
-        let sentence = source.map_or_else(|| format!("{error:#}"), |e| e.message.clone());
-        let resting = source.is_some_and(|e| e.retry_after.is_some());
+        // The source's own sentence, when it gave one, is shown as it is. Anything else (a
+        // refused link, a status, a step that failed) goes to the log; the listener reads one
+        // plain line that names the source.
+        let own = crate::sources::source_error(&error);
+        let name = source_name(&item.track);
+        let sentence = own.map_or_else(
+            || format!("{name} did not let this song play."),
+            |e| e.message.clone(),
+        );
+        let resting = own.is_some_and(|e| e.retry_after.is_some());
         crate::logfile::warn(format!(
-            "A song from a music source could not play ({}): {sentence}",
+            "A song from {name} could not play ({}): {error:#}",
             item.track.title
         ));
         let another_plays = self.sink.as_ref().is_some_and(|s| !s.empty());
@@ -88,11 +103,12 @@ impl Worker {
         self.queue.touch();
         self.outside.failures += 1;
         if resting || self.outside.failures >= MAX_FAILURES {
-            let line = if resting {
+            // The source's own sentence wins; else one line for the stop.
+            let line = if own.is_some() {
                 sentence
             } else {
                 format!(
-                    "{sentence} {MAX_FAILURES} songs in a row could not play, so Needle stopped."
+                    "{name} could not play {MAX_FAILURES} songs in a row, so Needle stopped. Try again in a few minutes."
                 )
             };
             self.outside.failures = 0;
@@ -114,10 +130,42 @@ impl Worker {
         }
     }
 
+    /// The plain line for a catalogue song whose stream gave up part way (the detail is in the
+    /// log).
+    pub(super) fn cut_short_line(track: &Track) -> String {
+        format!(
+            "{} stopped sending this song, so it paused here. Press Play to try again.",
+            source_name(track)
+        )
+    }
+
     /// Whether the song first in line waits for its turn after a failed early open.
     pub(super) fn waits_for_its_turn(&self, item: &QueueItem) -> bool {
         self.links.prep_failed.as_deref() == Some(item.track.id.as_str())
             && self.sink.as_ref().is_some_and(|s| !s.empty())
+    }
+
+    /// A song that came with no length (0) gets the one its opened stream knows, before it is
+    /// put on the output (so crossfade, the seek bar, the listen and the sleep timer have it):
+    /// on the queue's copy, the one playing, and its library row when that has none.
+    pub(super) fn note_length(&self, item: &mut QueueItem, source: &dyn Source) {
+        if item.track.duration > 0. {
+            return;
+        }
+        let Some(length) = source
+            .total_duration()
+            .map(|d| d.as_secs_f64())
+            .filter(|d| d.is_finite() && *d > 0.)
+        else {
+            return;
+        };
+        item.track.duration = length;
+        if let Ok(Some(mut row)) = self.library.track(&item.track.id)
+            && row.duration <= 0.
+        {
+            row.duration = length;
+            let _ = self.library.upsert(&row);
+        }
     }
 
     /// The file type a catalogue song's link gave, on the song (the queue's copy and the one
@@ -190,12 +238,15 @@ mod tests {
             mark: None,
             kind: crate::catalogue::SourceKind::Catalogue,
         }]);
-        let (base, _) = serve(Serve::new(wav(), "audio/wav"));
+        // A link for an id that starts with "x" is refused by the server (403).
+        let mut how = Serve::new(wav(), "audio/wav");
+        how.refuse = Arc::new(|served, _| served.path.starts_with("/x"));
+        let (base, _) = serve(how);
         let asked: Arc<Mutex<HashMap<String, usize>>> = Arc::default();
         let count = asked.clone();
         let links = links_for(source, move |id, _| {
             *count.lock().unwrap().entry(id.to_string()).or_default() += 1;
-            if id.starts_with("ok") {
+            if id.starts_with("ok") || id.starts_with('x') {
                 Ok(Link {
                     url: format!("{base}/{id}"),
                     format: Some("wav".into()),
@@ -305,9 +356,31 @@ mod tests {
         assert_eq!(ids(&s.rig.worker.queue.upcoming()), ["ok-2"]);
     }
 
-    /// Songs that fail at their turn: one message for the run, and after three in a row the
-    /// playback stops at the third with one plain line, the rest of the queue kept and not
-    /// asked for.
+    /// Songs whose links are refused at their turn: one plain line naming the source (no
+    /// status code) for the run, and after three in a row the playback stops at the third
+    /// with one plain line, the rest of the queue kept and not asked for.
+    #[test]
+    fn three_refused_songs_stop_with_one_plain_line() {
+        let mut s = setup("links-refused-test", |_| plain("unused"));
+        let list = vec![s.song("x1"), s.song("x2"), s.song("x3"), s.song("ok-4")];
+        s.rig.run(Command::PlayAt(list, 0));
+        let shown = s.watch(|w| !w.playing);
+        assert_eq!(
+            shown,
+            [
+                "Pretend Music did not let this song play.",
+                "Pretend Music could not play 3 songs in a row, so Needle stopped. Try again in a few minutes."
+            ]
+        );
+        assert!(shown.iter().all(|line| !line.contains("403")));
+        let state = s.rig.state();
+        assert_eq!(state.error_kind, ErrorKind::Source);
+        assert_eq!(state.current.unwrap().track.id, "x3");
+        assert_eq!(ids(state.queue.iter()), ["ok-4"]);
+    }
+
+    /// Songs that fail at their turn with the source's own words: one message for the run,
+    /// and after three in a row the playback stops at the third with its own sentence alone.
     #[test]
     fn three_failures_in_a_row_stop_with_one_line() {
         let mut s = setup("links-three-test", |id| match id {
@@ -324,13 +397,7 @@ mod tests {
         ];
         s.rig.run(Command::PlayAt(list, 0));
         let shown = s.watch(|w| !w.playing);
-        assert_eq!(
-            shown,
-            [
-                "One is gone.",
-                "Three is gone. 3 songs in a row could not play, so Needle stopped."
-            ]
-        );
+        assert_eq!(shown, ["One is gone.", "Three is gone."]);
         let state = s.rig.state();
         assert_eq!(state.error_kind, ErrorKind::Source);
         assert_eq!(
@@ -401,6 +468,17 @@ mod tests {
         let shown = s.watch(|w| w.queue.active.as_ref().is_some_and(|i| i.track.id == "a"));
         assert_eq!(shown, ["Not in your country."]);
         assert_eq!(s.rig.state().error_kind, ErrorKind::Source);
+    }
+
+    /// A song whose stream gives up part way pauses with one plain line naming its source.
+    #[test]
+    fn a_song_cut_short_names_its_source() {
+        let s = setup("links-cut-test", |_| plain("unused"));
+        let line = Worker::cut_short_line(&s.song("x").track);
+        assert_eq!(
+            line,
+            "Pretend Music stopped sending this song, so it paused here. Press Play to try again."
+        );
     }
 
     /// The file type a link gives goes on the playing song and its queue item for the chip,
