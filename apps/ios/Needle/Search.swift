@@ -88,6 +88,8 @@ struct SearchView: View {
         // The keyboard's Search key: the words are kept in Recent (never on each letter).
         .onSubmit(of: .search) { if !words.isEmpty { remember("words", words) } }
         #if DEBUG
+        // Test builds: needle://test?search=<words> fills the field.
+        .onReceive(NotificationCenter.default.publisher(for: .testSearch)) { note in if let words = note.object as? String { query = words; kind = .all } }
         // Test builds: -search <words> searches for them.
         .onAppear {
             if query.isEmpty, let words = UserDefaults.standard.string(forKey: "search") { query = words }

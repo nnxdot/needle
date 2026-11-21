@@ -427,11 +427,34 @@ extension Store {
             case "source-playlist":
                 if let fake = streaming.fake { window.opening = .playlist(streaming.playlist(fake.playlistRecord())) }
             case "player":
-                window.showPlayer = value == "open" && playback?.current != nil
+                // The app may have just started (a link starts it again): wait for the song.
+                let more = items.contains { $0.name == "more" }
+                let speed = items.contains { $0.name == "sheet" && $0.value == "speed" }
+                Task {
+                    for _ in 0..<40 where playback?.current == nil { try? await Task.sleep(for: .milliseconds(500)) }
+                    if speed { window.sheet = .speed; return }
+                    window.showPlayer = value == "open" && playback?.current != nil
+                    if more {
+                        try? await Task.sleep(for: .seconds(5))
+                        NotificationCenter.default.post(name: .testShowMore, object: nil)
+                    }
+                }
             case "more":
-                NotificationCenter.default.post(name: .testShowMore, object: nil)
+                break
+            case "tab":
+                NotificationCenter.default.post(name: .testTab, object: value)
+            case "search":
+                // Search's field, filled (as typing would), on the Search tab.
+                NotificationCenter.default.post(name: .testTab, object: "search")
+                Task {
+                    try? await Task.sleep(for: .seconds(2))
+                    NotificationCenter.default.post(name: .testSearch, object: value)
+                }
+            case "link-sheet":
+                UserDefaults.standard.set(value, forKey: "plugin-link")
+                window.opening = .plugins
             case "sheet":
-                window.sheet = value == "speed" ? .speed : nil
+                if !items.contains(where: { $0.name == "player" }) { window.sheet = value == "speed" ? .speed : nil }
             case "theme":
                 updateApp { $0.theme = value }
             case "close":
@@ -485,5 +508,8 @@ extension Notification.Name {
     static let testClose = Notification.Name("needle-test-close")
     /// Test builds: each tab goes back to its first page (needle://test?root=1).
     static let testRoot = Notification.Name("needle-test-root")
+    /// Test builds: a tab (needle://test?tab=home), and Search's words (search=…).
+    static let testTab = Notification.Name("needle-test-tab")
+    static let testSearch = Notification.Name("needle-test-search")
 }
 #endif

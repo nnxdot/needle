@@ -276,6 +276,9 @@ struct RootView: View {
         .task { await StreamingChecks.shared.run(store) }
         // Test builds: needle://test?root=1: every tab back to its first page.
         .onReceive(NotificationCenter.default.publisher(for: .testRoot)) { _ in paths = [:]; opened = [:] }
+        .onReceive(NotificationCenter.default.publisher(for: .testTab)) { note in
+            if let name = note.object as? String, let next = ["home": Place.home, "search": .search, "library": .library][name] { place = next }
+        }
         #endif
         .tint(colors.accent)
         .preferredColorScheme(colors.dark ? .dark : .light)
