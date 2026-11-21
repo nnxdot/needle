@@ -55,16 +55,55 @@ extension View {
     @MainActor @ViewBuilder
     func playerGlass<S: Shape>(_ shape: S, interactive: Bool = false) -> some View {
         let store = Store.shared
+        let access = PlayerAccess.now
+        if access.solid {
+            // Reduce transparency: a solid dark fill with the cover's faint colour in it.
+            background(shape.fill(store.paneTint ?? .clear).opacity(0.35))
+                .background(Color(white: 0.11).opacity(0.94), in: shape)
+                .overlay(shape.stroke(.white.opacity(access.contrast ? 0.55 : 0.12), lineWidth: 1))
+        } else if access.contrast {
+            // Increase contrast: the glass a little darker, with a clear edge.
+            plainGlass(shape, interactive: interactive, dark: 0.7)
+                .overlay(shape.stroke(.white.opacity(0.55), lineWidth: 1))
+        } else {
+            plainGlass(shape, interactive: interactive, dark: 0.5)
+        }
+    }
+
+    @MainActor @ViewBuilder
+    private func plainGlass<S: Shape>(_ shape: S, interactive: Bool, dark: Double) -> some View {
+        let store = Store.shared
         if store.liquidGlass {
             if #available(macOS 26, *) {
-                let tint = (store.paneTint ?? .black).opacity(0.5)
+                let tint = (store.paneTint ?? .black).opacity(dark)
                 glassEffect(interactive ? Glass.regular.tint(tint).interactive() : Glass.regular.tint(tint), in: shape)
             } else {
-                background(.black.opacity(0.22), in: shape).background(.ultraThinMaterial, in: shape)
+                background(.black.opacity(dark * 0.44), in: shape).background(.ultraThinMaterial, in: shape)
             }
         } else {
-            background(.black.opacity(0.42), in: shape)
+            // The Plain background: solid, as the app's other panes are with it (a see-through
+            // dark let More's rows mix with the player under it).
+            background(shape.fill(store.paneTint ?? .clear).opacity(0.3))
+                .background(Color(white: 0.1).opacity(0.95), in: shape)
         }
+    }
+}
+
+/// The Mac's Reduce transparency and Increase contrast (System Settings › Accessibility ›
+/// Display), for the big player's glass. Test builds can ask for them with
+/// `--reduce-transparency` and `--increase-contrast`, so the switches the person has stay as
+/// they are.
+@MainActor
+enum PlayerAccess {
+    static var now: (solid: Bool, contrast: Bool) {
+        let workspace = NSWorkspace.shared
+        var solid = workspace.accessibilityDisplayShouldReduceTransparency
+        var contrast = workspace.accessibilityDisplayShouldIncreaseContrast
+        #if DEBUG
+        solid = solid || CommandLine.arguments.contains("--reduce-transparency")
+        contrast = contrast || CommandLine.arguments.contains("--increase-contrast")
+        #endif
+        return (solid, contrast)
     }
 }
 
@@ -274,11 +313,11 @@ struct ToolsPill: View {
             tool("list.bullet", "Up next", help: "Up next · ⌘J", on: store.bigPane == .queue) { store.toggleBigPane(.queue, animated: true) }
                 .dropTarget(Circle(), outset: 4) { ids in store.enqueue(ids); return true }
             tool("airplayaudio", "Play on", help: speaker ? "Playing on another speaker" : "Play on another speaker", on: speaker || speakers) { speakers.toggle() }
-                .popover(isPresented: $speakers, arrowEdge: .top) { SpeakersPicker().environment(store).themedPane() }
+                .popover(isPresented: $speakers, arrowEdge: .top) { SpeakersPicker().environment(store).themedPane().closesOnEsc { speakers = false } }
             tool(running == nil ? "moon" : "moon.fill", "Sleep timer",
                  help: running.map { "Sleep timer · \(sleepClock($0.remaining)) left" } ?? "Sleep timer", on: running != nil || sleep) { sleep.toggle() }
                 .accessibilityValue(running.map { "\(sleepClock($0.remaining)) left" } ?? "Off")
-                .popover(isPresented: $sleep, arrowEdge: .top) { SleepPane().themedPane() }
+                .popover(isPresented: $sleep, arrowEdge: .top) { SleepPane().themedPane().closesOnEsc { sleep = false } }
             tool("ellipsis", "More", help: "More", on: store.bigMore == .pill) {
                 withAnimation(store.motion ? .easeOut(duration: 0.2) : nil) { store.bigMore = store.bigMore == nil ? .pill : nil }
             }
@@ -330,7 +369,10 @@ struct PlayerLyricLine: View {
 
     /// There is a line to show: timed lyrics, not instrumental.
     @MainActor static var shows: Bool {
-        guard let lyrics = Store.shared.lyrics else { return false }
+        let store = Store.shared
+        // A new song's lyrics are still being looked up: the line keeps its room (a faint ♪)
+        // when the last song had one, so the parts do not jump at each song.
+        guard let lyrics = store.lyrics else { return store.lyricsLooking && store.lyricsTimed }
         return !lyrics.instrumental && !lyrics.lines.isEmpty
     }
 
@@ -481,7 +523,7 @@ struct BigMore: View {
                 help: looping ? "Clear the A-B loop" : store.loopStart != nil ? "Set point B" : "Set point A here") { store.loopButton() }
             let tempo = store.tempo
             row("gauge.with.dots.needle.67percent", "Speed and pitch", detail: speedName(tempo.speed), help: "Speed and pitch") { speed.toggle() }
-                .popover(isPresented: $speed, arrowEdge: .leading) { SpeedPane().themedPane() }
+                .popover(isPresented: $speed, arrowEdge: .leading) { SpeedPane().themedPane().closesOnEsc { speed = false } }
         }
         row(store.immersive ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
             store.immersive ? "Leave full screen" : "Full screen", detail: "⌃⌘F", help: store.immersive ? "Leave full screen · Esc" : "Full screen · ⌃⌘F") {
@@ -498,7 +540,7 @@ struct BigMore: View {
     /// The rare rows, each only where it applies.
     @ViewBuilder
     private func rare(_ c: Track) -> some View {
-        if c.streamed {
+        if c.streamed || Self.pretendServer {
             let kept = store.core.keptState(id: c.id).first == true
             row("arrow.down.circle", kept ? "Stop keeping on this computer" : "Keep on this computer") { close(); SongMenu.keep([c.id], !kept) }
             row("square.and.arrow.down", "Save to my music") { close(); SongMenu.save([c.id]) }
@@ -542,6 +584,16 @@ struct BigMore: View {
         store.bigMore = nil
     }
 
+    /// Test builds (`--pretend-server`): the rows of a music server's song, for a picture
+    /// with no server at hand.
+    private static var pretendServer: Bool {
+        #if DEBUG
+        CommandLine.arguments.contains("--pretend-server")
+        #else
+        false
+        #endif
+    }
+
     /// Closes More and the player, then opens a page.
     private func leave(_ then: () -> Void) {
         store.bigMore = nil
@@ -551,38 +603,95 @@ struct BigMore: View {
     }
 }
 
-/// The four looks as one row (Cover, Record, Lyrics, Visualizer): the chosen one filled with
-/// the accent. Kept in `big_look`, as the Look button kept it.
+/// The four looks as one row (Cover, Record, Lyrics, Visualizer), in Needle's own row of
+/// choices. Kept in `big_look`, as the Look button kept it.
 struct LookChoice: View {
     private var store: Store { .shared }
+
+    var body: some View {
+        ChoiceRow(choices: [("cover", "Cover", "Look: Cover"), ("record", "Record", "Look: Record"),
+                            ("lyrics", "Lyrics", "Look: Lyrics"), ("visualizer", "Visualizer", "Look: Visualizer")],
+                  chosen: store.settings.bigLook, fill: true) { id in
+            withAnimation(store.motion ? .smooth(duration: 0.3) : nil) { store.set(["big_look": id]) }
+        }
+        .accessibilityLabel("Look")
+    }
+}
+
+/// A row of choices in Needle's own look (the Look row in More, the big player's pane tabs),
+/// never the system's segmented control: plain words in a quiet rounded holder (the text
+/// colour at 10%, flat, no edge), the chosen one a pill filled with the accent that slides to
+/// the next in 0.2 s (at once with Reduce motion), and a faint pill under the pointer.
+struct ChoiceRow<ID: Hashable>: View {
+    private var store: Store { .shared }
+    /// Each choice: its id, its name, and its tooltip.
+    let choices: [(ID, String, String)]
+    let chosen: ID?
+    /// Each choice takes an equal share of the width (else each is as wide as its name).
+    var fill = false
+    let choose: (ID) -> Void
     @Namespace private var lit
 
     var body: some View {
-        let chosen = store.settings.bigLook
-        HStack(spacing: 0) {
-            ForEach([("cover", "Cover"), ("record", "Record"), ("lyrics", "Lyrics"), ("visualizer", "Visualizer")], id: \.0) { id, name in
-                let on = chosen == id
-                Button {
-                    withAnimation(store.motion ? .smooth(duration: 0.3) : nil) { store.set(["big_look": id]) }
-                } label: {
-                    Text(name)
-                        .font(.needle(.callout).weight(.medium))
-                        .lineLimit(1).minimumScaleFactor(0.8)
-                        .foregroundStyle(on ? store.colors.accentInk : .white.opacity(0.75))
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 30)
-                        .background { if on { Capsule().fill(store.colors.accent).matchedGeometryEffect(id: "look", in: lit) } }
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .help("Look: \(name)")
-                .accessibilityLabel(name)
-                .accessibilityAddTraits(on ? .isSelected : [])
+        HStack(spacing: 2) {
+            ForEach(choices, id: \.0) { choice in
+                ChoiceButton(name: choice.1, help: choice.2, on: chosen == choice.0, fill: fill, lit: lit) { choose(choice.0) }
             }
         }
         .padding(3)
-        .background(.black.opacity(0.2), in: Capsule())
+        .background(.white.opacity(0.1), in: Capsule())
+        .animation(store.motion ? .easeOut(duration: 0.2) : nil, value: chosen)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Look")
+    }
+}
+
+private struct ChoiceButton: View {
+    private var store: Store { .shared }
+    let name: String
+    let help: String
+    let on: Bool
+    let fill: Bool
+    let lit: Namespace.ID
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(name)
+                .font(.needle(.callout).weight(.medium))
+                .lineLimit(1).minimumScaleFactor(0.8)
+                .foregroundStyle(on ? store.colors.accentInk : .white.opacity(hover ? 0.95 : 0.75))
+                .padding(.horizontal, 12)
+                .frame(maxWidth: fill ? .infinity : nil)
+                .frame(height: 28)
+                .background {
+                    if on {
+                        Capsule().fill(store.colors.accent).matchedGeometryEffect(id: "lit", in: lit)
+                    } else if hover {
+                        Capsule().fill(.white.opacity(0.08))
+                    }
+                }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .contentShape(.focusEffect, Capsule())
+        .onHover { hover = $0 }
+        .help(help)
+        .accessibilityLabel(name)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+extension View {
+    /// Esc closes the pane this is in (a tool's popover over the big player): the popover has
+    /// the keys while it shows, so the app's own Esc does not reach it.
+    func closesOnEsc(_ close: @escaping () -> Void) -> some View {
+        background {
+            Button("", action: close)
+                .keyboardShortcut(.cancelAction)
+                .opacity(0)
+                .frame(width: 0, height: 0)
+                .accessibilityHidden(true)
+        }
     }
 }

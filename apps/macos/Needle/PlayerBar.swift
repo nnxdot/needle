@@ -653,9 +653,12 @@ struct SeekBar: View {
     private func line(_ p: MacPlayback?, position: Double, duration: Double) -> some View {
         let lit: Color = foot ? store.colors.accent : light ? .white : store.colors.accent
         return Group {
-                if !small, store.settings.seekStyle != "shape", p?.hasSong == true {
+                // The big player's Shape bar before the song's shape is measured: its own Line, not the
+                // system's slider.
+                let style = foot && store.settings.seekStyle == "shape" && shape.isEmpty ? "line" : store.settings.seekStyle
+                if !small, style != "shape", p?.hasSong == true {
                     // Wave, Line, or Thick (Settings › Appearance › Seek bar).
-                    StyledSeekLine(style: store.settings.seekStyle, fraction: min(position / duration, 1),
+                    StyledSeekLine(style: style, fraction: min(position / duration, 1),
                                    moving: p?.playing == true && held == nil && store.motion,
                                    lit: lit,
                                    dim: light ? .white.opacity(0.28) : store.colors.ink3.opacity(0.45))
