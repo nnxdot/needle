@@ -49,6 +49,8 @@ impl Needle {
         match what.as_str() {
             "album" => to_json(&catalogue.album(&id)?),
             "artist" => to_json(&catalogue.artist(&id)?),
+            // All of an artist's songs (Play, Shuffle, "All songs"; at most 1,000).
+            "artist-songs" => to_json(&catalogue.artist_songs(&id)?),
             "playlist" => to_json(&catalogue.playlist(&id, page)?),
             "home" => to_json(&catalogue.home()?),
             "library" => to_json(&catalogue.library(page)?),

@@ -183,9 +183,10 @@ pub enum Start {
     Same(f64),
     /// At its beginning (the lengths differ).
     Beginning,
-    /// Its length is not known before it opens: at `at` when its real length is within 2 s of
-    /// `length` (the heard version's), else at its beginning.
-    Decide { at: f64, length: f64 },
+    /// Decided once it is open, from its REAL length (the listed one, `guess`, only when the
+    /// stream does not say): at `at` when it is within 2 s of `length` (the heard version's
+    /// real length), else at its beginning.
+    Decide { at: f64, length: f64, guess: f64 },
 }
 
 /// The other version, opening and decoding ahead on a helper thread.
@@ -294,8 +295,13 @@ pub fn prepare(
         let (same_place, start) = match start {
             Start::Same(at) => (true, at.max(0.)),
             Start::Beginning => (false, 0.),
-            Start::Decide { at, length: heard } => {
-                if length.is_some_and(|l| crate::video::same_length(l, heard)) {
+            Start::Decide {
+                at,
+                length: heard,
+                guess,
+            } => {
+                let real = length.or((guess > 0.).then_some(guess));
+                if real.is_some_and(|l| crate::video::same_length(l, heard)) {
                     (true, at.max(0.))
                 } else {
                     (false, 0.)
@@ -962,6 +968,7 @@ mod tests {
         let decide = Start::Decide {
             at: 2.,
             length: 20.5,
+            guess: 0.,
         };
         let mut prepared = prepare(7, Box::new(|| Ok(ramp(-1., 20))), decide, 1, RATE, 1.);
         ready(&prepared);
@@ -978,6 +985,7 @@ mod tests {
         let decide = Start::Decide {
             at: 2.,
             length: 60.,
+            guess: 60.,
         };
         let mut prepared = prepare(8, Box::new(|| Ok(ramp(-1., 20))), decide, 1, RATE, 1.);
         ready(&prepared);

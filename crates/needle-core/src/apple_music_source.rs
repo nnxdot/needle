@@ -179,9 +179,11 @@ pub fn stream_id(id: &str) -> Option<String> {
 }
 
 impl AppleMusicSource {
-    /// Every song of an artist (for Play and Shuffle of the whole artist), most played first.
-    /// A library artist ("r.…") is its catalogue artist.
-    pub fn artist_songs(&self, id: &str) -> Result<Vec<CatalogueSong>> {
+    /// Every song of an artist (for Play and Shuffle of the whole artist), most played first:
+    /// Apple's whole top-songs list (600 to 1,000 for a big artist), cut at
+    /// [`crate::catalogue::ARTIST_SONGS_MOST`]. A library artist ("r.…") is its catalogue
+    /// artist. Also `Catalogue::artist_songs`.
+    pub fn all_artist_songs(&self, id: &str) -> Result<Vec<CatalogueSong>> {
         let id = if id.starts_with("r.") {
             self.client
                 .library_artist_catalog_id(id)?
@@ -189,7 +191,9 @@ impl AppleMusicSource {
         } else {
             id.to_string()
         };
-        Ok(songs(&self.client.artist_songs(&id)?))
+        let mut all = songs(&self.client.artist_songs(&id)?);
+        all.truncate(crate::catalogue::ARTIST_SONGS_MOST);
+        Ok(all)
     }
 
     fn with_client(library: &Library, client: AppleMusic) -> Arc<Self> {
@@ -631,9 +635,16 @@ impl Server for Playlists<'_> {
     }
 }
 
-/// A library song as a music server's song.
+/// A library song as a music server's song, with its catalogue ids and its page (so its row
+/// links to its artist and album and has "Open in Apple Music").
 fn source_song(song: &AmSong) -> sources::Song {
     sources::Song {
+        ids: crate::model::CatalogueIds {
+            artist_id: song.artist_id.clone().unwrap_or_default(),
+            album_id: song.album_id.clone().unwrap_or_default(),
+            web_url: crate::catalogue::web_url(&song.url),
+            ..Default::default()
+        },
         id: service_id(song),
         title: song.title.clone(),
         artist: song.artist.clone(),
@@ -689,6 +700,8 @@ fn song(s: &AmSong) -> CatalogueSong {
         format: "aac".into(),
         explicit: s.explicit,
         web_url: crate::catalogue::web_url(&s.url),
+        // A song not out yet (a pre-release track) stays in its list, greyed.
+        playable: s.playable,
         ..Default::default()
     }
 }
@@ -715,7 +728,24 @@ fn album(a: &AmAlbum) -> CatalogueAlbum {
         year: a.year,
         count: a.track_count,
         web_url: crate::catalogue::web_url(&a.url),
+        release: release_of(a),
     }
+}
+
+/// What kind of release an Apple album is: a single, an EP (a single whose name says " - EP",
+/// or any album that does), a compilation, else an album.
+fn release_of(a: &AmAlbum) -> String {
+    let title = a.title.trim_end();
+    if title.ends_with(" - EP") || title.ends_with("(EP)") {
+        "ep"
+    } else if a.single {
+        "single"
+    } else if a.compilation {
+        "compilation"
+    } else {
+        "album"
+    }
+    .into()
 }
 
 fn artist(a: &AmArtist) -> CatalogueArtist {
@@ -868,9 +898,31 @@ impl Catalogue for AppleMusicSource {
             artist: artist(&page.artist),
             songs: top,
             albums: page.albums.iter().map(with_artist).collect(),
-            singles: page.singles.iter().map(with_artist).collect(),
+            // Apple's own list of singles and EPs: what is on it is one of the two.
+            singles: page
+                .singles
+                .iter()
+                .map(|a| {
+                    let mut a = with_artist(a);
+                    if a.release != "ep" {
+                        a.release = "single".into();
+                    }
+                    a
+                })
+                .collect(),
             related: page.similar.iter().map(artist).collect(),
+            description: page.artist.description.clone(),
+            // Apple gives no wide picture for an artist.
+            banner: String::new(),
+            // All its songs come from `artist_songs`, not from a playlist.
+            songs_playlist: None,
+            appears_on: page.appears_on.iter().map(album).collect(),
+            ..Default::default()
         })
+    }
+
+    fn artist_songs(&self, id: &str) -> Result<Vec<CatalogueSong>> {
+        self.all_artist_songs(id)
     }
 
     fn playlist(&self, id: &str, page: u32) -> Result<PlaylistPage> {
@@ -1153,6 +1205,24 @@ mod tests {
     /// The artist page the app gets (recorded 2026-11-20, IVE): every album and single, top
     /// songs, related artists, each with its ids, picture and page.
     #[test]
+    fn an_artist_page_has_apples_words() {
+        // The same answer with notes about the artist (the first attributes are the artist's).
+        let with_notes = fixture!("artist_ive").replacen(
+            "\"attributes\": {",
+            "\"attributes\": { \"editorialNotes\": { \"standard\": \"Five words about IVE.\" },",
+            1,
+        );
+        let (base, _) = fake(vec![
+            ok(&with_notes),
+            ok(fixture!("artist_ive_albums_p2")),
+            ok(fixture!("artist_ive_singles_p2")),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let page = source(&base, &dir).artist("1594159996").unwrap();
+        assert_eq!(page.description, "Five words about IVE.");
+    }
+
+    #[test]
     fn an_artist_page_is_whole() {
         let (base, _) = fake(vec![
             ok(fixture!("artist_ive")),
@@ -1181,10 +1251,74 @@ mod tests {
         for a in &page.related {
             assert!(!a.name.is_empty() && !a.cover.is_empty() && !a.web_url.is_empty());
         }
-        // Play and Shuffle of the whole artist.
-        let all = am.artist_songs("1594159996").unwrap();
+        // Each album's kind: albums, EPs ("… - EP"), singles.
+        assert!(
+            page.albums
+                .iter()
+                .all(|a| ["album", "compilation", "ep"].contains(&a.release.as_str()))
+        );
+        assert!(
+            page.singles
+                .iter()
+                .all(|a| ["single", "ep"].contains(&a.release.as_str()))
+        );
+        assert!(
+            page.albums
+                .iter()
+                .chain(&page.singles)
+                .any(|a| a.release == "ep")
+        );
+        assert!(
+            page.albums
+                .iter()
+                .chain(&page.singles)
+                .any(|a| a.release == "single")
+        );
+        // Apple has no words about IVE and no "appears on" albums in this recording.
+        assert_eq!(page.description, "");
+        assert!(page.appears_on.is_empty());
+        assert!(page.songs_playlist.is_none() && page.banner.is_empty());
+        assert!(page.songs.iter().all(|s| s.playable));
+        // Play and Shuffle of the whole artist (the shared call).
+        let all = crate::catalogue::Catalogue::artist_songs(&*am, "1594159996").unwrap();
         assert_eq!(all.len(), 115);
         all.iter().for_each(plain_song);
+    }
+
+    /// A library song from the sync keeps its catalogue ids and its page on its row; a song not
+    /// out yet is marked so.
+    #[test]
+    fn a_library_row_keeps_its_ids_and_page() {
+        let song = AmSong {
+            id: "i.x".into(),
+            catalog_id: Some("123".into()),
+            title: "Song".into(),
+            artist_id: Some("r1".into()),
+            album_id: Some("a1".into()),
+            url: "https://music.apple.com/us/song/song/123".into(),
+            ..Default::default()
+        };
+        let row = sources::to_track(ID, &source_song(&song), 0);
+        let ids = row.catalogue.unwrap();
+        assert_eq!(
+            (ids.artist_id.as_str(), ids.album_id.as_str()),
+            ("r1", "a1")
+        );
+        assert_eq!(ids.web_url, "https://music.apple.com/us/song/song/123");
+        assert!(
+            !self::song(&AmSong {
+                playable: false,
+                ..song.clone()
+            })
+            .playable
+        );
+        assert!(
+            self::song(&AmSong {
+                playable: true,
+                ..song
+            })
+            .playable
+        );
     }
 
     /// The album page the app gets (recorded 2026-11-20): every song in one answer, its music

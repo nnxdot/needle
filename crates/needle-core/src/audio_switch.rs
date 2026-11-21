@@ -284,9 +284,10 @@ impl Worker {
         }
         let start = match switching.start {
             Start::Same(_) => Start::Same(position),
-            Start::Decide { length, .. } => Start::Decide {
+            Start::Decide { length, guess, .. } => Start::Decide {
                 at: position,
                 length,
+                guess,
             },
             Start::Beginning => Start::Beginning,
         };
@@ -355,9 +356,9 @@ impl Worker {
         };
         let mut other = switching.other;
         self.note_format(&mut other);
-        // Its real length, so every bar shows a total.
-        if other.track.duration <= 0.
-            && let Some(length) = switching.prepared.length()
+        // Its real length (a listed one is a guess), so every bar shows the true total.
+        if let Some(length) = switching.prepared.length()
+            && (other.track.duration <= 0. || (length - other.track.duration).abs() > 0.5)
         {
             other.track.duration = length;
         }
@@ -373,12 +374,13 @@ impl Worker {
         if let Some(playing) = self.switch.playing.as_mut() {
             playing.heard = other.track.id.clone();
         }
+        let (title, artist, album) = video::told_names(&other.track);
         self.listen = Some(Listen {
             id: uuid::Uuid::new_v4().to_string(),
             track_id: other.track.id.clone(),
-            title: other.track.title.clone(),
-            artist: other.track.artist.clone(),
-            album: other.track.album.clone(),
+            title,
+            artist,
+            album,
             started_at: chrono::Utc::now().timestamp(),
             listened_seconds: 0.0,
             duration: other.track.duration,
@@ -490,7 +492,7 @@ impl Worker {
 mod tests {
     use super::super::tests::{ClockedOpener, real_time_place, real_time_turn};
     use super::super::video_run::tests::{
-        Setup, pair_items, pair_items_as, setup, setup_with, wav,
+        Setup, pair_items, pair_items_as, setup, setup_with, videos_last, wav,
     };
     use super::*;
     use crate::sources::link_tests::Serve;
@@ -618,6 +620,8 @@ mod tests {
     #[test]
     fn another_length_starts_at_the_beginning() {
         let (mut s, _output) = real_time(setup());
+        // The video's sound is really 45 s (the song's 30 s).
+        videos_last(&s, 45);
         let (song, video) = pair_items(45.);
         s.rig.run(Command::PlayAt(vec![song.clone()], 0));
         until_active(&mut s, &song.track.id);
@@ -885,8 +889,9 @@ mod tests {
     fn an_unknown_length_that_does_not_fit_starts_at_the_beginning() {
         let (mut s, _output) = real_time(setup());
         let (mut song, video) = pair_items_as("62", 0.);
-        // The song says 2 minutes (its stream is 30 s; the video's is 30 s).
+        // The song says 2 minutes (its stream is 30 s, which wins); the video's is 45 s.
         song.track.duration = 120.;
+        videos_last(&s, 45);
         s.rig.run(Command::PlayAt(vec![song.clone()], 0));
         until_active(&mut s, &song.track.id);
         s.rig.until("a second in", |w| w.position() > 1.5);
@@ -905,7 +910,7 @@ mod tests {
             "the clock agrees"
         );
         assert!(
-            (state.current.unwrap().track.duration - 30.).abs() < 0.1,
+            (state.current.unwrap().track.duration - 45.).abs() < 0.1,
             "a total for the bar"
         );
     }
@@ -914,10 +919,10 @@ mod tests {
     /// keeps the place, one that does not starts at 0.
     #[test]
     fn paused_an_unknown_length_is_decided_when_it_opens() {
-        for (n, claimed, keeps) in [("63", 30., true), ("64", 120., false)] {
+        for (n, video_seconds, keeps) in [("63", 30, true), ("64", 45, false)] {
             let (mut s, _output) = real_time(setup());
-            let (mut song, video) = pair_items_as(n, 0.);
-            song.track.duration = claimed;
+            videos_last(&s, video_seconds);
+            let (song, video) = pair_items_as(n, 0.);
             s.rig.run(Command::PlayAt(vec![song.clone()], 0));
             until_active(&mut s, &song.track.id);
             s.rig.until("a second in", |w| w.position() > 1.5);
@@ -937,7 +942,7 @@ mod tests {
                 assert!(position < 0.6, "its beginning: {position}");
             }
             let duration = s.rig.state().current.unwrap().track.duration;
-            assert!((duration - 30.).abs() < 0.1, "{duration}");
+            assert!((duration - video_seconds as f64).abs() < 0.1, "{duration}");
         }
     }
 
@@ -973,5 +978,163 @@ mod tests {
             .control
             .offset();
         assert_eq!(offset, 0.);
+    }
+
+    /// The video's listens (each with the length it counted by).
+    fn listens_of(s: &Setup, id: &str) -> Vec<Listen> {
+        let db = s.rig.worker.library.connection().unwrap();
+        let mut statement = db
+            .prepare("SELECT data FROM listens WHERE track_id=?1")
+            .unwrap();
+        statement
+            .query_map([id], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|d| serde_json::from_str(&d.unwrap()).unwrap())
+            .collect()
+    }
+
+    /// Listed 165 s, a 168 s stream: the total is the stream's (the library row keeps its
+    /// own), and the clock never passes it, to the end.
+    #[test]
+    fn the_streams_real_length_wins_and_the_clock_never_passes_it() {
+        let mut s = setup_with(Serve::new(wav(168), "audio/wav"));
+        let (mut song, _) = pair_items_as("80", 0.);
+        song.track.duration = 165.;
+        s.rig.worker.library.upsert(&song.track).unwrap();
+        s.rig.run(Command::PlayAt(vec![song.clone()], 0));
+        until_active(&mut s, &song.track.id);
+        s.rig.worker.tick().unwrap();
+        let total = s.rig.state().current.unwrap().track.duration;
+        assert!((total - 168.).abs() < 0.1, "the stream's length: {total}");
+        let row = s.rig.worker.library.track(&song.track.id).unwrap().unwrap();
+        assert_eq!(
+            row.duration, 165.,
+            "the row keeps its own (as a file's does)"
+        );
+        let counted = s.rig.worker.listen.as_ref().unwrap().duration;
+        assert!(
+            (counted - 168.).abs() < 0.1,
+            "the play counts by 168 s: {counted}"
+        );
+        s.rig.run(Command::Seek(166.));
+        let start = Instant::now();
+        while s.rig.worker.queue.active.is_some() && start.elapsed() < Duration::from_secs(5) {
+            s.rig.worker.tick().unwrap();
+            let state = s.rig.state();
+            if let Some(current) = &state.current {
+                assert!(
+                    state.position <= current.track.duration + 1e-6,
+                    "{} of {}",
+                    state.position,
+                    current.track.duration
+                );
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let listen = listens_of(&s, &song.track.id);
+        assert!(
+            listen.iter().all(|l| (l.duration - 168.).abs() < 0.1),
+            "counted by 168 s"
+        );
+    }
+
+    /// A song that plays on past every length known (a file whose tags say 30 s of a 60 s
+    /// sound): its length grows with it; never a clock past the total.
+    #[test]
+    fn a_song_longer_than_any_length_known_grows_its_length() {
+        let mut s = setup();
+        let mut items = s.rig.items(&["long"]);
+        items[0].track.duration = 30.;
+        s.rig.run(Command::PlayAt(items, 0));
+        s.rig.until_active("long");
+        s.rig.run(Command::Seek(29.));
+        let mut grew = false;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(600) {
+            s.rig.worker.tick().unwrap();
+            let state = s.rig.state();
+            if let Some(current) = &state.current {
+                assert!(state.position <= current.track.duration + 1e-6);
+                grew |= current.track.duration > 30.5;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(grew, "the length grew with the sound");
+    }
+
+    /// The 2 s rule compares REAL lengths: both listed 30 s but the video really 45 s, the
+    /// beginning; listed 30 and 45 but both really 30 s, the same place.
+    #[test]
+    fn the_two_second_rule_compares_real_lengths() {
+        let (mut s, _output) = real_time(setup());
+        videos_last(&s, 45);
+        let (song, video) = pair_items_as("81", 30.);
+        s.rig.run(Command::PlayAt(vec![song.clone()], 0));
+        until_active(&mut s, &song.track.id);
+        s.rig.until("a second in", |w| w.position() > 1.5);
+        s.rig.run(Command::SwitchVersion);
+        until_active(&mut s, &video.track.id);
+        let offset = s
+            .rig
+            .worker
+            .switch
+            .playing
+            .as_ref()
+            .unwrap()
+            .control
+            .offset();
+        assert!(offset < -0.5, "its beginning: {offset}");
+        let total = s.rig.worker.queue.active.as_ref().unwrap().track.duration;
+        assert!((total - 45.).abs() < 0.1, "{total}");
+        drop(s);
+        let (mut s, _output) = real_time(setup());
+        let (song, video) = pair_items_as("82", 45.);
+        s.rig.run(Command::PlayAt(vec![song.clone()], 0));
+        until_active(&mut s, &song.track.id);
+        s.rig.until("a second in", |w| w.position() > 1.5);
+        let before = s.rig.state().position;
+        s.rig.run(Command::SwitchVersion);
+        until_active(&mut s, &video.track.id);
+        let offset = s
+            .rig
+            .worker
+            .switch
+            .playing
+            .as_ref()
+            .unwrap()
+            .control
+            .offset();
+        assert_eq!(offset, 0., "the same place: both are really 30 s");
+        assert!(s.rig.state().position > before);
+    }
+
+    /// The end: after a switch, the item ends at the playing version's real end (a longer or a
+    /// shorter video), as one item; the next one starts; its listen counts by its real length.
+    #[test]
+    fn the_end_is_the_playing_versions_own() {
+        for seconds in [45u32, 20] {
+            let mut s = setup();
+            videos_last(&s, seconds);
+            let (song, video) = pair_items_as(&format!("8{seconds}"), 30.);
+            let mut list = vec![song.clone()];
+            list.extend(s.rig.items(&["next"]));
+            s.rig.run(Command::PlayAt(list, 0));
+            until_active(&mut s, &song.track.id);
+            s.rig.run(Command::SwitchVersion);
+            until_active(&mut s, &video.track.id);
+            s.rig.until("the next song", |w| {
+                w.queue
+                    .active
+                    .as_ref()
+                    .is_some_and(|i| i.track.id == "next")
+            });
+            let listens = listens_of(&s, &video.track.id);
+            assert_eq!(listens.len(), 1, "one item, one listen");
+            assert!(
+                (listens[0].duration - seconds as f64).abs() < 0.1,
+                "counted by its real {seconds} s: {}",
+                listens[0].duration
+            );
+        }
     }
 }

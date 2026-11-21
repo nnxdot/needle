@@ -351,12 +351,71 @@ pub fn lyrics(
     online: bool,
     plugins: Option<&crate::plugins::PluginHost>,
 ) -> Result<Option<Lyrics>> {
-    let found = find_lyrics(library, track, online, plugins)?;
+    Ok(shown_lyrics(library, track, online, plugins)?.map(|(lyrics, _)| lyrics))
+}
+
+/// `lyrics`, with whose they are: the library id an edit of them saves to (the item's own, or
+/// for a video showing its song's lyrics, the song's).
+///
+/// A music video shows its OWN lyrics when it has some (its own saved ones, its source's, or a
+/// lookup by its cleaned title with its own length). Else, when it has a song, the SONG's
+/// lyrics, found by the song's own identity (its row, or what the source's lists gave): timed
+/// when the two lengths are within 2 s, else as plain lines (an intro would light the wrong
+/// line).
+pub fn shown_lyrics(
+    library: &Library,
+    track: &Track,
+    online: bool,
+    plugins: Option<&crate::plugins::PluginHost>,
+) -> Result<Option<(Lyrics, String)>> {
+    let found = if crate::video::is_video(track) {
+        video_lyrics(library, track, online, plugins)?
+    } else {
+        find_lyrics(library, track, online, plugins)?.map(|l| (l, track.id.clone()))
+    };
     // What was shown can be searched for (Search › In the lyrics).
-    if let Some(lyrics) = &found {
+    if let Some((lyrics, _)) = &found {
         let _ = library.keep_lyrics(track, Some(lyrics));
     }
     Ok(found)
+}
+
+fn video_lyrics(
+    library: &Library,
+    track: &Track,
+    online: bool,
+    plugins: Option<&crate::plugins::PluginHost>,
+) -> Result<Option<(Lyrics, String)>> {
+    let song = crate::video::song_of(library, track);
+    // Its own, by its own cleaned name (the song's artist when it has none) and its own length.
+    let mut own = track.clone();
+    own.title = crate::video::clean_title(&track.title);
+    if own.artist.trim().is_empty()
+        && let Some(song) = &song
+    {
+        own.artist = song.artist.clone();
+    }
+    if let Some(found) = find_lyrics(library, &own, online, plugins)? {
+        return Ok(Some((found, track.id.clone())));
+    }
+    let Some(song) = song else {
+        return Ok(None);
+    };
+    let Some(mut found) = find_lyrics(library, &song, online, plugins)? else {
+        return Ok(None);
+    };
+    if !found.lines.is_empty() && !crate::video::same_length(track.duration, song.duration) {
+        if found.plain.trim().is_empty() {
+            found.plain = found
+                .lines
+                .iter()
+                .map(|l| l.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+        found.lines.clear();
+    }
+    Ok(Some((found, song.id)))
 }
 
 fn find_lyrics(
@@ -1633,5 +1692,108 @@ mod tests {
         let lyrics = local_lyrics(&track).unwrap();
         assert_eq!(lyrics.source, LyricsSource::Sidecar);
         assert_eq!(lyrics.lines[0].text, "hello");
+    }
+}
+
+#[cfg(test)]
+mod video_lyrics_tests {
+    use super::*;
+    use crate::catalogue::{self, CatalogueSong, CatalogueVideo, ItemSource, SourceKind};
+
+    fn source() -> ItemSource {
+        ItemSource {
+            id: "video-lyrics-test".into(),
+            name: "Pretend Videos".into(),
+            mark: None,
+            kind: SourceKind::Catalogue,
+        }
+    }
+
+    /// What LRCLIB "said" for a name and a length (kept as its answer is: no request goes out).
+    fn lrclib_says(
+        library: &Library,
+        artist: &str,
+        title: &str,
+        album: &str,
+        length: f64,
+        text: Option<&str>,
+    ) {
+        let key = format!("lrclib:{artist}:{title}:{album}:{length:.0}");
+        let found = text.and_then(|t| Lyrics::from_text(t, LyricsSource::Lrclib));
+        remember(library, &key, &found, 3600).unwrap();
+    }
+
+    fn video(id: &str, title: &str, length: f64) -> Track {
+        catalogue::video_track(&CatalogueVideo {
+            source: source(),
+            id: id.into(),
+            title: title.into(),
+            duration: length,
+            song_id: "s1".into(),
+            song_duration: 179.,
+            ..Default::default()
+        })
+    }
+
+    /// A video shows its own lyrics when it has some, else its song's (found by the song's own
+    /// name, never the video's "MV" title): timed when the lengths are within 2 s, else plain.
+    #[test]
+    fn a_video_shows_its_own_lyrics_else_its_songs() {
+        catalogue::describe_sources([source()]);
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path().join("library")).unwrap();
+        let song = catalogue::song_track(&CatalogueSong {
+            source: source(),
+            id: "s1".into(),
+            title: "BANG BANG".into(),
+            artist: "IVE".into(),
+            album: "REVIVE+".into(),
+            duration: 179.,
+            video_id: "v1".into(),
+            video_duration: 179.,
+            ..Default::default()
+        });
+        library.upsert(&song).unwrap();
+        let timed = "[00:10.00]First line\n[00:20.00]Second line";
+        lrclib_says(&library, "IVE", "BANG BANG", "REVIVE+", 179., Some(timed));
+        // The video, 179 s: nothing of its own; the song's, timed.
+        let same = video("v1", "IVE 아이브 'BANG BANG' MV", 179.);
+        lrclib_says(&library, "IVE", "BANG BANG", "", 179., None);
+        let (found, owner) = shown_lyrics(&library, &same, true, None).unwrap().unwrap();
+        assert_eq!(found.lines.len(), 2, "the song's timed lyrics");
+        assert_eq!(owner, song.id, "an edit is the song's");
+        // A video 20 s longer: the song's lines, untimed.
+        let longer = video("v1", "BANG BANG (Official MV)", 199.);
+        lrclib_says(&library, "IVE", "BANG BANG", "", 199., None);
+        let (found, owner) = shown_lyrics(&library, &longer, true, None)
+            .unwrap()
+            .unwrap();
+        assert!(
+            found.lines.is_empty(),
+            "no timing: an intro would light the wrong line"
+        );
+        assert!(found.plain.contains("First line") && found.plain.contains("Second line"));
+        assert_eq!(owner, song.id);
+        // A video with lyrics of its own: those first, and an edit is the video's.
+        let own = video("v1", "BANG BANG [Performance Video]", 181.);
+        lrclib_says(
+            &library,
+            "IVE",
+            "BANG BANG",
+            "",
+            181.,
+            Some("[00:05.00]Its own"),
+        );
+        let (found, owner) = shown_lyrics(&library, &own, true, None).unwrap().unwrap();
+        assert_eq!(found.lines[0].text, "Its own");
+        assert_eq!(owner, own.id);
+        // A video with no song: its own cleaned name only.
+        let mut lone = video("v9", "Solo (Official Video)", 100.);
+        lone.catalogue.as_mut().unwrap().song_id.clear();
+        lone.artist = "IVE".into();
+        lrclib_says(&library, "IVE", "Solo", "", 100., Some("Plain words"));
+        let (found, owner) = shown_lyrics(&library, &lone, true, None).unwrap().unwrap();
+        assert_eq!(found.plain, "Plain words");
+        assert_eq!(owner, lone.id);
     }
 }

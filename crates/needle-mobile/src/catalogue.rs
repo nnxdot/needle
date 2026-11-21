@@ -139,6 +139,13 @@ pub struct CatalogueSong {
     /// name>" and open it in the system's browser.
     #[uniffi(default = "")]
     pub web_url: String,
+    /// It can play now (false: a song not out yet: show it greyed, skip it in Play and
+    /// Shuffle).
+    #[uniffi(default = true)]
+    pub playable: bool,
+    /// The track is its music video's sound (no sound recording of its own); never a pair.
+    #[uniffi(default = false)]
+    pub sound_of_video: bool,
 }
 
 impl CatalogueSong {
@@ -161,6 +168,8 @@ impl CatalogueSong {
             video_id: self.video_id.clone(),
             video_duration: self.video_duration,
             web_url: core::web_url(&self.web_url),
+            playable: self.playable,
+            sound_of_video: self.sound_of_video,
         }
     }
 }
@@ -181,6 +190,9 @@ pub struct CatalogueAlbum {
     /// name>" and open it in the system's browser.
     #[uniffi(default = "")]
     pub web_url: String,
+    /// "album", "single", "ep" or "compilation" ("" when the source does not say).
+    #[uniffi(default = "")]
+    pub release: String,
 }
 
 #[derive(Clone, uniffi::Record)]
@@ -249,6 +261,28 @@ pub struct CatalogueArtistPage {
     /// Music videos (a kind of their own; never in a song list).
     #[uniffi(default = [])]
     pub videos: Vec<crate::video::CatalogueVideo>,
+    /// The source's words about the artist ("" when none).
+    #[uniffi(default = "")]
+    pub description: String,
+    /// A wide picture for the top of the page (a link; "" when none).
+    #[uniffi(default = "")]
+    pub banner: String,
+    /// The playlist of all the artist's songs, when the source has one ("Show all").
+    #[uniffi(default = None)]
+    pub songs_playlist: Option<CataloguePlaylist>,
+    /// Other artists' albums this artist is on ("Appears on").
+    #[uniffi(default = [])]
+    pub appears_on: Vec<CatalogueAlbum>,
+    /// Short texts as the service shows them ("15.9M subscribers"); "" when none.
+    #[uniffi(default = "")]
+    pub subscribers: String,
+    #[uniffi(default = "")]
+    pub audience: String,
+    /// Playlists by the artist, and playlists the artist is on ("Featured on").
+    #[uniffi(default = [])]
+    pub playlists: Vec<CataloguePlaylist>,
+    #[uniffi(default = [])]
+    pub featured_on: Vec<CataloguePlaylist>,
 }
 
 #[derive(Clone, uniffi::Record)]
@@ -389,6 +423,8 @@ impl Needle {
             video_id: song.video_id,
             video_duration: song.video_duration,
             web_url: song.web_url,
+            playable: song.playable,
+            sound_of_video: song.sound_of_video,
         }
     }
 
@@ -414,6 +450,7 @@ fn album(a: core::CatalogueAlbum) -> CatalogueAlbum {
         year: a.year,
         count: a.count,
         web_url: a.web_url,
+        release: a.release,
     }
 }
 
@@ -499,7 +536,24 @@ impl Needle {
             singles: albums(page.singles),
             related: page.related.into_iter().map(artist).collect(),
             videos: crate::video::videos(page.videos),
+            description: page.description,
+            banner: page.banner,
+            songs_playlist: page.songs_playlist.map(|p| playlist(*p)),
+            appears_on: albums(page.appears_on),
+            subscribers: page.subscribers,
+            audience: page.audience,
+            playlists: page.playlists.into_iter().map(playlist).collect(),
+            featured_on: page.featured_on.into_iter().map(playlist).collect(),
         })
+    }
+
+    /// All of an artist's songs, for Play and Shuffle of the whole artist and "All songs": the
+    /// source's whole list (Apple Music's, a plugin's `songs_playlist` read page by page), else
+    /// the page's top songs; at most 1,000. Asks the source (several requests): call off the
+    /// main thread. Skip the ones with `playable` false when playing.
+    pub fn catalogue_artist_songs(&self, source: String, id: String) -> Result<Vec<CatalogueSong>> {
+        let all = self.catalogue_named(&source)?.artist_songs(&id)?;
+        Ok(self.bridge_songs(all))
     }
 
     pub fn catalogue_playlist(
@@ -541,6 +595,22 @@ impl Needle {
         seed_kind: String,
         seed_id: String,
     ) -> Result<Vec<CatalogueSong>> {
+        // A music video playing or queued starts its song's radio.
+        let seed_id = if seed_kind == "song" && seed_id.starts_with(needle_core::video::PREFIX) {
+            let state = self.player.state();
+            state
+                .current
+                .iter()
+                .chain(state.queue.iter())
+                .find(|i| i.track.source().is_some_and(|(_, id)| id == seed_id))
+                .and_then(|i| needle_core::video::radio_seed(&i.track))
+                .map_or(seed_id, |seed| match seed {
+                    Seed::Song(id) => id,
+                    _ => unreachable!(),
+                })
+        } else {
+            seed_id
+        };
         let seed = match seed_kind.as_str() {
             "song" => Seed::Song(seed_id),
             "artist" => Seed::Artist(seed_id),

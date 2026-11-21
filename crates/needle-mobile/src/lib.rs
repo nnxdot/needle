@@ -1068,6 +1068,10 @@ impl Needle {
         Playback {
             current: state.current.as_ref().map(|q| Song {
                 abilities: Some(state.abilities.into()),
+                // A video of a song shows the song's stars (one heart for both).
+                rating: needle_core::video::heart_id(&self.library, &q.track)
+                    .and_then(|id| self.library.track(&id).ok().flatten())
+                    .map_or(q.track.rating, |row| row.rating),
                 ..Song::from(&q.track)
             }),
             playing: state.playing,

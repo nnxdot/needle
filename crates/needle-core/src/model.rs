@@ -88,6 +88,10 @@ pub struct CatalogueIds {
     /// Its own page on the source's service (https; see `catalogue::web_url`).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub web_url: String,
+    /// A music video's song's own title (the names Last.fm, ListenBrainz and Discord get; the
+    /// video's own title often says "Official MV").
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub song_title: String,
     /// The source was asked once for this song's own data (its music video) and answered: it
     /// is not asked again.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -105,6 +109,7 @@ impl CatalogueIds {
             (&mut self.song_id, &newer.song_id),
             (&mut self.picture, &newer.picture),
             (&mut self.web_url, &newer.web_url),
+            (&mut self.song_title, &newer.song_title),
         ] {
             if !new.is_empty() {
                 own.clone_from(new);
