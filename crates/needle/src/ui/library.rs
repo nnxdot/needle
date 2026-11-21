@@ -1331,6 +1331,10 @@ impl AppView {
             .items_center()
             .gap_3()
             .cursor_default()
+            // A source's song not out yet: greyed (a press does not start it).
+            .when(super::catalogue_ui::not_out(&track.id), |el| {
+                el.opacity(0.45)
+            })
             .when(selected, |el| el.bg(p.selection))
             .when(!selected, |el| el.hover(|s| s.bg(p.raised.opacity(0.55))))
             .when(cursor && selected, |el| {

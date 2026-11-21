@@ -27,6 +27,8 @@ pub(super) struct ArtistView {
     pub editing: bool,
     /// fanart.tv's pictures of one kind, to choose from: (picture, small copy).
     pub choices: Option<(ArtistPicture, Vec<(String, String)>)>,
+    /// A source's artist: the albums of others they appear on.
+    pub appears_on: Vec<super::library::Group>,
 }
 
 /// An artist's logo from fanart.tv, its clear edges cut off: as it comes (mostly white), and in
@@ -228,6 +230,29 @@ impl AppView {
                         el.child(heading("Albums"))
                             .child(self.artist_albums(width, cx))
                     })
+                    // A source's artist: the albums of others they are on, as a shelf.
+                    .children(view.filter(|v| !v.appears_on.is_empty()).map(|v| {
+                        let tiles = v
+                            .appears_on
+                            .iter()
+                            .enumerate()
+                            .map(|(i, g)| {
+                                self.tile_of(g, 30_000 + i, 172., false, cx)
+                                    .into_any_element()
+                            })
+                            .collect();
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .child(heading("Appears on"))
+                            .child(div().mx(px(-24.)).child(self.shelf(
+                                "artist-appears-on",
+                                172.,
+                                tiles,
+                                cx,
+                            )))
+                    }))
                     // Their music videos, from the sources.
                     .children(self.artist_videos(name, cx))
                     // Part 10: the rest of this artist from each source, not in the library.
@@ -382,9 +407,13 @@ impl AppView {
                                     .icon(icon("shuffle"))
                                     .label("Shuffle")
                                     .disabled(!can_play)
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.play_view(0, true, cx)),
-                                    ),
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if this.artist_page_source().is_some() {
+                                            this.play_source_artist(true)
+                                        } else {
+                                            this.play_view(0, true, cx)
+                                        }
+                                    })),
                             )
                             .child(
                                 div()
@@ -401,7 +430,11 @@ impl AppView {
                                             .hover(|s| s.bg(p.accent.opacity(0.88)))
                                             .active(|s| s.bg(p.accent.opacity(0.7)))
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.play_view(0, false, cx)
+                                                if this.artist_page_source().is_some() {
+                                                    this.play_source_artist(false)
+                                                } else {
+                                                    this.play_view(0, false, cx)
+                                                }
                                             }))
                                     })
                                     .when(!can_play, |el| el.opacity(0.5))
@@ -593,8 +626,11 @@ impl AppView {
         let reason = format!("From {name}");
         let row = |index: usize, track: &Track, cx: &mut Context<Self>| {
             let (all, reason, menu) = (top.to_vec(), reason.clone(), track.clone());
+            let out = !super::catalogue_ui::not_out(&track.id);
             div()
                 .id(("top-song", index))
+                // Not out yet: greyed, and a press does not start it.
+                .when(!out, |el| el.opacity(0.45))
                 .flex()
                 .items_center()
                 .gap_3()
@@ -640,7 +676,14 @@ impl AppView {
                     },
                 )
                 .on_click(cx.listener(move |this, event: &ClickEvent, _, _| {
-                    if event.click_count() == 2 {
+                    if event.click_count() == 2 && out {
+                        let playing = &all[index];
+                        let all: Vec<Track> = all
+                            .iter()
+                            .filter(|t| !super::catalogue_ui::not_out(&t.id))
+                            .cloned()
+                            .collect();
+                        let index = all.iter().position(|t| t.id == playing.id).unwrap_or(0);
                         let items = all
                             .iter()
                             .cloned()

@@ -1790,6 +1790,10 @@ impl AppView {
             .id(key)
             .group("found-song")
             .relative()
+            // A source's song not out yet: greyed (a press does not start it).
+            .when(super::catalogue_ui::not_out(&track.id), |el| {
+                el.opacity(0.45)
+            })
             .flex()
             .items_center()
             .gap_3()

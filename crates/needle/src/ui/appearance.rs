@@ -698,7 +698,7 @@ impl AppView {
             .child(self.switch_row(
                 "immersive-cover",
                 "Immersive cover",
-                "In the big player, the cover fills the left side and fades into its colors.",
+                "In the big player, the cover fills the top and melts into its colors.",
                 s.immersive_cover,
                 |this, on, _| this.settings.immersive_cover = on,
                 cx,
@@ -748,6 +748,21 @@ impl AppView {
                     cx,
                 )
             })
+            // The big player's Play button, in one of six styles (the phone's).
+            .child(setting_row(
+                "Buttons",
+                "Play, pause, and skip in the big player.",
+                self.play_style_row(cx),
+                cx,
+            ))
+            .child(self.switch_row(
+                "song-format",
+                "Song format",
+                "The format between the times under the big player's seek bar.",
+                self.big_opts.format_chip,
+                |this, on, _| this.set_format_chip(on),
+                cx,
+            ))
             .child(self.switch_row(
                 "player-lyrics",
                 "Lyrics under the player",

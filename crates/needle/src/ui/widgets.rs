@@ -439,6 +439,7 @@ pub fn row_icon(title: &str) -> Option<&'static str> {
         "Immersive cover" => "fullscreen",
         "Moving covers" => "play",
         "Video glow" => "video",
+        "Song format" => "tag",
         "Lyrics under the player" => "lyrics",
         "Mark where songs are from" => "server",
         "Reduce motion" => "pause",

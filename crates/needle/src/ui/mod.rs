@@ -10,6 +10,7 @@ mod artist_photos;
 mod artists_ui;
 mod assets;
 mod bench;
+mod big_card;
 mod big_looks;
 mod catalogue_ui;
 mod chrome;
@@ -799,6 +800,8 @@ pub struct AppView {
     muted_volume: Option<f32>,
     big: bool,
     big_side: now_playing::Side,
+    /// The big player's own choices (Buttons, Song format) and its More pane.
+    big_opts: big_card::Options,
     /// What the last frame showed, to notice the big player opening or closing.
     big_was: bool,
     /// The big player is growing or shrinking; both layers are drawn meanwhile.
@@ -822,10 +825,6 @@ pub struct AppView {
     /// The controls' fade: their strength when it started, when, and how long it takes (ms).
     /// A change mid-way goes on from where they are.
     immersive_fade: (f32, Instant, f32),
-    /// Whether it shows the lyrics beside the cover, when the song has them.
-    immersive_lyrics: bool,
-    /// Full screen shows what plays next beside the cover (the queue button there).
-    immersive_queue: bool,
     /// A wait for the controls to rest is running.
     immersive_waiting: bool,
     /// Immersive mode took the window to full screen, so leaving it takes it back.
@@ -1595,6 +1594,7 @@ impl AppView {
             muted_volume: None,
             big: false,
             big_side: now_playing::Side::Lyrics,
+            big_opts: Default::default(),
             big_was: false,
             big_moving: false,
             immersive: false,
@@ -1605,8 +1605,6 @@ impl AppView {
             album_moving: None,
             moving_cover_asked: Default::default(),
             immersive_fade: (1., Instant::now(), 0.),
-            immersive_lyrics: true,
-            immersive_queue: false,
             immersive_waiting: false,
             immersive_restore: None,
             immersive_toggled: false,
@@ -1836,6 +1834,20 @@ impl AppView {
 
     /// Show `panel` in the side panel, or hide the side panel if it already shows it.
     fn toggle_panel(&mut self, panel: Panel) {
+        // In the big player (and full screen): its own pane, Lyrics or Up next.
+        if (self.big || self.immersive) && matches!(panel, Panel::Lyrics | Panel::Queue) {
+            let side = if panel == Panel::Lyrics {
+                now_playing::Side::Lyrics
+            } else {
+                now_playing::Side::Queue
+            };
+            self.big_side = if self.big_side == side {
+                now_playing::Side::None
+            } else {
+                side
+            };
+            return;
+        }
         if self.settings.show_inspector && self.panel == panel {
             self.settings.show_inspector = false;
         } else {
@@ -3014,6 +3026,15 @@ impl AppView {
 
     /// Play everything the current view matches — across pages — starting at `index` of the shown page.
     fn play_view(&mut self, index: usize, shuffle: bool, cx: &mut Context<Self>) {
+        // A source's song not out yet does not start.
+        if !shuffle
+            && self
+                .tracks
+                .get(index)
+                .is_some_and(|t| catalogue_ui::not_out(&t.id))
+        {
+            return;
+        }
         let reason = if shuffle {
             format!("Shuffled · {}", self.reason(cx))
         } else {
@@ -3032,7 +3053,7 @@ impl AppView {
             if !shuffle {
                 // Keep earlier tracks in the list so Repeat all comes back round to them.
                 let first = tracks.get(start).map(|t| t.id.clone());
-                tracks.retain(|t| !t.missing);
+                tracks.retain(|t| !t.missing && !catalogue_ui::not_out(&t.id));
                 let start = first
                     .and_then(|id| tracks.iter().position(|t| t.id == id))
                     .unwrap_or(tracks.len());
@@ -3059,7 +3080,7 @@ impl AppView {
             } else {
                 tracks.drain(start.min(tracks.len())..).collect()
             };
-            tracks.retain(|t| !t.missing);
+            tracks.retain(|t| !t.missing && !catalogue_ui::not_out(&t.id));
             let items = tracks
                 .into_iter()
                 .map(|track| QueueItem {
@@ -4179,7 +4200,9 @@ impl Render for AppView {
                     this.set_immersive(false, window, cx);
                     return;
                 }
-                if this.big {
+                // The big player's More closes first, then the player.
+                if this.big && this.big_opts.more.take().is_some() {
+                } else if this.big {
                     this.big = false;
                 } else if this.editor.take().is_some() || this.add_songs.take().is_some() {
                     // Esc closes the playlist window.
@@ -4491,6 +4514,7 @@ impl Render for AppView {
             .children(self.group_menu_view(cx))
             .children(self.collections_menu_view(cx))
             .children(self.player_menu_view(cx))
+            .children(self.big.then(|| self.big_more_view(window, cx)).flatten())
             .children(self.header_menu_view(cx))
             .children(self.blend_menu_view(cx))
             .children(self.speaker_menu_view(cx))

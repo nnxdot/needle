@@ -416,7 +416,57 @@ pub fn track_of(song: &CatalogueSong) -> Track {
     let mut track = catalogue::song_track(song);
     track.artwork = cover_path(&song.cover);
     remember_ids(&track.id, song);
+    remember_playable(&track.id, song.playable);
     track
+}
+
+/// A source's songs that are not out yet (`playable` false), by their track id: greyed, a
+/// press does not start them, Play and Shuffle leave them out.
+static NOT_OUT: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+fn remember_playable(track_id: &str, playable: bool) {
+    let mut all = NOT_OUT.lock().unwrap_or_else(|e| e.into_inner());
+    let set = all.get_or_insert_with(Default::default);
+    if playable {
+        set.remove(track_id);
+    } else {
+        set.insert(track_id.to_string());
+    }
+}
+
+/// Whether a source's song is not out yet (it cannot play).
+pub fn not_out(track_id: &str) -> bool {
+    NOT_OUT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|set| set.contains(track_id))
+}
+
+/// A source's songs that can play, in their order; a press on one not out yet starts none.
+fn playable_from(songs: &[CatalogueSong], start: usize) -> Option<(Vec<CatalogueSong>, usize)> {
+    if songs.get(start).is_some_and(|s| !s.playable) {
+        return None;
+    }
+    let before = songs[..start.min(songs.len())]
+        .iter()
+        .filter(|s| s.playable)
+        .count();
+    let list: Vec<CatalogueSong> = songs.iter().filter(|s| s.playable).cloned().collect();
+    (!list.is_empty()).then(|| {
+        let at = before.min(list.len() - 1);
+        (list, at)
+    })
+}
+
+/// What an album is, for its tile's line: "Single", "EP", "Compilation" (an album says none).
+fn release_label(release: &str) -> Option<&'static str> {
+    match release {
+        "single" => Some("Single"),
+        "ep" => Some("EP"),
+        "compilation" => Some("Compilation"),
+        _ => None,
+    }
 }
 
 /// A source's song's artist and album ids on its source, by its track id, for the links to its
@@ -772,6 +822,10 @@ impl AppView {
 
     /// Play a source's songs from `start`.
     pub(super) fn play_catalogue(&mut self, songs: &[CatalogueSong], start: usize, reason: &str) {
+        // A song not out yet does not start; Play leaves such songs out.
+        let Some((songs, start)) = playable_from(songs, start) else {
+            return;
+        };
         let items: Vec<QueueItem> = songs
             .iter()
             .map(|song| QueueItem {
@@ -921,14 +975,53 @@ impl AppView {
             banner,
             ..Default::default()
         };
+        self.artist_view.appears_on = page.appears_on.iter().map(group_of).collect();
         self.groups = page
             .albums
             .iter()
             .chain(&page.singles)
             .map(group_of)
             .collect();
-        self.tracks = top;
+        // The list the keys and Play work on: the songs that can play.
+        self.tracks = top.into_iter().filter(|t| !not_out(&t.id)).collect();
         self.matched_total = self.tracks.len();
+    }
+
+    /// A source artist's Play and Shuffle: all their songs (`artist_songs`, a few requests, in
+    /// the background), those that can play, in order or shuffled.
+    pub(super) fn play_source_artist(&mut self, shuffle: bool) {
+        let Some((_, Opened::Artist(a))) = &self.cat.opened else {
+            return;
+        };
+        let (source, id, name) = (
+            a.artist.source.id.clone(),
+            a.artist.id.clone(),
+            a.artist.name.clone(),
+        );
+        let (host, sender) = (self.plugins.clone(), self.sender.clone());
+        std::thread::spawn(move || {
+            let result = (|| -> Result<Vec<CatalogueSong>, String> {
+                let s = catalogue::source(&host, &source)
+                    .ok_or_else(|| "That source is turned off.".to_string())?;
+                let mut songs: Vec<CatalogueSong> = s
+                    .artist_songs(&id)
+                    .map_err(|e| format!("{e:#}"))?
+                    .into_iter()
+                    .filter(|s| s.playable)
+                    .collect();
+                if shuffle {
+                    use rand::seq::SliceRandom;
+                    songs.shuffle(&mut rand::thread_rng());
+                }
+                Ok(songs)
+            })();
+            let reason = if shuffle {
+                format!("Shuffled · From {name}")
+            } else {
+                format!("From {name}")
+            };
+            let _ = sender.send(Event::Catalogue(Msg::Play(result, reason)));
+        });
     }
 
     /// The source of the artist page open now, when it is a source's artist.
@@ -2156,7 +2249,7 @@ impl AppView {
                 Ok(match kind {
                     CatKind::Album => s.album(&id).map_err(err)?.songs,
                     CatKind::Playlist => s.playlist(&id, 0).map_err(err)?.songs,
-                    CatKind::Artist => s.artist(&id).map_err(err)?.songs,
+                    CatKind::Artist => s.artist_songs(&id).map_err(err)?,
                 })
             })();
             let _ = sender.send(Event::Catalogue(Msg::Play(result, format!("From {title}"))));
@@ -2498,10 +2591,12 @@ impl AppView {
 fn group_of(album: &CatalogueAlbum) -> super::library::Group {
     super::library::Group {
         title: album.title.clone(),
-        subtitle: if album.year > 0 {
-            format!("{} · {}", album.artist, album.year)
-        } else {
-            album.artist.clone()
+        // "Single · 2024", "EP · 2023": what it is, as the source says (an album: its artist).
+        subtitle: match (release_label(&album.release), album.year > 0) {
+            (Some(label), true) => format!("{label} · {}", album.year),
+            (Some(label), false) => label.to_string(),
+            (None, true) => format!("{} · {}", album.artist, album.year),
+            (None, false) => album.artist.clone(),
         },
         artwork: cover_path(&album.cover),
         seed: seed(&album.title, &album.artist),
@@ -2670,6 +2765,32 @@ pub fn plain_error(name: &str, error: &str) -> String {
 #[cfg(test)]
 mod tests {
     use needle_core::catalogue::CatalogueInfo;
+
+    /// A song not out yet: a press on it starts nothing; Play from another leaves it out and
+    /// keeps the place of the one pressed. Albums say what they are.
+    #[test]
+    fn songs_not_out_yet_never_play() {
+        let song = |id: &str, playable: bool| needle_core::catalogue::CatalogueSong {
+            id: id.into(),
+            playable,
+            ..Default::default()
+        };
+        let list = [
+            song("a", true),
+            song("b", false),
+            song("c", true),
+            song("d", true),
+        ];
+        assert!(super::playable_from(&list, 1).is_none());
+        let (songs, at) = super::playable_from(&list, 2).unwrap();
+        let ids: Vec<_> = songs.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["a", "c", "d"]);
+        assert_eq!(songs[at].id, "c");
+        assert!(super::playable_from(&[song("x", false)], 0).is_none());
+        assert_eq!(super::release_label("single"), Some("Single"));
+        assert_eq!(super::release_label("ep"), Some("EP"));
+        assert_eq!(super::release_label("album"), None);
+    }
 
     /// Search: an answer already shown keeps its place when the next text's answer comes; a
     /// new source comes after (never above rows shown); an answer for an older search is

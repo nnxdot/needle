@@ -815,7 +815,9 @@ impl AppView {
             cx.spawn_in(window, async move |view, cx| {
                 cx.background_executor().timer(Duration::from_secs(3)).await;
                 let _ = view.update_in(cx, |v, window, cx| {
-                    v.immersive_queue = how == "queue";
+                    if how == "queue" {
+                        v.big_side = super::now_playing::Side::Queue;
+                    }
                     v.set_immersive(true, window, cx);
                 });
             })

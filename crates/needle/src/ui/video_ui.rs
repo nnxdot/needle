@@ -407,6 +407,8 @@ impl AppView {
     /// Each poll: a video's small cover (its wide picture, cut to the square where it shows),
     /// and the picture's reader started where it shows and stopped where it does not.
     pub(super) fn follow_video(&mut self) {
+        // The big player's own choices (Settings shows them before the player opens).
+        self.load_big_options();
         if !self.video.glow_loaded {
             self.video.glow_loaded = true;
             self.video.glow_on = self
