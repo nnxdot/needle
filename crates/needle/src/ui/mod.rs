@@ -4201,7 +4201,8 @@ impl Render for AppView {
                     return;
                 }
                 // The big player's More closes first, then the player.
-                if this.big && this.big_opts.more.take().is_some() {
+                if this.big && this.big_opts.more.is_some() {
+                    this.close_big_more();
                 } else if this.big {
                     this.big = false;
                 } else if this.editor.take().is_some() || this.add_songs.take().is_some() {

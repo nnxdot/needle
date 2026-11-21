@@ -54,6 +54,14 @@ pub struct Options {
     pub tab_from: (f32, usize),
     /// The top strip and the tools in full screen: 1 shown, 0 resting.
     pub rest: f32,
+    /// Where More's round button and the pill's More were drawn (More opens at their corner).
+    pub more_top: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    pub more_pill: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    /// More closing: when, its serial and where (it fades back into its corner).
+    pub more_closing: Option<(std::time::Instant, usize, bool)>,
+    /// The column's move when the pane opens or closes beside it: the offset it starts from,
+    /// when, the column's middle now, and whether the pane was beside it.
+    pub shift: (f32, Option<std::time::Instant>, f32, bool),
 }
 
 /// A side's place among the pane's tabs.
@@ -113,6 +121,35 @@ pub fn trio_of(names: &[&'static str]) -> std::ops::Range<usize> {
     at.saturating_sub(1)..(at + 2).min(names.len())
 }
 
+/// The big player's glass: Needle's floating glass, nearly solid. GPUI cannot blur what is
+/// under it, so over a bright picture or a video nothing sharp may read through (GLASS-POLISH:
+/// a pane that cannot blur needs a dense backing).
+pub(super) fn big_glass<E: Styled>(el: E, radius: f32, cx: &App) -> E {
+    let p = pal(cx);
+    let fill = super::glass::tinted(&p, 1.);
+    let from =
+        motion::mix(fill.opacity(1.), p.glow, if p.dark { 0.22 } else { 0.14 }).opacity(fill.a);
+    super::glass::edge(
+        el.rounded(px(radius)).bg(linear_gradient(
+            90.,
+            linear_color_stop(from, 0.),
+            linear_color_stop(fill, 0.5),
+        )),
+        super::glass::Lift::Mid,
+        cx,
+    )
+}
+
+/// Where a button was last drawn (More's two buttons, for More's corner).
+fn probe(cell: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>) -> impl IntoElement {
+    canvas(move |bounds, _, _| cell.set(Some(bounds)), |_, _, _, _| {})
+        .absolute()
+        .size_full()
+}
+
+/// How long More takes to open and to close.
+const MORE_MS: f32 = 140.;
+
 /// A tooltip for an icon-only button.
 fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text: SharedString = text.into();
@@ -160,8 +197,9 @@ impl AppView {
         cx: &App,
     ) -> Stateful<Div> {
         let p = pal(cx);
-        super::player2::frosted(div(), ROUND / 2., cx)
+        big_glass(div(), ROUND / 2., cx)
             .id(id)
+            .relative()
             .size(px(ROUND))
             .flex_shrink_0()
             .flex()
@@ -240,7 +278,7 @@ impl AppView {
             .items_center()
             .pr(px(12.))
             .child(
-                super::player2::frosted(div(), ROUND / 2., cx)
+                big_glass(div(), ROUND / 2., cx)
                     .id("big-window-pill")
                     .h(px(ROUND))
                     .flex()
@@ -312,7 +350,7 @@ impl AppView {
                     cx,
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
-                    this.big_opts.more = None;
+                    this.close_big_more();
                     if this.immersive {
                         this.set_immersive(false, window, cx);
                     } else {
@@ -340,6 +378,7 @@ impl AppView {
             )
             .child(
                 self.glass_round("big-more", "more", "More", self.big_opts.more.is_some(), cx)
+                    .child(probe(self.big_opts.more_top.clone()))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.toggle_big_more(false);
                         cx.notify();
@@ -347,18 +386,70 @@ impl AppView {
             )
     }
 
+    /// Closes More: it goes back into its corner.
+    pub(super) fn close_big_more(&mut self) {
+        if let Some((serial, from_pill)) = self.big_opts.more.take() {
+            self.big_opts.more_closing = Some((std::time::Instant::now(), serial, from_pill));
+        }
+    }
+
     pub(super) fn toggle_big_more(&mut self, from_pill: bool) {
+        // The press that closed it (a press outside) is also this button's press: no reopen.
+        let just_closed = self
+            .big_opts
+            .more_closing
+            .is_some_and(|(at, _, _)| at.elapsed().as_secs_f32() * 1000. < MORE_MS + 120.);
         if self.big_opts.more.is_some() {
-            self.big_opts.more = None;
-        } else {
+            self.close_big_more();
+        } else if !just_closed {
             self.menu_serial += 1;
             self.big_opts.more = Some((self.menu_serial, from_pill));
         }
     }
 
+    /// The column's offset while it moves to its new middle when the pane opens or closes beside
+    /// it (0.24 s, from where it is, so a quick second press turns it round; none with Reduce
+    /// motion). A window being resized does not move it.
+    pub(super) fn column_shift(
+        &mut self,
+        beside: bool,
+        middle: f32,
+        window: &mut Window,
+        cx: &App,
+    ) -> f32 {
+        const MS: f32 = 240.;
+        let (start, at, last, was) = self.big_opts.shift;
+        let now_offset = |start: f32, at: Option<std::time::Instant>| match at {
+            Some(at) => {
+                let t = (at.elapsed().as_secs_f32() * 1000. / MS).min(1.);
+                start * (1. - motion::ease_out(t))
+            }
+            None => 0.,
+        };
+        let offset = now_offset(start, at);
+        if beside != was && last > 0. && motion::enabled(cx) {
+            // It was at last + offset; it is laid out at middle now.
+            self.big_opts.shift = (
+                last + offset - middle,
+                Some(std::time::Instant::now()),
+                middle,
+                beside,
+            );
+        } else {
+            // A move going on goes on; a resize follows the new middle with no move.
+            self.big_opts.shift = (start, at, middle, beside);
+        }
+        let (start, at, _, _) = self.big_opts.shift;
+        let offset = now_offset(start, at);
+        if offset.abs() > 0.1 {
+            window.request_animation_frame();
+        }
+        offset
+    }
+
     /// The title at the left (bold, one line, ending in "…"), the artist under it (it opens
     /// the artist), the heart at the right, in the accent.
-    pub(super) fn big_title(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn big_title(&self, width: f32, size: f32, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
         let Some(item) = self.playback.current.as_ref() else {
             return div()
@@ -392,11 +483,11 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .child(super::chrome::full_text(
-                        div()
-                            .id("big-title")
-                            .min_w_0()
-                            .truncate()
-                            .child(super::widgets::display(title.clone(), 28.).truncate()),
+                        div().id("big-title").min_w_0().truncate().child(
+                            super::widgets::display(title.clone(), size)
+                                .font_weight(FontWeight::BOLD)
+                                .truncate(),
+                        ),
                         title,
                     ))
                     .child(
@@ -404,7 +495,7 @@ impl AppView {
                             .id("big-artist")
                             .min_w_0()
                             .truncate()
-                            .text_size(px(15.))
+                            .text_size(px(size * 0.53))
                             .text_color(p.ink_2)
                             .cursor_pointer()
                             .hover(|s| s.underline().text_color(p.ink))
@@ -579,7 +670,7 @@ impl AppView {
             .justify_center()
             .cursor_pointer();
         let base = match style {
-            "glass" => super::player2::frosted(base, radius, cx),
+            "glass" => big_glass(base, radius, cx),
             "ring" => base.border(px(2.)).border_color(p.accent),
             _ => base,
         };
@@ -721,7 +812,7 @@ impl AppView {
             for name in &names[..trio.start] {
                 row = row.child(item(name, self, cx));
             }
-            let mut pill = super::player2::frosted(div(), PLAY * 0.45, cx)
+            let mut pill = big_glass(div(), PLAY * 0.45, cx)
                 .h(px(PLAY * 0.9))
                 .px(px(6.))
                 .flex()
@@ -773,7 +864,7 @@ impl AppView {
         } else {
             1.
         };
-        super::player2::frosted(div(), 26., cx)
+        big_glass(div(), 26., cx)
             .opacity(rest)
             .id("big-tools")
             .occlude()
@@ -859,6 +950,8 @@ impl AppView {
                     self.big_opts.more.is_some(),
                     cx,
                 )
+                .relative()
+                .child(probe(self.big_opts.more_pill.clone()))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.toggle_big_more(true);
                     cx.notify();
@@ -943,7 +1036,7 @@ impl AppView {
                     }))
             }));
         let current = self.playback.current.as_ref().map(|c| c.track.clone());
-        super::player2::frosted(div(), 20., cx)
+        big_glass(div(), 20., cx)
             .id("big-pane")
             .occlude()
             .overflow_hidden()
@@ -1014,10 +1107,20 @@ impl AppView {
     /// visualizer; then the rare rows.
     pub(super) fn big_more_view(
         &self,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let (serial, from_pill) = self.big_opts.more?;
+        // Open, or still closing (it fades back into its corner).
+        let (serial, from_pill, closing) = match (self.big_opts.more, self.big_opts.more_closing) {
+            (Some((serial, from_pill)), _) => (serial, from_pill, None),
+            (None, Some((at, serial, from_pill)))
+                if at.elapsed().as_secs_f32() * 1000. < MORE_MS =>
+            {
+                window.request_animation_frame();
+                (serial, from_pill, Some(at))
+            }
+            _ => return None,
+        };
         let p = pal(cx);
         let track = self.playback.current.as_ref().map(|c| c.track.clone());
         let row = |id: &'static str,
@@ -1075,11 +1178,13 @@ impl AppView {
             .flex()
             .flex_col()
             .gap(px(10.))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.big_opts.more = None;
-                cx.notify();
-            }));
-        body = super::player2::frosted(body, 20., cx);
+            .when(closing.is_none(), |el| {
+                el.on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.close_big_more();
+                    cx.notify();
+                }))
+            });
+        body = big_glass(body, 20., cx);
         // The song, with its stars.
         if let Some(track) = &track {
             let rating = track.rating;
@@ -1151,7 +1256,7 @@ impl AppView {
                             pill("big-more-playlist", "playlist", "Playlist".into(), cx)
                                 .tooltip(tip("Add to a playlist"))
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.big_opts.more = None;
+                                    this.close_big_more();
                                     this.open_playing_menu(
                                         menu.clone(),
                                         window.mouse_position(),
@@ -1166,7 +1271,7 @@ impl AppView {
                             pill("big-more-radio", "radio", "Radio".into(), cx)
                                 .tooltip(tip("Start radio"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.big_opts.more = None;
+                                    this.close_big_more();
                                     this.start_radio(seed.clone());
                                     cx.notify();
                                 })),
@@ -1181,7 +1286,7 @@ impl AppView {
                                 pill("big-more-album", "albums", album_name.clone(), cx)
                                     .tooltip(tip(format!("Go to the album, {album_name}")))
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.big_opts.more = None;
+                                        this.close_big_more();
                                         this.big = false;
                                         this.navigate(album.clone(), window, cx);
                                     })),
@@ -1191,7 +1296,7 @@ impl AppView {
                             pill("big-more-artist", "artists", artist_name.clone(), cx)
                                 .tooltip(tip(format!("Go to the artist, {artist_name}")))
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.big_opts.more = None;
+                                    this.close_big_more();
                                     this.big = false;
                                     this.navigate(artist.clone(), window, cx);
                                 })),
@@ -1285,7 +1390,7 @@ impl AppView {
                     cx,
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
-                    this.big_opts.more = None;
+                    this.close_big_more();
                     let position = window.mouse_position();
                     this.open_tool(Tool::Speed, position, cx);
                 })),
@@ -1299,7 +1404,7 @@ impl AppView {
                     cx,
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
-                    this.big_opts.more = None;
+                    this.close_big_more();
                     this.set_immersive(true, window, cx);
                 })),
             )
@@ -1312,7 +1417,7 @@ impl AppView {
                     cx,
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
-                    this.big_opts.more = None;
+                    this.close_big_more();
                     this.big = false;
                     this.open_mini(window, cx);
                 })),
@@ -1338,7 +1443,7 @@ impl AppView {
                 body = body.child(
                     row("big-more-tags", "tag", "Edit tags".into(), None, cx).on_click(
                         cx.listener(move |this, _, window, cx| {
-                            this.big_opts.more = None;
+                            this.close_big_more();
                             this.big = false;
                             this.focused = Some(edit.clone());
                             this.edit_tags(window, cx);
@@ -1355,7 +1460,7 @@ impl AppView {
                     cx,
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
-                    this.big_opts.more = None;
+                    this.close_big_more();
                     this.open_timing(window, cx);
                 })),
             );
@@ -1375,20 +1480,46 @@ impl AppView {
                     cx,
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.big_opts.more = None;
+                    this.close_big_more();
                     this.open_playing_menu(menu.clone(), window.mouse_position(), cx);
                 })),
             );
         }
-        let body = motion::fade(body, ("big-more-in", serial), 160, cx, move |el, f, m| {
-            el.opacity(f)
-                .mt(px(if from_pill { 6. } else { -6. } * (1. - m)))
-        });
+        // It grows out of its button's corner and goes back into it: from there it moves a
+        // little and fades (GPUI does not scale), the same way both ways.
+        let toward = if from_pill { 8. } else { -8. };
+        let body = match closing {
+            Some(at) => {
+                let t = 1. - (at.elapsed().as_secs_f32() * 1000. / MORE_MS).min(1.);
+                let m = motion::ease_out(t);
+                body.opacity(m)
+                    .mt(px(toward * (1. - m)))
+                    .mr(px(-8. * (1. - m)))
+                    .into_any_element()
+            }
+            None => motion::fade(
+                body,
+                ("big-more-in", serial),
+                MORE_MS as u64,
+                cx,
+                move |el, f, m| {
+                    el.opacity(f)
+                        .mt(px(toward * (1. - m)))
+                        .mr(px(-8. * (1. - m)))
+                },
+            ),
+        };
+        // At its button's corner: below the round button's right edge, or above the pill's.
         let size = window.viewport_size();
-        let position = if from_pill {
-            point(size.width / 2. + px(150.), size.height - px(84.))
-        } else {
-            point(size.width - px(136.), px(48.))
+        let position = match (
+            from_pill,
+            self.big_opts.more_top.get(),
+            self.big_opts.more_pill.get(),
+        ) {
+            (false, Some(b), _) => point(b.right(), b.bottom() + px(8.)),
+            (true, _, Some(b)) => point(b.right() + px(8.), b.top() - px(8.)),
+            (false, None, _) => point(size.width - px(146.), px(48.)),
+            (true, _, None) => point(size.width / 2. + px(150.), size.height - px(84.)),
         };
         Some(
             deferred(

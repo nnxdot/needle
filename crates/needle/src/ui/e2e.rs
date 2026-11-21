@@ -1157,6 +1157,34 @@ async fn player_run(
         });
         sleep(cx, 1.).await;
     }
+    // NEEDLE_E2E_SONG_DIR: a folder with a test song of real loud and quiet parts (its lyrics
+    // and a white cover beside it), added to the test library first; it plays first.
+    if let Ok(folder) = std::env::var("NEEDLE_E2E_SONG_DIR") {
+        let library = view.update(cx, |v, _| v.library.clone()).ok();
+        if let Some(library) = library {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let done = needle_core::scan::import(
+                    &library,
+                    std::path::Path::new(&folder),
+                    std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    |_| {},
+                );
+                let _ = tx.send(done.is_ok());
+            });
+            let added = loop {
+                if let Ok(added) = rx.try_recv() {
+                    break added;
+                }
+                sleep(cx, 0.2).await;
+            };
+            log(dir, format!("the test song added: {added}"));
+        }
+    }
+    if mode == "-light" {
+        let _ = view.update_in(cx, |v, window, cx| v.choose_look("light", window, cx));
+        sleep(cx, 1.).await;
+    }
     // A library song with timed lyrics (its .lrc beside it), and its album after it.
     let tracks = view
         .update(cx, |v, _| {
@@ -1172,6 +1200,19 @@ async fn player_run(
     };
     let mut list = tracks.clone();
     list.rotate_left(at);
+    // The test song of real loud and quiet parts first, when there is one.
+    let shaped = view
+        .update(cx, |v, _| {
+            v.library
+                .find("Tide Shape", 5)
+                .ok()
+                .and_then(|f| f.songs.into_iter().next())
+        })
+        .ok()
+        .flatten();
+    if let Some(song) = shaped {
+        list.insert(0, song);
+    }
     let _ = view.update(cx, |v, cx| {
         v.big = true;
         v.big_side = super::now_playing::Side::None;
@@ -1196,6 +1237,101 @@ async fn player_run(
         .update_in(cx, |_, window, _| window.viewport_size())
         .unwrap_or_default();
     let (w, _h) = (f32::from(size.width), f32::from(size.height));
+    if mode == "-light" {
+        shot(cx, dir, "light-card").await;
+        let _ = view.update(cx, |v, cx| {
+            v.toggle_big_more(false);
+            cx.notify();
+        });
+        sleep(cx, 1.).await;
+        shot(cx, dir, "light-more").await;
+        let _ = view.update(cx, |v, cx| {
+            v.close_big_more();
+            v.big_side = super::now_playing::Side::Lyrics;
+            cx.notify();
+        });
+        sleep(cx, 1.).await;
+        shot(cx, dir, "light-pane-lyrics").await;
+        let _ = view.update(cx, |v, cx| {
+            v.big_side = super::now_playing::Side::None;
+            v.settings.immersive_cover = true;
+            cx.notify();
+        });
+        sleep(cx, 1.).await;
+        shot(cx, dir, "light-immersive").await;
+        return;
+    }
+    if mode == "-imm" {
+        let _ = view.update(cx, |v, cx| {
+            v.settings.immersive_cover = true;
+            cx.notify();
+        });
+        sleep(cx, 1.5).await;
+        shot(cx, dir, "immersive-white").await;
+        let _ = view.update(cx, |v, _| v.player.send(Command::Next));
+        sleep(cx, 3.).await;
+        shot(cx, dir, "immersive-photo").await;
+        return;
+    }
+    if mode == "-move" {
+        // The column's move as the pane opens and closes, frames by time (the fast capture),
+        // then the same with Reduce motion; More opening from its corner.
+        let quick = |name: &str| format!("SHOT {name}");
+        for (open, tag) in [(true, "open"), (false, "close")] {
+            let at = Instant::now();
+            let _ = view.update(cx, |v, cx| {
+                v.big_side = if open {
+                    super::now_playing::Side::Queue
+                } else {
+                    super::now_playing::Side::None
+                };
+                cx.notify();
+            });
+            for ms in [0u64, 80, 160, 320] {
+                let wait = Duration::from_millis(ms).saturating_sub(at.elapsed());
+                sleep(cx, wait.as_secs_f64()).await;
+                log(dir, quick(&format!("move-{tag}-{ms}ms")));
+            }
+            sleep(cx, 1.).await;
+        }
+        super::motion::set_reduce(true);
+        let at = Instant::now();
+        let _ = view.update(cx, |v, cx| {
+            v.big_side = super::now_playing::Side::Queue;
+            cx.notify();
+        });
+        let wait = Duration::from_millis(60).saturating_sub(at.elapsed());
+        sleep(cx, wait.as_secs_f64()).await;
+        log(dir, quick("move-reduce-60ms"));
+        sleep(cx, 1.).await;
+        super::motion::set_reduce(false);
+        let _ = view.update(cx, |v, cx| {
+            v.big_side = super::now_playing::Side::None;
+            cx.notify();
+        });
+        sleep(cx, 1.).await;
+        let at = Instant::now();
+        let _ = view.update(cx, |v, cx| {
+            v.toggle_big_more(false);
+            cx.notify();
+        });
+        for ms in [40u64, 90, 200] {
+            let wait = Duration::from_millis(ms).saturating_sub(at.elapsed());
+            sleep(cx, wait.as_secs_f64()).await;
+            log(dir, quick(&format!("more-open-{ms}ms")));
+        }
+        sleep(cx, 0.8).await;
+        let at = Instant::now();
+        let _ = view.update(cx, |v, cx| {
+            v.close_big_more();
+            cx.notify();
+        });
+        let wait = Duration::from_millis(60).saturating_sub(at.elapsed());
+        sleep(cx, wait.as_secs_f64()).await;
+        log(dir, quick("more-close-60ms"));
+        sleep(cx, 1.).await;
+        return;
+    }
     if mode == "-size" {
         shot(cx, dir, &format!("size-{}x{}", w as i32, _h as i32)).await;
         let _ = view.update(cx, |v, cx| {
@@ -1223,7 +1359,7 @@ async fn player_run(
     sleep(cx, 1.).await;
     shot(cx, dir, "more").await;
     let _ = view.update(cx, |v, cx| {
-        v.big_opts.more = None;
+        v.close_big_more();
         cx.notify();
     });
     // The pane: Lyrics, then Up next.
@@ -1295,6 +1431,24 @@ async fn player_run(
         .await;
         sleep(cx, 1.).await;
         shot(cx, dir, "card-video").await;
+        // Over the colour bars: More, the pane (nothing sharp may read through them).
+        let _ = view.update(cx, |v, cx| {
+            v.toggle_big_more(false);
+            cx.notify();
+        });
+        sleep(cx, 1.).await;
+        shot(cx, dir, "check-more-video").await;
+        let _ = view.update(cx, |v, cx| {
+            v.close_big_more();
+            v.big_side = super::now_playing::Side::Queue;
+            cx.notify();
+        });
+        sleep(cx, 1.).await;
+        shot(cx, dir, "check-pane-video").await;
+        let _ = view.update(cx, |v, cx| {
+            v.big_side = super::now_playing::Side::None;
+            cx.notify();
+        });
     }
     let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
     // Settings › Appearance › While music plays: Buttons and Song format.
