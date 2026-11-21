@@ -59,6 +59,8 @@ enum Keys {
                 if store.palette { store.palette = false; return nil }
                 // In the search field: leave it, its text kept (a second Esc clears the search).
                 if searchEditor(window) != nil { leave(window, store: store); return nil }
+                // The big player's More closes before the player does.
+                if store.bigMore != nil, store.big || store.immersive { store.bigMore = nil; return nil }
                 if store.immersive { store.setImmersive(false); return nil }
                 if store.big { store.big = false; return nil }
                 if !typing, !store.search.isEmpty { store.search = ""; return nil }
