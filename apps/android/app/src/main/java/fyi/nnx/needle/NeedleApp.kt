@@ -203,6 +203,9 @@ class NeedleApp : Application() {
             Class.forName("fyi.nnx.needle.debug.DemoSources").getMethod("install", android.app.Application::class.java).invoke(null, this)
         }
         startAppleMusic()
+        // Music videos: what this device can do with a picture, and the clock it follows (a TV
+        // has no video screens yet: its videos play as sound).
+        fyi.nnx.needle.video.VideoClock.start(core, packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK))
         // Which sources are on, and the marks of library albums and artists, follow the library.
         scope.launch { fyi.nnx.needle.ui.followSources() }
         // The Discord status, when this build can show it and Discord is on the phone: once
@@ -221,9 +224,14 @@ class NeedleApp : Application() {
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: android.app.Activity) {
                 visible++
+                fyi.nnx.needle.video.VideoShow.foreground(true)
                 opened.complete(Unit)
             }
-            override fun onActivityStopped(activity: android.app.Activity) { visible-- }
+            override fun onActivityStopped(activity: android.app.Activity) {
+                visible--
+                // Out of sight (the background, the screen off): a video's picture stops.
+                if (visible <= 0) fyi.nnx.needle.video.VideoShow.foreground(false)
+            }
             override fun onActivityCreated(activity: android.app.Activity, state: android.os.Bundle?) {}
             override fun onActivityResumed(activity: android.app.Activity) {}
             override fun onActivityPaused(activity: android.app.Activity) {}
@@ -246,6 +254,8 @@ class NeedleApp : Application() {
                 val playback = if (showPc) fyi.nnx.needle.ui.Live.shape(pc!!).asPlayback() else local
                 // A source's song plays with the cover its source gave (a link).
                 _playback.value = playback
+                // A music video's picture follows the playing item (on the main thread).
+                launch(Dispatchers.Main) { fyi.nnx.needle.video.VideoShow.follow(local) }
                 if (local.error != error) {
                     error = local.error
                     error?.let { fyi.nnx.needle.ui.showMessage(it) }

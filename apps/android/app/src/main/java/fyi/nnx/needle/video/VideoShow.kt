@@ -1,0 +1,216 @@
+package fyi.nnx.needle.video
+
+import android.graphics.Bitmap
+import android.os.SystemClock
+import android.view.TextureView
+import fyi.nnx.needle.NeedleApp
+import fyi.nnx.needle.core.PictureLink
+import fyi.nnx.needle.core.Playback
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * Which music video's picture shows, and its one engine (main thread). The picture plays only
+ * while a screen in front holds a place for it (the big player's Video look, full screen): in
+ * the background, with the screen off, or with only the mini player in view, the engine is
+ * stopped (no decoding, no request) and the sound goes on. Back in front, the picture comes back
+ * at the clock's place, with its last frame (or the cover) until then.
+ */
+// The views are held only while a screen shows them (detach takes each away), and the engine is
+// released when none is left: nothing outlives the screen that holds it.
+@android.annotation.SuppressLint("StaticFieldLeak")
+object VideoShow {
+    /** What the screen shows of the picture now. */
+    data class Shown(
+        /** The link the picture is read from (null: none plays). */
+        val url: String? = null,
+        /** Its first frame is drawn. */
+        val frame: Boolean = false,
+        val width: Int = 16,
+        val height: Int = 9,
+        /** Why it cannot show (the sound plays on), for this item's link. */
+        val failure: String? = null,
+        val hardware: Boolean = true,
+        /** The first frame came this long after the start (debug builds show it in the log). */
+        val firstFrameMs: Long = 0,
+        /** The frame drawn is at the clock's place (not an old place before a seek is ready). */
+        val placed: Boolean = true,
+        /** The view in use has a frame on it (a new view is blank, white here, until then). */
+        val drawn: Boolean = false,
+    )
+
+    private val _shown = MutableStateFlow(Shown())
+    val shown: StateFlow<Shown> = _shown
+
+    /** The places on screen for the picture: the newest one draws it. */
+    private val views = mutableListOf<TextureView>()
+    private var engine: PictureEngine? = null
+    private var foreground = true
+    private var playback: Playback? = null
+    /** The picture whose failure is shown (it is not started again for that link). */
+    private var failedUrl: String? = null
+    /** The last frame, kept while the picture is away (the background), by its link. */
+    var kept: Pair<String, Bitmap>? = null
+        private set
+    /** The item whose picture the core was told is ready (or will not show). */
+    private var told: String? = null
+    /** Since when a picture was wanted that no screen holds a place for. */
+    private var unheldSince = 0L
+
+    fun attach(view: TextureView) {
+        views.remove(view)
+        views += view
+        PictureEngine.note("view attached (${views.size} now)")
+        if (engine != null) _shown.value = _shown.value.copy(drawn = false)
+        engine?.attach(view)
+        decide()
+    }
+
+    fun detach(view: TextureView) {
+        if (!views.remove(view)) return
+        PictureEngine.note("view detached (${views.size} now)")
+        if (engine != null) _shown.value = _shown.value.copy(drawn = false)
+        engine?.attach(views.lastOrNull())
+        decide()
+    }
+
+    fun foreground(on: Boolean) {
+        if (foreground == on) return
+        foreground = on
+        decide()
+    }
+
+    /** Each new state of the player (the app's loop and the screens). */
+    fun follow(playback: Playback?) {
+        this.playback = playback
+        decide()
+    }
+
+    /** The link the screen wants now: a switch's video, or the playing video's own. */
+    fun wanted(p: Playback?): Pair<PictureLink, Boolean>? {
+        p ?: return null
+        val current = p.current
+        val currentVideo = current?.isVideo == true && current.abilities?.video == true && p.picture != null
+        val switching = p.switchState != "none" && p.switchPicture != null
+        return when {
+            // Into a video: its picture gets its first frame while the song still plays.
+            switching && !currentVideo -> p.switchPicture!! to true
+            currentVideo -> p.picture!! to false
+            else -> null
+        }
+    }
+
+    /** The way back to the song: the picture's last frame stays a moment, frozen, while it fades. */
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private var leaving: Runnable? = null
+
+    private fun decide() {
+        if (!VideoClock.offered()) return
+        val want = wanted(playback)
+        val link = want?.first
+        val held = foreground && views.isNotEmpty()
+        val running = engine
+        if (running != null && link == null && held) {
+            // The song plays again where the picture showed: its last frame fades out (the
+            // screen's fade, 0.25 s), then the engine goes.
+            running.holding = true
+            if (leaving == null) {
+                leaving = Runnable {
+                    leaving = null
+                    if (engine === running) {
+                        running.lastFrame()?.let { bitmap -> running.urls.firstOrNull()?.let { kept = it to bitmap } }
+                        views.forEach { it.alpha = 0f }
+                        running.release()
+                        engine = null
+                        _shown.value = Shown()
+                    }
+                }.also { main.postDelayed(it, fyi.nnx.needle.ui.VideoUi.fadeMs(false) + 200L) }
+            }
+            told = null
+            return
+        }
+        leaving?.let { main.removeCallbacks(it); leaving = null }
+        // The picture's link changed while it played (a fresh one): the same engine.
+        val same = running != null && link != null && link.url in running.urls
+        if (running != null && (!held || link == null || !same)) {
+            running.lastFrame()?.let { bitmap -> running.urls.firstOrNull()?.let { kept = it to bitmap } }
+            // Hidden at once, before the next frame is drawn: a view whose player let go shows
+            // white until then. The kept frame stands in its place.
+            views.forEach { it.alpha = 0f }
+            running.release()
+            engine = null
+            _shown.value = Shown()
+        }
+        if (link == null) {
+            told = null
+            return
+        }
+        val item = playback?.current?.id + ":" + link.url
+        if (!held) {
+            // No screen shows this picture: its sound need not wait for it (after a short
+            // grace while a screen is opening on it).
+            val now = SystemClock.elapsedRealtime()
+            if (unheldSince == 0L) unheldSince = now
+            if (told != item && (!foreground || !fyi.nnx.needle.ui.playerShowing.value || now - unheldSince > 800)) tell(item)
+            return
+        }
+        unheldSince = 0L
+        if (failedUrl == link.url) return
+        if (engine == null) {
+            val started = PictureEngine(NeedleApp.instance, link, object : PictureEngine.Listener {
+                override fun firstFrame(ms: Long, hardware: Boolean) {
+                    PictureEngine.note("first frame in $ms ms (hardware=$hardware)")
+                    _shown.value = _shown.value.copy(frame = true, hardware = hardware, firstFrameMs = ms)
+                    tell(item)
+                }
+
+                override fun later() = tell(item)
+
+                override fun drawn() {
+                    _shown.value = _shown.value.copy(drawn = true)
+                }
+
+                override fun placed(at: Boolean) {
+                    _shown.value = _shown.value.copy(placed = at)
+                }
+
+                override fun size(width: Int, height: Int) {
+                    _shown.value = _shown.value.copy(width = width, height = height)
+                }
+
+                override fun failed(line: String, noDecoder: Boolean) {
+                    PictureEngine.note("failed: $line")
+                    failedUrl = link.url
+                    _shown.value = _shown.value.copy(failure = line)
+                    tell(item)
+                    engine?.release()
+                    engine = null
+                    if (noDecoder) VideoClock.noDecoder(NeedleApp.instance.core)
+                }
+            })
+            views.forEach { it.alpha = 1f }
+            started.attach(views.lastOrNull())
+            started.holding = want.second
+            engine = started
+            failedUrl = null
+            val size = (link.width.toInt() to link.height.toInt()).takeIf { it.first > 0 && it.second > 0 } ?: (16 to 9)
+            _shown.value = Shown(url = link.url, width = size.first, height = size.second)
+            if (told != item) runCatching { NeedleApp.instance.core.pictureState(false) }
+            started.start(VideoClock.heard())
+        } else {
+            engine?.holding = want.second
+        }
+    }
+
+    private fun tell(item: String) {
+        told = item
+        runCatching { NeedleApp.instance.core.pictureState(true) }
+    }
+
+    /** A failed picture is tried again (the listener pressed the Video look again). */
+    fun again() {
+        failedUrl = null
+        _shown.value = _shown.value.copy(failure = null)
+        decide()
+    }
+}

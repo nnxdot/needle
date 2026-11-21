@@ -190,7 +190,7 @@ class SourceAnswers {
 }
 
 /** Whether a source's group found anything to show. */
-fun CatalogueGroup.hasAny() = error == null && (songs.isNotEmpty() || albums.isNotEmpty() || artists.isNotEmpty() || playlists.isNotEmpty())
+fun CatalogueGroup.hasAny() = error == null && (songs.isNotEmpty() || albums.isNotEmpty() || artists.isNotEmpty() || playlists.isNotEmpty() || (videos.isNotEmpty() && fyi.nnx.needle.video.VideoClock.offered()))
 
 /** A source's error in the listener's words (its own sentence stays as it is). */
 fun plainSourceError(name: String, error: String): String {

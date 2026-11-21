@@ -95,6 +95,9 @@ dependencies {
     // Covers from Needle on a computer, over the home network.
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.6.3")
     implementation("androidx.media3:media3-session:1.11.1")
+    // A music video's PICTURE (Apache-2.0): a picture-only player that follows Needle's clock
+    // (video/PictureEngine.kt). The video's sound plays in Needle's own engine.
+    implementation("androidx.media3:media3-exoplayer:1.11.1")
     // The Apple Music player's hidden web view: its page from the APK at https://needle.localhost,
     // and a message channel that only that page can use.
     implementation("androidx.webkit:webkit:1.14.0")

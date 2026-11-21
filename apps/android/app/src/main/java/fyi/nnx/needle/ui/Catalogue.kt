@@ -251,6 +251,8 @@ fun SourceAlbumScreen(route: Route.SourceAlbum, open: (Route) -> Unit) {
                             modifier = Modifier.padding(horizontal = Edge, vertical = 20.dp),
                         )
                     }
+                    // The album's tracks the source has only as music videos.
+                    if (load.value.videos.isNotEmpty()) item { VideoShelf("Videos", load.value.videos) }
                 }
             }
         }
@@ -321,6 +323,7 @@ fun SourcePlaylistScreen(route: Route.SourcePlaylist, open: (Route) -> Unit) {
                         onPlay = { i -> playSourceSongs(songs, i) },
                         isPlaying = { row -> playingNow != null && SourceSongs.of(row.id)?.let { playingNow.isPlayingAs(it) } ?: (playingNow.id == row.id) },
                     )
+                    first?.videos?.takeIf { it.isNotEmpty() }?.let { videos -> item { VideoShelf("Videos", videos) } }
                 }
             }
         }
@@ -389,6 +392,9 @@ fun SourceArtistScreen(route: Route.SourceArtist, open: (Route) -> Unit) {
             if (came != null) {
                 albumShelf("Singles and EPs", came.singles, open)
                 albumShelf("Appears on", came.appearsOn, open)
+                if (came.videos.isNotEmpty() && fyi.nnx.needle.video.VideoClock.offered()) {
+                    item(span = { GridItemSpan(maxLineSpan) }) { VideoShelf("Videos", came.videos, Modifier.bleed(Edge)) }
+                }
             }
         },
     )
@@ -693,6 +699,11 @@ fun LazyGridScope.sourceGroups(
         shelfPart(id, "Albums", group.albums, ui, fade) { album, w -> AlbumTile(album.tile(), Modifier.width(w), open, lit = lit) { open(album.route()) } }
         shelfPart(id, "Artists", group.artists, ui, fade, round = true) { artist, w -> SourceArtistTile(artist, Modifier.width(w), open, lit) }
         shelfPart(id, "Playlists", group.playlists, ui, fade) { playlist, w -> SourcePlaylistTile(playlist, Modifier.width(w), open, lit) }
+        // Music videos: a kind of their own (never in Songs), as wide tiles.
+        if (fyi.nnx.needle.video.VideoClock.offered()) {
+            val videos = group.videos
+            shelfPart(id, "Videos", videos, ui, fade, wide = true) { video, w -> VideoTile(videos, videos.indexOf(video), Modifier.width(w)) }
+        }
     }
     placeholders.filter { p -> shown.none { it.source.id == p.id } }.forEach { source ->
         item(key = "src-wait-${source.id}", span = { GridItemSpan(maxLineSpan) }) {
@@ -727,6 +738,7 @@ private fun <T> LazyGridScope.shelfPart(
     ui: SourceSearchUi,
     fade: androidx.compose.animation.core.FiniteAnimationSpec<Float>?,
     round: Boolean = false,
+    wide: Boolean = false,
     tile: @Composable (T, Dp) -> Unit,
 ) {
     if (list.isEmpty()) return
@@ -735,7 +747,7 @@ private fun <T> LazyGridScope.shelfPart(
         val all = part in ui.expanded
         Column(Modifier.animateItem(fadeInSpec = fade, placementSpec = null, fadeOutSpec = null).bleed(16.dp)) {
             PartTitle(title, list.size, 8, all) { ui.toggle(part) }
-            val w = if (round) (if (isWide()) 132.dp else 112.dp) else (if (isWide()) 176.dp else 148.dp)
+            val w = if (wide) videoTileWidth() else if (round) (if (isWide()) 132.dp else 112.dp) else (if (isWide()) 176.dp else 148.dp)
             if (all) {
                 // All of them, in whole lines, as the app's grids.
                 androidx.compose.foundation.layout.FlowRow(

@@ -1,0 +1,397 @@
+package fyi.nnx.needle.video
+
+import android.content.Context
+import androidx.core.net.toUri
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
+import android.view.TextureView
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.datasource.TransferListener
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.RenderersFactory
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
+import androidx.media3.extractor.mp4.FragmentedMp4Extractor
+import fyi.nnx.needle.BuildConfig
+import fyi.nnx.needle.NeedleApp
+import fyi.nnx.needle.core.PictureLink
+import fyi.nnx.needle.core.PlaybackClock
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.concurrent.thread
+import kotlin.math.abs
+
+/**
+ * A music video's PICTURE on Android: Media3 ExoPlayer with a video renderer only (no audio
+ * renderer, so no sound track is ever read or played), reading the picture-only fragmented MP4
+ * from its link in byte ranges with the link's headers, and drawing on a TextureView. The SOUND
+ * is Needle's own engine's; this never drives it.
+ *
+ * - Time: ExoPlayer has no outside clock, so it is told each change of Needle's clock (play,
+ *   pause, seek, speed) and corrected every 0.5 s: off by more than 0.25 s, a seek to where the
+ *   sound is (and a little ahead, the time a seek takes here); 20 ms to 0.25 s, its speed moves
+ *   a little (at most 25 %) until it is back, in about a second. Without an audio renderer ExoPlayer runs on the
+ *   system clock, so it drifts only through stalls.
+ * - A refused link (401, 403, 410): one fresh link from the core (`fresh_picture(true)`); the
+ *   core gives one after a refusal, and a second refusal ends the picture in its words. A link
+ *   past its time: a fresh one before it is read (`fresh_picture(false)`).
+ * - A failed read is retried at most twice (1 s, then 2 s apart), then the picture ends with a
+ *   plain line: a failure never becomes a run of requests. Every request is counted.
+ * - A decoder that cannot start or decode: the software decoder, once; then the line.
+ */
+@OptIn(UnstableApi::class)
+class PictureEngine(
+    private val context: Context,
+    first: PictureLink,
+    private val listener: Listener,
+) {
+    interface Listener {
+        /** The first frame is drawn, `ms` after the start; `hardware`: the graphics chip decodes. */
+        fun firstFrame(ms: Long, hardware: Boolean)
+        fun size(width: Int, height: Int)
+        /** The picture cannot show (the sound plays on): the line to show. */
+        fun failed(line: String, noDecoder: Boolean)
+        /** The frame drawn is at the clock's place (false: an old place, until a seek is ready). */
+        fun placed(at: Boolean) {}
+        /** No first frame comes for now (the sound need not wait for it). */
+        fun later() {}
+        /** A frame is drawn on the view now in use (after each new view: until then it is blank). */
+        fun drawn() {}
+    }
+
+    /** The link now (a fresh one replaces it), and every link this engine has read. */
+    @Volatile
+    private var link = first
+    val urls = mutableSetOf(first.url)
+    private var player: ExoPlayer? = null
+    private var view: TextureView? = null
+    private var software = false
+    private var released = false
+    /** During a switch into this video: held at its first frame, the clock is still the song's. */
+    var holding = false
+        set(value) {
+            // Let go (the clock is now this video's): where it is now is looked at at once.
+            val letGo = field && !value
+            if (letGo) lastClock = null
+            field = value
+            // Refused during the switch: the core gives a fresh link for the PLAYING item only,
+            // so it is asked now that the video plays.
+            if (letGo && refusedWhileHeld) {
+                refusedWhileHeld = false
+                fresh(true, VideoClock.heard())
+                return
+            }
+            follow(VideoClock.clock)
+        }
+    private var refusedWhileHeld = false
+    private val main = Handler(Looper.getMainLooper())
+    private val began = SystemClock.elapsedRealtime()
+    private var firstShown = false
+    private var hardware = true
+    private var lastSeekAt = 0L
+    /** How long the last seek took to be ready again (the lead given to the next one). */
+    private var seekTook = 0.35
+    private var seekStarted = 0L
+    /** The seek on its way was made while it plays (only those measure the lead). */
+    private var seekMoving = false
+    private var shownRate = 1f
+    /** The clock's own rate, last told (a nudge is not undone by the next message). */
+    private var clockRate = 1f
+    private var stopFollowing: (() -> Unit)? = null
+    /** The clock told last: a new one far from where it would be is a jump (a seek, a new place). */
+    private var lastClock: PlaybackClock? = null
+
+    fun attach(view: TextureView?) {
+        this.view = view
+        if (view != null) player?.setVideoTextureView(view) else player?.clearVideoSurface()
+    }
+
+    /** Start reading at `at` seconds (where the sound is heard). */
+    fun start(at: Double) {
+        stopFollowing = VideoClock.follow { follow(it) }
+        val expires = link.expiresAt
+        if (expires != null && expires < System.currentTimeMillis() / 1000 + 30) fresh(false, at) else build(at)
+        main.postDelayed(tick, 500)
+    }
+
+    fun release() {
+        released = true
+        stopFollowing?.invoke()
+        main.removeCallbacks(tick)
+        player?.release()
+        player = null
+    }
+
+    /** What the last frame drawn looked like (kept while the picture is away). */
+    fun lastFrame(): android.graphics.Bitmap? = runCatching { view?.bitmap }.getOrNull()
+
+    private fun build(at: Double) {
+        if (released) return
+        player?.release()
+        val selector = if (software) {
+            MediaCodecSelector { mime, secure, tunneling ->
+                MediaCodecUtil.getDecoderInfos(mime, secure, tunneling).sortedBy { !it.softwareOnly }
+            }
+        } else MediaCodecSelector.DEFAULT
+        val renderers = RenderersFactory { handler, video, _, _, _ ->
+            @Suppress("DEPRECATION")
+            arrayOf(MediaCodecVideoRenderer(context, selector, 0, handler, video, 50))
+        }
+        val headers = link.headers.associate { it.name to it.value }
+        val http = DefaultHttpDataSource.Factory()
+            .setDefaultRequestProperties(headers)
+            .setConnectTimeoutMs(8000)
+            .setReadTimeoutMs(8000)
+            .setTransferListener(Counter)
+        // Every request goes to the link now (a fresh one after a refusal or its end).
+        val source = ResolvingDataSource.Factory(http) { spec -> spec.withUri(link.url.toUri()) }
+        val media = ProgressiveMediaSource.Factory(source, androidx.media3.extractor.ExtractorsFactory { arrayOf(FragmentedMp4Extractor()) })
+            .setLoadErrorHandlingPolicy(Policy)
+            .createMediaSource(MediaItem.fromUri(link.url))
+        val p = ExoPlayer.Builder(context, renderers)
+            .setLooper(Looper.getMainLooper())
+            // A few seconds ahead: about a 2 s fragment more than is shown.
+            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(8_000, 20_000, 400, 800).build())
+            .build()
+        p.volume = 0f
+        view?.let { p.setVideoTextureView(it) }
+        p.addListener(object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                listener.drawn()
+                if (!firstShown) {
+                    firstShown = true
+                    listener.firstFrame(SystemClock.elapsedRealtime() - began, hardware)
+                }
+            }
+
+            override fun onVideoSizeChanged(size: VideoSize) {
+                if (size.width > 0 && size.height > 0) listener.size(size.width, size.height)
+            }
+
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_READY && seekStarted > 0) {
+                    listener.placed(true)
+                    val took = (SystemClock.elapsedRealtime() - seekStarted) / 1000.0
+                    note("seek ready in ${(took * 1000).toInt()} ms")
+                    // The next lead: what a seek while playing took here lately (at most 0.7 s).
+                    if (seekMoving) seekTook = (seekTook * 0.5 + took.coerceIn(0.1, 0.7) * 0.5)
+                    seekStarted = 0
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) = failedWith(error)
+        })
+        p.addAnalyticsListener(object : AnalyticsListener {
+            override fun onDroppedVideoFrames(eventTime: AnalyticsListener.EventTime, droppedFrames: Int, elapsedMs: Long) {
+                note("dropped $droppedFrames frames")
+            }
+
+            override fun onVideoDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) {
+                hardware = !(decoderName.startsWith("c2.android.") || decoderName.startsWith("OMX.google."))
+                note("decoder $decoderName hardware=$hardware")
+            }
+        })
+        p.setMediaSource(media, (at.coerceAtLeast(0.0) * 1000).toLong())
+        p.prepare()
+        player = p
+        follow(VideoClock.clock)
+    }
+
+    /** One change of Needle's clock. */
+    private fun follow(c: PlaybackClock) {
+        val p = player ?: return
+        val moving = c.playing && !c.waiting && !holding
+        val rate = c.rate.toFloat().coerceIn(0.25f, 4f)
+        if (rate != clockRate) {
+            clockRate = rate
+            shownRate = rate
+            p.setPlaybackSpeed(rate)
+        }
+        // Only a jump of the clock seeks here (a seek, a switch's new place, a new item); a picture
+        // that is just behind is the 0.5 s check's (one seek at most each 1.5 s).
+        val before = lastClock
+        lastClock = c
+        val jumped = before == null || abs(c.position - VideoClock.at(before, c.atNs.toLong())) > 0.3
+        if (!holding && jumped) {
+            val target = VideoClock.heard()
+            if (abs(p.currentPosition / 1000.0 - target) > 0.3) {
+                // The frame drawn is of another place: it does not show until the seek is ready.
+                listener.placed(false)
+                seek(target, moving)
+            }
+        }
+        p.playWhenReady = moving
+    }
+
+    private fun seek(target: Double, moving: Boolean) {
+        val p = player ?: return
+        val lead = if (moving) seekTook else 0.0
+        lastSeekAt = SystemClock.elapsedRealtime()
+        seekStarted = lastSeekAt
+        seekMoving = moving
+        note("seek to ${"%.3f".format(target + lead)} (lead ${(lead * 1000).toInt()} ms)")
+        p.seekTo(((target + lead).coerceAtLeast(0.0) * 1000).toLong())
+    }
+
+    /** Every 0.5 s: where the picture is against the sound. */
+    private val tick = object : Runnable {
+        override fun run() {
+            if (released) return
+            correct()
+            main.postDelayed(this, 500)
+        }
+    }
+
+    private fun correct() {
+        val p = player ?: return
+        if (holding || p.playbackState != Player.STATE_READY || seekStarted > 0) return
+        val c = VideoClock.clock
+        val target = VideoClock.heard()
+        val drift = p.currentPosition / 1000.0 - target
+        val moving = c.playing && !c.waiting
+        val now = SystemClock.elapsedRealtime()
+        Drift.add(drift, moving)
+        note("drift ${"%+.3f".format(drift)} at ${"%.3f".format(target)} rate ${c.rate} ${if (moving) "playing" else "still"}")
+        if (!moving) {
+            // Still: the right frame, once it is more than a frame off.
+            if (abs(drift) > 0.034 && now - lastSeekAt > 300) seek(target, false)
+            return
+        }
+        val rate = c.rate.toFloat().coerceIn(0.25f, 4f)
+        when {
+            abs(drift) > 0.25 && now - lastSeekAt > 1500 -> seek(target, true)
+            abs(drift) > 0.02 -> {
+                // Back in about a second: ahead, a little slower; behind, a little faster (at
+                // most a quarter, after a seek that took longer than its lead).
+                val nudged = (rate * (1.0 - drift.coerceIn(-0.25, 0.25))).toFloat()
+                shownRate = nudged
+                p.setPlaybackSpeed(nudged)
+            }
+            shownRate != rate -> {
+                shownRate = rate
+                p.setPlaybackSpeed(rate)
+            }
+        }
+    }
+
+    private fun failedWith(error: PlaybackException) {
+        val http = generateSequence(error as Throwable) { it.cause }
+            .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
+        note("error ${error.errorCodeName} http=${http?.responseCode}")
+        val at = VideoClock.heard()
+        when {
+            http != null && http.responseCode in Refusals -> fresh(true, at)
+            error.errorCode in DecoderErrors && !software -> {
+                // Once: the software decoder.
+                software = true
+                note("trying the software decoder")
+                build(at)
+            }
+            error.errorCode in DecoderErrors -> listener.failed("This phone cannot show this video. The sound plays.", true)
+            error.errorCode in NetworkErrors -> listener.failed("No network: the video's picture cannot load. The sound plays.", false)
+            else -> listener.failed("The video's picture cannot be shown now; its sound plays on.", false)
+        }
+    }
+
+    /** A fresh link from the core, off the main thread; then read on from where the sound is. */
+    private fun fresh(refused: Boolean, at: Double) {
+        player?.release()
+        player = null
+        if (holding) {
+            note("refused during the switch: a fresh link once the video plays")
+            refusedWhileHeld = true
+            listener.later()
+            return
+        }
+        thread(name = "needle-picture-link") {
+            val answer = runCatching { NeedleApp.instance.core.freshPicture(refused) }
+            main.post {
+                if (released) return@post
+                val next = answer.getOrNull()
+                when {
+                    next != null -> {
+                        note("fresh link (refused=$refused)")
+                        link = next
+                        urls += next.url
+                        build(if (refused) VideoClock.heard() else at)
+                    }
+                    answer.isFailure -> listener.failed(answer.exceptionOrNull()?.message?.takeIf { it.isNotBlank() } ?: "The video's picture cannot be shown now; its sound plays on.", false)
+                    else -> listener.failed("The video's picture cannot be shown now; its sound plays on.", false)
+                }
+            }
+        }
+    }
+
+    /** Failed reads: at most twice more, then the picture ends (never a run of requests). */
+    private object Policy : DefaultLoadErrorHandlingPolicy(2) {
+        override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+            val http = info.exception as? HttpDataSource.InvalidResponseCodeException
+            if (http != null && http.responseCode in Refusals + 404) return C.TIME_UNSET
+            return if (info.errorCount > 2) C.TIME_UNSET else 1000L * info.errorCount
+        }
+
+        override fun getMinimumLoadableRetryCount(dataType: Int) = 2
+    }
+
+    /** Each request for the picture (each connection opened), for the test run's count. */
+    private object Counter : TransferListener {
+        override fun onTransferInitializing(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {}
+        override fun onTransferStart(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
+            if (!isNetwork) return
+            val n = requests.incrementAndGet()
+            note("request $n from ${dataSpec.position} length ${dataSpec.length}")
+        }
+        override fun onBytesTransferred(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean, bytesTransferred: Int) {}
+        override fun onTransferEnd(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {}
+    }
+
+    /** How far the picture was from the sound (debug builds: for the test run's numbers). */
+    object Drift {
+        private val moving = mutableListOf<Double>()
+        fun add(drift: Double, playing: Boolean) {
+            if (!BuildConfig.DEBUG || !playing) return
+            synchronized(moving) { moving += drift; if (moving.size > 2000) moving.removeAt(0) }
+        }
+    }
+
+    companion object {
+        /** Requests for picture parts since the app started. */
+        val requests = AtomicLong()
+        private val Refusals = setOf(401, 403, 410)
+        private val DecoderErrors = setOf(
+            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+            PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+        )
+        private val NetworkErrors = setOf(
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+            PlaybackException.ERROR_CODE_TIMEOUT,
+        )
+
+        /** Debug builds: one line to the log (`adb logcat -s NeedleVideo`). */
+        fun note(line: String) {
+            if (BuildConfig.DEBUG) Log.i("NeedleVideo", line)
+        }
+    }
+}
