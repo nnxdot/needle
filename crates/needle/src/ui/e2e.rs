@@ -1420,7 +1420,116 @@ async fn pages_run(
 /// The switch's checks (made-up plugin): `NEEDLE_E2E_SWITCH` = "made-up" (the same length,
 /// another length, a second press before and in the blend, a refused other version) or
 /// "real:<words>" (one song that has a video: to Video and back, once each).
+/// Where Search's rows and heads were last drawn (their top, in window pixels), while a run
+/// asks (`search_arrive_run`): for "nothing jumps".
+pub static PLACES: std::sync::Mutex<Option<std::collections::HashMap<String, f32>>> =
+    std::sync::Mutex::new(None);
+
+pub fn note_place(key: &str, top: f32) {
+    if let Some(map) = PLACES.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        map.insert(key.to_string(), top);
+    }
+}
+
+fn place(key: &str) -> Option<f32> {
+    PLACES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|m| m.get(key).copied())
+}
+
+/// One search with a slow source (the test server holds its answer): pictures at the press,
+/// 150 ms and 350 ms after, at the arrival and 200 ms after; the places of the library's first
+/// row and of the source's head before and after the arrival.
+async fn search_arrive_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::Path) {
+    *PLACES.lock().unwrap_or_else(|e| e.into_inner()) = Some(Default::default());
+    let words = std::env::var("NEEDLE_E2E_QUERY").unwrap_or_else(|_| "night".into());
+    let _ = view.update_in(cx, |v, window, cx| v.navigate(Page::Search, window, cx));
+    sleep(cx, 2.).await;
+    // A first search and back (the library's first look is slower in a fresh copy).
+    for text in ["harbour", ""] {
+        let text = text.to_string();
+        let _ = view.update_in(cx, |v, window, cx| {
+            v.search.update(cx, |s, cx| s.set_value(text, window, cx));
+            v.run_find(cx);
+        });
+        sleep(cx, 4.).await;
+    }
+    let pressed = Instant::now();
+    let _ = view.update_in(cx, |v, window, cx| {
+        v.search
+            .update(cx, |s, cx| s.set_value(words.clone(), window, cx));
+        v.run_find(cx);
+    });
+    log(dir, "PRESS");
+    let quick = |name: &str| format!("SHOT {name}");
+    log(dir, quick("search-arrive-0ms"));
+    // Down to where the source's group comes (under the library's results).
+    let down = std::env::var("NEEDLE_E2E_SEARCH_SCROLL")
+        .ok()
+        .and_then(|s| s.parse::<f32>().ok())
+        .unwrap_or(0.);
+    for ms in [150u64, 350, 850] {
+        if ms == 850 {
+            // The placeholders are there from the ask (after the typing pause) + 300 ms.
+            let wait = Duration::from_millis(820).saturating_sub(pressed.elapsed());
+            sleep(cx, wait.as_secs_f64()).await;
+            let _ = view.update(cx, |v, cx| {
+                v.page_scroll
+                    .set_offset(gpui::point(gpui::px(0.), gpui::px(-down)));
+                cx.notify();
+            });
+        }
+        let wait = Duration::from_millis(ms).saturating_sub(pressed.elapsed());
+        sleep(cx, wait.as_secs_f64()).await;
+        log(dir, quick(&format!("search-arrive-{ms}ms")));
+    }
+    let first = view
+        .update(cx, |v, _| {
+            v.found
+                .as_ref()
+                .and_then(|f| f.songs.first().map(|t| t.id.clone()))
+        })
+        .ok()
+        .flatten();
+    log(dir, format!("library songs: {}", first.is_some()));
+    let places = |label: &str| {
+        let row = first.as_deref().and_then(place);
+        let head = place("head:sample-catalogue");
+        format!(
+            "{label}: the library's first row at y={:?}, the source's head at y={:?}",
+            row, head
+        )
+    };
+    let wait_more = Duration::from_millis(1500).saturating_sub(pressed.elapsed());
+    sleep(cx, wait_more.as_secs_f64()).await;
+    log(dir, places("1.5 s after the press (before the arrival)"));
+    let arrived = wait(view, cx, Duration::from_secs(20), |v, _| {
+        (v.cat.waiting.is_empty() && !v.cat.search.is_empty()).then_some(())
+    })
+    .await;
+    log(
+        dir,
+        format!(
+            "the source answered: {} after {} ms",
+            arrived.is_some(),
+            pressed.elapsed().as_millis()
+        ),
+    );
+    log(dir, quick("search-arrive-arrival"));
+    sleep(cx, 0.2).await;
+    log(dir, quick("search-arrive-after-200ms"));
+    log(dir, places("200 ms after the arrival"));
+    sleep(cx, 1.5).await;
+    *PLACES.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 async fn switch_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::Path, plan: &str) {
+    if plan == "search-arrive" {
+        search_arrive_run(view, cx, dir).await;
+        return;
+    }
     let host = view.update(cx, |v, _| v.plugins.clone()).ok();
     let Some(host) = host else { return };
     let real = plan.strip_prefix("real:").map(str::to_string);

@@ -16,6 +16,7 @@ use needle_core::{
     },
     model::Track,
 };
+use std::sync::Arc;
 use std::{
     collections::HashSet,
     path::PathBuf,
@@ -91,7 +92,10 @@ enum TilePlay {
 }
 
 pub enum Msg {
-    Search(u64, Vec<SourceResults>),
+    /// A search began (its number): the sources asked, in the core's order.
+    Searching(u64, Vec<catalogue::CatalogueInfo>),
+    /// One source's answer to a search (its number).
+    SearchOne(u64, SourceResults),
     Opened(Page, Result<Box<Opened>, String>),
     /// A cover came: draw again.
     Art,
@@ -142,6 +146,82 @@ pub struct CatState {
     pub album_hold: Option<(Page, std::time::Instant)>,
     /// When the open source page's answer came: its rows fade in once.
     pub arrived: Option<(Page, std::time::Instant)>,
+    /// Search: the sources whose answer to the newest search is still out, and when they
+    /// were asked (their placeholders show after `PLACE_AFTER`).
+    pub waiting: Vec<catalogue::CatalogueInfo>,
+    pub search_started: Option<std::time::Instant>,
+    /// The sources that answered the newest search (a late list does not wait for them).
+    pub answered: HashSet<String>,
+    /// What each source's last answer had (its placeholder has that size).
+    pub shapes: std::collections::HashMap<String, Shape>,
+}
+
+/// What a source's group in Search had: how many song rows, and which parts after them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shape {
+    pub songs: usize,
+    pub parts: Vec<&'static str>,
+}
+
+impl Default for Shape {
+    /// Before a source's first answer: its rows and one row of albums.
+    fn default() -> Self {
+        Self {
+            songs: SONGS,
+            parts: vec!["albums"],
+        }
+    }
+}
+
+impl Shape {
+    fn of(results: &catalogue::SearchResults) -> Self {
+        let videos = super::video_ui::offered() && !results.videos.is_empty();
+        let parts = [
+            ("videos", videos),
+            ("albums", !results.albums.is_empty()),
+            ("artists", !results.artists.is_empty()),
+            ("playlists", !results.playlists.is_empty()),
+        ]
+        .into_iter()
+        .filter_map(|(kind, has)| has.then_some(kind))
+        .collect();
+        Self {
+            songs: results.songs.len().min(SONGS),
+            parts,
+        }
+    }
+}
+
+/// A source's answer slower than this shows placeholders in its group's place until it comes.
+const PLACE_AFTER: Duration = Duration::from_millis(300);
+
+/// Search's arrivals: what is new comes in once, together (a short fade with a small rise;
+/// with Reduce motion the plain fade). What stays from the answer before stays still: its
+/// fade is keyed by what it is, and it is already done.
+pub(super) fn arrive<E: IntoElement + Styled + 'static>(
+    element: E,
+    key: impl std::hash::Hash,
+    cx: &App,
+) -> AnyElement {
+    use std::hash::Hasher;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut h);
+    super::motion::fade(
+        element,
+        ElementId::Integer(h.finish()),
+        150,
+        cx,
+        |el, f, m| el.opacity(f).relative().top(px(5. * (1. - m))),
+    )
+}
+
+/// The order of a search's groups: the answers already shown keep their places, a new one
+/// comes after them (never above or between rows shown).
+fn place_answer(groups: &mut Vec<SourceResults>, answer: SourceResults) {
+    match groups.iter().position(|g| g.source.id == answer.source.id) {
+        Some(at) => groups[at] = answer,
+        None => groups.push(answer),
+    }
 }
 
 /// What a tile already said of a source's album or playlist, for its page's header while the
@@ -456,27 +536,60 @@ impl AppView {
         }
         self.cat.search_gen += 1;
         self.cat.expanded.clear();
+        self.cat.answered.clear();
         if query.is_empty() {
             self.cat.search.clear();
             self.cat.searched.clear();
+            self.cat.waiting.clear();
+            self.cat.search_started = None;
             return;
         }
         let generation = self.cat.search_gen;
         let (host, sender) = (self.plugins.clone(), self.sender.clone());
+        // The placeholders' clock starts when the sources are asked (once typing pauses,
+        // `WAIT`): a source out for `PLACE_AFTER` shows its placeholders, a faster one none.
+        self.cat.search_started = None;
+        {
+            let (host, sender) = (host.clone(), sender.clone());
+            std::thread::spawn(move || {
+                let infos = searching(&host).iter().map(|s| s.info()).collect();
+                let _ = sender.send(Event::Catalogue(Msg::Searching(generation, infos)));
+            });
+        }
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(WAIT).await;
             let still = this
-                .update(cx, |this, _| this.cat.search_gen == generation)
+                .update(cx, |this, _| {
+                    let still = this.cat.search_gen == generation;
+                    if still {
+                        this.cat.search_started = Some(std::time::Instant::now());
+                    }
+                    still
+                })
                 .unwrap_or(false);
             if !still {
                 return;
             }
             let asked = query.clone();
             std::thread::spawn(move || {
-                let found = search_sources(&host, &query);
-                let _ = sender.send(Event::Catalogue(Msg::Search(generation, found)));
+                // Each source answers on its own: a slow one does not hold back the others.
+                for source in searching(&host) {
+                    let (sender, query) = (sender.clone(), query.clone());
+                    std::thread::spawn(move || {
+                        let answer = SourceResults {
+                            source: source.info(),
+                            results: source
+                                .search(&query, &Kind::ALL, 0)
+                                .map_err(|e| format!("{e:#}")),
+                        };
+                        let _ = sender.send(Event::Catalogue(Msg::SearchOne(generation, answer)));
+                    });
+                }
             });
             let _ = this.update(cx, |this, _| this.cat.searched = asked);
+            // The placeholders of the sources still out.
+            cx.background_executor().timer(PLACE_AFTER).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
         })
         .detach();
     }
@@ -492,16 +605,35 @@ impl AppView {
             self.cat.in_library.borrow_mut().clear();
         }
         match msg {
-            Msg::Search(generation, found) => {
-                for group in &found {
-                    if let Ok(results) = &group.results {
-                        super::video_ui::remember_song_covers(&results.songs);
-                        remember_previews(&results.albums, &results.playlists);
-                        super::video_ui::remember_pictures(&results.videos);
-                    }
-                }
+            Msg::Searching(generation, infos) => {
                 if generation == self.cat.search_gen {
-                    self.cat.search = found;
+                    // A source turned off since: its group goes.
+                    self.cat
+                        .search
+                        .retain(|g| infos.iter().any(|i| i.id == g.source.id));
+                    let answered = &self.cat.answered;
+                    self.cat.waiting = infos
+                        .into_iter()
+                        .filter(|i| !answered.contains(&i.id))
+                        .collect();
+                }
+            }
+            Msg::SearchOne(generation, answer) => {
+                if let Ok(results) = &answer.results {
+                    super::video_ui::remember_song_covers(&results.songs);
+                    remember_previews(&results.albums, &results.playlists);
+                    super::video_ui::remember_pictures(&results.videos);
+                }
+                // An answer for an older text is never shown.
+                if generation == self.cat.search_gen {
+                    self.cat.waiting.retain(|i| i.id != answer.source.id);
+                    self.cat.answered.insert(answer.source.id.clone());
+                    if let Ok(results) = &answer.results {
+                        self.cat
+                            .shapes
+                            .insert(answer.source.id.clone(), Shape::of(results));
+                    }
+                    place_answer(&mut self.cat.search, answer);
                 }
             }
             Msg::Opened(page, result) => {
@@ -1544,13 +1676,28 @@ impl AppView {
 
     /// Search: one group for each source that searches, after the library's own finds.
     pub(super) fn catalogue_groups(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let groups: Vec<AnyElement> = self
+        let mut groups: Vec<AnyElement> = self
             .cat
             .search
             .iter()
             .enumerate()
             .filter_map(|(g, found)| self.catalogue_group(g, found, cx))
             .collect();
+        // A source still out after `PLACE_AFTER`, with no answer shown: its placeholders, in
+        // its group's size, under the answers.
+        let late = self
+            .cat
+            .search_started
+            .is_some_and(|at| at.elapsed() >= PLACE_AFTER);
+        if late {
+            for info in &self.cat.waiting {
+                if self.cat.search.iter().any(|g| g.source.id == info.id) || blocked(info) {
+                    continue;
+                }
+                let shape = self.cat.shapes.get(&info.id).cloned().unwrap_or_default();
+                groups.push(self.placeholder_group(info, &shape, cx));
+            }
+        }
         (!groups.is_empty()).then(|| div().flex().flex_col().children(groups).into_any_element())
     }
 
@@ -1562,37 +1709,21 @@ impl AppView {
     ) -> Option<AnyElement> {
         let p = pal(cx);
         let info = &found.source;
-        let source = info.item_source();
         // Apple Music with no key in this build: it says so in Library, not in each search.
-        if info.id == needle_core::apple_music::source::ID
-            && super::apple_music::view().blocked().is_some()
-        {
+        if blocked(info) {
             return None;
         }
-        let head = div()
-            .px_8()
-            .pt_8()
-            .pb_2()
-            .flex()
-            .items_center()
-            .gap_2()
-            .children(super::marks::mark(Some(&source), 18., cx))
-            .child(display(info.name.clone(), 22.))
-            .child(div().flex_1())
-            .child(faint(
-                if info.stream_only {
-                    format!("Plays from {}. Not in your library.", info.name)
-                } else {
-                    "Not in your library until you add it.".into()
-                },
-                cx,
-            ));
+        let head = self.group_head(info, cx);
         let results = match &found.results {
             Err(error) => {
                 return Some(
                     div()
                         .child(head)
-                        .child(div().px_8().child(meta(plain_error(&info.name, error), cx)))
+                        .child(arrive(
+                            div().px_8().child(meta(plain_error(&info.name, error), cx)),
+                            ("cat-said", &info.id, error),
+                            cx,
+                        ))
                         .into_any_element(),
                 );
             }
@@ -1608,16 +1739,19 @@ impl AppView {
             return Some(
                 div()
                     .child(head)
-                    .child(
+                    .child(arrive(
                         div()
                             .px_8()
                             .child(meta(format!("{} found nothing.", info.name), cx)),
-                    )
+                        ("cat-said", &info.id, "nothing"),
+                        cx,
+                    ))
                     .into_any_element(),
             );
         }
         let songs = results.songs.clone();
         let id = info.id.clone();
+        let words = super::search_page::lit_words(&self.cat.searched);
         let all = |kind: &'static str| self.cat.expanded.contains(&(id.clone(), kind));
         let rows = results
             .songs
@@ -1628,65 +1762,35 @@ impl AppView {
                 let (list, add) = (songs.clone(), song.clone());
                 let reason = format!("From {}", info.name);
                 let track = track_of(song);
-                div()
-                    .id(("cat-song", g * 1000 + i))
-                    .group("cat-song")
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .px_2()
-                    .py(px(5.))
-                    .rounded(px(9.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(p.raised.opacity(0.6)))
-                    .active(|s| s.bg(p.raised))
-                    .child(super::widgets::artwork(Some(&track), 38., cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_size(px(13.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .truncate()
-                                    .child(song.title.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(p.ink_2)
-                                    .truncate()
-                                    .child(if song.album.is_empty() {
-                                        song.artist.clone()
-                                    } else {
-                                        format!("{} · {}", song.artist, song.album)
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id(("cat-add", g * 1000 + i))
-                            .opacity(0.)
-                            .group_hover("cat-song", |s| s.opacity(1.))
-                            .p_1()
-                            .rounded(px(5.))
-                            .hover(|s| s.bg(p.raised))
-                            .child(glyph("plus").size(px(15.)).text_color(p.ink_2))
-                            .tooltip(|window, cx| {
-                                gpui_component::tooltip::Tooltip::new("Add to library")
-                                    .build(window, cx)
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.add_catalogue(vec![add.clone()]);
-                            })),
-                    )
-                    .child(faint(super::widgets::length(song.duration), cx))
+                let plus = div()
+                    .id(("cat-add", g * 1000 + i))
+                    .opacity(0.)
+                    .group_hover("found-song", |s| s.opacity(1.))
+                    .p_1()
+                    .rounded(px(5.))
+                    .hover(|s| s.bg(p.raised))
+                    .child(glyph("plus").size(px(15.)).text_color(p.ink_2))
+                    .tooltip(|window, cx| {
+                        gpui_component::tooltip::Tooltip::new("Add to library").build(window, cx)
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.add_catalogue(vec![add.clone()]);
+                    }))
+                    .into_any_element();
+                let row = self.found_song(
+                    ("cat-song", g * 1000 + i).into(),
+                    &track,
+                    &words,
+                    true,
+                    Some(plus),
+                    move |this, cx| {
                         this.play_catalogue(&list, i, &reason);
                         cx.notify();
-                    }))
+                    },
+                    cx,
+                );
+                arrive(row, ("cat-song", &info.id, &song.id), cx)
             });
         let rows: Vec<_> = rows.collect();
         let songs_part = (!results.songs.is_empty()).then(|| {
@@ -1694,13 +1798,9 @@ impl AppView {
                 .px_8()
                 .flex()
                 .flex_col()
-                .child(self.source_part_head(
-                    g,
-                    &id,
-                    "Songs",
-                    "songs",
-                    results.songs.len(),
-                    SONGS,
+                .child(arrive(
+                    self.source_part_head(g, &id, "Songs", "songs", results.songs.len(), SONGS, cx),
+                    ("cat-part", &id, "songs"),
                     cx,
                 ))
                 .children(rows)
@@ -1737,11 +1837,13 @@ impl AppView {
                 let fit = (((width - 64.) + 20.) / (tile + 20.)).floor().max(1.) as usize;
                 div()
                     .pt_4()
-                    .child(
+                    .child(arrive(
                         div()
                             .px_8()
                             .child(this.source_part_head(g, &id, title, kind, total, fit, cx)),
-                    )
+                        ("cat-part", &id, kind),
+                        cx,
+                    ))
                     .child(body)
             })
         };
@@ -1752,8 +1854,11 @@ impl AppView {
             .take(TILES)
             .enumerate()
             .map(|(j, a)| {
-                self.album_tile(g * 1000 + j, a, TILE, cx)
-                    .into_any_element()
+                arrive(
+                    self.album_tile(g * 1000 + j, a, TILE, cx),
+                    ("cat-album", &id, &a.id),
+                    cx,
+                )
             })
             .collect();
         let artists: Vec<AnyElement> = results
@@ -1762,8 +1867,11 @@ impl AppView {
             .take(TILES)
             .enumerate()
             .map(|(j, a)| {
-                self.artist_tile(g * 1000 + 300 + j, a, TILE, cx)
-                    .into_any_element()
+                arrive(
+                    self.artist_tile(g * 1000 + 300 + j, a, TILE, cx),
+                    ("cat-artist", &id, &a.id),
+                    cx,
+                )
             })
             .collect();
         let playlists: Vec<AnyElement> = results
@@ -1772,8 +1880,11 @@ impl AppView {
             .take(TILES)
             .enumerate()
             .map(|(j, l)| {
-                self.playlist_tile(g * 1000 + 600 + j, l, TILE, cx)
-                    .into_any_element()
+                arrive(
+                    self.playlist_tile(g * 1000 + 600 + j, l, TILE, cx),
+                    ("cat-list", &id, &l.id),
+                    cx,
+                )
             })
             .collect();
         // Videos: wide tiles; a press plays the video and the ones after it.
@@ -1781,15 +1892,15 @@ impl AppView {
             let reason = format!("From {}", info.name);
             (0..results.videos.len().min(TILES))
                 .map(|j| {
-                    self.video_tile(
+                    let tile = self.video_tile(
                         g * 1000 + 900 + j,
                         &results.videos,
                         j,
                         reason.clone(),
                         VIDEO_TILE,
                         cx,
-                    )
-                    .into_any_element()
+                    );
+                    arrive(tile, ("cat-video", &id, &results.videos[j].id), cx)
                 })
                 .collect()
         } else {
@@ -1813,6 +1924,118 @@ impl AppView {
         )
     }
 
+    /// A source's group's head in Search: its mark and name, and where its songs play from.
+    /// The same for its placeholder, so it stays still when the answer comes.
+    fn group_head(&self, info: &catalogue::CatalogueInfo, cx: &mut Context<Self>) -> AnyElement {
+        let source = info.item_source();
+        arrive(
+            div()
+                .px_8()
+                .pt_8()
+                .pb_2()
+                .flex()
+                .items_center()
+                .gap_2()
+                .children(super::marks::mark(Some(&source), 18., cx))
+                .child(display(info.name.clone(), 22.))
+                .child(div().flex_1())
+                .child(faint(
+                    if info.stream_only {
+                        format!("Plays from {}. Not in your library.", info.name)
+                    } else {
+                        "Not in your library until you add it.".into()
+                    },
+                    cx,
+                ))
+                .relative()
+                .children(super::search_page::place_note(&format!("head:{}", info.id))),
+            ("cat-head", &info.id),
+            cx,
+        )
+    }
+
+    /// A source still searching: its head, and plain rows and tiles where its answer will be
+    /// (the size of its last answer). No spinner, no motion.
+    fn placeholder_group(
+        &self,
+        info: &catalogue::CatalogueInfo,
+        shape: &Shape,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = pal(cx);
+        let block = |w: f32, h: f32, r: f32| div().w(px(w)).h(px(h)).rounded(px(r)).bg(p.raised);
+        let rows = (0..shape.songs).map(|i| {
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .px_2()
+                .py(px(5.))
+                .child(block(38., 38., 3.))
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(block(140. + (i % 3) as f32 * 40., 11., 4.))
+                        .child(block(90. + (i % 2) as f32 * 30., 9., 4.).opacity(0.7)),
+                )
+        });
+        let title = |text: &'static str| {
+            div()
+                .pb_2()
+                .text_size(px(15.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.ink_3)
+                .child(text)
+        };
+        let width = self.cat.search_width.get();
+        let parts = shape.parts.iter().map(|kind| {
+            let (name, tile, high, round) = match *kind {
+                "videos" => ("Videos", VIDEO_TILE, VIDEO_TILE * 9. / 16., false),
+                "artists" => ("Artists", TILE, TILE, true),
+                "playlists" => ("Playlists", TILE, TILE, false),
+                _ => ("Albums", TILE, TILE, false),
+            };
+            let fit = (((width - 64.) + 20.) / (tile + 20.)).floor().max(1.) as usize;
+            div().pt_4().child(div().px_8().child(title(name))).child(
+                div()
+                    .px_8()
+                    .flex()
+                    .gap(px(20.))
+                    .overflow_hidden()
+                    .children((0..fit).map(|_| {
+                        div()
+                            .w(px(tile))
+                            .flex_shrink_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(block(tile, high, if round { tile } else { 8. }).mb_2())
+                            .child(block(tile * 0.7, 11., 4.))
+                            .child(block(tile * 0.45, 9., 4.).opacity(0.7))
+                    })),
+            )
+        });
+        div()
+            .flex()
+            .flex_col()
+            .child(self.group_head(info, cx))
+            .when(shape.songs > 0, |el| {
+                el.child(
+                    div()
+                        .px_8()
+                        .flex()
+                        .flex_col()
+                        .child(title("Songs"))
+                        .children(rows),
+                )
+            })
+            .children(parts)
+            .into_any_element()
+    }
+
     /// A source's tile: Needle's own tile (the Home and Search one) at the size asked, its
     /// cover lifting on hover, with the play button on it.
     fn cat_tile(&self, index: usize, tile: Tile, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1830,57 +2053,40 @@ impl AppView {
         let art = if wide {
             wide_cover(path.as_deref(), &seed(&title, &subtitle), size, cx)
         } else {
-            cover(path.as_deref(), &seed(&title, &subtitle), size, cx)
+            // While its picture comes: the plain tile, then the picture fades in on it.
+            super::widgets::cover_in(
+                path.as_deref(),
+                !link.trim().is_empty(),
+                &seed(&title, &subtitle),
+                size,
+                cx,
+            )
         };
         let glow = super::motion::enabled(cx).then(|| self.cover_glow(path.as_deref(), cx));
-        div()
-            .id(("cat-tile", index))
-            .group("tile")
-            .w(px(size))
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .cursor_pointer()
-            .child(
-                div()
-                    .relative()
-                    .mb_2()
-                    .rounded(if round { px(size) } else { px(8.) })
-                    .shadow_md()
-                    .when_some(glow, |el, glow| {
-                        el.group_hover("tile", move |s| s.top(px(-2.)).shadow(glow.clone()))
-                    })
-                    .child(
-                        div()
-                            .rounded(if round { px(size) } else { px(8.) })
-                            .overflow_hidden()
-                            .child(art),
-                    )
-                    .when(size >= TILE, |el| {
-                        el.child(self.source_play_button(index, size, play, cx))
-                    }),
-            )
-            .child(
-                div()
-                    .text_size(px(13.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .truncate()
-                    .when(round, |el| el.text_center())
-                    .child(title),
-            )
-            .when(!subtitle.is_empty(), |el| {
-                el.child(
-                    meta(subtitle, cx)
-                        .truncate()
-                        .when(round, |el| el.text_center()),
-                )
-            })
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if let Some(page) = &open {
-                    this.navigate(page.clone(), window, cx)
-                }
-            }))
+        let line = (!subtitle.is_empty()).then(|| {
+            meta(subtitle.clone(), cx)
+                .truncate()
+                .when(round, |el| el.text_center())
+                .into_any_element()
+        });
+        super::search_page::tile_shell(
+            ("cat-tile", index).into(),
+            size,
+            round,
+            art,
+            (size >= TILE).then(|| {
+                self.source_play_button(index, size, play, cx)
+                    .into_any_element()
+            }),
+            glow,
+            title.clone().into_any_element(),
+            line,
+        )
+        .on_click(cx.listener(move |this, _, window, cx| {
+            if let Some(page) = &open {
+                this.navigate(page.clone(), window, cx)
+            }
+        }))
     }
 
     /// The play button on a source's tile, as Needle's own tiles have it.
@@ -2394,6 +2600,23 @@ fn may_ask_with(info: &catalogue::CatalogueInfo, apple_signed_in: bool) -> bool 
     !(info.built_in && info.id == needle_core::apple_music::source::ID) || apple_signed_in
 }
 
+/// Apple Music with no key in this build: it says so in Library, not in each search.
+fn blocked(info: &catalogue::CatalogueInfo) -> bool {
+    info.id == needle_core::apple_music::source::ID
+        && super::apple_music::view().blocked().is_some()
+}
+
+/// The sources Search asks: those that search and may be asked (see [`may_ask`]).
+fn searching(host: &needle_core::plugins::PluginHost) -> Vec<Arc<dyn catalogue::Catalogue>> {
+    catalogue::all(host)
+        .into_iter()
+        .filter(|s| {
+            let info = s.info();
+            info.capabilities.search && may_ask(&info)
+        })
+        .collect()
+}
+
 /// Search every source that searches and may be asked (see [`may_ask`]), each on its own
 /// thread; one group per source, in the core's order.
 pub(super) fn search_sources(
@@ -2447,6 +2670,43 @@ pub fn plain_error(name: &str, error: &str) -> String {
 #[cfg(test)]
 mod tests {
     use needle_core::catalogue::CatalogueInfo;
+
+    /// Search: an answer already shown keeps its place when the next text's answer comes; a
+    /// new source comes after (never above rows shown); an answer for an older search is
+    /// dropped by its number before this.
+    #[test]
+    fn a_new_answer_never_moves_the_groups_shown() {
+        use needle_core::catalogue::{SearchResults, SourceResults};
+        let answer = |id: &str, songs: usize| SourceResults {
+            source: CatalogueInfo {
+                id: id.into(),
+                name: id.into(),
+                ..Default::default()
+            },
+            results: Ok(SearchResults {
+                songs: (0..songs)
+                    .map(|i| needle_core::catalogue::CatalogueSong {
+                        id: format!("{id}{i}"),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            }),
+        };
+        let mut groups = vec![];
+        super::place_answer(&mut groups, answer("fast", 2));
+        super::place_answer(&mut groups, answer("slow", 3));
+        // The next letter: the slow one answers first this time; the order stays.
+        super::place_answer(&mut groups, answer("slow", 1));
+        super::place_answer(&mut groups, answer("fast", 4));
+        let order: Vec<_> = groups.iter().map(|g| g.source.id.as_str()).collect();
+        assert_eq!(order, ["fast", "slow"]);
+        let songs = |g: &SourceResults| g.results.as_ref().map_or(0, |r| r.songs.len());
+        assert_eq!((songs(&groups[0]), songs(&groups[1])), (4, 1));
+        // Its placeholder has the size of its last answer.
+        let shape = super::Shape::of(groups[0].results.as_ref().unwrap());
+        assert_eq!(shape.songs, super::SONGS.min(4));
+    }
 
     #[test]
     fn the_rest_of_an_artist_leaves_out_what_the_library_has() {
