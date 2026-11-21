@@ -482,6 +482,13 @@ fn find_lyrics(
             return Ok(found);
         }
     }
+    // A test build pointed at a fake lyrics server: only it is asked, lookups on or off.
+    if let Some(base) = test_lyrics_server() {
+        if track.title.is_empty() || track.artist.is_empty() {
+            return Ok(None);
+        }
+        return lrclib_from(library, track, &base, false);
+    }
     if !online || track.title.is_empty() || track.artist.is_empty() {
         return Ok(None);
     }
@@ -600,16 +607,71 @@ fn from_plugin(found: crate::plugins::PluginLyrics) -> Option<Lyrics> {
 
 /// LRCLIB's lyrics for `track`, kept a month (a week when it has none).
 fn lrclib(library: &Library, track: &Track) -> Result<Option<Lyrics>> {
+    lrclib_from(library, track, "https://lrclib.net", true)
+}
+
+/// Test builds only (the `test-hooks` feature): the address of a fake LRCLIB (it answers
+/// `{base}/api/get` as LRCLIB does).
+#[cfg(feature = "test-hooks")]
+static TEST_LYRICS: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Point the lyrics lookup at a fake LRCLIB on the test machine (`base` such as
+/// "http://10.0.2.2:8085"; `None` goes back to normal). While it is set, it is the ONLY place
+/// lyrics are looked up (no LRCLIB, no lyrics plugin), whatever "Look up lyrics and artists"
+/// says, and its answers are not kept. Only in a build made with the `test-hooks` feature; any
+/// other build refuses with a plain line and holds none of it.
+pub fn set_test_lyrics_server(base: Option<String>) -> Result<()> {
+    #[cfg(feature = "test-hooks")]
+    {
+        let base = base
+            .map(|b| b.trim().trim_end_matches('/').to_string())
+            .filter(|b| !b.is_empty());
+        if let Some(b) = &base
+            && !(b.starts_with("http://") || b.starts_with("https://"))
+        {
+            bail!("The test lyrics server needs an http:// or https:// address");
+        }
+        *TEST_LYRICS.lock().unwrap_or_else(|e| e.into_inner()) = base;
+        Ok(())
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    {
+        let _ = base;
+        bail!("This build has no test lyrics server: only test builds made with test-hooks do")
+    }
+}
+
+fn test_lyrics_server() -> Option<String> {
+    #[cfg(feature = "test-hooks")]
+    {
+        TEST_LYRICS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    None
+}
+
+/// LRCLIB's (or a test build's fake's) lyrics for `track`; kept when `keep`.
+fn lrclib_from(library: &Library, track: &Track, base: &str, keep: bool) -> Result<Option<Lyrics>> {
     let key = format!(
         "lrclib:{}:{}:{}:{:.0}",
         track.artist, track.title, track.album, track.duration
     );
-    if let Some(hit) = cached::<Option<Lyrics>>(library, &key)? {
+    if keep && let Some(hit) = cached::<Option<Lyrics>>(library, &key)? {
         return Ok(hit);
+    }
+    #[cfg(feature = "test-hooks")]
+    if !keep {
+        crate::logfile::info(format!(
+            "Lyrics asked of the test server {base} for {}",
+            track.title
+        ));
     }
     let duration = format!("{:.0}", track.duration);
     let response = client()?
-        .get("https://lrclib.net/api/get")
+        .get(format!("{base}/api/get"))
         .query(&[
             ("artist_name", track.artist.as_str()),
             ("track_name", track.title.as_str()),
@@ -628,12 +690,14 @@ fn lrclib(library: &Library, track: &Track) -> Result<Option<Lyrics>> {
             None
         }
     };
-    remember(
-        library,
-        &key,
-        &found,
-        if found.is_some() { 30 * 86400 } else { WEEK },
-    )?;
+    if keep {
+        remember(
+            library,
+            &key,
+            &found,
+            if found.is_some() { 30 * 86400 } else { WEEK },
+        )?;
+    }
     Ok(found)
 }
 
@@ -1991,5 +2055,147 @@ mod video_lyrics_tests {
         lrclib_says(&library, "ILLIT", "Under Arrest", "", 200., None);
         let (again, _) = shown_lyrics(&library, &video, true, None).unwrap().unwrap();
         assert!(again.lines.is_empty());
+    }
+}
+
+/// The lyrics test hook: only in a build with `test-hooks`; a fake LRCLIB on this machine proves
+/// DESIGN part 14 with no real service and lookups off.
+#[cfg(test)]
+mod test_lyrics_server {
+    use super::*;
+
+    #[cfg(not(feature = "test-hooks"))]
+    #[test]
+    fn a_build_without_the_hook_refuses_it() {
+        assert!(set_test_lyrics_server(Some("http://127.0.0.1:9".into())).is_err());
+        assert!(test_lyrics_server().is_none());
+    }
+
+    /// A fake LRCLIB: `(track_name, duration)` → synced lyrics; 404 for anything else.
+    #[cfg(feature = "test-hooks")]
+    fn fake_lrclib(answers: Vec<((String, String), String)>) -> String {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                let _ = reader.read_line(&mut line);
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).is_err() || header.trim().is_empty() {
+                        break;
+                    }
+                }
+                let path = line.split_whitespace().nth(1).unwrap_or_default();
+                let url = reqwest::Url::parse(&format!("http://x{path}")).unwrap();
+                let field = |name: &str| {
+                    url.query_pairs()
+                        .find(|(k, _)| k == name)
+                        .map(|(_, v)| v.into_owned())
+                        .unwrap_or_default()
+                };
+                let (title, artist, duration) =
+                    (field("track_name"), field("artist_name"), field("duration"));
+                let found = answers
+                    .iter()
+                    .find(|((t, d), _)| *t == title && *d == duration)
+                    .map(|(_, lrc)| lrc.clone());
+                let (status, body) = match found {
+                    Some(lrc) => (
+                        200,
+                        serde_json::json!({"trackName": title, "artistName": artist, "syncedLyrics": lrc})
+                            .to_string(),
+                    ),
+                    None => (404, "{}".to_string()),
+                };
+                let mut stream = stream;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        base
+    }
+
+    /// Lookups off, no real service: a source's song gets its timed lyrics from the fake; its
+    /// video of another length shows them as plain lines (part 14); with lyrics of its own, the
+    /// video shows its own; nothing is kept; unset, nothing is asked.
+    #[cfg(feature = "test-hooks")]
+    #[test]
+    fn a_test_lyrics_server_proves_part_14() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path().join("library")).unwrap();
+        let source = crate::catalogue::ItemSource::plain("test-lyrics-source");
+        let song = crate::catalogue::song_track(&crate::catalogue::CatalogueSong {
+            source: source.clone(),
+            id: "s1".into(),
+            title: "Girls".into(),
+            artist: "Band".into(),
+            duration: 30.,
+            video_id: "v1".into(),
+            video_duration: 40.,
+            ..Default::default()
+        });
+        let video = crate::catalogue::video_track(&crate::catalogue::CatalogueVideo {
+            source,
+            id: "v1".into(),
+            title: "Girls (Official MV)".into(),
+            artist: "Band".into(),
+            duration: 40.,
+            song_id: "s1".into(),
+            song_duration: 30.,
+            ..Default::default()
+        });
+        let base = fake_lrclib(vec![(
+            ("Girls".into(), "30".into()),
+            "[00:01.00]The song's first line".into(),
+        )]);
+        set_test_lyrics_server(Some(base)).unwrap();
+        let (found, owner) = shown_lyrics(&library, &song, false, None).unwrap().unwrap();
+        assert_eq!(
+            found.lines[0].text, "The song's first line",
+            "timed, lookups off"
+        );
+        assert_eq!(owner, song.id);
+        let (shown, owner) = shown_lyrics(&library, &video, false, None)
+            .unwrap()
+            .unwrap();
+        assert!(shown.lines.is_empty(), "another length: plain lines");
+        assert!(shown.plain.contains("The song's first line"));
+        assert_eq!(owner, song.id, "an edit goes to the song");
+        // A video with lyrics of its own shows its own.
+        let base = fake_lrclib(vec![
+            (
+                ("Girls".into(), "30".into()),
+                "[00:01.00]The song's first line".into(),
+            ),
+            (
+                ("Girls".into(), "40".into()),
+                "[00:11.00]The video's own line".into(),
+            ),
+        ]);
+        set_test_lyrics_server(Some(base)).unwrap();
+        let (own, owner) = shown_lyrics(&library, &video, false, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(own.lines[0].text, "The video's own line");
+        assert_eq!(owner, video.id);
+        // Nothing kept from the fake; unset, lookups off: nothing.
+        assert!(
+            cached::<Option<Lyrics>>(&library, "lrclib:Band:Girls::30")
+                .unwrap()
+                .is_none()
+        );
+        set_test_lyrics_server(None).unwrap();
+        assert!(
+            shown_lyrics(&library, &song, false, None)
+                .unwrap()
+                .is_none()
+        );
+        assert!(set_test_lyrics_server(Some("ftp://x".into())).is_err());
     }
 }

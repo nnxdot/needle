@@ -8,6 +8,9 @@ license.workspace = true
 # Stem separation with ONNX Runtime, which has no prebuilt library for Android.
 default = ["stems"]
 stems = ["dep:ort"]
+# Test builds only: hooks a device test needs with no real service (a fake lyrics server).
+# Release builds never turn it on.
+test-hooks = []
 
 [dependencies]
 aes = "0.8"
