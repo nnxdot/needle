@@ -930,6 +930,12 @@ final class Store {
             UIApplication.shared.requestSceneSessionActivation(nil, userActivity: nil, options: nil)
             return
         }
+        // Test builds: needle://test?<what>=<value> opens a page or a state in a running app, so a
+        // UI test takes many pictures with one start (a busy Mac takes minutes for each start).
+        if url.host == "test" {
+            testLink(url, in: window)
+            return
+        }
         #endif
         switch url.host {
         case "player": if playback?.current != nil { window.showPlayer = true }

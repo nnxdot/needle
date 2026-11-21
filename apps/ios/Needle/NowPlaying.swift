@@ -172,6 +172,8 @@ struct NowPlayingView: View {
             if wide { side = asked } else if asked == "lyrics" { pane = .lyrics } else { showQueue = true }
         }
         #if DEBUG
+        // Test builds: needle://test?more=1 opens More (see `testLink`).
+        .onReceive(NotificationCenter.default.publisher(for: .testShowMore)) { _ in showMore = true }
         .task {
             let args = CommandLine.arguments
             if args.contains("-show-lyrics") { pane = .lyrics; side = "lyrics" }

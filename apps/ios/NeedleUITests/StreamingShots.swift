@@ -6,13 +6,20 @@ import XCTest
 /// answers from a local test server (apps/ios/TestServer/server.py on 127.0.0.1:8765). No real
 /// service is asked: online lookups are off (-offline-test), Apple's pass stays closed.
 ///
-/// Pictures go to SHOTS_DIR (TEST_RUNNER_SHOTS_DIR on the xcodebuild line) as they are taken.
+/// One start of the app per test (a busy Mac takes minutes for each): the pages come through
+/// needle://test links (Debug builds only). Pictures go to SHOTS_DIR (TEST_RUNNER_SHOTS_DIR on
+/// the xcodebuild line) as they are taken.
 final class StreamingShots: XCTestCase {
     private let link = "http://127.0.0.1:8765/plugin/list.json"
     private var prefix: String { UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone" }
+    private var app: XCUIApplication!
 
     override func setUp() {
         continueAfterFailure = true
+    }
+
+    override func tearDown() {
+        app?.terminate()
     }
 
     private func shot(_ name: String) {
@@ -27,248 +34,182 @@ final class StreamingShots: XCTestCase {
     }
 
     /// Starts the app with these flags and waits until it is up (a busy Mac can take minutes).
-    @discardableResult
-    private func launch(_ args: [String], settle: UInt32 = 6) -> XCUIApplication {
-        let app = XCUIApplication()
+    private func launch(_ args: [String], settle: UInt32 = 8) {
+        app = XCUIApplication()
         app.launchArguments = ["-stub-player", "-offline-test"] + args
         app.launch()
-        _ = app.staticTexts["test-presses"].waitForExistence(timeout: 240)
+        XCTAssertTrue(app.staticTexts["test-presses"].waitForExistence(timeout: 900), "the app came up")
         let welcome = app.buttons["Look Around First"]
         if welcome.exists { welcome.tap(); sleep(3) }
         sleep(settle)
-        return app
+    }
+
+    /// Opens a page or a state through needle://test, then waits.
+    private func go(_ query: String, wait: UInt32 = 5) {
+        app.open(URL(string: "needle://test?" + query)!)
+        sleep(wait)
     }
 
     /// The checks' text, once they are done.
-    private func checks(_ app: XCUIApplication) -> String {
+    private func checks() -> String {
         let label = app.staticTexts.matching(identifier: "streaming-checks").firstMatch
         let start = Date()
-        while Date().timeIntervalSince(start) < 120 {
+        while Date().timeIntervalSince(start) < 600 {
             if label.exists, !label.label.hasPrefix("checks: running") { return label.label }
-            sleep(2)
+            sleep(3)
         }
         return label.exists ? label.label : "checks: never came"
     }
 
-    // MARK: Checks
-
-    /// No sign-in: no request to Apple and no pass asked; old search answers dropped.
-    func test1ChecksSignedOut() {
-        let app = launch(["-demo-library", "-streaming-checks"], settle: 4)
-        let text = checks(app)
-        print("STREAMING CHECKS (signed out)\n" + text)
+    private func assertChecks(_ title: String) {
+        let text = checks()
+        print("STREAMING CHECKS (\(title))\n" + text)
         XCTAssertTrue(text.hasPrefix("checks:") && !text.contains("FAIL") && !text.contains("never came"), text)
-        app.terminate()
     }
 
-    /// Add from a link: the offer, then Add (the plugin comes turned off).
-    func test2PluginFromLink() {
-        let app = launch(["-route", "plugins", "-plugin-link", link], settle: 4)
+    private func tab(_ name: String) {
+        let bar = app.tabBars.buttons[name]
+        if bar.exists { bar.tap() } else { app.buttons[name].firstMatch.tap() }
+        sleep(3)
+    }
+
+    // MARK: Signed out: the checks, Add from a link, the Apple Music row
+
+    func test1SignedOut() {
+        XCUIDevice.shared.orientation = .portrait
+        launch(["-demo-library", "-streaming-checks", "-route", "plugins", "-plugin-link", link])
         let add = app.buttons["Add"]
-        XCTAssertTrue(add.waitForExistence(timeout: 60), "the offer came")
-        sleep(1)
-        shot("\(prefix)-plugin-link-offer")
-        add.tap()
-        sleep(4)
-        shot("\(prefix)-plugins-added")
-        app.terminate()
-    }
-
-    /// With Apple Music made up (signed in) and the plugin on: the stream-only refusals and the
-    /// ids come from the core.
-    func test3ChecksWithSources() {
-        let app = launch(["-fake-apple", "-fake-apple-library", "-enable-plugin", "harbour-tunes", "-streaming-checks"], settle: 4)
-        let text = checks(app)
-        print("STREAMING CHECKS (sources)\n" + text)
-        XCTAssertTrue(text.hasPrefix("checks:") && !text.contains("FAIL") && !text.contains("never came"), text)
-        app.terminate()
-    }
-
-    // MARK: Pictures
-
-    private let sources = ["-fake-apple", "-enable-plugin", "harbour-tunes"]
-
-    func test4PhonePictures() {
-        XCUIDevice.shared.orientation = .portrait
-        pictures(theme: "night", all: true)
-        pictures(theme: "day", all: false)
-        launch(["-theme", "night"], settle: 2).terminate()
-    }
-
-    func test5PadPictures() {
-        for (orientation, name) in [(UIDeviceOrientation.landscapeLeft, "side"), (.portrait, "standing")] {
-            XCUIDevice.shared.orientation = orientation
-            sleep(2)
-            padPictures(name)
+        if add.waitForExistence(timeout: 120) {
+            sleep(1)
+            shot("\(prefix)-plugin-link-offer")
+            add.tap()
+            sleep(6)
+            shot("\(prefix)-plugins-added")
+        } else {
+            XCTFail("the plugin's offer never came")
         }
-        XCUIDevice.shared.orientation = .portrait
+        assertChecks("signed out")
+        go("route=settings")
+        app.swipeUp(); sleep(2)
+        shot("\(prefix)-settings-apple-music-row")
+        go("route=applemusic")
+        shot("\(prefix)-apple-music-signed-out")
     }
 
-    /// The iPhone's pictures; `all` false: only the three that also come in the other look.
-    private func pictures(theme: String, all: Bool) {
-        let look = theme == "day" ? "-light" : ""
-        // Search: the plugin answers at once, Apple Music (made up) after 3 s.
-        do {
-            let app = launch(sources + ["-theme", theme, "-tab", "search", "-fake-apple-delay", "3000"])
-            let field = app.searchFields.firstMatch
-            if field.waitForExistence(timeout: 30) {
-                field.tap()
-                field.typeText("harbour")
-                sleep(1)
-                app.swipeUp()
-                sleep(1)
-                shot("\(prefix)-search-two-sources-loading\(look)")
-                sleep(4)
-                shot("\(prefix)-search-two-sources-arrived\(look)")
-                app.swipeUp()
-                sleep(1)
-                shot("\(prefix)-search-two-sources-arrived-2\(look)")
-            }
-            app.terminate()
-        }
-        // Home: the sources' shelves at its end.
-        do {
-            let app = launch(sources + ["-theme", theme], settle: 8)
-            for _ in 0..<4 { app.swipeUp() }
-            sleep(2)
+    // MARK: With sources: Apple Music made up (signed in) and the plugin on
+
+    private let sources = ["-fake-apple", "-fake-apple-library", "-enable-plugin", "harbour-tunes", "-fake-apple-play", "2001"]
+
+    func test2PhoneWithSources() {
+        XCUIDevice.shared.orientation = .portrait
+        launch(sources + ["-streaming-checks", "-tab", "search", "-theme", "night"], settle: 12)
+        assertChecks("sources")
+        for look in ["", "-light"] {
+            if look == "-light" { go("theme=day", wait: 4) }
+            search(look)
+            tab("Home")
+            for _ in 0..<5 { app.swipeUp() }
+            sleep(3)
             shot("\(prefix)-home-source-shelves\(look)")
-            app.terminate()
-        }
-        // A library album partly added: the missing songs in their place.
-        do {
-            let app = launch(sources + ["-theme", theme, "-album", "Salt and Satellites"], settle: 8)
+            go("album=Salt and Satellites", wait: 10)
             shot("\(prefix)-album-partly-added\(look)")
-            app.terminate()
         }
-        guard all else { return }
-        // Songs, Albums, Artists with their marks.
+        go("theme=night", wait: 4)
         for page in ["songs", "albums", "artists"] {
-            let app = launch(sources + ["-route", page], settle: 6)
+            go("route=\(page)", wait: 6)
             shot("\(prefix)-\(page)-marks")
-            app.terminate()
         }
-        // A source's artist page, and a library artist with "More from Apple Music".
-        do {
-            let app = launch(sources + ["-open-source-artist", "apple-music|r.jh|Juniper Hale"], settle: 7)
-            shot("\(prefix)-source-artist")
-            app.swipeUp(); sleep(1)
-            shot("\(prefix)-source-artist-2")
-            app.terminate()
-        }
-        do {
-            let app = launch(sources + ["-artist", "Juniper Hale"], settle: 9)
-            app.swipeUp(); sleep(1)
-            shot("\(prefix)-library-artist-more-from")
-            app.swipeUp(); sleep(1)
-            shot("\(prefix)-library-artist-more-from-2")
-            app.terminate()
-        }
-        // A source's album: loading (placeholder rows after 300 ms), whole, not out yet greyed.
-        do {
-            let app = launch(sources + ["-fake-apple-delay", "8000", "-open-source-album", "l.nf"], settle: 1)
-            sleep(4)
-            shot("\(prefix)-source-album-loading")
-            sleep(8)
-            shot("\(prefix)-source-album-whole")
-            app.terminate()
-        }
-        // A failed request: the source's sentence and Try Again; an empty answer's line.
-        do {
-            let app = launch(sources + ["-open-source-album", "l.broken"], settle: 6)
-            shot("\(prefix)-source-album-failed")
-            app.terminate()
-        }
-        do {
-            let app = launch(sources + ["-open-source-album", "l.empty"], settle: 6)
-            shot("\(prefix)-source-album-no-songs")
-            app.terminate()
-        }
-        // A playlist on the service.
-        do {
-            let app = launch(sources + ["-open-source-playlist"], settle: 7)
-            shot("\(prefix)-service-playlist")
-            app.terminate()
-        }
-        // The player with an Apple Music song (the made-up player): the mark beside the format,
-        // the system's volume; More with its resting tools; Speed and pitch resting.
-        do {
-            let app = launch(sources + ["-fake-apple-play", "2001", "-open-player"], settle: 10)
-            shot("\(prefix)-player-apple-music")
-            app.terminate()
-        }
-        do {
-            let app = launch(sources + ["-fake-apple-play", "2001", "-open-player", "-show-more"], settle: 12)
-            shot("\(prefix)-player-more-resting")
-            app.swipeUp(); sleep(1)
-            shot("\(prefix)-player-more-resting-2")
-            app.terminate()
-        }
-        do {
-            let app = launch(sources + ["-fake-apple-play", "2001", "-open-player", "-sheet", "speed"], settle: 12)
-            shot("\(prefix)-speed-resting")
-            app.terminate()
-        }
-        // Settings: the Apple Music row, signed out (the real state) and signed in (made up).
-        do {
-            let app = launch(["-route", "settings"], settle: 4)
-            shot("\(prefix)-settings-apple-music-row")
-            app.terminate()
-        }
-        do {
-            let app = launch(["-route", "applemusic"], settle: 4)
-            shot("\(prefix)-apple-music-signed-out")
-            app.terminate()
-        }
-        do {
-            let app = launch(sources + ["-route", "applemusic"], settle: 4)
-            shot("\(prefix)-apple-music-signed-in")
-            app.terminate()
-        }
+        go("source-artist=apple-music|r.jh|Juniper Hale", wait: 10)
+        shot("\(prefix)-source-artist")
+        app.swipeUp(); sleep(2)
+        shot("\(prefix)-source-artist-2")
+        go("artist=Juniper Hale", wait: 12)
+        app.swipeUp(); sleep(2)
+        shot("\(prefix)-library-artist-more-from")
+        app.swipeUp(); sleep(2)
+        shot("\(prefix)-library-artist-more-from-2")
+        go("delay=8000&source-album=l.nf", wait: 4)
+        shot("\(prefix)-source-album-loading")
+        sleep(9)
+        shot("\(prefix)-source-album-whole")
+        go("delay=900&source-album=l.broken", wait: 6)
+        shot("\(prefix)-source-album-failed")
+        go("source-album=l.empty", wait: 6)
+        shot("\(prefix)-source-album-no-songs")
+        go("source-playlist=1", wait: 8)
+        shot("\(prefix)-service-playlist")
+        go("route=applemusic", wait: 5)
+        shot("\(prefix)-apple-music-signed-in")
+        // The player with the made-up Apple Music song: the mark beside the format chip, the
+        // system's volume; More with its resting tools; Speed and pitch resting.
+        go("player=open", wait: 8)
+        shot("\(prefix)-player-apple-music")
+        go("more=1", wait: 6)
+        shot("\(prefix)-player-more-resting")
+        app.swipeUp(); sleep(2)
+        shot("\(prefix)-player-more-resting-2")
+        go("player=close&sheet=speed", wait: 6)
+        shot("\(prefix)-speed-resting")
+        go("sheet=none", wait: 2)
     }
 
-    private func padPictures(_ way: String) {
-        let p = "ipad-\(way)"
-        do {
-            let app = launch(sources + ["-theme", "night", "-tab", "search", "-fake-apple-delay", "3000"])
+    /// Search: the plugin answers at once, Apple Music (made up) after 3 s: each group on its own.
+    private func search(_ look: String) {
+        go("delay=3000", wait: 1)
+        tab("Search")
+        let field = app.searchFields.firstMatch
+        guard field.waitForExistence(timeout: 30) else { XCTFail("no search field"); return }
+        field.tap()
+        if let old = field.value as? String, !old.isEmpty, old != "Songs, albums, artists, lyrics" {
+            field.buttons["Clear text"].firstMatch.tap()
+        }
+        field.typeText("harbour")
+        sleep(2)
+        app.swipeUp()
+        sleep(1)
+        shot("\(prefix)-search-two-sources-loading\(look)")
+        sleep(5)
+        shot("\(prefix)-search-two-sources-arrived\(look)")
+        app.swipeUp()
+        sleep(1)
+        shot("\(prefix)-search-two-sources-arrived-2\(look)")
+        go("delay=900", wait: 1)
+    }
+
+    func test3PadWithSources() {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launch(sources + ["-tab", "search", "-theme", "night"], settle: 12)
+        for way in ["side", "standing"] {
+            if way == "standing" { XCUIDevice.shared.orientation = .portrait; sleep(4) }
+            let p = "ipad-\(way)"
+            go("delay=3000", wait: 1)
+            tab("Search")
             let field = app.searchFields.firstMatch
             if field.waitForExistence(timeout: 30) {
                 field.tap()
+                if way == "standing" { field.buttons["Clear text"].firstMatch.tap() }
                 field.typeText("harbour")
-                sleep(1)
-                app.swipeUp()
-                sleep(1)
+                sleep(2)
+                app.swipeUp(); sleep(1)
                 shot("\(p)-search-loading")
-                sleep(4)
+                sleep(5)
                 shot("\(p)-search-arrived")
             }
-            app.terminate()
-        }
-        do {
-            let app = launch(sources, settle: 8)
-            for _ in 0..<4 { app.swipeUp() }
-            sleep(2)
+            go("delay=900", wait: 1)
+            tab("Home")
+            for _ in 0..<5 { app.swipeUp() }
+            sleep(3)
             shot("\(p)-home-source-shelves")
-            app.terminate()
-        }
-        do {
-            let app = launch(sources + ["-open-source-artist", "apple-music|r.jh|Juniper Hale"], settle: 7)
+            go("source-artist=apple-music|r.jh|Juniper Hale", wait: 10)
             shot("\(p)-source-artist")
-            app.terminate()
-        }
-        do {
-            let app = launch(sources + ["-album", "Salt and Satellites"], settle: 8)
+            go("album=Salt and Satellites", wait: 10)
             shot("\(p)-album-partly-added")
-            app.terminate()
-        }
-        do {
-            let app = launch(sources + ["-fake-apple-play", "2001", "-open-player"], settle: 12)
-            shot("\(p)-player-apple-music")
-            app.terminate()
-        }
-        do {
-            let app = launch(sources + ["-route", "albums"], settle: 6)
+            go("route=albums", wait: 6)
             shot("\(p)-albums-marks")
-            app.terminate()
+            go("player=open", wait: 8)
+            shot("\(p)-player-apple-music")
+            go("player=close", wait: 3)
         }
+        XCUIDevice.shared.orientation = .portrait
     }
 }

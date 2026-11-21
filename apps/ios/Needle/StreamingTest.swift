@@ -14,7 +14,8 @@ import UIKit
 @MainActor
 final class StreamingFake {
     unowned let streaming: Streaming
-    let delay: Double
+    private(set) var delay: Double
+    func setDelay(_ seconds: Double) { delay = seconds }
     let source = SongSource(id: "apple-music", name: "Apple Music", mark: nil, kind: "built_in")
     private(set) var player: FakeOutsidePlayer?
 
@@ -393,5 +394,56 @@ extension StreamingFake {
     /// A made-up album by its id (test routes open its page).
     func albumRecord(_ id: String) -> CatalogueAlbum? { albums.first { $0.album.id == id }?.album }
     func playlistRecord() -> CataloguePlaylist { playlist.playlist }
+}
+#endif
+
+#if DEBUG
+extension Store {
+    /// needle://test?route=songs|albums|artists|settings|applemusic|plugins, artist=<name>,
+    /// album=<title>, source-artist=<source>|<id>|<name>, source-album=<id>, source-playlist=1,
+    /// player=open|close, more=1, sheet=speed|none, theme=night|day, delay=<ms> (made-up Apple
+    /// Music's answers).
+    func testLink(_ url: URL, in window: WindowState) {
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        for item in items {
+            let value = item.value ?? ""
+            switch item.name {
+            case "route":
+                let routes: [String: Route] = ["songs": .songs, "albums": .albums, "artists": .artists, "settings": .settings,
+                                               "applemusic": .appleMusic, "plugins": .plugins, "playlists": .playlists]
+                if let route = routes[value] { window.opening = route }
+            case "artist": window.opening = .artist(value)
+            case "album":
+                Task { if let album = await load({ try $0.albums().first { $0.title == value } }) ?? nil { window.opening = .album(album) } }
+            case "source-artist":
+                let parts = value.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+                if parts.count == 3 { window.opening = .sourceArtist(parts[0], parts[1], parts[2]) }
+            case "source-album":
+                let made = streaming.fake?.albumRecord(value)
+                    ?? CatalogueAlbum(key: "apple-music:" + value, source: SongSource(id: "apple-music", name: "Apple Music", mark: nil, kind: "built_in"),
+                                      id: value, title: value == "l.broken" ? "Tide Tables" : "Quiet Rooms", artist: "Ostra Wilde", artistId: "r.ow",
+                                      cover: StreamingFake.cover(value), year: 2021, count: 0)
+                window.opening = .album(streaming.album(made))
+            case "source-playlist":
+                if let fake = streaming.fake { window.opening = .playlist(streaming.playlist(fake.playlistRecord())) }
+            case "player":
+                window.showPlayer = value == "open" && playback?.current != nil
+            case "more":
+                NotificationCenter.default.post(name: .testShowMore, object: nil)
+            case "sheet":
+                window.sheet = value == "speed" ? .speed : nil
+            case "theme":
+                updateApp { $0.theme = value }
+            case "delay":
+                streaming.fake?.setDelay((Double(value) ?? 900) / 1000)
+            default: break
+            }
+        }
+    }
+}
+
+extension Notification.Name {
+    /// Test builds: the player opens More.
+    static let testShowMore = Notification.Name("needle-test-show-more")
 }
 #endif
