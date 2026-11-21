@@ -28,9 +28,8 @@ import kotlin.concurrent.thread
  * driver and, on Bluetooth, the headphones. The core's own output buffer before Android is not
  * in it (the core's sound stream is its own, not this track).
  *
- * Needle's own USB driver (it takes the DAC from Android): its queue of transfers, 16 ms
- * (1 ms × 16; at full speed or after a stuck start 4 ms × 8 = 32 ms, which the bridge does not
- * say), is passed instead.
+ * Needle's own USB driver (it takes the DAC from Android) gives the core its own delay: nothing
+ * is passed for it.
  *
  * No trustworthy number (no timestamp in time, a value under 0 or over 1 s): nothing is passed,
  * and the core's own value stands.
@@ -68,8 +67,11 @@ object OutputDelay {
 
     private fun measure(audio: AudioManager) {
         val route = routeName(audio)
+        // Needle's own USB driver gives the core its own delay (it wins while that output
+        // plays): nothing from here.
         if (fyi.nnx.needle.UsbDriver.state.value is fyi.nnx.needle.UsbDriver.State.Driving) {
-            tell("usb driver", USB_QUEUE)
+            told = "usb driver" to null
+            PictureEngine.note("output delay: Needle's USB driver gives its own")
             return
         }
         thread(name = "needle-output-delay") {
@@ -135,7 +137,4 @@ object OutputDelay {
             track.release()
         }
     }
-
-    /** Needle's USB driver's queue: 16 transfers of 1 ms (see the bridge's `HIGH_SPEED_SHAPES`). */
-    private const val USB_QUEUE = 0.016
 }

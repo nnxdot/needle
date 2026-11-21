@@ -46,6 +46,13 @@ object DemoSources {
 
     @JvmStatic
     fun install(app: Application) {
+        // A fake LRCLIB for the lyrics checks (DESIGN part 14): its address in the file
+        // `test-lyrics`. Only a core built with the `test-hooks` feature takes it; any other
+        // refuses with a plain line, which the log shows.
+        File(app.filesDir, "test-lyrics").takeIf { it.isFile }?.readText()?.trim()?.takeIf { it.isNotEmpty() }?.let { base ->
+            val said = runCatching { NeedleApp.instance.core.setTestLyricsServer(base) }
+            android.util.Log.i("NeedleVideo", "test lyrics server $base: " + (said.exceptionOrNull()?.message ?: "set"))
+        }
         val lines = File(app.filesDir, "demo-sources").takeIf { it.isFile }?.readLines()?.map { it.trim() } ?: return
         val mode = lines.firstOrNull() ?: return
         val core = NeedleApp.instance.core
