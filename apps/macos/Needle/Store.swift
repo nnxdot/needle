@@ -136,7 +136,13 @@ final class Store {
     var panel: Panel = .details
     /// The big player is open: the window is the player's, not a page's colours.
     var big = false { didSet { if big != oldValue, pageTint != nil { refreshLook() } } }
-    var bigSide: BigSide = .lyrics
+    /// The big player's side pane: the tab it shows, or none (closed). Kept for the next time,
+    /// as the phone keeps it.
+    var bigPane: BigSide? = BigSide(rawValue: UserDefaults.standard.string(forKey: "big-pane") ?? "") {
+        didSet { UserDefaults.standard.set(bigPane?.rawValue ?? "", forKey: "big-pane") }
+    }
+    /// The big player's More is open: from its round button at the top, or from the pill.
+    var bigMore: BigMoreFrom?
     var immersive = false
     var palette = false
     var toast: Toast?
@@ -159,6 +165,15 @@ final class Store {
 
     enum Panel: String, CaseIterable { case details = "Details", queue = "Queue", lyrics = "Lyrics" }
     enum BigSide: String, CaseIterable { case lyrics = "Lyrics", queue = "Up next", stems = "Stems" }
+    enum BigMoreFrom { case top, pill }
+
+    /// The big player's pane on this tab, or closed when it shows this tab already. From a click
+    /// it opens and closes in 0.25 s (at once with Reduce motion); from a key at once.
+    func toggleBigPane(_ side: BigSide, animated: Bool) {
+        withAnimation(animated && motion ? .smooth(duration: 0.25) : nil) {
+            bigPane = bigPane == side ? nil : side
+        }
+    }
 
     struct Toast: Identifiable, Equatable {
         let id = UUID()

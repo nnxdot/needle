@@ -35,9 +35,10 @@ struct MainWindow: View {
             }
             .modifier(SearchField(searchFocused: $searchFocused, suggestions: suggestions))
             .toolbar(removing: .sidebarToggle)
-            // Under the big player and the full screen one alike: in full screen, the sidebar's
-            // button and Back showed over the cover when the pointer touched the top.
-            .toolbar(store.big || store.immersive ? .hidden : .visible, for: .windowToolbar)
+            // Under the full screen player none: the sidebar's button and Back showed over the
+            // cover when the pointer touched the top. Under the big player in a window it stays,
+            // empty (see `toolbar`), so the window's own three buttons stay where they are.
+            .toolbar(store.immersive ? .hidden : .visible, for: .windowToolbar)
             // No band behind the toolbar over the page only: the window's one background shows
             // through the whole top bar, the search field included.
             .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
@@ -60,6 +61,8 @@ struct MainWindow: View {
             // AppKit drew the field's ring over the cover, and keys went into the hidden field
             // instead of playing and pausing. They take the focus from the field when they open.
             .onChange(of: store.big || store.immersive) { _, covered in
+                // The big player's More is closed with it (⌘P, the menu), not open next time.
+                if !covered { store.bigMore = nil }
                 guard covered else { return }
                 searchFocused = false
                 // Only a search field's editor: a field being typed in Settings stays as it is.
@@ -129,6 +132,7 @@ struct MainWindow: View {
     /// side panel two seconds later), to look at it.
     private func showForTest() {
         let arguments = CommandLine.arguments
+        BigPlayer.testFlags(arguments)
         if let i = arguments.firstIndex(of: "--window-size"), arguments.indices.contains(i + 1) {
             let parts = arguments[i + 1].split(separator: "x").compactMap { Double($0) }
             if parts.count == 2, let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }) {
@@ -391,7 +395,7 @@ struct MainWindow: View {
         }
         .toolbar { toolbar }
         // The page's name stays the window's, but leaves the bar to the player, as in Apple Music.
-        .toolbar(removing: store.settings.layout.playerOnTop ? .title : nil)
+        .toolbar(removing: store.settings.layout.playerOnTop || store.big ? .title : nil)
         .navigationTitle(title)
     }
 
@@ -475,8 +479,15 @@ struct MainWindow: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
-        // Right after Back and Forward: as the bar's middle item macOS pushed it over to the
-        // right, half over the side panel.
+        // Under the big player the bar is empty: the window's three buttons stay, and the
+        // player draws its own buttons (see `BigPlayer`).
+        if !store.big {
+            pageToolbar
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var pageToolbar: some ToolbarContent {
         if store.settings.layout.playerOnTop && !Self.drop.contains("player") {
             if #available(macOS 26, *) {
                 // One group of glass: the buttons, the player, and the line being sung flow
