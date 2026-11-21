@@ -34,6 +34,11 @@ struct MainWindow: View {
                 detail
             }
             .modifier(SearchField(searchFocused: $searchFocused, suggestions: suggestions))
+            // Under the big player the page takes no focus (Tab went into its hidden search
+            // field, whose ring showed over the cover, and Esc only left that field) and
+            // VoiceOver does not read it.
+            .disabled(store.big || store.immersive)
+            .accessibilityHidden(store.big || store.immersive)
             .toolbar(removing: .sidebarToggle)
             // Under the full screen player none: the sidebar's button and Back showed over the
             // cover when the pointer touched the top. Under the big player in a window it stays,

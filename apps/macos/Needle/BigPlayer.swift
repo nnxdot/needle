@@ -20,6 +20,15 @@ struct BigPlayer: View {
     static let column: CGFloat = 560
     /// The top bar's middle, from the window's top, when the window's buttons are not there.
     private static let barMiddle: CGFloat = 30
+    /// Test builds (`--pane-level`): the other place asked about for the pane, its top level
+    /// with the round buttons' top and More beside it, for a picture to compare.
+    private static var paneLevel: Bool {
+        #if DEBUG
+        CommandLine.arguments.contains("--pane-level")
+        #else
+        false
+        #endif
+    }
 
     /// The look chosen in More: the cover, a turning record, only the lyrics, or the
     /// visualizer. With no timed or plain lyrics, the Lyrics look shows the cover.
@@ -40,8 +49,9 @@ struct BigPlayer: View {
             let scale = min(1, max(0.8, min(size.height / 900, size.width / 1000)))
             let paneWidth = min(420, max(340, (size.width * 0.3).rounded()))
             // The pane beside the column when both fit; else it takes the picture's place.
-            let beside = store.bigPane != nil && size.width - paneWidth - 24 >= 600
-            let area = beside ? size.width - paneWidth - 24 : size.width
+            let paneEdge: CGFloat = Self.paneLevel ? 16 + 36 + 12 : 22
+            let beside = store.bigPane != nil && size.width - paneWidth - paneEdge >= 600
+            let area = beside ? size.width - paneWidth - paneEdge : size.width
             let middle = lights.map { $0.midY } ?? Self.barMiddle
             ZStack(alignment: .topLeading) {
                 backdrop(p, immersive: immersive, width: size.width)
@@ -51,11 +61,13 @@ struct BigPlayer: View {
                                top: middle + 30)
                             .frame(width: area)
                         if beside {
+                            // Under the round buttons with the gap the pill has from the
+                            // window's foot (22), so the pane and More never crowd.
                             pane
                                 .frame(width: paneWidth)
-                                .padding(.top, middle + 30)
-                                .padding(.bottom, 24)
-                                .padding(.trailing, 24)
+                                .padding(.top, Self.paneLevel ? middle - 18 : middle + 18 + 22)
+                                .padding(.bottom, 22)
+                                .padding(.trailing, paneEdge)
                                 .transition(store.motion ? .move(edge: .trailing).combined(with: .opacity) : .opacity)
                         }
                     }
@@ -98,6 +110,18 @@ struct BigPlayer: View {
             NSCursor.setHiddenUntilMouseMoves(true)
         }
         .onChange(of: store.big || store.immersive) { _, open in if !open { store.bigMore = nil } }
+        // The page's search field under the player gives up the focus (also when Needle starts
+        // with the player open, where the field takes it a moment after the window shows), so
+        // Space and Esc reach the player and nothing is typed into a field no one sees.
+        .task {
+            for wait in [0, 600, 1500] {
+                try? await Task.sleep(for: .milliseconds(wait))
+                for window in NSApp.windows where (window.firstResponder as? NSTextView)?.delegate is NSSearchField {
+                    window.makeFirstResponder(nil)
+                    store.leaveSearch += 1
+                }
+            }
+        }
     }
 
     private func rest(_ on: Bool) {
@@ -305,29 +329,32 @@ struct BigPlayer: View {
     /// button to close it.
     private var pane: some View {
         VStack(spacing: 10) {
+            // One top row: Needle's own tabs at the left edge, close at the right edge, one
+            // height (34), the pane's own inset at both sides.
             HStack(spacing: 8) {
-                Picker("", selection: Binding(get: { store.bigPane ?? .lyrics }, set: { store.bigPane = $0 })) {
-                    ForEach(Store.BigSide.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(maxWidth: 270)
+                ChoiceRow(choices: [(Store.BigSide.lyrics, "Lyrics", "Lyrics · ⌘L"), (.queue, "Up next", "Up next · ⌘J"), (.stems, "Stems", "Stems")],
+                          chosen: store.bigPane ?? .lyrics) { side in store.bigPane = side }
+                    .fixedSize()
+                    .accessibilityLabel("Pane")
                 Spacer(minLength: 0)
                 Button { withAnimation(store.motion ? .smooth(duration: 0.25) : nil) { store.bigPane = nil } } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .bold))
+                        .font(.system(size: 12, weight: .bold))
                         .foregroundStyle(.white.opacity(0.75))
-                        .frame(width: 26, height: 26)
+                        .frame(width: 34, height: 34)
                         .background(.white.opacity(0.1), in: Circle())
                         .contentShape(Circle())
                 }
                 .buttonStyle(PlayerPress())
+                .contentShape(.focusEffect, Circle())
                 .help("Close the pane")
                 .accessibilityLabel("Close the pane")
             }
+            .frame(height: 34)
             Group {
                 switch store.bigPane ?? .lyrics {
-                case .lyrics: LyricsView(kind: .big, light: true)
+                // Room at the sides for the lit line, which grows a little.
+                case .lyrics: LyricsView(kind: .big, light: true).padding(.horizontal, 12)
                 case .queue: QueuePanel()
                 case .stems:
                     ScrollView {
@@ -392,16 +419,17 @@ private struct WindowStrip: View {
 
 /// The window's own three buttons (close, minimise, zoom), in their pill of glass. They stay
 /// the system's own buttons (the hover signs, the zoom button's menu, full screen, keys); only
-/// their place changes while the big player shows: a little lower and further in than a bare
-/// title bar has them, so their pill clears the window's round corner, with the top bar's
-/// middle on their middle. AppKit lays them out again now and then (a resize, a click on
+/// their place changes while the big player shows: where the window with its toolbar has them
+/// (19 in, their middle 26 down; 25 here, the most the bare title bar holds), not where a bare
+/// title bar puts them (9 in, 16 down), so they hardly move when the player opens and their
+/// pill clears the window's round corner, with the top bar's middle on their middle. AppKit lays them out again now and then (a resize, a click on
 /// another window); each time they go back to that place. When the player closes, AppKit puts
 /// them back where it wants them. None in full screen, where the system hides them.
 struct WindowLights: NSViewRepresentable {
     @Binding var rect: CGRect?
 
     /// The first button's left side and the row's middle, from the window's top left.
-    static let place = CGPoint(x: 20, y: 24)
+    static let place = CGPoint(x: 19, y: 25)
 
     func makeNSView(context: Context) -> Watcher {
         let view = Watcher()
@@ -585,6 +613,11 @@ extension BigPlayer {
         if let look = value("--big-look") { store.set(["big_look": look]) }
         if let style = value("--seek-style") { store.set(["seek_style": style]) }
         if let on = value("--immersive-cover") { store.set(["immersive_cover": on == "1"]) }
+        // `--reduce-motion 0|1`, `--theme dark|light|midnight`, `--material glass|solid`: the
+        // app's own settings (Settings › Appearance), in the test copy's library only.
+        if let on = value("--reduce-motion") { store.set(["reduce_motion": on == "1"]) }
+        if let theme = value("--theme") { store.chooseTheme(theme, extras: nil) }
+        if let material = value("--material") { store.set(["ambient": false, "window_material": material]) }
         if let pane = value("--big-pane") { store.bigPane = ["lyrics": .lyrics, "queue": .queue, "stems": .stems][pane] }
         // `--big-size WxH`: the window's size, 3 s in (after it has taken its saved frame).
         if let size = value("--big-size") {
@@ -599,14 +632,54 @@ extension BigPlayer {
         if let from = value("--big-more") {
             Task { try? await Task.sleep(for: .seconds(6)); store.bigMore = from == "pill" ? .pill : .top }
         }
+        // `--leave-full`: out of full screen, 4 s in (a test copy stopped in full screen comes
+        // back in it).
+        if arguments.contains("--leave-full") {
+            Task {
+                try? await Task.sleep(for: .seconds(4))
+                if let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }),
+                   window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }
+            }
+        }
         if arguments.contains("--big-full") {
             Task { try? await Task.sleep(for: .seconds(5)); store.big = true; store.setImmersive(true) }
         }
+        // `--ax-log <file> [seconds]`: every element of the main window as VoiceOver gets it
+        // (role, name, tooltip, frame from the window's top left), that many seconds in (10),
+        // and again whenever the file `<file>.again` appears.
+        if let file = value("--ax-log") {
+            Task {
+                try? await Task.sleep(for: .seconds(10))
+                while true {
+                    guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }) else { return }
+                    var lines: [String] = []
+                    func walk(_ e: Any, _ depth: Int) {
+                        guard depth < 60, lines.count < 2000, let el = e as? NSAccessibilityProtocol else { return }
+                        let role = el.accessibilityRole()?.rawValue ?? ""
+                        let label = el.accessibilityLabel() ?? "", help = el.accessibilityHelp() ?? ""
+                        let title = el.accessibilityTitle() ?? ""
+                        let value = (el.accessibilityValue() as? String) ?? (el.accessibilityValue() as? NSNumber)?.stringValue ?? ""
+                        let f = el.accessibilityFrame()
+                        let x = Int(f.minX - window.frame.minX), y = Int(window.frame.maxY - f.maxY)
+                        if !label.isEmpty || !title.isEmpty || ["AXButton", "AXSlider", "AXRadioButton", "AXMenuButton", "AXPopUpButton", "AXCheckBox"].contains(role) {
+                            lines.append("\(role) | \(label) | \(title) | help: \(help) | value: \(value.prefix(30)) | \(x) \(y) \(Int(f.width)) \(Int(f.height))")
+                        }
+                        for child in el.accessibilityChildren() ?? [] { walk(child, depth + 1) }
+                    }
+                    walk(window, 0)
+                    try? lines.joined(separator: "\n").write(toFile: file, atomically: true, encoding: .utf8)
+                    let again = file + ".again"
+                    while !FileManager.default.fileExists(atPath: again) { try? await Task.sleep(for: .milliseconds(300)) }
+                    try? FileManager.default.removeItem(atPath: again)
+                }
+            }
+        }
         if let file = value("--lights-log") {
             Task {
-                try? await Task.sleep(for: .seconds(8))
+                try? await Task.sleep(for: .seconds(arguments.contains("--big-full") ? 11 : 8))
                 guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }) else { return }
-                var lines = ["window \(window.frame.size) full=\(window.styleMask.contains(.fullScreen)) toolbar=\(window.toolbar?.isVisible ?? false) layout=\(window.contentLayoutRect)"]
+                var lines = ["window \(window.frame.size) full=\(window.styleMask.contains(.fullScreen)) toolbar=\(window.toolbar?.isVisible ?? false) layout=\(window.contentLayoutRect)",
+                             "frame \(window.frame) screen \(window.screen?.frame ?? .zero) safe \(window.contentView?.safeAreaInsets.top ?? -1)"]
                 let frame = window.contentView?.superview
                 for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
                     if let b = window.standardWindowButton(kind) {
