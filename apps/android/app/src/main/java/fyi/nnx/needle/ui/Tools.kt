@@ -1174,6 +1174,9 @@ fun SpeakersSheet(context: Context) {
         Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 16.dp)) {
             Text("Play on", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = Edge, vertical = 8.dp))
             Text("Choose one, or several to play on all at once.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = Edge))
+            // The song playing now cannot go to Needle's speakers (an Apple Music song): it says
+            // so once, here; the next song that can, can.
+            restNote(Tool.Speakers)?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = Edge, vertical = 6.dp)) }
             // Not before the speakers in use are known: Done would put them all back to the phone.
             SpeakerRow(Icons.Rounded.PhoneAndroid, "This phone", null, phone, enabled = all != null) { phone = it }
             val list = all

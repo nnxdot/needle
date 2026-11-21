@@ -903,3 +903,32 @@ fun SourceArtistSheet(artist: CatalogueArtist, onDismiss: () -> Unit) {
         }
     }
 }
+
+// ---------- Links from a playing song (PHONES.md point 9)
+
+/**
+ * Where a press on a song's artist goes: a source's song that is not in the library opens the
+ * SOURCE's artist page (found by the artist's name on the source: the playing song does not
+ * carry the source's ids); anything else, the library's.
+ */
+fun openArtistOf(song: Song, open: (Route) -> Unit) = openFromSong(song, open, { Route.Artist(song.artist) }) { source ->
+    val found = Sources.api.search(song.artist).firstOrNull { it.source.id == source.id }?.artists.orEmpty()
+    (found.firstOrNull { it.name.equals(song.artist, true) } ?: found.firstOrNull())?.route()
+}
+
+/** The same for a song's album. */
+fun openAlbumOf(song: Song, open: (Route) -> Unit) = openFromSong(song, open, { Route.AlbumOf(song.album, song.id) }) { source ->
+    val found = Sources.api.search("${song.album} ${song.artist}").firstOrNull { it.source.id == source.id }?.albums.orEmpty()
+    (found.firstOrNull { it.title.equals(song.album, true) } ?: found.firstOrNull())?.route()
+}
+
+private fun openFromSong(song: Song, open: (Route) -> Unit, library: () -> Route, find: (SongSource) -> Route?) {
+    val source = song.source?.takeIf { it.kind == "catalogue" || it.kind == "built_in" }
+    if (source == null) return open(library())
+    NeedleApp.instance.scope.launch(kotlinx.coroutines.Dispatchers.Main) {
+        // In the library (a row of it): the library's page.
+        val inLibrary = offMain { core.songSources(listOf(song.id)).firstOrNull() != null }.getOrDefault(true)
+        val route = if (inLibrary) null else offMain { find(source) }.getOrNull()
+        open(route ?: library())
+    }
+}

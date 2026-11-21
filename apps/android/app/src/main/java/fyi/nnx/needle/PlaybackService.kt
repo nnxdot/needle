@@ -50,6 +50,9 @@ class PlaybackService : MediaLibraryService() {
         session = MediaLibrarySession.Builder(this, player, callback).setSessionActivity(open).build()
         focus = AudioFocus(this).also { it.start() }
         locks = PlaybackLocks(this).also { it.start() }
+        // Apple Music's player (the hidden player page and its audio focus) lives with this
+        // service: the core plays Apple Music songs there, and Android shows them as any song.
+        fyi.nnx.needle.applemusic.AppleMusicHost.start(this)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
@@ -105,6 +108,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        fyi.nnx.needle.applemusic.AppleMusicHost.release()
         focus?.stop()
         focus = null
         locks?.stop()
@@ -382,7 +386,8 @@ private fun makeCover(path: String): ByteArray? = runCatching {
  */
 fun songItem(song: Song, id: String, queued: Boolean = false, playing: Boolean = false): MediaItem {
     val metadata = MediaMetadata.Builder()
-        .setTitle(song.title)
+        // A music video of a song shows its song's title.
+        .setTitle(song.shownTitle.ifEmpty { song.title })
         .setArtist(song.artist)
         .setAlbumTitle(song.album)
         .apply {
@@ -485,7 +490,8 @@ private class NeedlePlayer(looper: Looper, private val core: Needle) : SimpleBas
             (listOf(current) + fyi.nnx.needle.ui.Controls.upNextFirst(10)).mapIndexed { i, song ->
                 MediaItemData.Builder("$i:${song.id}")
                     .setMediaItem(songItem(song, "$i:${song.id}", queued = true, playing = i == 0))
-                    .setDurationUs((song.duration * 1_000_000).toLong())
+                    // An unknown length is told as unknown: no time and no knob, never 0:00.
+                    .setDurationUs(if (song.duration > 0) (song.duration * 1_000_000).toLong() else androidx.media3.common.C.TIME_UNSET)
                     .build()
             }.also { playlist = it; playlistKey = key }
         }

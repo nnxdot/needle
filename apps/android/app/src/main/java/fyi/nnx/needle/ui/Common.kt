@@ -439,7 +439,11 @@ fun Cover(path: String?, modifier: Modifier = Modifier, shape: Shape = CoverShap
 @Composable
 fun PlaylistLine(playlist: fyi.nnx.needle.core.Playlist, style: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.bodyMedium) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (playlist.readOnly || (playlist.server && NeedleApp.instance.app.collectAsState().value.serverMark)) {
+        // Where it lives (a music server, Apple Music), with the source's own mark.
+        val source = playlist.source
+        if (source != null && (playlist.readOnly || NeedleApp.instance.app.collectAsState().value.serverMark)) {
+            SourceMark(source, 14.dp)
+        } else if (playlist.readOnly || (playlist.server && NeedleApp.instance.app.collectAsState().value.serverMark)) {
             Icon(
                 Icons.Rounded.Dns,
                 contentDescription = if (playlist.readOnly) "Read-only on the server" else "On your music server",

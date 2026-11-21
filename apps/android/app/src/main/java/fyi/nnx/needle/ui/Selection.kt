@@ -135,7 +135,12 @@ fun SelectionBar() {
                         leadingIcon = { Icon(Icons.Rounded.Edit, null) },
                         onClick = { more = false; once { Ui.sheet.value = Sheet.EditTags(own.map { it.id }) } },
                     )
-                    val server = shown.filter { it.fromServer() }
+                    // Not a stream-only source's songs: the core says which may be kept.
+                    val keepable by androidx.compose.runtime.produceState(emptySet<String>(), shown) {
+                        val ids = shown.filter { it.fromServer() }.map { it.id }
+                        value = offMain { core.songAbilities(ids) }.getOrNull()?.let { a -> ids.filterIndexed { i, _ -> a.getOrNull(i)?.keep == true }.toSet() } ?: emptySet()
+                    }
+                    val server = shown.filter { it.id in keepable }
                     if (server.isNotEmpty()) DropdownMenuItem(
                         text = { Text("Keep on this phone") },
                         leadingIcon = { Icon(Icons.Rounded.DownloadForOffline, null) },

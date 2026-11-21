@@ -62,7 +62,17 @@ private fun rememberSpectrum(): FloatArray {
             return@LaunchedEffect
         }
         while (true) {
-            withFrameNanos { }
+            val nanos = withFrameNanos { it }
+            val playback = NeedleApp.instance.playback.value
+            if (playback?.current?.abilities?.realVisualizer == false) {
+                // A song the real one cannot hear (an Apple Music song): the drawn light takes its
+                // place, slow waves while it plays, for that song only.
+                val t = nanos / 1e9
+                val on = if (playback.playing) 1f else 0.25f
+                shown = FloatArray(Bands) { i -> (0.18f + 0.22f * (0.5f + 0.5f * sin(t * 1.7 + i * 0.37).toFloat()) * (1f - i / (Bands * 1.4f))) * on }
+                kotlinx.coroutines.delay(30)
+                continue
+            }
             // Eased by the core already (a band rises over about 70 ms, falls over about 350 ms).
             val now = withContext(Dispatchers.Default) { runCatching { NeedleApp.instance.core.spectrum(Bands.toUInt()) }.getOrNull() }
             if (now != null && now.size == Bands) shown = FloatArray(Bands) { now[it].coerceIn(0f, 1f) }

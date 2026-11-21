@@ -67,12 +67,12 @@ fun sourceWords(source: SongSource): String = when (source.kind) {
 
 /** A source's mark at `size` (14 in rows, 16 in headers), in the quiet grey. */
 @Composable
-fun SourceMark(source: SongSource, size: Dp = 14.dp, tint: Color = MaterialTheme.colorScheme.onSurfaceVariant, modifier: Modifier = Modifier) {
+fun SourceMark(source: SongSource, size: Dp = 14.dp, tint: Color = MaterialTheme.colorScheme.onSurfaceVariant) {
     val shape = remember(source.id, source.kind, source.mark) { shapeOf(source) }
     val words = sourceWords(source)
     when (shape) {
-        is MarkShape.Plain -> Icon(shape.icon, contentDescription = words, tint = tint, modifier = modifier.size(size))
-        is MarkShape.Drawn -> Canvas(modifier.size(size).semantics { contentDescription = words }) {
+        is MarkShape.Plain -> Icon(shape.icon, contentDescription = words, tint = tint, modifier = Modifier.size(size))
+        is MarkShape.Drawn -> Canvas(Modifier.size(size).semantics { contentDescription = words }) {
             val bounds = shape.path.getBounds()
             val side = maxOf(bounds.width, bounds.height).coerceAtLeast(1f)
             val k = this.size.minDimension / side

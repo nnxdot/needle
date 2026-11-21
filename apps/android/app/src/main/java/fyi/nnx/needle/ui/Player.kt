@@ -136,6 +136,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
@@ -251,7 +252,7 @@ private fun MiniPlayerBody(playing: Boolean, song: Song, onOpen: () -> Unit, col
             Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Cover(song.artwork, Modifier.size(44.dp).sharedCover("now-${song.id}"), SmallCoverShape, seed = song.album + song.artist)
                 Column(Modifier.weight(1f)) {
-                    Text(song.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(song.shownTitle.ifEmpty { song.title }, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         if (song.onComputer()) "On your computer · ${song.artist}" else song.artist,
                         style = MaterialTheme.typography.bodySmall,
@@ -354,7 +355,7 @@ private fun miniLyricLines(song: Song): List<fyi.nnx.needle.core.LyricLine>? {
             runCatching {
                 if (song.onComputer()) {
                     core.pcLyrics(fyi.nnx.needle.core.PcSong(song.id.removePrefix(PcPrefix), song.title, song.artist, song.album, song.duration, song.format, song.artwork))
-                } else core.lyrics(song.id)
+                } else core.lyrics(song.id)?.forItem(song.id)
             }.getOrNull()?.lines.orEmpty()
         }
     }
@@ -830,7 +831,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                 }
             }
             val title: @Composable (TitleSize) -> Unit = { size ->
-                SongTitle(song, favorite.takeIf { !song.onComputer() }, toggleFavorite, size) { open(Route.Artist(song.artist)) }
+                SongTitle(song, favorite.takeIf { !song.onComputer() }, toggleFavorite, size) { openArtistOf(song, open) }
             }
             val head: @Composable () -> Unit = {
                 PlayerHead(song, favorite.takeIf { !song.onComputer() }, toggleFavorite)
@@ -1207,7 +1208,7 @@ private fun SongTitle(song: Song, favorite: Boolean?, toggleFavorite: () -> Unit
         if (centered) Spacer(Modifier.size(48.dp))
         Column(Modifier.weight(1f), horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start) {
             Text(
-                song.title,
+                song.shownTitle.ifEmpty { song.title },
                 style = titleStyle,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
@@ -1250,7 +1251,7 @@ private fun PlayerHead(song: Song, favorite: Boolean?, toggleFavorite: () -> Uni
             seed = song.album + song.artist,
         )
         Column(Modifier.weight(1f)) {
-            Text(song.title, style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp), fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(song.shownTitle.ifEmpty { song.title }, style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp), fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(song.artist, style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.72f), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (favorite != null) {
@@ -1785,7 +1786,7 @@ private fun PlayerMoreSheet(
             )
             Column(Modifier.weight(1f)) {
                 Text(
-                    song.title,
+                    song.shownTitle.ifEmpty { song.title },
                     style = MaterialTheme.typography.titleMedium.copy(fontSize = 19.sp, lineHeight = 24.sp),
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -1808,8 +1809,8 @@ private fun PlayerMoreSheet(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val album = song.album.ifBlank { "Unknown album" }
                     val artist = song.artist.ifBlank { "Unknown artist" }
-                    MorePill(Icons.Rounded.Album, album, "Go to the album, $album", Modifier.weight(1f)) { act { open(Route.AlbumOf(song.album, song.id)) } }
-                    MorePill(Icons.Rounded.Person, artist, "Go to the artist, $artist", Modifier.weight(1f)) { act { open(Route.Artist(song.artist)) } }
+                    MorePill(Icons.Rounded.Album, album, "Go to the album, $album", Modifier.weight(1f)) { act { openAlbumOf(song, open) } }
+                    MorePill(Icons.Rounded.Person, artist, "Go to the artist, $artist", Modifier.weight(1f)) { act { openArtistOf(song, open) } }
                 }
             }
         }
@@ -1818,7 +1819,7 @@ private fun PlayerMoreSheet(
         if (mine) {
             Box(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 4.dp).height(1.dp).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.13f)))
             SongFileRows(song, { then, work -> act(then, work) }) { icon, label, click -> MoreRow({ Icon(icon, contentDescription = null) }, label, onClick = click) }
-            MoreRow({ Icon(Icons.Rounded.Lyrics, contentDescription = null) }, "Time the lyrics") { act { open(Route.Timing(song.id)) } }
+            MoreRow({ Icon(Icons.Rounded.Lyrics, contentDescription = null) }, "Time the lyrics", rest = restNote(Tool.TimingEditor)) { act { open(Route.Timing(song.id)) } }
             songCommands().forEach { (plugin, command) ->
                 MoreRow({ Icon(Icons.Rounded.Extension, contentDescription = null) }, command.title) { act(then = true) { core.runPluginCommand(plugin, command.id, listOf(song.id)) } }
             }
@@ -1828,13 +1829,13 @@ private fun PlayerMoreSheet(
     val playerPart: @Composable (Dp) -> Unit = { top ->
         Text("Look", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 10.dp, top = top))
         Segments(BigLooks.map { lookName(it) }, BigLooks.indexOf(bigLook), 40.dp, Modifier.padding(top = 6.dp, bottom = 4.dp)) { onLook(BigLooks[it]) }
-        MoreRow({ Text("A-B", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }, "A-B loop", loopText) { act(work = onLoop) }
-        if (mine) MoreRow({ Icon(Icons.Rounded.Speed, contentDescription = null) }, "Speed and pitch", speed) { act(then = true) { Ui.sheet.value = Sheet.SpeedPitch } }
+        MoreRow({ Text("A-B", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }, "A-B loop", loopText, rest = restNote(Tool.AbLoop)) { act(work = onLoop) }
+        if (mine) MoreRow({ Icon(Icons.Rounded.Speed, contentDescription = null) }, "Speed and pitch", speed, rest = restNote(Tool.Speed)) { act(then = true) { Ui.sheet.value = Sheet.SpeedPitch } }
         MoreRow({ Icon(Icons.Rounded.Fullscreen, contentDescription = null) }, "Full screen") { act(work = onFull) }
         // Nothing is lost: where the pill of tools is not on the screen, its rows stay here.
         if (!tools) {
             MoreRow({ Icon(Icons.Rounded.Bedtime, contentDescription = null) }, "Sleep timer", sleepText) { act(then = true, work = onSleep) }
-            MoreRow({ Icon(Icons.Rounded.Cast, contentDescription = null) }, "Play on", speaker) { act(then = true, work = onPlayOn) }
+            MoreRow({ Icon(Icons.Rounded.Cast, contentDescription = null) }, "Play on", speaker, rest = restNote(Tool.Speakers)) { act(then = true, work = onPlayOn) }
         }
     }
     GlassSheet(onDismissRequest = onDismiss, sheetState = state, art = song.artwork, maxWidth = if (twoColumns) 720.dp else androidx.compose.material3.BottomSheetDefaults.SheetMaxWidth) {
@@ -1891,7 +1892,24 @@ private fun MorePill(icon: ImageVector, label: String, job: String, modifier: Mo
 
 /** A plain row of More: an icon, the words, and at the right what it is set to. */
 @Composable
-private fun MoreRow(icon: @Composable () -> Unit, label: String, value: String? = null, onClick: () -> Unit) {
+private fun MoreRow(icon: @Composable () -> Unit, label: String, value: String? = null, rest: String? = null, onClick: () -> Unit) {
+    // A tool the playing song cannot use rests: greyed, with its one quiet line (Resting.kt).
+    if (rest != null) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(horizontal = 10.dp).semantics(mergeDescendants = true) {},
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            Box(Modifier.size(28.dp).alpha(0.45f), contentAlignment = Alignment.Center) {
+                CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)) { icon() }
+            }
+            Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
+                Text(label, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f))
+                Text(rest, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        return
+    }
     Row(
         Modifier
             .fillMaxWidth()
@@ -2277,7 +2295,7 @@ private fun Disc(modifier: Modifier) {
  */
 @Composable
 private fun BigLyrics(song: Song, position: () -> Double, time: () -> Unit, onHas: (Boolean) -> Unit, none: @Composable () -> Unit) {
-    val load = rememberLoaded(song.id) { if (song.onComputer()) null else lyrics(song.id) }
+    val load = rememberLoaded(song.id) { if (song.onComputer()) null else lyrics(song.id)?.forItem(song.id) }
     val found by load
     val has = found?.let { it.lines.isNotEmpty() || it.plain.isNotBlank() } == true
     // The player shows the song small at the top only while the words take the cover's place.
@@ -2311,6 +2329,9 @@ private fun OnComputerChip(modifier: Modifier = Modifier) {
 private fun SeekBar(position: Double, duration: Double, playing: Boolean, heights: List<Float> = emptyList(), format: String = "") {
     var held by remember { mutableStateOf<Float?>(null) }
     val length = duration.coerceAtLeast(1.0).toFloat()
+    // A length not known (a source that does not say, until its player does): no time and no
+    // knob, never "0:00", and nothing to seek on.
+    val unknown = duration <= 0.0
     // Where it was just sent: shown until the player is there (a moment later, at its next
     // report), so the bar does not jump back to the old place first.
     var sought by remember { mutableStateOf<Float?>(null) }
@@ -2320,9 +2341,10 @@ private fun SeekBar(position: Double, duration: Double, playing: Boolean, height
             sought = null
         }
     }
-    val at = (position.toFloat() / length).coerceIn(0f, 1f)
+    val at = if (unknown) 0f else (position.toFloat() / length).coerceIn(0f, 1f)
     val shown = held ?: sought?.takeIf { kotlin.math.abs(at - it) * length >= 1.5f } ?: at
     fun seekTo(fraction: Float) {
+        if (unknown) return
         sought = fraction.coerceIn(0f, 1f)
         Controls.seek(sought!! * length.toDouble())
     }
@@ -2372,7 +2394,7 @@ private fun SeekBar(position: Double, duration: Double, playing: Boolean, height
             if (held == null && !focused || heights.isNotEmpty()) {
                 ProgressLine(shown, playing, accent, Color.White.copy(alpha = 0.24f), heights = heights)
                 // A line (thin or thick) has a small white handle where the song is.
-                if (style == SeekStyle.Line || style == SeekStyle.Thick) {
+                if (!unknown && (style == SeekStyle.Line || style == SeekStyle.Thick)) {
                     androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(20.dp)) {
                         val w = 6.dp.toPx()
                         val x = (shown * size.width - w / 2).coerceIn(0f, (size.width - w).coerceAtLeast(0f))
@@ -2391,7 +2413,7 @@ private fun SeekBar(position: Double, duration: Double, playing: Boolean, height
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val faint = Color.White.copy(alpha = 0.62f)
-            Text(time((shown * length).toDouble()), style = MaterialTheme.typography.labelMedium, color = faint)
+            if (!unknown) Text(time((shown * length).toDouble()), style = MaterialTheme.typography.labelMedium, color = faint)
             Spacer(Modifier.weight(1f))
             if (format.isNotBlank()) {
                 Text(format, style = MaterialTheme.typography.labelMedium, color = faint, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 8.dp).weight(1f, fill = false))
@@ -2411,7 +2433,7 @@ private fun LyricsPanel(song: Song, position: () -> Double, compact: Boolean = f
     val lyricsLoad = rememberLoaded(song.id, retry) {
         if (song.onComputer()) {
             pcLyrics(fyi.nnx.needle.core.PcSong(song.id.removePrefix(PcPrefix), song.title, song.artist, song.album, song.duration, song.format, song.artwork))
-        } else lyrics(song.id)
+        } else lyrics(song.id)?.forItem(song.id)
     }
     val lyrics by lyricsLoad
     val lines = lyrics?.lines.orEmpty()

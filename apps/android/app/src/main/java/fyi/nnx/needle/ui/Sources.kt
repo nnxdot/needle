@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.core.net.toUri
 import java.util.concurrent.ConcurrentHashMap
 
 /*
@@ -265,7 +266,7 @@ fun openInBrowser(url: String) {
     if (!url.startsWith("https://")) return
     tryOpen("browser") {
         NeedleApp.instance.startActivity(
-            android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+            android.content.Intent(android.content.Intent.ACTION_VIEW, url.toUri())
                 .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
         )
     }
@@ -366,3 +367,16 @@ suspend fun followSources() {
 
 /** Off the main thread, then back on it. */
 suspend fun <T> offMain(work: () -> T): Result<T> = withContext(Dispatchers.IO) { runCatching(work) }
+
+// ---------- What the playing item shows (DESIGN part 14)
+
+/**
+ * A lyrics answer as the player shows it: dropped when it is for another item than `id` (an
+ * answer that came after the next song started), and its lines lit only when it is `timed`.
+ * The computer's lyrics (shown on the phone) keep their lines as they come.
+ */
+fun fyi.nnx.needle.core.Lyrics.forItem(id: String, onComputer: Boolean = false): fyi.nnx.needle.core.Lyrics? {
+    if (itemId.isNotEmpty() && itemId != id) return null
+    if (onComputer || timed || lines.isEmpty()) return this
+    return copy(plain = plain.ifBlank { lines.joinToString("\n") { it.text } }, lines = emptyList())
+}

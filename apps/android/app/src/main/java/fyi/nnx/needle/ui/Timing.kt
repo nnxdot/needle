@@ -96,7 +96,9 @@ fun TimingScreen(songId: String) {
             val canSave = remember(version, t) { t?.changed() == true }
             TextButton(enabled = canSave, onClick = {
                 val timed = t ?: return@TextButton
-                libraryWrite({ core.saveLyricTimer(songId, timed) }, { showMessage(it.message ?: "Could not save them") }) { saved ->
+                // An edit saves to whose lyrics show (a video showing its song's: the song's).
+                val owner = lyrics?.belongsTo?.ifEmpty { null } ?: songId
+                libraryWrite({ core.saveLyricTimer(owner, timed) }, { showMessage(it.message ?: "Could not save them") }) { saved ->
                     showMessage(if (saved) "Saved the timed lyrics" else "Nothing was tapped yet")
                 }
             }) { Text("Save") }

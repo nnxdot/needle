@@ -107,6 +107,8 @@ fun PluginsScreen(open: (Route) -> Unit) {
                 }) { Text("Add Needle's plugins") }
             }
         }
+        // A plugin from a link: look, say yes, install (turned off); and Update now.
+        item { PluginLinks {} }
         if (plugins != null && plugins.isEmpty()) {
             item { Text("No plugins yet.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = Edge)) }
         }
@@ -430,6 +432,8 @@ private fun ServerSignIn(plugin: PluginItem) {
 fun MusicServers() {
     val servers = rememberPlugins()?.filter { it.builtIn && it.source != null } ?: return
     servers.forEach { ServerSection(it) }
+    // Apple Music: one row beside the servers', in the same shape.
+    AppleMusicRow()
 }
 
 /** What one server's songs take on this phone: its count of songs and their size, in words. */

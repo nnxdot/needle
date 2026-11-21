@@ -353,10 +353,15 @@ fun SongFileRows(song: Song, act: (Boolean, () -> Unit) -> Unit, row: @Composabl
         val kept by androidx.compose.runtime.produceState<Boolean?>(null, song.id) {
             value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { core.isKept(song.id) }.getOrDefault(false) }
         }
+        // A stream-only source's song may not be kept or saved: the core says so, and the rows
+        // are not offered (none of Needle's own rule).
+        val (keep, save) = keepAndSave(song.id) ?: (false to false)
         kept?.let { k ->
-            row(Icons.Rounded.DownloadForOffline, if (k) "Stop keeping on this phone" else "Keep on this phone") { act(false) { keepOffline(listOf(song.id), !k) } }
+            fileRows(keep, save, k).forEach { label ->
+                if (label == "Save to my music") row(Icons.Rounded.SaveAlt, label) { act(false) { saveToMusic(listOf(song.id)) } }
+                else row(Icons.Rounded.DownloadForOffline, label) { act(false) { keepOffline(listOf(song.id), !k) } }
+            }
         }
-        row(Icons.Rounded.SaveAlt, "Save to my music") { act(false) { saveToMusic(listOf(song.id)) } }
     } else {
         row(Icons.Rounded.Edit, "Edit tags") { act(true) { Ui.sheet.value = Sheet.EditTags(listOf(song.id)) } }
     }
@@ -513,8 +518,8 @@ fun PlaylistSheet(
             }
         }
         // One the server lets you only read keeps its name and songs: no Edit, order, or Delete.
-        if (!detail.readOnly) MenuGroup {
-            MenuRow(Icons.Rounded.Edit, "Edit") { act.after { Ui.sheet.value = Sheet.EditPlaylist(detail.id) } }
+        if (!detail.readOnly && (detail.canRename || onArrange != null)) MenuGroup {
+            if (detail.canRename) MenuRow(Icons.Rounded.Edit, "Edit") { act.after { Ui.sheet.value = Sheet.EditPlaylist(detail.id) } }
             if (onArrange != null) MenuRow(Icons.Rounded.SwapVert, "Put in order") { act(onArrange) }
         }
         MenuGroup {
@@ -522,7 +527,7 @@ fun PlaylistSheet(
             MenuRow(Icons.Rounded.GridView, "Use its songs' covers") { act(onCovers) }
             MenuRow(Icons.Rounded.IosShare, "Export as a playlist file") { act(onExport) }
         }
-        if (!detail.readOnly) MenuGroup {
+        if (!detail.readOnly && detail.canDelete) MenuGroup {
             MenuRow(Icons.Rounded.Delete, "Delete playlist", tint = MaterialTheme.colorScheme.error) { act(onDelete) }
         }
     }

@@ -60,7 +60,7 @@ class AmTestActivity : ComponentActivity() {
         ) {
             askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
-        if (AmTest.token.isNotEmpty()) AmTest.ensure(this)
+        AmTest.ensure(this)
         setContent {
             val dark = isSystemInDarkTheme()
             MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
@@ -91,7 +91,7 @@ class AmTestActivity : ComponentActivity() {
                 delay(250)
             }
         }
-        val hasToken = AmTest.token.isNotEmpty()
+        val hasToken = AmTest.hasToken
         val webViewVersion = remember(player) { player?.webViewVersion() ?: "" }
 
         Column(

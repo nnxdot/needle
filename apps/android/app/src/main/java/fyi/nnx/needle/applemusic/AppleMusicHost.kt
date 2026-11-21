@@ -39,6 +39,8 @@ data class AppleMusicView(
  * configured again (after a crash too), and registered again so a song goes on where it was.
  * Nothing in Needle may call `WebView.pauseTimers` (it stops every web view of the app).
  */
+// It holds the application's context only (never an activity's), for the life of the app.
+@android.annotation.SuppressLint("StaticFieldLeak")
 object AppleMusicHost : OutsidePlayerHost {
     const val PLAYER = "apple-music"
 

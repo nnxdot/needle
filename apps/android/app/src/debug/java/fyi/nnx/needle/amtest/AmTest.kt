@@ -22,8 +22,8 @@ import kotlinx.coroutines.launch
  * beside Needle's playback service. Main thread only.
  */
 internal object AmTest {
-    /** The developer token for tests, put in by Gradle (debug only); empty without the file. */
-    val token: String get() = BuildConfig.AM_TEST_TOKEN
+    /** The pass comes from Needle's token service when the page loads (none is in the build). */
+    const val hasToken = true
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
@@ -52,8 +52,14 @@ internal object AmTest {
             p.events.collect { e ->
                 when (e) {
                     // Configured on every new page (after a crash too).
-                    AppleMusicEvent.PageLoaded -> if (token.isNotEmpty()) {
-                        p.configure(token, userToken, null, "Needle", BuildConfig.VERSION_NAME)
+                    AppleMusicEvent.PageLoaded -> scope.launch {
+                        // The test screen is a sign-in the owner asked for: the gate opens for it.
+                        val pass = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                            fyi.nnx.needle.applemusic.AppleMusicToken.gate.signingIn = true
+                            fyi.nnx.needle.applemusic.AppleMusicToken.developerToken(false)
+                        }
+                        if (pass != null) p.configure(pass, userToken, null, "Needle", BuildConfig.VERSION_NAME)
+                        else _problem.value = "No pass from Needle's token service."
                     }
                     is AppleMusicEvent.Authorized -> userToken = e.userToken
                     AppleMusicEvent.SignedOut -> userToken = null

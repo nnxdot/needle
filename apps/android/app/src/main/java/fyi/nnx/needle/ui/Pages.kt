@@ -717,7 +717,7 @@ fun PlaylistScreen(route: Route.Playlist, open: (Route) -> Unit) {
     val wide = isWide()
     // No Play or Shuffle for a playlist with nothing in it (its menu still edits it).
     val buttons: (@Composable () -> Unit)? = if (d == null || list.isEmpty()) null else {
-        { PlayRow(list, inline = wide) { if (!readOnly) RoundAction(Icons.Rounded.Edit, "Edit") { Ui.sheet.value = Sheet.EditPlaylist(d.id) } } }
+        { PlayRow(list, inline = wide) { if (!readOnly && d.canRename) RoundAction(Icons.Rounded.Edit, "Edit") { Ui.sheet.value = Sheet.EditPlaylist(d.id) } } }
     }
     DetailFrame(art, name, { state.headerScroll() }, { menu = true }) {
         LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(bottom = 32.dp + LocalBottomInset.current)) {
@@ -763,13 +763,14 @@ fun PlaylistScreen(route: Route.Playlist, open: (Route) -> Unit) {
                     }
                 }
             }
-            songList(list, playing, open, numbered = false, remove = if (d?.rule == null && !readOnly) { i ->
+            // A playlist on a service: only what the service allows (Apple Music takes adds only).
+            songList(list, playing, open, numbered = false, remove = if (d?.rule == null && !readOnly && d?.canRemoveSongs != false) { i ->
                 if (!writing) d?.positions?.getOrNull(i)?.let { position ->
                     writing = true
                     val song = d.songs.getOrNull(i)?.id.orEmpty()
                     libraryWrite({ core.removeFromPlaylist(route.id, position, song) }, { writing = false; showMessage(it.message ?: "Could not remove it") }, written)
                 }
-            } else null, reorder = if (d?.rule == null && !readOnly && arranging) reorder else null)
+            } else null, reorder = if (d?.rule == null && !readOnly && d?.canReorder != false && arranging) reorder else null)
         }
         if (menu && d != null) PlaylistSheet(
             d, art,
@@ -777,7 +778,7 @@ fun PlaylistScreen(route: Route.Playlist, open: (Route) -> Unit) {
             onPicture = { tryOpen("file picker") { picture.launch(arrayOf("image/*")) } },
             onCovers = { libraryWrite({ core.setPlaylistPicture(d.id, null) }) },
             onExport = { tryOpen("file picker") { export.launch("${d.name}.m3u8") } },
-            onArrange = if (d.rule == null && !readOnly && list.size > 1) ({ arranging = true }) else null,
+            onArrange = if (d.rule == null && !readOnly && d.canReorder && list.size > 1) ({ arranging = true }) else null,
         ) { menu = false }
     }
     if (deleting && d != null && !readOnly) {

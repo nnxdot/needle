@@ -284,14 +284,24 @@ private fun AddToPlaylistSheet(ids: List<String>) {
             }
             LazyColumn(Modifier.heightIn(max = 420.dp)) {
                 // Not one that picks its own songs, nor one the server lets you only read.
-                items(playlists.orEmpty().filter { !it.smart && !it.readOnly }, key = { it.id }) { playlist ->
+                // Nor one on a service that takes no songs from here (its own flags).
+                items(playlists.orEmpty().filter { !it.smart && !it.readOnly && it.canAddSongs }, key = { it.id }) { playlist ->
                     Row(
                         Modifier.fillMaxWidth().clickable {
-                            libraryWrite({ core.addToPlaylist(playlist.id, ids) }, { showMessage(it.message ?: "Could not add it") }) { saved ->
-                                tellSaved(playlist.id, saved, "Added to ${playlist.name}")
-                                refreshLibrary()
-                            }
                             Ui.sheet.value = null
+                            NeedleApp.instance.scope.launch(kotlinx.coroutines.Dispatchers.Main) {
+                                // A playlist that lives on a service (Apple Music, Navidrome) holds
+                                // only that service's songs: the core's one plain line, if it says no.
+                                val refused = withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { core.playlistRefuses(playlist.id, ids) }.getOrNull() }
+                                if (refused != null) {
+                                    showMessage(refused)
+                                    return@launch
+                                }
+                                libraryWrite({ core.addToPlaylist(playlist.id, ids) }, { showMessage(it.message ?: "Could not add it") }) { saved ->
+                                    tellSaved(playlist.id, saved, "Added to ${playlist.name}")
+                                    refreshLibrary()
+                                }
+                            }
                         }.padding(horizontal = Edge, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
