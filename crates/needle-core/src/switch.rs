@@ -91,9 +91,12 @@ impl SwitchControl {
     /// Give the output the other version (ready: see [`Prepared::ready`]); it blends in at its
     /// start place.
     pub fn hand(&self, prepared: &mut Prepared) {
-        let Some(incoming) = prepared.incoming.take() else {
+        let Some(mut incoming) = prepared.incoming.take() else {
             return;
         };
+        // Its start, as the helper settled it once it was open.
+        incoming.same_place = prepared.shared.same_place.load(Ordering::SeqCst);
+        incoming.frame = prepared.shared.start_frame.load(Ordering::SeqCst);
         self.toward.store(true, Ordering::SeqCst);
         self.wanted.store(incoming.number, Ordering::SeqCst);
         *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(incoming);
@@ -165,6 +168,24 @@ struct Shared {
     stop: AtomicBool,
     /// The helper has sent everything it will (the decoder is in the pieces).
     finished: AtomicBool,
+    /// Where it starts, as the helper settled it once open: lined up with the heard version's
+    /// place (else its beginning), and its first frame.
+    same_place: AtomicBool,
+    start_frame: AtomicU64,
+    /// Its real length once open, in µs (0: the stream did not say).
+    length_us: AtomicU64,
+}
+
+/// Where the other version starts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Start {
+    /// At this second, lined up with the heard version (the two are the same length).
+    Same(f64),
+    /// At its beginning (the lengths differ).
+    Beginning,
+    /// Its length is not known before it opens: at `at` when its real length is within 2 s of
+    /// `length` (the heard version's), else at its beginning.
+    Decide { at: f64, length: f64 },
 }
 
 /// The other version, opening and decoding ahead on a helper thread.
@@ -186,6 +207,18 @@ impl Prepared {
         self.number
     }
 
+    /// Once ready: it is lined up with the heard version's place (else it starts at its
+    /// beginning).
+    pub fn same_place(&self) -> bool {
+        self.shared.same_place.load(Ordering::SeqCst)
+    }
+
+    /// Once ready: its real length, when its stream said one.
+    pub fn length(&self) -> Option<f64> {
+        let us = self.shared.length_us.load(Ordering::SeqCst);
+        (us > 0).then(|| us as f64 / 1e6)
+    }
+
     /// Whether the other version is ready to blend in (or why it cannot start).
     pub fn ready(&self) -> Readiness {
         let mut status = self.shared.status.lock().unwrap_or_else(|e| e.into_inner());
@@ -201,12 +234,13 @@ impl Prepared {
     }
 }
 
-/// Open the other version on a helper thread (`open`), put it at `at` seconds (`None`: its
-/// beginning), make it `channels` × `rate` with its own `gain`, and decode ahead.
+/// Open the other version on a helper thread (`open`), put it at its start place (`start`;
+/// decided once open when its length was not known), make it `channels` × `rate` with its own
+/// `gain`, and decode ahead.
 pub fn prepare(
     number: u64,
     open: Box<dyn FnOnce() -> Result<Boxed> + Send>,
-    at: Option<f64>,
+    start: Start,
     channels: u16,
     rate: u32,
     gain: f32,
@@ -220,16 +254,19 @@ pub fn prepare(
         status: Mutex::new(Status::Opening),
         stop: AtomicBool::new(false),
         finished: AtomicBool::new(false),
+        same_place: AtomicBool::new(false),
+        start_frame: AtomicU64::new(0),
+        length_us: AtomicU64::new(0),
     });
-    let start = at.unwrap_or(0.).max(0.);
+    // Settled by the helper once open (see `SwitchControl::hand`).
     let incoming = Incoming {
         number,
         rx,
         shared: shared.clone(),
         buffer: VecDeque::new(),
         source: None,
-        same_place: at.is_some(),
-        frame: (start * rate as f64).round() as u64,
+        same_place: false,
+        frame: 0,
         sub: 0,
         channels,
     };
@@ -243,6 +280,32 @@ pub fn prepare(
                 return;
             }
         };
+        // Its real length (a fragmented MP4's from its index): it decides the start place
+        // when its length was not known before.
+        let length = source
+            .total_duration()
+            .map(|d| d.as_secs_f64())
+            .filter(|l| l.is_finite() && *l > 0.);
+        if let Some(length) = length {
+            helper
+                .length_us
+                .store((length * 1e6).round() as u64, Ordering::SeqCst);
+        }
+        let (same_place, start) = match start {
+            Start::Same(at) => (true, at.max(0.)),
+            Start::Beginning => (false, 0.),
+            Start::Decide { at, length: heard } => {
+                if length.is_some_and(|l| crate::video::same_length(l, heard)) {
+                    (true, at.max(0.))
+                } else {
+                    (false, 0.)
+                }
+            }
+        };
+        helper.same_place.store(same_place, Ordering::SeqCst);
+        helper
+            .start_frame
+            .store((start * rate as f64).round() as u64, Ordering::SeqCst);
         if start > 0.05
             && let Err(error) = source.try_seek(Duration::from_secs_f64(start))
         {
@@ -747,7 +810,14 @@ mod tests {
         let control = SwitchControl::new(1, RATE);
         let mut switch = Switch::new(ramp(1., 20), control.clone());
         assert!(take(&mut switch, 2000).iter().all(|s| *s >= 0.));
-        let mut prepared = prepare(1, Box::new(|| Ok(ramp(-1., 20))), Some(1.5), 1, RATE, 1.);
+        let mut prepared = prepare(
+            1,
+            Box::new(|| Ok(ramp(-1., 20))),
+            Start::Same(1.5),
+            1,
+            RATE,
+            1.,
+        );
         ready(&prepared);
         control.hand(&mut prepared);
         let out = take(&mut switch, 1000);
@@ -794,7 +864,14 @@ mod tests {
         let control = SwitchControl::new(1, RATE);
         let mut switch = Switch::new(ramp(1., 20), control.clone());
         take(&mut switch, 4000);
-        let mut prepared = prepare(2, Box::new(|| Ok(ramp(-1., 20))), None, 1, RATE, 1.);
+        let mut prepared = prepare(
+            2,
+            Box::new(|| Ok(ramp(-1., 20))),
+            Start::Beginning,
+            1,
+            RATE,
+            1.,
+        );
         ready(&prepared);
         control.hand(&mut prepared);
         let out = take(&mut switch, 1000);
@@ -812,7 +889,14 @@ mod tests {
         let mut switch = Switch::new(ramp(1., 20), control.clone());
         take(&mut switch, 100);
         // Ready at 10 s (ahead): it waits for its place; the press lets it go.
-        let mut prepared = prepare(3, Box::new(|| Ok(ramp(-1., 20))), Some(10.), 1, RATE, 1.);
+        let mut prepared = prepare(
+            3,
+            Box::new(|| Ok(ramp(-1., 20))),
+            Start::Same(10.),
+            1,
+            RATE,
+            1.,
+        );
         ready(&prepared);
         control.hand(&mut prepared);
         let out = take(&mut switch, 200);
@@ -826,7 +910,14 @@ mod tests {
         assert_eq!(control.phase(), Phase::Idle);
         // In the blend: turned round, it ends on the old one.
         control.set_blend(1.);
-        let mut prepared = prepare(4, Box::new(|| Ok(ramp(-1., 20))), None, 1, RATE, 1.);
+        let mut prepared = prepare(
+            4,
+            Box::new(|| Ok(ramp(-1., 20))),
+            Start::Beginning,
+            1,
+            RATE,
+            1.,
+        );
         ready(&prepared);
         control.hand(&mut prepared);
         take(&mut switch, 400);
@@ -843,7 +934,14 @@ mod tests {
     fn the_other_version_seeks_after_the_switch() {
         let control = SwitchControl::new(1, RATE);
         let mut switch = Switch::new(ramp(1., 20), control.clone());
-        let mut prepared = prepare(5, Box::new(|| Ok(ramp(-1., 20))), Some(0.), 1, RATE, 1.);
+        let mut prepared = prepare(
+            5,
+            Box::new(|| Ok(ramp(-1., 20))),
+            Start::Same(0.),
+            1,
+            RATE,
+            1.,
+        );
         ready(&prepared);
         control.hand(&mut prepared);
         take(&mut switch, 1000);
@@ -854,10 +952,57 @@ mod tests {
         assert_eq!(control.offset(), 0.);
     }
 
+    /// A length not known before: decided once open, from the stream's own length.
+    #[test]
+    fn an_unknown_length_is_decided_once_open() {
+        // The heard version is 20 s; the other's stream says 20 s: the same place.
+        let control = SwitchControl::new(1, RATE);
+        let mut switch = Switch::new(ramp(1., 20), control.clone());
+        take(&mut switch, 2000);
+        let decide = Start::Decide {
+            at: 2.,
+            length: 20.5,
+        };
+        let mut prepared = prepare(7, Box::new(|| Ok(ramp(-1., 20))), decide, 1, RATE, 1.);
+        ready(&prepared);
+        assert!(prepared.same_place());
+        assert_eq!(prepared.length(), Some(20.));
+        control.hand(&mut prepared);
+        take(&mut switch, 1000);
+        assert!(control.completed(7));
+        assert!(control.offset().abs() < 1e-9, "the same place");
+        // 60 s against 20 s: its beginning.
+        let control = SwitchControl::new(1, RATE);
+        let mut switch = Switch::new(ramp(1., 20), control.clone());
+        take(&mut switch, 2000);
+        let decide = Start::Decide {
+            at: 2.,
+            length: 60.,
+        };
+        let mut prepared = prepare(8, Box::new(|| Ok(ramp(-1., 20))), decide, 1, RATE, 1.);
+        ready(&prepared);
+        assert!(!prepared.same_place());
+        control.hand(&mut prepared);
+        take(&mut switch, 1000);
+        assert!(control.completed(8));
+        assert!(
+            control.offset() < -1.5,
+            "from its beginning: {}",
+            control.offset()
+        );
+    }
+
     /// The other version that cannot open says why.
     #[test]
     fn a_failed_open_is_told() {
-        let prepared = prepare(6, Box::new(|| anyhow::bail!("refused")), None, 1, RATE, 1.);
+        let prepared = prepare(
+            6,
+            Box::new(|| anyhow::bail!("refused")),
+            Start::Beginning,
+            1,
+            RATE,
+            1.,
+        );
         let start = Instant::now();
         loop {
             match prepared.ready() {

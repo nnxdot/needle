@@ -1,0 +1,16 @@
+{"next": "/v1/me/library/songs?offset=2",
+ "data": [
+  {"id": "i.NoCatalogId", "type": "library-songs", "href": "/v1/me/library/songs/i.NoCatalogId",
+   "attributes": {"name": "Creep", "artistName": "", "albumName": "Pablo Honey", "durationInMillis": 238640, "genreNames": [], "hasLyrics": true,
+    "playParams": {"id": "i.NoCatalogId", "kind": "song", "isLibrary": true}},
+   "relationships": {"catalog": {"href": "/v1/me/library/songs/i.NoCatalogId/catalog", "data": [
+    {"id": "1097862231", "type": "songs", "href": "/v1/catalog/us/songs/1097862231",
+     "attributes": {"name": "Creep", "artistName": "Radiohead", "albumName": "Pablo Honey", "isrc": "GBAYE9200070",
+      "artwork": {"url": "https://is1-ssl.mzstatic.com/image/thumb/Music/example-creep.png/{w}x{h}bb.jpg", "width": 4000, "height": 4000},
+      "url": "https://music.apple.com/us/album/creep/1097862062?i=1097862231",
+      "playParams": {"id": "1097862231", "kind": "song"}}}]}}},
+  {"id": "i.Brought", "type": "library-songs", "href": "/v1/me/library/songs/i.Brought",
+   "attributes": {"name": "A Song From A Disc", "artistName": "Someone", "durationInMillis": 200000, "genreNames": [], "hasLyrics": false,
+    "playParams": {"id": "i.Brought", "kind": "song", "isLibrary": true}},
+   "relationships": {"catalog": {"href": "/v1/me/library/songs/i.Brought/catalog", "data": []}}}
+ ]}

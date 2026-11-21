@@ -1,0 +1,13 @@
+{"data": [
+  {"id": "l.gACheFi", "type": "library-albums", "href": "/v1/me/library/albums/l.gACheFi",
+   "attributes": {"artistName": "Radiohead", "genreNames": ["Alternative"], "name": "OK Computer", "releaseDate": "1997-05-21", "trackCount": 1,
+    "dateAdded": "2024-01-02T10:00:00Z", "playParams": {"id": "l.gACheFi", "kind": "album", "isLibrary": true}},
+   "relationships": {
+    "catalog": {"href": "/v1/me/library/albums/l.gACheFi/catalog", "data": [
+     {"id": "1097861387", "type": "albums", "href": "/v1/catalog/us/albums/1097861387",
+      "attributes": {"artistName": "Radiohead", "name": "OK Computer", "url": "https://music.apple.com/us/album/ok-computer/1097861387",
+       "artwork": {"url": "https://is1-ssl.mzstatic.com/image/thumb/Music/example-okc.png/{w}x{h}bb.jpg", "width": 3000, "height": 3000}}}]},
+    "tracks": {"href": "/v1/me/library/albums/l.gACheFi/tracks", "data": [
+     {"id": "i.8WRRgDZTZkZ9Ab", "type": "library-songs", "attributes": {"name": "Airbag", "artistName": "Radiohead", "albumName": "OK Computer", "trackNumber": 1, "durationInMillis": 284000,
+      "playParams": {"id": "i.8WRRgDZTZkZ9Ab", "kind": "song", "isLibrary": true, "catalogId": "1097861700"}}}]}}}
+ ]}
