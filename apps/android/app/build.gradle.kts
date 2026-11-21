@@ -31,6 +31,7 @@ android {
 
     buildTypes {
         debug {
+            buildConfigField("boolean", "TEST_LOG", "true")
             // -PneedleIdSuffix=.dev: a build that installs beside Needle from the website, which
             // has another signature.
             providers.gradleProperty("needleIdSuffix").orNull?.let {
@@ -42,6 +43,23 @@ android {
         }
         release {
             isMinifyEnabled = false
+            buildConfigField("boolean", "TEST_LOG", "false")
+        }
+        // A test build for real phones (DESIGN part 17): as release builds it (not debuggable,
+        // the same compiler settings), signed with the DEBUG key (never the release key),
+        // without src/debug (the AM test screen, the demo data, the test files). With
+        // -PneedleIdSuffix=.dev it installs beside Needle as "Needle test". Its only extra: the
+        // NeedleVideo log lines (TEST_LOG), for the numbers.
+        create("preview") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            isDebuggable = false
+            matchingFallbacks += listOf("release")
+            buildConfigField("boolean", "TEST_LOG", "true")
+            providers.gradleProperty("needleIdSuffix").orNull?.let {
+                applicationIdSuffix = it
+                manifestPlaceholders["appName"] = "Needle test"
+            }
         }
     }
 

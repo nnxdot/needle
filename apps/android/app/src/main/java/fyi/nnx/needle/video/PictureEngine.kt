@@ -375,7 +375,7 @@ class PictureEngine(
 
         /** Debug builds: one line to the log (`adb logcat -s NeedleVideo`). */
         fun note(line: String) {
-            if (BuildConfig.DEBUG) Log.i("NeedleVideo", line)
+            if (BuildConfig.TEST_LOG) Log.i("NeedleVideo", line)
         }
     }
 }
