@@ -146,41 +146,46 @@ impl AppView {
         let playing = self.playback.playing;
         let repeat = self.playback.repeat;
         let look = self.now_look();
+        // A music video's picture fills the screen; the words and controls rest over its foot.
+        let video = self.big_look() == "video";
         // Beside the cover: what plays next, or the lyrics.
-        let queue_side = self.immersive_queue && w >= 900.;
-        let lyrics = queue_side || self.immersive_lyrics && self.has_lyrics() && w >= 900.;
+        let queue_side = self.immersive_queue && w >= 900. && !video;
+        let lyrics =
+            queue_side || self.immersive_lyrics && self.has_lyrics() && w >= 900. && !video;
         // The visualizer (its button, or the Visualizer look) fills the cover's place, as on
         // the Mac and the phones, over the immersive cover too.
         let light = (self.visualizer || self.big_look() == "visualizer")
             && self.motion_allowed()
-            && current.is_some();
+            && current.is_some()
+            && !video;
         // Settings > Appearance > Immersive cover, for a song with a cover of its own.
         let moving = current.as_ref().and_then(|c| self.moving_cover(&c.track));
-        let (cover_layer, cover_side, tone) = match (self.settings.immersive_cover && !light)
-            .then(|| {
-                moving
-                    .clone()
-                    .or_else(|| current.as_ref().and_then(|c| c.track.artwork.clone()))
-            })
-            .flatten()
-        {
-            Some(path) => {
-                let widest = if lyrics { w * 0.5 } else { w };
-                let (layer, side, tone) = super::now_playing::immersive_cover(
-                    &path,
-                    moving.is_some(),
-                    look.as_ref(),
-                    w,
-                    h,
-                    widest,
-                    380.,
-                    p.dark,
-                    !lyrics,
-                );
-                (Some(layer), Some(side), Some(tone))
-            }
-            None => (None, None, None),
-        };
+        let (cover_layer, cover_side, tone) =
+            match (self.settings.immersive_cover && !light && !video)
+                .then(|| {
+                    moving
+                        .clone()
+                        .or_else(|| current.as_ref().and_then(|c| c.track.artwork.clone()))
+                })
+                .flatten()
+            {
+                Some(path) => {
+                    let widest = if lyrics { w * 0.5 } else { w };
+                    let (layer, side, tone) = super::now_playing::immersive_cover(
+                        &path,
+                        moving.is_some(),
+                        look.as_ref(),
+                        w,
+                        h,
+                        widest,
+                        380.,
+                        p.dark,
+                        !lyrics,
+                    );
+                    (Some(layer), Some(side), Some(tone))
+                }
+                None => (None, None, None),
+            };
 
         // The controls rest out of sight while the music plays and the pointer is still.
         let shown = !playing || self.immersive_moved.elapsed() < IDLE;
@@ -217,6 +222,16 @@ impl AppView {
             .detach();
         }
         let fade = move |el: Div, _: &'static str, _: &App| el.opacity(strength);
+        let video_layer = video.then(|| {
+            let stage = self.video_stage(w, h, 0., window, cx);
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(stage)
+        });
 
         let left_w = if lyrics { w * 0.44 } else { w };
         let art = if lyrics {
@@ -279,11 +294,12 @@ impl AppView {
                             .truncate()
                             .text_size(px(if lyrics { 16. } else { 19. }))
                             .text_color(p.ink_2)
-                            .child(format!(
-                                "{} · {}",
-                                track.display_artist(),
-                                track.display_album()
-                            )),
+                            .child(if needle_core::video::is_video(track) {
+                                // A video has no album.
+                                track.display_artist().to_string()
+                            } else {
+                                format!("{} · {}", track.display_artist(), track.display_album())
+                            }),
                     )
                     .child(faint(quality(track), cx).mt_1())
             }
@@ -397,47 +413,49 @@ impl AppView {
             .right(px(24.))
             .flex()
             .gap_2()
-            .child(
-                icon_button(
-                    "imm-visualizer",
-                    "wave",
-                    if light {
-                        "Hide the visualizer"
-                    } else {
-                        "Show the visualizer"
-                    },
-                )
-                .when(light, |b| b.text_color(p.accent))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if light {
-                        this.visualizer = false;
-                        if this.settings.big_look == "visualizer" {
-                            this.settings.big_look = "cover".into();
-                            this.persist_settings();
+            .when(!video, |el| {
+                el.child(
+                    icon_button(
+                        "imm-visualizer",
+                        "wave",
+                        if light {
+                            "Hide the visualizer"
+                        } else {
+                            "Show the visualizer"
+                        },
+                    )
+                    .when(light, |b| b.text_color(p.accent))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if light {
+                            this.visualizer = false;
+                            if this.settings.big_look == "visualizer" {
+                                this.settings.big_look = "cover".into();
+                                this.persist_settings();
+                            }
+                        } else {
+                            this.visualizer = true;
                         }
-                    } else {
-                        this.visualizer = true;
-                    }
-                    cx.notify();
-                })),
-            )
-            .child(
-                icon_button(
-                    "imm-queue",
-                    "queue",
-                    if self.immersive_queue {
-                        "Hide what plays next"
-                    } else {
-                        "Show what plays next"
-                    },
+                        cx.notify();
+                    })),
                 )
-                .when(self.immersive_queue, |b| b.text_color(p.accent))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.immersive_queue = !this.immersive_queue;
-                    cx.notify();
-                })),
-            )
-            .when(self.has_lyrics(), |el| {
+                .child(
+                    icon_button(
+                        "imm-queue",
+                        "queue",
+                        if self.immersive_queue {
+                            "Hide what plays next"
+                        } else {
+                            "Show what plays next"
+                        },
+                    )
+                    .when(self.immersive_queue, |b| b.text_color(p.accent))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.immersive_queue = !this.immersive_queue;
+                        cx.notify();
+                    })),
+                )
+            })
+            .when(self.has_lyrics() && !video, |el| {
                 el.child(
                     icon_button(
                         "imm-lyrics",
@@ -494,6 +512,7 @@ impl AppView {
             .flex_col()
             // Immersive: the words and controls over the cover's foot.
             .map(|el| match cover_side {
+                _ if video => el.w(px(w)).justify_end().items_center().pb(px(48.)),
                 Some(side) => el.w(px(side)).justify_end().items_center().pb(px(64.)),
                 None => el
                     .w(px(left_w))
@@ -507,8 +526,15 @@ impl AppView {
                     .flex_col()
                     .when(!lyrics || cover_side.is_some(), |el| el.items_center())
                     .gap_6()
-                    .when(cover_side.is_none(), |el| el.child(cover))
-                    .child(now)
+                    .when(cover_side.is_none() && !video, |el| el.child(cover))
+                    .map(|el| {
+                        // Over a video, the words rest with the controls.
+                        if video {
+                            el.child(fade(now, "imm-now", cx))
+                        } else {
+                            el.child(now)
+                        }
+                    })
                     .child(fade(controls, "imm-controls", cx)),
             );
 
@@ -523,6 +549,8 @@ impl AppView {
                 this.immersive_moved = Instant::now();
                 cx.notify();
             }))
+            // Over a video the pointer rests out of sight with the controls.
+            .when(video && !shown, |el| el.cursor(CursorStyle::None))
             .children(backdrop)
             .children(cover_layer)
             // Calm the backdrop so text stays readable over any cover.
@@ -537,6 +565,21 @@ impl AppView {
                     linear_color_stop(p.canvas.opacity(0.), 0.55),
                     linear_color_stop(p.canvas.opacity(0.55), 1.),
                 )))
+            })
+            .children(video_layer)
+            // Under the controls over a video: a shade at the foot, there only with them.
+            .when(video, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .opacity(strength)
+                        .bg(linear_gradient(
+                            180.,
+                            linear_color_stop(gpui::black().opacity(0.), 0.55),
+                            linear_color_stop(gpui::black().opacity(0.6), 1.),
+                        )),
+                )
             })
             .child(
                 div()

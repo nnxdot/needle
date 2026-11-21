@@ -9,9 +9,14 @@ use needle_core::model::{BIG_LOOKS, Track};
 const DEGREES_A_SECOND: f32 = 30.;
 
 impl AppView {
-    /// The look the big player shows now: the chosen one, or the cover when it cannot show
-    /// (no lyrics for the Lyrics look; Reduce motion for the visualizer).
+    /// The look the big player shows now: Video while a music video's picture shows (unless
+    /// the listener chose another look for it), else the chosen one, or the cover when it
+    /// cannot show (no lyrics for the Lyrics look; Reduce motion for the visualizer). The Video
+    /// look never changes the setting: a song after a video has the listener's own look.
     pub(super) fn big_look(&self) -> &'static str {
+        if self.video_look() {
+            return "video";
+        }
         let chosen = BIG_LOOKS
             .iter()
             .copied()
@@ -224,10 +229,18 @@ impl AppView {
             .into_any_element()
     }
 
-    /// The Look button: the look's icon; it steps to the next look.
+    /// The Look button: the look's icon; it steps to the next look. While a video plays, Video
+    /// is one of them: from Video to the listener's own look, and from the last look back to
+    /// Video.
     pub(super) fn look_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let now = self.settings.big_look.as_str();
+        let video = self.video_look();
+        let now = if video {
+            "video"
+        } else {
+            self.settings.big_look.as_str()
+        };
         let (icon, name) = match now {
+            "video" => ("video", "Video"),
             "record" => ("logo", "Record"),
             "lyrics" => ("lyrics", "Lyrics"),
             "visualizer" => ("wave", "Visualizer"),
@@ -239,10 +252,18 @@ impl AppView {
             format!("Look: {name}. Click for the next look."),
         )
         .on_click(cx.listener(|this, _, _, cx| {
+            if this.video_look() {
+                this.leave_video_look();
+                cx.notify();
+                return;
+            }
             let at = BIG_LOOKS
                 .iter()
                 .position(|l| *l == this.settings.big_look)
                 .unwrap_or(0);
+            if at + 1 == BIG_LOOKS.len() && this.playing_video().is_some() {
+                this.back_to_video_look();
+            }
             this.settings.big_look = BIG_LOOKS[(at + 1) % BIG_LOOKS.len()].into();
             this.persist_settings();
             cx.notify();

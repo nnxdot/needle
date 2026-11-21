@@ -76,6 +76,9 @@ mod thumbs;
 mod timing;
 mod tray;
 mod updates;
+#[cfg(windows)]
+mod video_engine;
+mod video_ui;
 mod visualizer;
 mod welcome;
 mod whats_new;
@@ -911,6 +914,8 @@ pub struct AppView {
     last_listen: Option<String>,
     /// Artwork found online after a track was queued, by track id.
     art_override: std::collections::HashMap<String, String>,
+    /// The playing music video's picture and look.
+    video: video_ui::VideoState,
     tag_session: TagSession,
     suggestions: Vec<query::Suggestion>,
     suggestion_active: Option<usize>,
@@ -1194,6 +1199,8 @@ impl AppView {
             settings.ambient = true;
         }
         let player = Player::new(library.clone());
+        // Music videos: what this app can do with a picture, and the clock it follows.
+        video_ui::start(&player);
         // The player's state holds the saved volume, which saving settings keeps.
         let playback = player.state();
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
@@ -1635,6 +1642,7 @@ impl AppView {
             stems: stems_ui::StemsState::new(cx),
             last_listen: None,
             art_override: Default::default(),
+            video: Default::default(),
             tag_session: TagSession::default(),
             suggestions: vec![],
             suggestion_active: None,
@@ -1872,6 +1880,7 @@ impl AppView {
         self.watch_sleep_timer();
         #[cfg(windows)]
         self.update_taskbar();
+        self.follow_video();
         if let Some(item) = self.playback.current.as_mut()
             && item.track.artwork.is_none()
             && let Some(path) = self.art_override.get(&item.track.id)

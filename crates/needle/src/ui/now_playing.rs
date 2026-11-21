@@ -328,6 +328,16 @@ impl AppView {
             look.as_ref().map_or(1., |l| l.strength(p.dark))
         };
         let cover_side = immersive.as_ref().map(|(_, side, _)| *side);
+        // The Video look: the picture letterboxed in the cover's place, larger than the cover.
+        let video_stage = (big_look == "video").then(|| {
+            self.video_stage(
+                (left_w - 120.).clamp(300., 1280.),
+                (h - 400.).clamp(160., 720.),
+                10.,
+                window,
+                cx,
+            )
+        });
         let (cover_layer, plain) = match immersive {
             Some((layer, _, _)) => (Some(layer), false),
             None => (None, true),
@@ -402,16 +412,20 @@ impl AppView {
                                 Some(side) => el.w(px(side)).flex_shrink_0().justify_end().pb_12(),
                                 None => el.flex_1().justify_center().px_12(),
                             })
-                            .when(cover_side.is_none() && big_look != "cover", |el| {
-                                el.child(self.look_stage(
-                                    big_look,
-                                    art,
-                                    left_w,
-                                    angle,
-                                    current.as_ref().map(|c| &c.track),
-                                    cx,
-                                ))
-                            })
+                            .children(video_stage)
+                            .when(
+                                cover_side.is_none() && big_look != "cover" && big_look != "video",
+                                |el| {
+                                    el.child(self.look_stage(
+                                        big_look,
+                                        art,
+                                        left_w,
+                                        angle,
+                                        current.as_ref().map(|c| &c.track),
+                                        cx,
+                                    ))
+                                },
+                            )
                             .when(cover_side.is_none() && big_look == "cover", |el| {
                                 el.child(
                                     div()
@@ -460,6 +474,8 @@ impl AppView {
                             .when(self.visualizer && big_look != "visualizer", |el| {
                                 el.child(self.visualizer_strip(art, 56., cx))
                             })
+                            // Song | Video, when the source knows the other version.
+                            .children(self.version_switch("big-version", cx))
                             .child(match &current {
                                 None => div()
                                     .flex()
@@ -505,24 +521,36 @@ impl AppView {
                                                             },
                                                         )),
                                                 )
-                                                .child(div().text_color(p.ink_3).child("·"))
-                                                .child(
-                                                    div()
-                                                        .id("big-album")
-                                                        .text_color(p.ink_2)
-                                                        .cursor_pointer()
-                                                        .hover(|s| s.underline())
-                                                        .child(track.display_album().to_string())
-                                                        .on_click(cx.listener(
-                                                            move |this, _, window, cx| {
-                                                                this.big = false;
-                                                                this.navigate(
-                                                                    album.clone(),
-                                                                    window,
-                                                                    cx,
-                                                                );
-                                                            },
-                                                        )),
+                                                // A video has no album.
+                                                .when(
+                                                    !needle_core::video::is_video(&track),
+                                                    |el| {
+                                                        el.child(
+                                                            div().text_color(p.ink_3).child("·"),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .id("big-album")
+                                                                .text_color(p.ink_2)
+                                                                .cursor_pointer()
+                                                                .hover(|s| s.underline())
+                                                                .child(
+                                                                    track
+                                                                        .display_album()
+                                                                        .to_string(),
+                                                                )
+                                                                .on_click(cx.listener(
+                                                                    move |this, _, window, cx| {
+                                                                        this.big = false;
+                                                                        this.navigate(
+                                                                            album.clone(),
+                                                                            window,
+                                                                            cx,
+                                                                        );
+                                                                    },
+                                                                )),
+                                                        )
+                                                    },
                                                 ),
                                         )
                                         .child(faint(quality(&track), cx))
@@ -873,8 +901,29 @@ impl AppView {
                                                     .child(item.track.title.clone()),
                                             )
                                             .child(
-                                                meta(item.track.display_artist().to_string(), cx)
-                                                    .truncate(),
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .when(
+                                                        super::video_ui::offered()
+                                                            && needle_core::video::is_video(
+                                                                &item.track,
+                                                            ),
+                                                        |el| {
+                                                            el.child(super::video_ui::video_sign(
+                                                                cx,
+                                                            ))
+                                                        },
+                                                    )
+                                                    .child(
+                                                        meta(
+                                                            item.track.display_artist().to_string(),
+                                                            cx,
+                                                        )
+                                                        .min_w_0()
+                                                        .truncate(),
+                                                    ),
                                             ),
                                     )
                                     .on_click(cx.listener(move |this, event: &ClickEvent, _, _| {

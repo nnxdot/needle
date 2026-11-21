@@ -102,9 +102,11 @@ impl AppView {
                     .items_center()
                     .gap(px(4.))
                     .children(right.iter().filter_map(|b| self.player_button(b, cx)))
-                    .when(buttons.len() < BUTTONS.len(), |el| {
-                        el.child(self.player_more(narrow, cx))
-                    }),
+                    // Also for Song | Video, which is a row of its menu.
+                    .when(
+                        buttons.len() < BUTTONS.len() || self.version_entry().is_some(),
+                        |el| el.child(self.player_more(narrow, cx)),
+                    ),
             )
     }
     /// The buttons in the bar now: the chosen ones, without the volume in a narrow window.
@@ -396,6 +398,10 @@ impl AppView {
         let shown = self.bar_buttons(narrow);
         let playing = self.playback.current.is_some();
         let mut entries = vec![];
+        // Song | Video: the other version of what plays.
+        if let Some(switch) = self.version_entry() {
+            entries.push(switch);
+        }
         for &(name, glyph_name, label) in BUTTONS.iter().filter(|b| !shown.contains(&b.0)) {
             let entry = match name {
                 "shuffle" if self.settings.shuffle_stays => Entry::item(
