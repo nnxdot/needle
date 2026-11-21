@@ -24,6 +24,7 @@ fn shape(name: &str) -> Option<String> {
         "queue" => "<path d='M3 6h14M3 12h10M3 18h7'/><path d='M16 14.5v6.5l5-3.2z' fill='currentColor'/>".into(),
         "songs" => "<path d='M9 18V5l11-2v13'/><circle cx='6' cy='18' r='3'/><circle cx='17' cy='16' r='3'/>".into(),
         "albums" => "<circle cx='12' cy='12' r='9'/><circle cx='12' cy='12' r='2.5'/>".into(),
+        "video" => "<rect x='2.5' y='5' width='19' height='14' rx='3'/><path d='M10 9.2v5.6l4.8-2.8z' fill='currentColor'/>".into(),
         "artists" => "<rect x='9' y='2.5' width='6' height='11.5' rx='3'/><path d='M5 11a7 7 0 0 0 14 0M12 18v3.5M8.5 21.5h7'/>".into(),
         "genres" => "<path d='M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4z'/><circle cx='16.5' cy='16.5' r='3.5'/>".into(),
         "heart" => format!("<path d='{heart}'/>"),

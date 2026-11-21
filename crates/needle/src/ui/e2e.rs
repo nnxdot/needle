@@ -6,6 +6,10 @@
 //! - `NEEDLE_E2E_QUERY`: what Search looks for.
 //! - `NEEDLE_E2E_REPLAY=1`: a second start: play the first library song of the plugin again.
 //! - `NEEDLE_E2E_PAUSE`: seconds to pause and resume (default 120).
+//! - `NEEDLE_E2E_VIDEO`: what Search looks for to play the first music video found, in the big
+//!   player: the first frame, 30 s, one seek, the switch to the song and back.
+//!   `NEEDLE_E2E_VIDEO_ALL=1` adds a pause, 1.25×, the Look button, the next video, and full
+//!   screen (drawn in the test window as it is: the window does not take the screen).
 //!
 //! A line "SHOT <name>" asks the run's script for a picture of the window.
 use super::{AppView, Page, catalogue_ui::CatKind};
@@ -89,7 +93,8 @@ impl AppView {
     pub(super) fn maybe_e2e(&self, window: &mut Window, cx: &mut Context<Self>) {
         let link = std::env::var("NEEDLE_E2E_LINK").ok();
         let replay = std::env::var_os("NEEDLE_E2E_REPLAY").is_some();
-        if link.is_none() && !replay {
+        let video = std::env::var("NEEDLE_E2E_VIDEO").ok();
+        if link.is_none() && !replay && video.is_none() {
             return;
         }
         let query = std::env::var("NEEDLE_E2E_QUERY").unwrap_or_default();
@@ -100,7 +105,10 @@ impl AppView {
         let dir = self.library.directory.clone();
         cx.spawn_in(window, async move |view, cx| {
             sleep(cx, 4.).await;
-            if replay {
+            if let Some(query) = video {
+                let all = std::env::var_os("NEEDLE_E2E_VIDEO_ALL").is_some();
+                video_run(&view, cx, &dir, &query, all).await;
+            } else if replay {
                 replay_run(&view, cx, &dir).await;
             } else if let Some(link) = link {
                 first_run(&view, cx, &dir, &link, &query, pause).await;
@@ -560,6 +568,328 @@ async fn first_run(
     log_now(view, cx, dir).await;
     sleep(cx, 2.).await;
     let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
+}
+
+/// The Video look's state in one line.
+fn video_line(v: &AppView) -> String {
+    format!(
+        "picture requests={} look={} video_look={} running={} frames={} failure={:?} is_video={} other={}",
+        super::video_ui::picture_requests(),
+        v.big_look(),
+        v.video_look(),
+        v.video.running(),
+        v.video.frames_shown,
+        v.video.failure(),
+        v.playing_video().is_some(),
+        v.playback
+            .current
+            .as_ref()
+            .and_then(|c| needle_core::video::other_version(&c.track))
+            .map(|o| o.title)
+            .unwrap_or_default()
+    )
+}
+
+async fn log_video(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::Path, what: &str) {
+    if let Ok(line) = view.update(cx, |v, cx| {
+        format!("{} | {}", video_line(v), now_line(v, cx))
+    }) {
+        log(dir, format!("{what}: {line}"));
+    }
+}
+
+/// A picture of the window: the run's script takes it at this line; the run waits for it.
+async fn shot(cx: &mut AsyncWindowContext, dir: &std::path::Path, name: &str) {
+    log(dir, format!("SHOT {name}"));
+    sleep(cx, 1.2).await;
+}
+
+/// The Search page with `query` typed, scrolled down by `NEEDLE_E2E_SEARCH_SCROLL`, pictured.
+async fn search_picture(
+    view: &View,
+    cx: &mut AsyncWindowContext,
+    dir: &std::path::Path,
+    query: &str,
+) {
+    let words = query.to_string();
+    let _ = view.update_in(cx, |v, window, cx| {
+        v.search.update(cx, |s, cx| s.set_value(words, window, cx));
+        v.page = Page::Search;
+        v.run_find(cx);
+    });
+    sleep(cx, 2.5).await;
+    // Down to the source's group (after the library's own results).
+    let down = std::env::var("NEEDLE_E2E_SEARCH_SCROLL")
+        .ok()
+        .and_then(|s| s.parse::<f32>().ok())
+        .unwrap_or(0.);
+    let _ = view.update(cx, |v, cx| {
+        v.page_scroll
+            .set_offset(gpui::point(gpui::px(0.), gpui::px(-down)));
+        cx.notify();
+    });
+    sleep(cx, 0.8).await;
+    shot(cx, dir, "search-videos").await;
+}
+
+async fn video_run(
+    view: &View,
+    cx: &mut AsyncWindowContext,
+    dir: &std::path::Path,
+    query: &str,
+    all: bool,
+) {
+    let host = view.update(cx, |v, _| v.plugins.clone()).ok();
+    let Some(host) = host else { return };
+    log(
+        dir,
+        format!("video shape: {:?}", needle_core::video::shape()),
+    );
+    let words = query.to_string();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(super::catalogue_ui::search_sources(&host, &words));
+    });
+    let found = loop {
+        if let Ok(found) = rx.try_recv() {
+            break found;
+        }
+        sleep(cx, 0.25).await;
+    };
+    let videos: Vec<catalogue::CatalogueVideo> = found
+        .iter()
+        .filter_map(|g| g.results.as_ref().ok())
+        .find(|r| !r.videos.is_empty())
+        .map(|r| r.videos.clone())
+        .unwrap_or_default();
+    log(dir, format!("search: {} videos", videos.len()));
+    if videos.is_empty() {
+        return;
+    }
+    // Search's Videos row, in the test window: the words in the search box, as typed (the
+    // made-up run only: it would search the source again and fetch every cover).
+    if all {
+        search_picture(view, cx, dir, query).await;
+    }
+    if all {
+        // The source's artist page, scrolled to its Videos.
+        let source = found
+            .iter()
+            .find(|g| g.results.as_ref().is_ok_and(|r| !r.videos.is_empty()))
+            .map(|g| g.source.id.clone());
+        let id = videos[0].artist_id.clone();
+        let name = videos[0].artist.clone();
+        if let Some(source) = source {
+            let page = Page::Catalogue {
+                source,
+                kind: CatKind::Artist,
+                id,
+                title: name,
+            };
+            let _ = view.update_in(cx, |v, window, cx| v.navigate(page, window, cx));
+            sleep(cx, 2.5).await;
+            let _ = view.update(cx, |v, cx| {
+                v.artist_scroll
+                    .set_offset(gpui::point(gpui::px(0.), gpui::px(-520.)));
+                cx.notify();
+            });
+            sleep(cx, 1.).await;
+            shot(cx, dir, "artist-videos").await;
+        }
+    }
+    let _ = view.update(cx, |v, cx| {
+        v.big = true;
+        cx.notify();
+    });
+    let pressed = Instant::now();
+    let list = videos.clone();
+    let _ = view.update(cx, |v, _| v.play_videos(&list, 0, "From the test"));
+    log(dir, format!("pressed video \"{}\"", videos[0].title));
+    let first = wait(view, cx, Duration::from_secs(60), |v, _| {
+        (v.video.frames_shown > 0 || v.video.failure().is_some()).then_some(())
+    })
+    .await;
+    log(
+        dir,
+        format!(
+            "first frame: {} after {:.2}s",
+            first.is_some(),
+            pressed.elapsed().as_secs_f64()
+        ),
+    );
+    let sound = wait(view, cx, Duration::from_secs(60), |v, _| {
+        (v.playback.playing && v.playback.position > 0.3).then_some(())
+    })
+    .await;
+    log(
+        dir,
+        format!(
+            "sound: {} after {:.2}s",
+            sound.is_some(),
+            pressed.elapsed().as_secs_f64()
+        ),
+    );
+    log_video(view, cx, dir, "playing").await;
+    shot(cx, dir, "video-look").await;
+    if all {
+        sleep(cx, 4.).await;
+        let _ = view.update(cx, |v, _| v.player.send(Command::Toggle));
+        log(dir, "pause");
+        sleep(cx, 2.).await;
+        log_video(view, cx, dir, "paused").await;
+        let _ = view.update(cx, |v, _| v.player.send(Command::Toggle));
+        log(dir, "play");
+        sleep(cx, 2.).await;
+        let _ = view.update(cx, |v, _| v.player.send(Command::Seek(12.)));
+        log(dir, "seek to 12.0s");
+        sleep(cx, 2.5).await;
+        log_video(view, cx, dir, "after the seek").await;
+        let quick = needle_core::tempo::Tempo {
+            speed: 1.25,
+            ..Default::default()
+        };
+        let _ = view.update(cx, |v, _| v.player.send(Command::Tempo(quick, true)));
+        log(dir, "speed 1.25");
+        sleep(cx, 3.).await;
+        log_video(view, cx, dir, "at 1.25").await;
+        let _ = view.update(cx, |v, _| {
+            v.player
+                .send(Command::Tempo(needle_core::tempo::Tempo::default(), true))
+        });
+        log(dir, "speed 1");
+        sleep(cx, 1.).await;
+        // Back near the start, for the switch (the test videos are 20 s).
+        let _ = view.update(cx, |v, _| v.player.send(Command::Seek(3.)));
+        log(dir, "seek to 3.0s");
+        sleep(cx, 1.5).await;
+        log_video(view, cx, dir, "after the seek back").await;
+    } else {
+        sleep(cx, 30.).await;
+        log_video(view, cx, dir, "after 30 s").await;
+        let length = view
+            .update(cx, |v, _| {
+                v.playback.current.as_ref().map_or(0., |c| c.track.duration)
+            })
+            .unwrap_or(0.);
+        let at = (length * 0.5).clamp(35., 90.);
+        let _ = view.update(cx, |v, _| v.player.send(Command::Seek(at)));
+        log(dir, format!("seek to {at:.1}s"));
+        sleep(cx, 5.).await;
+        log_video(view, cx, dir, "after the seek").await;
+        shot(cx, dir, "after-seek").await;
+    }
+    // Song | Video: to the song, the look falls back; to the video again, it comes back.
+    let has_other = view
+        .update(cx, |v, _| {
+            v.playback
+                .current
+                .as_ref()
+                .and_then(|c| needle_core::video::other_version(&c.track))
+                .is_some()
+        })
+        .unwrap_or(false);
+    if has_other {
+        let _ = view.update(cx, |v, _| v.player.send(Command::SwitchVersion));
+        log(dir, "switch to the song");
+        let song = wait(view, cx, Duration::from_secs(30), |v, _| {
+            (v.playing_video().is_none() && v.playback.playing && v.playback.position > 0.3)
+                .then_some(())
+        })
+        .await;
+        log(dir, format!("the song plays: {}", song.is_some()));
+        sleep(cx, 1.).await;
+        log_video(view, cx, dir, "as a song").await;
+        shot(cx, dir, "switch-song").await;
+        sleep(cx, 2.).await;
+        let back = Instant::now();
+        let _ = view.update(cx, |v, _| v.player.send(Command::SwitchVersion));
+        log(dir, "switch to the video");
+        let again = wait(view, cx, Duration::from_secs(40), |v, _| {
+            (v.video.frames_shown > 0 || v.video.failure().is_some()).then_some(())
+        })
+        .await;
+        log(
+            dir,
+            format!(
+                "the video again: {} after {:.2}s",
+                again.is_some(),
+                back.elapsed().as_secs_f64()
+            ),
+        );
+        sleep(cx, 2.).await;
+        log_video(view, cx, dir, "as a video again").await;
+        shot(cx, dir, "switch-video").await;
+        if all {
+            // Details in the side panel, with the big player closed: the switch and the sign.
+            let _ = view.update(cx, |v, cx| {
+                v.big = false;
+                v.focused = None;
+                v.details_here = true;
+                v.settings.show_inspector = true;
+                v.panel = super::Panel::Details;
+                cx.notify();
+            });
+            sleep(cx, 1.5).await;
+            shot(cx, dir, "details-switch").await;
+            let _ = view.update(cx, |v, cx| {
+                v.panel = super::Panel::Queue;
+                cx.notify();
+            });
+            sleep(cx, 0.6).await;
+            shot(cx, dir, "queue-sign").await;
+            let _ = view.update(cx, |v, cx| {
+                v.big = true;
+                cx.notify();
+            });
+            sleep(cx, 0.6).await;
+        }
+    } else {
+        log(dir, "no other version for this video");
+    }
+    if all {
+        // The Look button: from Video to the listener's own look; the next video has Video.
+        let _ = view.update(cx, |v, cx| {
+            v.leave_video_look();
+            cx.notify();
+        });
+        sleep(cx, 1.).await;
+        log_video(view, cx, dir, "the Look button pressed").await;
+        let id = now_id(view, cx);
+        let _ = view.update(cx, |v, _| v.player.send(Command::Next));
+        log(dir, "next");
+        let next = wait(view, cx, Duration::from_secs(30), |v, _| {
+            (v.playback.current.as_ref().map(|c| c.track.id.clone()) != id
+                && v.video.frames_shown > 0)
+                .then_some(())
+        })
+        .await;
+        log(dir, format!("the next video shows: {}", next.is_some()));
+        log_video(view, cx, dir, "next video").await;
+        // Full screen, drawn in the test window as it is.
+        let _ = view.update(cx, |v, cx| {
+            v.immersive = true;
+            v.immersive_moved = Instant::now();
+            cx.notify();
+        });
+        sleep(cx, 1.5).await;
+        log_video(view, cx, dir, "full screen").await;
+        shot(cx, dir, "full-screen").await;
+        sleep(cx, 4.).await;
+        shot(cx, dir, "full-screen-resting").await;
+        let _ = view.update(cx, |v, cx| {
+            v.immersive = false;
+            cx.notify();
+        });
+        sleep(cx, 1.).await;
+        log_video(view, cx, dir, "left full screen").await;
+    }
+    let _ = view.update(cx, |v, cx| {
+        v.player.send(Command::Stop);
+        v.big = false;
+        cx.notify();
+    });
+    sleep(cx, 1.).await;
+    log_video(view, cx, dir, "stopped").await;
 }
 
 async fn replay_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::Path) {

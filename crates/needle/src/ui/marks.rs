@@ -226,12 +226,16 @@ impl super::AppView {
             .server_mark
             .then(|| track_mark(track, 11., cx))
             .flatten();
+        // A music video says so (the queue, Search).
+        let video = (super::video_ui::offered() && needle_core::video::is_video(track))
+            .then(|| super::video_ui::video_sign(cx));
         div()
             .min_w_0()
             .flex()
             .items_center()
             .gap_1()
             .children(mark)
+            .children(video)
             .child(line.min_w_0().truncate())
     }
 }

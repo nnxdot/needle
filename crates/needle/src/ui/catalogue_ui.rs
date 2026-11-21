@@ -12,7 +12,7 @@ use gpui_component::button::ButtonVariants;
 use needle_core::{
     catalogue::{
         self, AlbumPage, ArtistPage, CatalogueAlbum, CatalogueArtist, CataloguePlaylist,
-        CatalogueSong, HomePage, Kind, PlaylistPage, Seed, SourceResults,
+        CatalogueSong, CatalogueVideo, HomePage, Kind, PlaylistPage, Seed, SourceResults,
     },
     model::Track,
 };
@@ -31,6 +31,8 @@ const TILES: usize = 12;
 /// Search's tile (as the library's own in Search), and Home's.
 const TILE: f32 = 150.;
 const HOME_TILE: f32 = 164.;
+/// A video's tile: as wide as it is, 16 by 9.
+pub const VIDEO_TILE: f32 = 240.;
 /// A source's shelves on Home: its recently played and its first picks.
 const HOME_SHELVES: usize = 3;
 
@@ -66,6 +68,8 @@ struct Tile {
     subtitle: String,
     cover: String,
     round: bool,
+    /// A video's tile: its picture 16 by 9, `size` wide.
+    wide: bool,
     size: f32,
     /// Where a press goes (none: the press plays, as a song's tile does).
     open: Option<Page>,
@@ -79,6 +83,8 @@ enum TilePlay {
     Page(Page),
     /// These songs, from this one.
     Songs(Vec<CatalogueSong>, usize, String),
+    /// These videos, from this one.
+    Videos(Vec<CatalogueVideo>, usize, String),
 }
 
 pub enum Msg {
@@ -263,6 +269,42 @@ pub struct SourceHeader {
     pub playlist: bool,
 }
 
+/// A video's wide picture, `width` wide and 16 by 9: the cover's own parts (its plain tile while
+/// it comes, its corners), cut to fill.
+fn wide_cover(path: Option<&str>, seed: &str, width: f32, cx: &App) -> AnyElement {
+    let p = pal(cx);
+    let (w, h) = (px(width), px(width * 9. / 16.));
+    let radius = px(8.);
+    match path.and_then(|path| super::thumbs::for_size(path, width)) {
+        Some(file) => div()
+            .w(w)
+            .h(h)
+            .flex_shrink_0()
+            .rounded(radius)
+            .overflow_hidden()
+            .bg(p.raised)
+            .child(
+                img(file)
+                    .size_full()
+                    .rounded(radius)
+                    .object_fit(ObjectFit::Cover),
+            )
+            .into_any_element(),
+        None if path.is_some() => div()
+            .w(w)
+            .h(h)
+            .flex_shrink_0()
+            .rounded(radius)
+            .bg(p.raised)
+            .into_any_element(),
+        None => super::widgets::generated_cover(seed, width, false, &p)
+            .h(h)
+            .rounded(radius)
+            .overflow_hidden()
+            .into_any_element(),
+    }
+}
+
 fn seed(title: &str, by: &str) -> String {
     format!("{title}{by}")
 }
@@ -315,6 +357,11 @@ impl AppView {
         }
         match msg {
             Msg::Search(generation, found) => {
+                for group in &found {
+                    if let Ok(results) = &group.results {
+                        super::video_ui::remember_pictures(&results.videos);
+                    }
+                }
                 if generation == self.cat.search_gen {
                     self.cat.search = found;
                 }
@@ -329,6 +376,7 @@ impl AppView {
                         self.tracks = opened.songs().iter().map(track_of).collect();
                         self.matched_total = self.tracks.len();
                         if let Opened::Artist(artist) = &*opened {
+                            super::video_ui::remember_pictures(&artist.videos);
                             self.fill_artist_page(artist);
                         }
                         self.cat.opened = Some((page, *opened));
@@ -1187,10 +1235,12 @@ impl AppView {
             }
             Ok(r) => r,
         };
+        let videos_shown = super::video_ui::offered() && !results.videos.is_empty();
         if results.songs.is_empty()
             && results.albums.is_empty()
             && results.artists.is_empty()
             && results.playlists.is_empty()
+            && !videos_shown
         {
             return Some(
                 div()
@@ -1298,6 +1348,7 @@ impl AppView {
                     kind: &'static str,
                     tiles: Vec<AnyElement>,
                     width: f32,
+                    tile: f32,
                     this: &Self,
                     cx: &mut Context<Self>| {
             (!tiles.is_empty()).then(|| {
@@ -1312,10 +1363,15 @@ impl AppView {
                         .children(tiles)
                         .into_any_element()
                 } else {
-                    this.shelf(&format!("source-search-{g}-{kind}"), TILE, tiles, cx)
+                    let high = if kind == "videos" {
+                        tile * 9. / 16.
+                    } else {
+                        tile
+                    };
+                    this.shelf_sized(&format!("source-search-{g}-{kind}"), tile, high, tiles, cx)
                         .into_any_element()
                 };
-                let fit = (((width - 64.) + 20.) / (TILE + 20.)).floor().max(1.) as usize;
+                let fit = (((width - 64.) + 20.) / (tile + 20.)).floor().max(1.) as usize;
                 div()
                     .pt_4()
                     .child(
@@ -1357,15 +1413,36 @@ impl AppView {
                     .into_any_element()
             })
             .collect();
-        let albums = part("Albums", "albums", albums, width, self, cx);
-        let artists = part("Artists", "artists", artists, width, self, cx);
-        let playlists = part("Playlists", "playlists", playlists, width, self, cx);
+        // Videos: wide tiles; a press plays the video and the ones after it.
+        let videos: Vec<AnyElement> = if videos_shown {
+            let reason = format!("From {}", info.name);
+            (0..results.videos.len().min(TILES))
+                .map(|j| {
+                    self.video_tile(
+                        g * 1000 + 900 + j,
+                        &results.videos,
+                        j,
+                        reason.clone(),
+                        VIDEO_TILE,
+                        cx,
+                    )
+                    .into_any_element()
+                })
+                .collect()
+        } else {
+            vec![]
+        };
+        let videos = part("Videos", "videos", videos, width, VIDEO_TILE, self, cx);
+        let albums = part("Albums", "albums", albums, width, TILE, self, cx);
+        let artists = part("Artists", "artists", artists, width, TILE, self, cx);
+        let playlists = part("Playlists", "playlists", playlists, width, TILE, self, cx);
         Some(
             div()
                 .flex()
                 .flex_col()
                 .child(head)
                 .children(songs_part)
+                .children(videos)
                 .children(albums)
                 .children(artists)
                 .children(playlists)
@@ -1381,12 +1458,17 @@ impl AppView {
             subtitle,
             cover: link,
             round,
+            wide,
             size,
             open,
             play,
         } = tile;
         let path = cover_path(&link);
-        let art = cover(path.as_deref(), &seed(&title, &subtitle), size, cx);
+        let art = if wide {
+            wide_cover(path.as_deref(), &seed(&title, &subtitle), size, cx)
+        } else {
+            cover(path.as_deref(), &seed(&title, &subtitle), size, cx)
+        };
         let glow = super::motion::enabled(cx).then(|| self.cover_glow(path.as_deref(), cx));
         div()
             .id(("cat-tile", index))
@@ -1477,6 +1559,9 @@ impl AppView {
                     TilePlay::Songs(songs, start, reason) => {
                         this.play_catalogue(songs, *start, reason)
                     }
+                    TilePlay::Videos(videos, start, reason) => {
+                        this.play_videos(videos, *start, reason)
+                    }
                 }
                 cx.notify();
             }))
@@ -1535,6 +1620,7 @@ impl AppView {
                 subtitle: sub,
                 cover: a.cover.clone(),
                 round: false,
+                wide: false,
                 size,
                 open: Some(page.clone()),
                 play: TilePlay::Page(page),
@@ -1563,6 +1649,7 @@ impl AppView {
                 subtitle: String::new(),
                 cover: a.cover.clone(),
                 round: true,
+                wide: false,
                 size,
                 open: Some(page.clone()),
                 play: TilePlay::Page(page),
@@ -1597,6 +1684,7 @@ impl AppView {
                 subtitle: sub,
                 cover: l.cover.clone(),
                 round: false,
+                wide: false,
                 size,
                 open: Some(page.clone()),
                 play: TilePlay::Page(page),
@@ -1624,6 +1712,7 @@ impl AppView {
                 subtitle: song.artist.clone(),
                 cover: song.cover.clone(),
                 round: false,
+                wide: false,
                 size,
                 open: None,
                 play: TilePlay::Songs(songs.to_vec(), at, reason),
@@ -1634,6 +1723,93 @@ impl AppView {
             this.play_catalogue(&list, at, &again);
             cx.notify();
         }))
+    }
+
+    /// A source's music video as a wide tile: a press plays it and the videos after it.
+    pub(super) fn video_tile(
+        &self,
+        index: usize,
+        videos: &[CatalogueVideo],
+        at: usize,
+        reason: String,
+        size: f32,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let video = &videos[at];
+        let (list, again) = (videos.to_vec(), reason.clone());
+        let sub = match (video.artist.is_empty(), video.duration > 0.) {
+            (false, true) => format!(
+                "{} · {}",
+                video.artist,
+                super::widgets::length(video.duration)
+            ),
+            (false, false) => video.artist.clone(),
+            (true, true) => super::widgets::length(video.duration),
+            (true, false) => String::new(),
+        };
+        self.cat_tile(
+            index,
+            Tile {
+                title: video.title.clone(),
+                subtitle: sub,
+                cover: video.cover.clone(),
+                round: false,
+                wide: true,
+                size,
+                open: None,
+                play: TilePlay::Videos(videos.to_vec(), at, reason),
+            },
+            cx,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.play_videos(&list, at, &again);
+            cx.notify();
+        }))
+    }
+
+    /// The artist page's Videos: the source artist's own, or (a library artist) each source's
+    /// videos of them, on Needle's shelf of wide tiles.
+    pub(super) fn artist_videos(&self, name: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !super::video_ui::offered() {
+            return None;
+        }
+        let videos: Vec<CatalogueVideo> = match (&self.cat.opened, &self.page) {
+            (Some((open, Opened::Artist(page))), Page::Catalogue { .. }) if *open == self.page => {
+                page.videos.clone()
+            }
+            _ => match &self.cat.more {
+                Some((who, pages)) if who == name && matches!(self.page, Page::Artist(_)) => {
+                    pages.iter().flat_map(|p| p.videos.clone()).collect()
+                }
+                _ => vec![],
+            },
+        };
+        if videos.is_empty() {
+            return None;
+        }
+        let reason = format!("Videos: {name}");
+        let tiles: Vec<AnyElement> = (0..videos.len().min(TILES * 2))
+            .map(|j| {
+                self.video_tile(70_000 + j, &videos, j, reason.clone(), VIDEO_TILE, cx)
+                    .into_any_element()
+            })
+            .collect();
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(heading("Videos"))
+                // The shelf has the side room inside it: it spans the page as the page does.
+                .child(div().mx(px(-28.)).child(self.shelf_sized(
+                    "artist-videos",
+                    VIDEO_TILE,
+                    VIDEO_TILE * 9. / 16.,
+                    tiles,
+                    cx,
+                )))
+                .into_any_element(),
+        )
     }
 
     /// A source's artist while it loads (or when it could not): one quiet line. Once it came,
@@ -1836,7 +2012,10 @@ fn may_ask_with(info: &catalogue::CatalogueInfo, apple_signed_in: bool) -> bool 
 
 /// Search every source that searches and may be asked (see [`may_ask`]), each on its own
 /// thread; one group per source, in the core's order.
-fn search_sources(host: &needle_core::plugins::PluginHost, query: &str) -> Vec<SourceResults> {
+pub(super) fn search_sources(
+    host: &needle_core::plugins::PluginHost,
+    query: &str,
+) -> Vec<SourceResults> {
     let sources: Vec<_> = catalogue::all(host)
         .into_iter()
         .filter(|s| {

@@ -228,6 +228,8 @@ impl AppView {
                         el.child(heading("Albums"))
                             .child(self.artist_albums(width, cx))
                     })
+                    // Their music videos, from the sources.
+                    .children(self.artist_videos(name, cx))
                     // Part 10: the rest of this artist from each source, not in the library.
                     .children(self.more_from_sources(name, width, cx)),
             )

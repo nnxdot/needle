@@ -274,6 +274,19 @@ impl AppView {
         tiles: Vec<AnyElement>,
         cx: &mut Context<Self>,
     ) -> Div {
+        self.shelf_sized(name, tile, tile, tiles, cx)
+    }
+
+    /// The same shelf for tiles whose picture is `high` tall (a video's wide tile): its arrows
+    /// stand at the picture's middle.
+    pub(super) fn shelf_sized(
+        &self,
+        name: &str,
+        tile: f32,
+        high: f32,
+        tiles: Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let p = pal(cx);
         let scroll = self
             .shelf_handles
@@ -288,7 +301,7 @@ impl AppView {
             div()
                 .id(SharedString::from(format!("shelf-arrow-{name}-{back}")))
                 .absolute()
-                .top(px((tile - 56.) / 2.))
+                .top(px((high - 56.) / 2.))
                 .when(back, |el| el.left(px(6.)))
                 .when(!back, |el| el.right(px(6.)))
                 .w(px(30.))

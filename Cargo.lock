@@ -5085,6 +5085,7 @@ dependencies = [
  "tray-icon",
  "usvg",
  "windows 0.61.3",
+ "windows-core 0.61.2",
  "windows-sys 0.52.0",
  "x11rb",
  "zbus 5.19.0",

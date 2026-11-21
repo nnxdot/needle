@@ -445,6 +445,9 @@ impl AppView {
                     .flex_col()
                     .gap_1()
                     .child(div().text_size(px(18.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).child(track.title.clone()))
+                    .when(super::video_ui::offered() && needle_core::video::is_video(&track), |el| {
+                        el.child(div().flex().child(super::video_ui::video_sign(cx)))
+                    })
                     .child(
                         div()
                             .id("details-artist")
@@ -454,7 +457,7 @@ impl AppView {
                             .child(track.display_artist().to_string())
                             .on_click(cx.listener(move |this, _, window, cx| this.navigate(artist_page.clone(), window, cx))),
                     )
-                    .child(
+                    .when(!needle_core::video::is_video(&track), |el| el.child(
                         div()
                             .id("details-album")
                             .text_size(px(12.5))
@@ -463,7 +466,12 @@ impl AppView {
                             .hover(|s| s.underline().text_color(p.ink))
                             .child(track.display_album().to_string())
                             .on_click(cx.listener(move |this, _, window, cx| this.navigate(album_page.clone(), window, cx))),
-                    ),
+                    )),
+            )
+            // Song | Video, for the item that plays.
+            .when(
+                self.playback.current.as_ref().is_some_and(|c| c.track.id == track.id),
+                |el| el.children(self.version_switch("details-version", cx).map(|s| div().flex().child(s))),
             )
             .child(
                 div()
