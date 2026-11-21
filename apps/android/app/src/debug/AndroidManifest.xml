@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Debug builds only: the Apple Music test screen ("Needle AM test") and its foreground
-     service. Nothing of this is in a release build. -->
+     service. Nothing of this is in a release build. The screen has no launcher icon (the app's
+     own screen is the only one an installer's Open starts); tests start it by name:
+     adb shell am start -n <application id>/fyi.nnx.needle.amtest.AmTestActivity -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
         <activity
@@ -9,12 +11,7 @@
             android:label="Needle AM test"
             android:taskAffinity="${applicationId}.amtest"
             android:theme="@style/Theme.Needle"
-            android:windowSoftInputMode="adjustResize">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
+            android:windowSoftInputMode="adjustResize" />
         <service
             android:name="fyi.nnx.needle.amtest.AmTestService"
             android:exported="false"

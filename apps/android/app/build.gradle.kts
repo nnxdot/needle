@@ -15,6 +15,8 @@ android {
     compileSdk = 37
 
     defaultConfig {
+        // The name on the phone: Needle; a test build with an id suffix is "Needle test".
+        manifestPlaceholders["appName"] = "@string/app_name"
         applicationId = "fyi.nnx.needle"
         minSdk = 26
         targetSdk = 36
@@ -31,7 +33,10 @@ android {
         debug {
             // -PneedleIdSuffix=.dev: a build that installs beside Needle from the website, which
             // has another signature.
-            providers.gradleProperty("needleIdSuffix").orNull?.let { applicationIdSuffix = it }
+            providers.gradleProperty("needleIdSuffix").orNull?.let {
+                applicationIdSuffix = it
+                manifestPlaceholders["appName"] = "Needle test"
+            }
             // No Apple Music pass is put in any build: the app asks Needle's token service at
             // run time (applemusic/AppleMusicToken), the test screen too.
         }
