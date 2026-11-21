@@ -464,16 +464,11 @@ pub fn clean_title(title: &str) -> String {
         "dance practice",
     ];
     let title = title.trim();
-    // A quoted name wins ('…', "…", ‘…’, “…”).
+    // A quoted name wins ('…', "…", ‘…’, “…”): a quote that opens at the start of a word and
+    // closes at the end of one (an apostrophe inside "Don't" is no quote).
     for (open, close) in [('\'', '\''), ('"', '"'), ('‘', '’'), ('“', '”')] {
-        if let Some(start) = title.find(open) {
-            let rest = &title[start + open.len_utf8()..];
-            if let Some(end) = rest.find(close) {
-                let quoted = rest[..end].trim();
-                if !quoted.is_empty() {
-                    return quoted.to_string();
-                }
-            }
+        if let Some(quoted) = quoted_part(title, open, close) {
+            return quoted;
         }
     }
     let mut out = String::new();
@@ -507,6 +502,40 @@ pub fn clean_title(title: &str) -> String {
     } else {
         out
     }
+}
+
+/// The first part of `title` between `open` and `close`, where `open` starts a word (at the
+/// start or after a space or bracket) and `close` ends one (at the end or before a space,
+/// bracket or mark).
+fn quoted_part(title: &str, open: char, close: char) -> Option<String> {
+    let starts_word = |at: usize| {
+        title[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| c.is_whitespace() || "([{-–—|:".contains(c))
+    };
+    let ends_word = |at: usize| {
+        title[at..]
+            .chars()
+            .next()
+            .is_none_or(|c| c.is_whitespace() || ")]}-–—|:,.!?".contains(c))
+    };
+    for (start, _) in title.match_indices(open) {
+        if !starts_word(start) {
+            continue;
+        }
+        let from = start + open.len_utf8();
+        for (end, _) in title[from..].match_indices(close) {
+            let end = from + end;
+            if ends_word(end + close.len_utf8()) {
+                let quoted = title[from..end].trim();
+                if !quoted.is_empty() {
+                    return Some(quoted.to_string());
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Whether the switch keeps the place: the two lengths are within 2 seconds of each other.
@@ -751,6 +780,11 @@ mod tests {
             ("Song (feat. Someone) [Visualizer]", "Song (feat. Someone)"),
             ("Plain Title", "Plain Title"),
             ("(Official MV)", "(Official MV)"),
+            ("LE SSERAFIM (르세라핌) 'CRAZY' OFFICIAL MV", "CRAZY"),
+            ("LE SSERAFIM 'Made My Night' MV", "Made My Night"),
+            // An apostrophe in a word is no quote.
+            ("Don't Stop (Official Video)", "Don't Stop"),
+            ("I Don't Know 'Why' M/V", "Why"),
         ] {
             assert_eq!(clean_title(title), clean, "{title}");
         }

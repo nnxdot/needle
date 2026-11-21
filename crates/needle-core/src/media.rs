@@ -1796,4 +1796,76 @@ mod video_lyrics_tests {
         assert_eq!(found.plain, "Plain words");
         assert_eq!(owner, lone.id);
     }
+
+    /// Two videos one after the other (a queue of an artist's videos): the first has lyrics,
+    /// the second none. The second gets none, never the first's lines; every answer is kept by
+    /// the item's own names and length (or its id), never shared.
+    #[test]
+    fn two_videos_never_share_lyrics() {
+        catalogue::describe_sources([source()]);
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path().join("library")).unwrap();
+        let song = |id: &str, title: &str, video: &str| {
+            catalogue::song_track(&CatalogueSong {
+                source: source(),
+                id: id.into(),
+                title: title.into(),
+                artist: "LE SSERAFIM".into(),
+                duration: 180.,
+                video_id: video.into(),
+                video_duration: 180.,
+                ..Default::default()
+            })
+        };
+        library.upsert(&song("s20", "CRAZY", "v20")).unwrap();
+        library
+            .upsert(&song("s21", "Made My Night", "v21"))
+            .unwrap();
+        let video = |id: &str, title: &str, song_id: &str| {
+            let mut track = catalogue::video_track(&CatalogueVideo {
+                source: source(),
+                id: id.into(),
+                title: title.into(),
+                artist: "LE SSERAFIM".into(),
+                duration: 180.,
+                song_id: song_id.into(),
+                song_duration: 180.,
+                ..Default::default()
+            });
+            track.album.clear();
+            track
+        };
+        let crazy = video("v20", "LE SSERAFIM (르세라핌) 'CRAZY' OFFICIAL MV", "s20");
+        let night = video("v21", "LE SSERAFIM 'Made My Night' MV", "s21");
+        lrclib_says(
+            &library,
+            "LE SSERAFIM",
+            "CRAZY",
+            "",
+            180.,
+            Some("[00:10.00]Crazy line"),
+        );
+        lrclib_says(&library, "LE SSERAFIM", "Made My Night", "", 180., None);
+        let (first, owner) = shown_lyrics(&library, &crazy, true, None).unwrap().unwrap();
+        assert_eq!(first.lines[0].text, "Crazy line");
+        assert_eq!(owner, crazy.id);
+        assert!(
+            shown_lyrics(&library, &night, true, None)
+                .unwrap()
+                .is_none(),
+            "none for the second, never the first's lines"
+        );
+        // The first again: still its own (nothing was overwritten).
+        let (again, _) = shown_lyrics(&library, &crazy, true, None).unwrap().unwrap();
+        assert_eq!(again.lines[0].text, "Crazy line");
+        // An item with no artist is never looked up or kept (no key from empty names).
+        let mut nameless = video("v22", "Untitled", "");
+        nameless.artist.clear();
+        nameless.catalogue.as_mut().unwrap().song_id.clear();
+        assert!(
+            shown_lyrics(&library, &nameless, true, None)
+                .unwrap()
+                .is_none()
+        );
+    }
 }
