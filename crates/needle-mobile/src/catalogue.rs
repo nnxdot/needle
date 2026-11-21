@@ -6,14 +6,69 @@
 use crate::{Needle, NeedleError, Result};
 use needle_core::{
     audio::{Command, QueueItem},
-    catalogue::{self as core, ItemSource, Kind, Seed, SignIn, SourceKind},
+    catalogue::{self as core, ItemSource, Kind, Seed, SignIn, SourceKind, SourceResults},
     plugin_link,
-    plugins::PluginEvent,
+    plugins::{PluginEvent, PluginHost},
 };
 
 fn failed(error: impl std::fmt::Display) -> NeedleError {
     NeedleError::Failed(error.to_string())
 }
+
+/// "Play next" (`next`) or "Add to queue" for source songs, as the Windows app does for the same
+/// menu rows (`crates/needle/src/ui/mod.rs`, `play_next` / `enqueue`): each song as its track,
+/// with the same reason. `None` when there is nothing to queue.
+pub(crate) fn queue_command(songs: &[core::CatalogueSong], next: bool) -> Option<Command> {
+    let reason = if next {
+        "Chosen to play next by you"
+    } else {
+        "Added to the queue by you"
+    };
+    let items: Vec<QueueItem> = songs
+        .iter()
+        .map(|song| QueueItem {
+            track: core::song_track(song),
+            reason: reason.into(),
+        })
+        .collect();
+    if items.is_empty() {
+        return None;
+    }
+    Some(if next {
+        Command::PlayNext(items)
+    } else {
+        Command::Enqueue(items)
+    })
+}
+
+/// One source's search answer on its own (as each source answers on its own in the Windows
+/// app's Search): `None` when the source is not on or does not search. A source that fails
+/// gives its own sentence, as `search_all` does. Safe from several threads at once.
+pub(crate) fn search_one(
+    host: &PluginHost,
+    source: &str,
+    query: &str,
+    page: u32,
+) -> Option<SourceResults> {
+    let catalogue = core::source(host, source)?;
+    let info = catalogue.info();
+    if !info.capabilities.search {
+        return None;
+    }
+    let results = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        catalogue
+            .search(query, &Kind::ALL, page)
+            .map_err(|e| format!("{e:#}"))
+    }))
+    .unwrap_or_else(|_| Err("The search failed".into()));
+    Some(SourceResults {
+        source: info,
+        results,
+    })
+}
+
+/// What the bridges say when a source is not on (or cannot search).
+pub(crate) const NOT_ON: &str = "That music source is not on. Turn it on in Settings › Plugins.";
 
 /// Where an item is from. Draw `mark` (one-colour SVG path data, already checked) in the
 /// place and size of the Navidrome mark; without one, draw the mark for `kind`: "server" (the
@@ -433,8 +488,24 @@ impl Needle {
     }
 
     fn catalogue_named(&self, source: &str) -> Result<std::sync::Arc<dyn core::Catalogue>> {
-        core::source(&self.plugins, source)
-            .ok_or_else(|| failed("That music source is not on. Turn it on in Settings › Plugins."))
+        core::source(&self.plugins, source).ok_or_else(|| failed(NOT_ON))
+    }
+
+    fn group(&self, group: SourceResults) -> CatalogueGroup {
+        let (found, error) = match group.results {
+            Ok(found) => (found, None),
+            Err(error) => (Default::default(), Some(error)),
+        };
+        CatalogueGroup {
+            source: group.source.into(),
+            songs: self.bridge_songs(found.songs),
+            albums: albums(found.albums),
+            artists: found.artists.into_iter().map(artist).collect(),
+            playlists: found.playlists.into_iter().map(playlist).collect(),
+            more: found.more,
+            error,
+            videos: crate::video::videos(found.videos),
+        }
     }
 }
 
@@ -499,23 +570,32 @@ impl Needle {
     pub fn catalogue_search(&self, query: String, page: u32) -> Vec<CatalogueGroup> {
         core::search_all(&self.plugins, &query, &Kind::ALL, page)
             .into_iter()
-            .map(|group| {
-                let (found, error) = match group.results {
-                    Ok(found) => (found, None),
-                    Err(error) => (Default::default(), Some(error)),
-                };
-                CatalogueGroup {
-                    source: group.source.into(),
-                    songs: self.bridge_songs(found.songs),
-                    albums: albums(found.albums),
-                    artists: found.artists.into_iter().map(artist).collect(),
-                    playlists: found.playlists.into_iter().map(playlist).collect(),
-                    more: found.more,
-                    error,
-                    videos: crate::video::videos(found.videos),
-                }
-            })
+            .map(|group| self.group(group))
             .collect()
+    }
+
+    /// Search ONE source (`source` is its id, from `catalogue_sources`), for Search's groups that
+    /// each come on their own: ask every source that searches at once, each from its own thread,
+    /// and show each group when it comes (placeholders for the ones still out after 300 ms; a
+    /// group never moves once shown). A source that fails gives a group with its own sentence
+    /// in `error`. An error (no group) only when the source is not on or cannot search. Skip
+    /// Apple Music while not signed in to it (`apple_music_status`), as the Windows app does.
+    pub fn catalogue_search_source(
+        &self,
+        source: String,
+        query: String,
+        page: u32,
+    ) -> Result<CatalogueGroup> {
+        search_one(&self.plugins, &source, &query, page)
+            .map(|group| self.group(group))
+            .ok_or_else(|| failed(NOT_ON))
+    }
+
+    /// One song of a source by its id on the source, with its artist's and album's ids (one
+    /// request): for a library row that does not know them yet (`Song.source_artist_id` "").
+    pub fn catalogue_song(&self, source: String, id: String) -> Result<CatalogueSong> {
+        let song = self.catalogue_named(&source)?.song(&id)?;
+        Ok(self.bridge_song(song))
     }
 
     pub fn catalogue_album(&self, source: String, id: String) -> Result<CatalogueAlbumPage> {
@@ -653,6 +733,19 @@ impl Needle {
         }
         let start = (start as usize).min(items.len() - 1);
         self.player.send(Command::PlayAt(items, start));
+    }
+
+    /// "Play next" (`next` true) or "Add to queue" (`next` false) for source songs, in the
+    /// library or not (the same as `play_next` / `enqueue` do for library songs). Returns how
+    /// many were queued ("Playing next." for 1, "3 tracks play next.", "Added to the queue.",
+    /// "Added 3 tracks to the queue."). With nothing playing, they start playing.
+    pub fn queue_catalogue_songs(&self, songs: Vec<CatalogueSong>, next: bool) -> u32 {
+        let songs: Vec<_> = songs.iter().map(CatalogueSong::to_core).collect();
+        let Some(command) = queue_command(&songs, next) else {
+            return 0;
+        };
+        self.player.send(command);
+        songs.len() as u32
     }
 
     // ---------- A plugin from a link

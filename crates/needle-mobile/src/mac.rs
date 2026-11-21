@@ -148,6 +148,14 @@ pub struct MacPlayback {
     /// (`title` stays the video's upload title); "" for anything else.
     #[uniffi(default = "")]
     pub shown_title: String,
+    /// Its own id, its artist's and its album's on its source ("" when not known; see the
+    /// phones' `Song`): open the artist's or album's page with `catalogue_page_json`.
+    #[uniffi(default = "")]
+    pub source_item_id: String,
+    #[uniffi(default = "")]
+    pub source_artist_id: String,
+    #[uniffi(default = "")]
+    pub source_album_id: String,
 }
 
 /// One song up next.
@@ -164,6 +172,41 @@ pub struct QueueEntry {
     /// "Open in <source name>" and open it in the browser.
     #[uniffi(default = "")]
     pub web_url: String,
+    /// A music video (show the small "Video" sign), and for a video of a song the SONG's title
+    /// to show ("" for anything else).
+    #[uniffi(default = false)]
+    pub is_video: bool,
+    #[uniffi(default = "")]
+    pub shown_title: String,
+    /// Its own id, its artist's and its album's on its source ("" when not known).
+    #[uniffi(default = "")]
+    pub source_item_id: String,
+    #[uniffi(default = "")]
+    pub source_artist_id: String,
+    #[uniffi(default = "")]
+    pub source_album_id: String,
+}
+
+/// A song up next, for the Mac.
+pub(crate) fn queue_entry(q: &QueueItem) -> QueueEntry {
+    let (source_item_id, source_artist_id, source_album_id) = crate::source_ids(&q.track);
+    QueueEntry {
+        id: q.track.id.clone(),
+        title: q.track.title.clone(),
+        artist: q.track.display_artist().to_string(),
+        album: q.track.album.clone(),
+        duration: q.track.duration,
+        artwork: q.track.artwork.clone(),
+        reason: q.reason.clone(),
+        web_url: web_url(Some(&q.track)).unwrap_or_default(),
+        is_video: needle_core::video::is_video(&q.track),
+        shown_title: needle_core::video::song_id_of(&q.track)
+            .map(|_| needle_core::video::shown_title(&q.track))
+            .unwrap_or_default(),
+        source_item_id,
+        source_artist_id,
+        source_album_id,
+    }
 }
 
 #[derive(Clone, uniffi::Record)]
@@ -821,6 +864,17 @@ impl Needle {
         };
         let track = fresh.as_ref().or(s.current.as_ref().map(|c| &c.track));
         let text = |f: fn(&Track) -> String| track.map(f).unwrap_or_default();
+        // The source's ids: the library's copy, else the queue's (a song not in the library).
+        let ids = {
+            let ids = |t: Option<&Track>| t.map(crate::source_ids).unwrap_or_default();
+            let (mine, queued) = (ids(track), ids(s.current.as_ref().map(|c| &c.track)));
+            let pick = |a: String, b: String| if a.is_empty() { b } else { a };
+            (
+                pick(mine.0, queued.0),
+                pick(mine.1, queued.1),
+                pick(mine.2, queued.2),
+            )
+        };
         MacPlayback {
             current: track.map(|t| t.id.clone()),
             title: text(|t| t.title.clone()),
@@ -877,6 +931,9 @@ impl Needle {
                 .filter(|c| needle_core::video::song_id_of(&c.track).is_some())
                 .map(|c| needle_core::video::shown_title(&c.track))
                 .unwrap_or_default(),
+            source_item_id: ids.0,
+            source_artist_id: ids.1,
+            source_album_id: ids.2,
         }
     }
 
@@ -888,16 +945,7 @@ impl Needle {
             .iter()
             .skip(offset as usize)
             .take(limit as usize)
-            .map(|q| QueueEntry {
-                id: q.track.id.clone(),
-                title: q.track.title.clone(),
-                artist: q.track.display_artist().to_string(),
-                album: q.track.album.clone(),
-                duration: q.track.duration,
-                artwork: q.track.artwork.clone(),
-                reason: q.reason.clone(),
-                web_url: web_url(Some(&q.track)).unwrap_or_default(),
-            })
+            .map(queue_entry)
             .collect()
     }
 
