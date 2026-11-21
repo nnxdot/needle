@@ -491,6 +491,7 @@ const CATALOGUE_FUNCTIONS: &[(&str, &str)] = &[
     ("radio", "radio"),
     ("song", "song"),
     ("library", "library"),
+    ("video", "video"),
     ("stream", ""),
     ("stream_failed", ""),
 ];
@@ -1594,6 +1595,8 @@ fn refresh_catalogue(plugin: &mut Loaded, library: &Library) {
     let mut info =
         crate::catalogue::CatalogueInfo::from_value(&id, &plugin.info.manifest.name, &about);
     info.mark = plugin.info.manifest.mark.clone();
+    // A source with music videos defines `video(id)` (its list of what it can do may not say).
+    info.capabilities.video |= defines(plugin, "video", Some(1));
     // Kept, so its songs stay stream-only while the plugin is off.
     let mut stream_only: BTreeSet<String> = library
         .get_json(STREAM_ONLY_KEY)
@@ -1640,6 +1643,7 @@ fn catalogue_answer(
         "radio" => can.radio,
         "song" => can.song,
         "library" => can.library,
+        "video" => can.video,
         _ => true,
     };
     if !allowed {

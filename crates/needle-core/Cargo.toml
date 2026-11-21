@@ -63,12 +63,16 @@ rquickjs = { version = "0.14", features = ["bindgen"] }
 [target.'cfg(windows)'.dependencies]
 wasapi = "=0.24.0"
 keyring = { version = "3.6", features = ["windows-native"] }
-windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_Pipes", "Win32_System_Threading", "Win32_UI_Shell"] }
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_Performance", "Win32_System_Pipes", "Win32_System_Threading", "Win32_UI_Shell"] }
 windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Networking_Connectivity"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The Secret Service (GNOME Keyring, KWallet) over zbus, with Rust crypto: no C libraries.
 keyring = { version = "3.6", features = ["async-secret-service", "async-io", "crypto-rust"] }
+
+# The monotonic host time a video's picture follows (see `video::host_now_ns`).
+[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "ios"))'.dependencies]
+libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The macOS Keychain.

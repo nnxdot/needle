@@ -57,6 +57,37 @@ pub struct Track {
     pub metadata_version: u32,
     /// For a track of a CUE sheet: the stretch of the album file it plays.
     pub cue: Option<CueSpan>,
+    /// For a song (or a music video) from a catalogue source: the source's own ids for its
+    /// artist and album, and its other version. `None` for files and for older rows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub catalogue: Option<CatalogueIds>,
+}
+
+/// A catalogue source's own ids that go with a song or a music video (see `Track::catalogue`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CatalogueIds {
+    /// The artist's and the album's ids on the source (one request opens their pages).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub artist_id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub album_id: String,
+    /// A song's music video, on the source.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub video_id: String,
+    /// A music video's song, on the source.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub song_id: String,
+    /// The other version's length in seconds, when the source said it (0: not known).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub other_length: f64,
+    /// The video's wide picture (a link), for a music video.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub picture: String,
+}
+
+fn is_zero(n: &f64) -> bool {
+    *n == 0.
 }
 
 /// Where a CUE sheet's track lives in its album file.

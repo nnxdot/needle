@@ -744,6 +744,8 @@ impl Catalogue for AppleMusicSource {
                 radio: false,
                 song: true,
                 library: true,
+                // Apple Music's videos are left out until part 11 is built for it.
+                video: false,
             },
             stream_only: true,
             sign_in: if cfg!(target_os = "ios") {
@@ -759,17 +761,20 @@ impl Catalogue for AppleMusicSource {
     fn search(&self, query: &str, kinds: &[Kind], page: u32) -> Result<SearchResults> {
         let kinds: Vec<AmKind> = kinds
             .iter()
-            .map(|k| match k {
-                Kind::Song => AmKind::Songs,
-                Kind::Album => AmKind::Albums,
-                Kind::Artist => AmKind::Artists,
-                Kind::Playlist => AmKind::Playlists,
+            .filter_map(|k| match k {
+                Kind::Song => Some(AmKind::Songs),
+                Kind::Album => Some(AmKind::Albums),
+                Kind::Artist => Some(AmKind::Artists),
+                Kind::Playlist => Some(AmKind::Playlists),
+                // Not asked of Apple Music yet.
+                Kind::Video => None,
             })
             .collect();
         let found = self
             .client
             .search(query, &kinds, SEARCH_PAGE, page * SEARCH_PAGE)?;
         Ok(SearchResults {
+            videos: vec![],
             more: found.songs.next.is_some()
                 || found.albums.next.is_some()
                 || found.artists.next.is_some()
@@ -784,6 +789,7 @@ impl Catalogue for AppleMusicSource {
     fn album(&self, id: &str) -> Result<AlbumPage> {
         let page = self.client.album(id)?;
         Ok(AlbumPage {
+            videos: vec![],
             album: album(&page.album),
             songs: songs(&page.songs),
         })
@@ -793,6 +799,7 @@ impl Catalogue for AppleMusicSource {
         let page = self.client.artist(id)?;
         let (singles, albums): (Vec<_>, Vec<_>) = page.albums.items.iter().partition(|a| a.single);
         Ok(ArtistPage {
+            videos: vec![],
             artist: artist(&page.artist),
             songs: songs(&page.top_songs.items),
             albums: albums.into_iter().map(album).collect(),
@@ -812,6 +819,7 @@ impl Catalogue for AppleMusicSource {
                 .client
                 .library_playlist_songs(id, LIST_PAGE, page * LIST_PAGE)?;
             return Ok(PlaylistPage {
+                videos: vec![],
                 playlist: only(id),
                 more: found.next.is_some(),
                 songs: songs(&found.items),
@@ -820,6 +828,7 @@ impl Catalogue for AppleMusicSource {
         if page == 0 {
             let found = self.client.playlist(id)?;
             return Ok(PlaylistPage {
+                videos: vec![],
                 playlist: playlist(&found.playlist),
                 more: found.songs.next.is_some(),
                 songs: songs(&found.songs.items),
@@ -829,6 +838,7 @@ impl Catalogue for AppleMusicSource {
             .client
             .playlist_songs(id, LIST_PAGE, page * LIST_PAGE)?;
         Ok(PlaylistPage {
+            videos: vec![],
             playlist: only(id),
             more: found.next.is_some(),
             songs: songs(&found.items),

@@ -66,5 +66,6 @@ pub mod sync;
 pub mod tempo;
 pub mod timing;
 pub mod update;
+pub mod video;
 pub mod waveform;
 pub mod wrapped;

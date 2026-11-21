@@ -161,6 +161,8 @@ pub struct PlaybackState {
     pub abilities: crate::outside::Abilities,
     /// What kind `error` is: a catalogue source's own sentence is shown as it is.
     pub error_kind: ErrorKind,
+    /// The clock a video's picture follows (see `crate::video::Clock`).
+    pub clock: crate::video::Clock,
 }
 
 /// An outside player's song, as it plays.
@@ -178,6 +180,9 @@ mod outside_run;
 
 #[path = "audio_links.rs"]
 mod links;
+
+#[path = "audio_video.rs"]
+mod video_run;
 pub use links::ErrorKind;
 
 /// A song from a server that a helper thread is opening, for the output of `epoch`.
@@ -244,6 +249,9 @@ pub enum Command {
     Rated(String, i64),
     /// Start the sleep timer (again, from now), or stop it with `None`.
     Sleep(Option<SleepTimer>),
+    /// Play the other version of the playing item in its place: a song's music video, or a
+    /// video's song (see `video_run`).
+    SwitchVersion,
     /// Give the sleep timer this many more seconds. A timer for the end of a song or an album
     /// becomes one for the time it had left, plus these.
     SleepLonger(f64),
@@ -261,6 +269,8 @@ pub enum Command {
 
 #[derive(Clone)]
 pub struct Player {
+    /// Who is told of each change of the clock (see [`Player::on_clock`]).
+    clock: video_run::ClockSlot,
     stem_mix: Arc<crate::stems::StemMix>,
     effects: Arc<crate::effects::Registry>,
     tx: Sender<Command>,
@@ -280,17 +290,21 @@ impl Player {
         let mix = stem_mix.clone();
         let effects = Arc::new(crate::effects::Registry::default());
         let registry = effects.clone();
+        let clock: video_run::ClockSlot = Arc::default();
+        let told = clock.clone();
         let worker = std::thread::Builder::new()
             .name("needle-playback".into())
             .spawn(move || {
                 let mut worker =
                     Worker::new(library, worker_state, settings, Box::new(SystemOutput));
                 worker.stem_mix = mix;
+                worker.clock.listener = told;
                 worker.dsp = crate::dsp::DspControl::new(worker.settings.dsp.clone(), registry);
                 worker.run(rx)
             })
             .expect("start audio worker");
         Self {
+            clock,
             stem_mix,
             effects,
             tx,
@@ -300,6 +314,11 @@ impl Player {
     }
     pub fn send(&self, command: Command) {
         let _ = self.tx.send(command);
+    }
+    /// Be told the playback clock at once on each change (play, pause, seek, rate, a stall and
+    /// its end, a new item), from the playback thread: return quickly. `None` stops it.
+    pub fn on_clock(&self, listener: Option<Arc<dyn Fn(crate::video::Clock) + Send + Sync>>) {
+        *self.clock.lock().unwrap_or_else(|e| e.into_inner()) = listener;
     }
     /// The effects plugins offer; the plugin host fills it.
     pub fn effects(&self) -> &Arc<crate::effects::Registry> {
@@ -1108,6 +1127,8 @@ struct Worker {
     outside: outside_run::Outside,
     /// Catalogue link songs that failed, and the kind of the error shown.
     links: links::Links,
+    /// The clock for a video's picture, and who is told of its changes.
+    clock: video_run::ClockState,
     /// Tests open streamed songs their own way (their own cache and links).
     #[cfg(test)]
     stream_opener: Option<StreamOpener>,
@@ -1226,6 +1247,7 @@ impl Worker {
             staged_serials: VecDeque::new(),
             outside: outside_run::Outside::default(),
             links: links::Links::default(),
+            clock: video_run::ClockState::default(),
             #[cfg(test)]
             stream_opener: None,
             stem_mix: Arc::default(),
@@ -1600,6 +1622,7 @@ impl Worker {
     /// Seeks without trusting the device: a dead stream never acknowledges
     /// Rodio's seek, so give up after a timeout and treat the output as lost.
     fn seek(&mut self, position: f64) -> Result<()> {
+        self.clock.dirty = true;
         let Some(sink) = self.sink.clone() else {
             return Ok(());
         };
@@ -2463,6 +2486,7 @@ impl Worker {
                     self.suspend(items, position);
                 }
             }
+            Command::SwitchVersion => self.switch_version()?,
             Command::Rated(id, stars) => {
                 if let Some(item) = self.loading.as_mut().filter(|i| i.track.id == id) {
                     item.track.rating = stars;
@@ -2914,6 +2938,8 @@ impl Worker {
         state.tempo = self.tempo.get();
         state.tempo_song_only = self.tempo_song.is_some();
         state.tempo_available = !self.exclusive();
+        drop(state);
+        self.publish_clock(position);
         Ok(())
     }
     /// Everything has played: Repeat, the sleep timer that waited for this end, or Autoplay.
