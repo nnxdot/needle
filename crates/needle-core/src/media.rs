@@ -414,6 +414,16 @@ fn video_lyrics(
         return Ok(None);
     };
     if !found.lines.is_empty() && !crate::video::same_length(track.duration, song.duration) {
+        // A shift found by sound (DESIGN part 16): the lines stay timed, moved by it.
+        if let Some(shift) = video_shift(track, &song) {
+            for line in &mut found.lines {
+                line.time += shift;
+                for word in &mut line.words {
+                    word.time += shift;
+                }
+            }
+            return Ok(Some((found, song.id)));
+        }
         if found.plain.trim().is_empty() {
             found.plain = found
                 .lines
@@ -425,6 +435,18 @@ fn video_lyrics(
         found.lines.clear();
     }
     Ok(Some((found, song.id)))
+}
+
+/// How far the video's time is from its song's (seconds to add to a song's time), when a
+/// shift found by sound is kept for the pair and the lengths are still those it was found for.
+fn video_shift(video: &Track, song: &Track) -> Option<f64> {
+    let fits = |track: &Track| {
+        let ids = track.catalogue.as_ref()?;
+        let (this, _) = ids.shift_lengths?;
+        ((this - track.duration).abs() <= 0.5).then_some(ids.other_shift?)
+    };
+    // On the video: the song's place is the video's plus its shift; on the song, the other way.
+    fits(video).map(|s| -s).or_else(|| fits(song))
 }
 
 fn find_lyrics(
@@ -1909,5 +1931,64 @@ mod video_lyrics_tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// A shift found by sound is kept for the pair: the song's timed lyrics stay timed on the
+    /// video, moved by it (8 s later on a video with an 8 s intro).
+    #[test]
+    fn a_kept_shift_keeps_the_songs_lyrics_timed() {
+        catalogue::describe_sources([source()]);
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path().join("library")).unwrap();
+        let song = catalogue::song_track(&CatalogueSong {
+            source: source(),
+            id: "s30".into(),
+            title: "Under Arrest".into(),
+            artist: "ILLIT".into(),
+            duration: 182.,
+            video_id: "v30".into(),
+            video_duration: 190.,
+            ..Default::default()
+        });
+        library.upsert(&song).unwrap();
+        lrclib_says(
+            &library,
+            "ILLIT",
+            "Under Arrest",
+            "",
+            182.,
+            Some("[00:10.00]A line"),
+        );
+        let mut video = catalogue::video_track(&CatalogueVideo {
+            source: source(),
+            id: "v30".into(),
+            title: "ILLIT 'Under Arrest' MV".into(),
+            artist: "ILLIT".into(),
+            duration: 190.,
+            song_id: "s30".into(),
+            song_duration: 182.,
+            ..Default::default()
+        });
+        video.album.clear();
+        lrclib_says(&library, "ILLIT", "Under Arrest", "", 190., None);
+        // No shift known: plain lines (the lengths differ by 8 s).
+        let (plain, _) = shown_lyrics(&library, &video, true, None).unwrap().unwrap();
+        assert!(plain.lines.is_empty());
+        // A shift kept on the video (the song's place is the video's minus 8 s): timed, moved.
+        let ids = video.catalogue.as_mut().unwrap();
+        ids.other_shift = Some(-8.);
+        ids.shift_lengths = Some((190., 182.));
+        let (timed, owner) = shown_lyrics(&library, &video, true, None).unwrap().unwrap();
+        assert_eq!(owner, song.id);
+        assert!(
+            (timed.lines[0].time - 18.).abs() < 1e-9,
+            "{}",
+            timed.lines[0].time
+        );
+        // A shift for other lengths (the video changed): not used.
+        video.duration = 200.;
+        lrclib_says(&library, "ILLIT", "Under Arrest", "", 200., None);
+        let (again, _) = shown_lyrics(&library, &video, true, None).unwrap().unwrap();
+        assert!(again.lines.is_empty());
     }
 }
