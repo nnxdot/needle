@@ -749,7 +749,7 @@ fun SongRow(
                 }
             } else {
                 Box(Modifier.size(rows.cover), contentAlignment = Alignment.Center) {
-                    Cover(song.artwork, Modifier.fillMaxSize(), SmallCoverShape, seed = song.album + song.artist)
+                    Cover(song.shownCover, Modifier.fillMaxSize(), SmallCoverShape, seed = song.album + song.artist)
                     if (playing) {
                         Box(Modifier.fillMaxSize().clip(SmallCoverShape).background(Color.Black.copy(alpha = 0.45f)))
                         PlayingBars(isPlaying, color = Color.White)

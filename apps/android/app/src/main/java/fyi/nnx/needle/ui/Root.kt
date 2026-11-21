@@ -168,7 +168,7 @@ fun NeedleRoot() {
         if (!songNow) kotlinx.coroutines.delay(1500)
         hasSong = songNow
     }
-    val playingArt by remember { androidx.compose.runtime.derivedStateOf { playbackState.value?.current?.artwork } }
+    val playingArt by remember { androidx.compose.runtime.derivedStateOf { playbackState.value?.current?.shownCover } }
     val reduce = reduceMotion()
     // A foldable half closed (Fold.kt): held as a book, the library at the left of the crease
     // and the player at its right; standing as a laptop (tabletop), the pages above the crease

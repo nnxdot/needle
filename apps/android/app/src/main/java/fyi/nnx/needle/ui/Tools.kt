@@ -553,7 +553,7 @@ private fun Duplicates() {
             Card {
                 set.songs.forEachIndexed { i, song ->
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { keep = i }.padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Cover(song.artwork, Modifier.size(40.dp), SmallCoverShape, seed = song.album + song.artist)
+                        Cover(song.shownCover, Modifier.size(40.dp), SmallCoverShape, seed = song.album + song.artist)
                         Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                             Text(song.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text("${song.format} · ${set.paths[i].substringAfterLast('/')}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)

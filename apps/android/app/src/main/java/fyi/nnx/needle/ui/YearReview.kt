@@ -189,7 +189,7 @@ fun YearReviewScreen(year: Int?, open: (Route) -> Unit) {
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         Text("${i + 1}", color = faint, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(22.dp))
-                        Cover(top.song.artwork, Modifier.size(44.dp), SmallCoverShape, seed = top.song.album + top.song.artist)
+                        Cover(top.song.shownCover, Modifier.size(44.dp), SmallCoverShape, seed = top.song.album + top.song.artist)
                         Column(Modifier.weight(1f)) {
                             Text(top.song.title, color = ink, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(top.song.artist, color = faint, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)

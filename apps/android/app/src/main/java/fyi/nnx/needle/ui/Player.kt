@@ -201,7 +201,7 @@ fun MiniPlayer(onOpen: () -> Unit, docked: Boolean = false) {
     val song = remember(current) { current } ?: last ?: return
     androidx.compose.runtime.SideEffect { if (current != null) last = current }
     val app by NeedleApp.instance.app.collectAsState()
-    CoverTheme(if (app.miniPlayerColored) song.artwork else null) { MiniPlayerBody(playing, song, onOpen, app.miniPlayerColored, app.miniPlayerLyrics, docked) }
+    CoverTheme(if (app.miniPlayerColored) song.shownCover else null) { MiniPlayerBody(playing, song, onOpen, app.miniPlayerColored, app.miniPlayerLyrics, docked) }
 }
 
 @OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
@@ -252,7 +252,7 @@ private fun MiniPlayerBody(playing: Boolean, song: Song, onOpen: () -> Unit, col
         val under = !wide && showsLine
         val info: @Composable (Modifier) -> Unit = { modifier ->
             Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Cover(song.artwork, Modifier.size(44.dp).sharedCover("now-${song.id}"), SmallCoverShape, seed = song.album + song.artist)
+                Cover(song.shownCover, Modifier.size(44.dp).sharedCover("now-${song.id}"), SmallCoverShape, seed = song.album + song.artist)
                 Column(Modifier.weight(1f)) {
                     Text(song.shownTitle.ifEmpty { song.title }, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
@@ -421,11 +421,11 @@ internal fun coverColor(path: String?): Color {
 @Composable
 internal fun PlayerBackdrop(song: Song, reading: Boolean = false) {
     // The cover's colour only here, where it shows: it blends at each song change.
-    val tone = coverColor(song.artwork)
+    val tone = coverColor(song.shownCover)
     Box(Modifier.fillMaxSize().background(tone)) {
         val app by NeedleApp.instance.app.collectAsState()
-        if (app.coverBackdrop && Build.VERSION.SDK_INT >= 31 && song.artwork != null) {
-            CoverBackdrop(song.artwork, Modifier.fillMaxSize(), dim = 0.14f, fade = false, player = true)
+        if (app.coverBackdrop && Build.VERSION.SDK_INT >= 31 && song.shownCover != null) {
+            CoverBackdrop(song.shownCover, Modifier.fillMaxSize(), dim = 0.14f, fade = false, player = true)
             // The veil: the cover's colour, more of it toward the foot, where the words are.
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(tone.copy(alpha = 0.34f), tone.copy(alpha = 0.66f)))))
         }
@@ -667,7 +667,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
         onDispose { playerShowing.value = false }
     }
 
-    CoverTheme(song.artwork, dark = true) {
+    CoverTheme(song.shownCover, dark = true) {
     // What the player's own glass blurs: its backdrop (and the immersive cover on it).
     val playerHaze = dev.chrisbanes.haze.rememberHazeState()
     BoxWithConstraints(
@@ -772,7 +772,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                 }
             }
         }
-        val glassTint = glassCover(song.artwork)
+        val glassTint = glassCover(song.shownCover)
         CompositionLocalProvider(LocalContentColor provides Color.White, LocalHaze provides playerHaze) {
             // What comes and goes with the view (the small song over the lyrics, the name under
             // the cover, the lyric line): it opens or closes its room, so the rest moves instead
@@ -1106,7 +1106,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                     PlayerSheet.UpNext -> UpNextSheet(
                         version = queueVersion,
                         count = upNextCount,
-                        art = song.artwork,
+                        art = song.shownCover,
                         onAddSongs = { searching = true },
                         onDismiss = { sheet = null },
                     )
@@ -1132,14 +1132,14 @@ fun SidePane(kind: SideKind, open: (Route) -> Unit, modifier: Modifier = Modifie
     val shape = RoundedCornerShape(22.dp)
     // Glass over the page where it can blur it (Glass.kt); elsewhere the player's backdrop, solid.
     val glassy = LocalHaze.current != null && blurAllowed(large = true)
-    CoverTheme(song.artwork) {
+    CoverTheme(song.shownCover) {
         Box(
             modifier
                 .width(320.dp)
                 .fillMaxHeight()
                 .then(
                     if (glassy) {
-                        Modifier.coverGlass(shape, coverColor(song.artwork))
+                        Modifier.coverGlass(shape, coverColor(song.shownCover))
                     } else {
                         Modifier
                             .shadow(18.dp, shape, ambientColor = Color.Black.copy(alpha = 0.4f), spotColor = Color.Black.copy(alpha = 0.4f))
@@ -1249,7 +1249,7 @@ private fun PlayerHead(song: Song, favorite: Boolean?, toggleFavorite: () -> Uni
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Cover(
-            song.artwork,
+            song.shownCover,
             Modifier.size(48.dp).shadow(10.dp, RoundedCornerShape(10.dp), ambientColor = Color.Black.copy(alpha = 0.3f), spotColor = Color.Black.copy(alpha = 0.3f)),
             RoundedCornerShape(10.dp),
             seed = song.album + song.artist,
@@ -1788,7 +1788,7 @@ private fun PlayerMoreSheet(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Cover(
-                song.artwork,
+                song.shownCover,
                 Modifier.size(56.dp).shadow(10.dp, RoundedCornerShape(10.dp), ambientColor = Color.Black.copy(alpha = 0.3f), spotColor = Color.Black.copy(alpha = 0.3f)),
                 RoundedCornerShape(10.dp),
                 seed = song.album + song.artist,
@@ -1863,7 +1863,7 @@ private fun PlayerMoreSheet(
             MoreRow({ Icon(Icons.Rounded.Cast, contentDescription = null) }, "Play on", speaker, rest = restNote(Tool.Speakers)) { act(then = true, work = onPlayOn) }
         }
     }
-    GlassSheet(onDismissRequest = onDismiss, sheetState = state, art = song.artwork, maxWidth = if (twoColumns) 720.dp else androidx.compose.material3.BottomSheetDefaults.SheetMaxWidth) {
+    GlassSheet(onDismissRequest = onDismiss, sheetState = state, art = song.shownCover, maxWidth = if (twoColumns) 720.dp else androidx.compose.material3.BottomSheetDefaults.SheetMaxWidth) {
         // Scrolled where it is taller than the screen (a phone on its side, a TV, large text).
         Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
             if (twoColumns) {
@@ -2148,7 +2148,7 @@ private fun PlayerSearch(computer: Boolean, onDismiss: () -> Unit) {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Cover(song.artwork, Modifier.size(48.dp), SmallCoverShape)
+                        Cover(song.shownCover, Modifier.size(48.dp), SmallCoverShape)
                         Column(Modifier.weight(1f)) {
                             Text(song.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(song.artist, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -2227,7 +2227,7 @@ private fun PlayerCover(song: Song, playing: Boolean, haptics: (Boolean) -> Unit
         if (record) Disc(Modifier.size(side).graphicsLayer { scaleX = scale; scaleY = scale })
         val face = if (record) side * 0.38f else side
         Cover(
-            song.artwork,
+            song.shownCover,
             Modifier
                 .size(face)
                 .sharedCover("now-${song.id}")
@@ -2464,7 +2464,7 @@ private fun LyricsPanel(song: Song, position: () -> Double, compact: Boolean = f
     var askingNetEase by remember(song.id) { mutableStateOf(false) }
     val lyricsLoad = rememberLoaded(song.id, retry) {
         if (song.onComputer()) {
-            pcLyrics(fyi.nnx.needle.core.PcSong(song.id.removePrefix(PcPrefix), song.title, song.artist, song.album, song.duration, song.format, song.artwork))
+            pcLyrics(fyi.nnx.needle.core.PcSong(song.id.removePrefix(PcPrefix), song.title, song.artist, song.album, song.duration, song.format, song.shownCover))
         } else lyrics(song.id)?.forItem(song.id)
     }
     val lyrics by lyricsLoad
@@ -2530,7 +2530,7 @@ private fun LyricsPanel(song: Song, position: () -> Double, compact: Boolean = f
           val context = androidx.compose.ui.platform.LocalContext.current
           val scheme = MaterialTheme.colorScheme
           card?.let { text ->
-              ActionSheet(song.artwork, song.title, song.artist, { card = null }) { act ->
+              ActionSheet(song.shownCover, song.title, song.artist, { card = null }) { act ->
                   Text("“$text”", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp))
                   MenuGroup {
                       MenuRow(Icons.Rounded.IosShare, "Share as a lyric card") {
@@ -2694,7 +2694,7 @@ private fun UpNextPanel(version: ULong, titled: Boolean = true, top: (@Composabl
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Cover(song.artwork, Modifier.size(44.dp), SmallCoverShape, seed = song.album + song.artist)
+                        Cover(song.shownCover, Modifier.size(44.dp), SmallCoverShape, seed = song.album + song.artist)
                         Column(Modifier.weight(1f)) {
                             Text(song.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {

@@ -264,7 +264,7 @@ fun Modifier.coverGlass(shape: Shape, cover: Color): Modifier {
 fun playingGlassCover(): Color? {
     val app by NeedleApp.instance.app.collectAsState()
     val playback = NeedleApp.instance.playback.collectAsState()
-    val art by remember { derivedStateOf { playback.value?.current?.artwork } }
+    val art by remember { derivedStateOf { playback.value?.current?.shownCover } }
     if (!app.miniPlayerColored) return null
     return glassCover(art)
 }

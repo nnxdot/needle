@@ -18,7 +18,7 @@ import fyi.nnx.needle.core.Album
 import fyi.nnx.needle.core.Needle
 import fyi.nnx.needle.core.Song
 import fyi.nnx.needle.ui.asPlayback
-import fyi.nnx.needle.ui.withSourceCover
+import fyi.nnx.needle.ui.shownCover
 import java.io.File
 
 /**
@@ -392,7 +392,7 @@ fun songItem(song: Song, id: String, queued: Boolean = false, playing: Boolean =
         .setArtist(song.artist)
         .setAlbumTitle(song.album)
         .apply {
-            val art = song.artwork
+            val art = song.shownCover
             // The computer's covers come over the home network; Android fetches those itself.
             if (art != null && art.startsWith("http")) {
                 if (playing || !queued) setArtworkUri(Uri.parse(art))
@@ -445,7 +445,7 @@ private class NeedlePlayer(looper: Looper, private val core: Needle) : SimpleBas
     private fun playback(): fyi.nnx.needle.core.Playback {
         val pc = NeedleApp.instance.remote.value
         return if (onComputer() && pc?.current != null) fyi.nnx.needle.ui.Live.shape(pc).asPlayback()
-        else core.playback().withSourceCover()
+        else core.playback()
     }
 
     override fun getState(): State {

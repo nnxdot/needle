@@ -10,6 +10,8 @@ import fyi.nnx.needle.core.CatalogueSource
 import fyi.nnx.needle.core.SongAbilities
 import fyi.nnx.needle.core.SongSource
 import fyi.nnx.needle.ui.SourceAnswers
+import fyi.nnx.needle.ui.asSong
+import fyi.nnx.needle.ui.shownCover
 import fyi.nnx.needle.ui.Sources
 import fyi.nnx.needle.ui.Tool
 import fyi.nnx.needle.ui.fileRows
@@ -190,5 +192,16 @@ class StreamingTest {
     fun aSourcesOwnSentenceShowsAlone() {
         assertEquals("Lantern has no such album.", plainSourceError("Lantern", "Lantern has no such album."))
         assertEquals("Lantern cannot be reached. Check the network.", plainSourceError("Lantern", "could not reach the server"))
+    }
+
+    // ---- One rule for a small cover: the song's own cover, else the core's link as it is, else none
+
+    @Test
+    fun theSmallCoverFollowsOneRule() {
+        val row = song(am, "Copper Wire").asSong().copy(artwork = null)
+        assertNull(row.shownCover) // the letter tile
+        val restored = row.copy(coverUrl = "https://example.invalid/a/600x600bb.jpg")
+        assertEquals("https://example.invalid/a/600x600bb.jpg", restored.shownCover) // as it is, no size asked
+        assertEquals("/covers/x.jpg", restored.copy(artwork = "/covers/x.jpg").shownCover) // its own cover first
     }
 }

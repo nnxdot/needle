@@ -935,7 +935,7 @@ fun openArtistOf(song: Song, open: (Route) -> Unit) = openFromSong(song, open, {
 /** The same for a song's album (a video has none). */
 fun openAlbumOf(song: Song, open: (Route) -> Unit) = openFromSong(song, open, { Route.AlbumOf(song.album, song.id) }) { source ->
     val id = song.sourceAlbumId.ifEmpty { askedIds(source, song)?.second.orEmpty() }
-    id.takeIf { it.isNotEmpty() }?.let { Route.SourceAlbum(source.id, it, song.album, song.artist, song.artwork.orEmpty().takeIf { a -> a.startsWith("http") }.orEmpty()) }
+    id.takeIf { it.isNotEmpty() }?.let { Route.SourceAlbum(source.id, it, song.album, song.artist, song.shownCover.orEmpty().takeIf { a -> a.startsWith("http") }.orEmpty()) }
 }
 
 /**

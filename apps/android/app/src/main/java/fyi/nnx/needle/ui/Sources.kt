@@ -230,16 +230,16 @@ object SourceSongs {
 }
 
 /**
- * The playing song with its cover: a source's song that is not a library row has no cover file,
- * only the source's link (shown as the lists showed it), for the player, the mini player and
- * the system's controls.
+ * The one rule for a song's small cover (the mini player, the player, the notification and the
+ * lock screen, the queue, the widgets, every row): its own cover when it has one; else the link
+ * the core gives (`cover_url`: a source's song, also after a restart, or a video's song's
+ * cover), loaded as it is, as the source gave it in the right size; else none, and the
+ * letter tile shows.
  */
-fun fyi.nnx.needle.core.Playback.withSourceCover(): fyi.nnx.needle.core.Playback {
-    val song = current ?: return this
-    if (song.artwork != null) return this
-    val link = SourceSongs.behind(song)?.cover?.takeIf { it.startsWith("https://") || it.startsWith("http://") } ?: return this
-    return copy(current = song.copy(artwork = link))
-}
+val Song.shownCover: String? get() = artwork ?: coverUrl.takeIf { it.isNotEmpty() }
+
+/** A history row's small cover: its song's, else the link kept as it played. */
+val fyi.nnx.needle.core.HistoryItem.shownCover: String? get() = song?.shownCover ?: coverUrl.takeIf { it.isNotEmpty() }
 
 /** A row id for a source's song that is not in the library. */
 const val SourceRowPrefix = "cat:"

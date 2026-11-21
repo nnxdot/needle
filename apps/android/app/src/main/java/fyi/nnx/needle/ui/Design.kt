@@ -235,11 +235,11 @@ fun SongSheet(song: Song, open: ((Route) -> Unit)?, remove: (() -> Unit)?, onDis
         if (!then) work()
         scope.launch { state.hide() }.invokeOnCompletion { onDismiss(); if (then) work() }
     }
-    GlassSheet(onDismissRequest = onDismiss, sheetState = state, art = song.artwork) {
+    GlassSheet(onDismissRequest = onDismiss, sheetState = state, art = song.shownCover) {
         // Scrolled where it is taller than the screen (a phone on its side, a TV, large text).
         Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 16.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(horizontal = 4.dp)) {
-                Cover(song.artwork, Modifier.size(56.dp), SmallCoverShape)
+                Cover(song.shownCover, Modifier.size(56.dp), SmallCoverShape)
                 Column(Modifier.weight(1f)) {
                     Text(song.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(song.artist, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
