@@ -62,6 +62,31 @@ impl Needle {
         }
     }
 
+    /// Search ONE source, as JSON: `{ source: CatalogueInfo, results: { Ok: SearchResults } |
+    /// { Err: "…" } }` (one element of `catalogue_search_json`). Ask each source from its own
+    /// thread, at once, and show each when it comes. Fails only when the source is not on or
+    /// cannot search.
+    pub fn catalogue_search_source_json(
+        &self,
+        source: String,
+        query: String,
+        page: u32,
+    ) -> Result<String> {
+        let group = crate::catalogue::search_one(&self.plugins, &source, &query, page)
+            .ok_or_else(|| failed(crate::catalogue::NOT_ON))?;
+        to_json(&group)
+    }
+
+    /// "Play next" (`next` true) or "Add to queue" for catalogue songs given as JSON
+    /// (`[CatalogueSong]`). Returns how many were queued.
+    pub fn queue_catalogue_json(&self, songs: String, next: bool) -> Result<u32> {
+        let songs: Vec<core::CatalogueSong> = serde_json::from_str(&songs).map_err(failed)?;
+        if let Some(command) = crate::catalogue::queue_command(&songs, next) {
+            self.player.send(command);
+        }
+        Ok(songs.len() as u32)
+    }
+
     /// "Add to library" for catalogue songs given as JSON (`[CatalogueSong]`, as the pages
     /// gave them). Returns their library ids.
     pub fn catalogue_add_json(&self, songs: String) -> Result<Vec<String>> {
