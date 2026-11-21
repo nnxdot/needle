@@ -46,6 +46,126 @@ const CATCH_UP: f64 = 0.6;
 static PICTURES: LazyLock<Mutex<std::collections::HashMap<(String, String), String>>> =
     LazyLock::new(Default::default);
 
+/// Each song's cover, by its source and id: the link the source gave, and the file here when
+/// the song played with one (a library row's own cover). A video of that song wears it (DESIGN
+/// part 13): the core's video item carries only the video's own picture.
+type SongCovers = std::collections::HashMap<(String, String), (String, Option<String>)>;
+static SONG_COVERS: LazyLock<Mutex<SongCovers>> = LazyLock::new(Default::default);
+
+/// Keep the covers of songs a source gave (search, pages), for their videos.
+pub fn remember_song_covers(songs: &[catalogue::CatalogueSong]) {
+    let mut all = SONG_COVERS.lock().unwrap_or_else(|e| e.into_inner());
+    if all.len() > 4000 {
+        all.clear();
+    }
+    for s in songs.iter().filter(|s| !s.cover.is_empty()) {
+        all.entry((s.source.id.clone(), s.id.clone()))
+            .or_insert_with(|| (s.cover.clone(), None))
+            .0 = s.cover.clone();
+    }
+}
+
+/// Keep a playing (or switched-to) song's cover: its link, and its file when it has one.
+fn remember_song(track: &Track) {
+    if video::is_video(track) {
+        return;
+    }
+    let Some((source, id)) = track.source() else {
+        return;
+    };
+    let link = track
+        .catalogue
+        .as_ref()
+        .map(|ids| ids.picture.clone())
+        .unwrap_or_default();
+    if link.is_empty() && track.artwork.is_none() {
+        return;
+    }
+    let mut all = SONG_COVERS.lock().unwrap_or_else(|e| e.into_inner());
+    let kept = all.entry((source.to_string(), id.to_string())).or_default();
+    if !link.is_empty() {
+        kept.0 = link;
+    }
+    if track.artwork.is_some() {
+        kept.1 = track.artwork.clone();
+    }
+}
+
+/// Whether a video has a song (its source knows the pair).
+pub fn has_song(track: &Track) -> bool {
+    video::is_video(track)
+        && track
+            .catalogue
+            .as_ref()
+            .is_some_and(|ids| !ids.song_id.is_empty())
+}
+
+/// The cover a video of a song wears: its song's (the file here, or the copy of its link), when
+/// it is known; `None` while it is not (then no colour comes from the video's own picture).
+fn song_cover(track: &Track) -> Option<String> {
+    let ids = track.catalogue.as_ref()?;
+    let (source, _) = track.source()?;
+    let kept = SONG_COVERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&(source.to_string(), ids.song_id.clone()))
+        .cloned()?;
+    kept.1.or_else(|| super::catalogue_ui::cover_path(&kept.0))
+}
+
+/// The album page each item was played from: its cover link (by the item's id).
+static PLAYED_FROM: LazyLock<Mutex<std::collections::HashMap<String, String>>> =
+    LazyLock::new(Default::default);
+
+/// These items were played from an album page with this cover.
+pub fn played_from_album(ids: impl IntoIterator<Item = String>, cover: &str) {
+    if cover.is_empty() {
+        return;
+    }
+    let mut all = PLAYED_FROM.lock().unwrap_or_else(|e| e.into_inner());
+    if all.len() > 4000 {
+        all.clear();
+    }
+    for id in ids {
+        all.insert(id, cover.to_string());
+    }
+}
+
+/// The cover of the album a video was played from, or belongs to (its album id, by what the
+/// source's lists said of that album).
+fn album_cover(track: &Track) -> Option<String> {
+    let link = PLAYED_FROM
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&track.id)
+        .cloned()
+        .or_else(|| {
+            let ids = track.catalogue.as_ref()?;
+            let (source, _) = track.source()?;
+            super::catalogue_ui::album_cover_link(source, &ids.album_id)
+        })?;
+    super::catalogue_ui::cover_path(&link)
+}
+
+/// The small cover of a video (the bar, the top and floating players, the queue, Details, the
+/// system's media controls), in this order: its song's cover; the cover of the album it was
+/// played from or belongs to; only then its own picture (cut to a centred square from a larger
+/// copy where it shows). A video of a song never takes its own picture's colours: while its
+/// song's cover is not known, the album's, else none.
+pub fn small_cover(track: &Track) -> Option<String> {
+    if !video::is_video(track) {
+        return track
+            .artwork
+            .clone()
+            .or_else(|| picture_link(track).and_then(|l| super::catalogue_ui::cover_path(&l)));
+    }
+    if has_song(track) {
+        return song_cover(track).or_else(|| album_cover(track));
+    }
+    album_cover(track)
+        .or_else(|| picture_link(track).and_then(|l| super::catalogue_ui::cover_path(&l)))
+}
+
 /// Keep the wide picture links of videos the source gave.
 pub fn remember_pictures(videos: &[CatalogueVideo]) {
     let mut all = PICTURES.lock().unwrap_or_else(|e| e.into_inner());
@@ -172,6 +292,9 @@ pub struct VideoState {
     told_ready: Option<String>,
     /// The size the picture link says, before the first frame (the stage has its size).
     link_size: Option<(u32, u32)>,
+    /// The test dump's last colour line.
+    #[cfg(all(debug_assertions, windows))]
+    last_colour: Option<String>,
 }
 
 /// Song | Video was pressed.
@@ -187,6 +310,8 @@ struct Pressed {
 pub struct Fade {
     into_video: bool,
     started: std::time::Instant,
+    /// When the blend began (the fade waits from then for the first frame).
+    waited: std::time::Instant,
     /// Into a video: the cover before it.
     cover: Option<String>,
     /// Into the song: the video's last frame.
@@ -263,13 +388,35 @@ impl AppView {
     /// Each poll: a video's small cover (its wide picture, cut to the square where it shows),
     /// and the picture's reader started where it shows and stopped where it does not.
     pub(super) fn follow_video(&mut self) {
-        // A source's item with no cover here yet (a video, or the song a switch went to): its
-        // picture link's copy, fetched once.
-        if let Some(item) = self.playback.current.as_mut()
-            && item.track.artwork.is_none()
-            && let Some(link) = picture_link(&item.track)
-        {
-            item.track.artwork = super::catalogue_ui::cover_path(&link);
+        // The songs heard (and the one a switch goes to) lend their covers to their videos.
+        if let Some(item) = self.playback.current.as_ref() {
+            remember_song(&item.track);
+        }
+        if let Some(other) = self.playback.switch_other.as_ref() {
+            remember_song(other);
+        }
+        // The playing item's cover, which every colour and small cover reads (DESIGN part 13):
+        // a video of a song wears its song's cover (none while it is not known: never the
+        // video's own picture); a video with no song its own picture; a source's song with no
+        // cover here yet the copy of its link.
+        if let Some(item) = self.playback.current.as_mut() {
+            if video::is_video(&item.track) {
+                item.track.artwork = small_cover(&item.track);
+            } else if item.track.artwork.is_none()
+                && let Some(link) = picture_link(&item.track)
+            {
+                item.track.artwork = super::catalogue_ui::cover_path(&link);
+            }
+        }
+        // The queue's videos, too (the queue is copied only when one needs it).
+        let stale =
+            |i: &QueueItem| video::is_video(&i.track) && i.track.artwork != small_cover(&i.track);
+        if self.playback.queue.iter().any(stale) {
+            for item in Arc::make_mut(&mut self.playback.queue).iter_mut() {
+                if video::is_video(&item.track) {
+                    item.track.artwork = small_cover(&item.track);
+                }
+            }
         }
         // After the cover is in place (the fade keeps it), before the picture's reader moves on
         // (the fade keeps its last frame).
@@ -316,12 +463,10 @@ impl AppView {
             {
                 let refresh = self.picture_refresh(&track);
                 let seek = SEEKS.load(Ordering::SeqCst);
-                // Into a video: the place the core opens it at (the same second when the two
-                // lengths are within 2 s, else its beginning).
-                let at = match (&into, self.playback.current.as_ref()) {
-                    (Some(v), Some(c)) if !video::same_length(c.track.duration, v.duration) => 0.,
-                    _ => heard().max(0.),
-                };
+                // Where the sound is heard now: the reader gets ready from there. The core alone
+                // decides the video's place; when its clock becomes the video's, a different
+                // place is a jump the listener tells the picture (no copy of the core's rule).
+                let at = heard().max(0.);
                 self.video.link_size =
                     Some((link.width, link.height)).filter(|(w, h)| *w > 0 && *h > 0);
                 if self.video.told_ready.as_deref() != Some(track.id.as_str()) {
@@ -426,23 +571,8 @@ impl AppView {
                         .is_some_and(|o| o.id == *id)
                 });
             if holding {
-                let first = self
-                    .video
-                    .shown
-                    .is_none()
-                    .then(|| {
-                        self.video
-                            .engine
-                            .as_ref()
-                            .and_then(|(_, e)| e.frames.try_recv().ok())
-                    })
-                    .flatten();
-                if let Some(frame) = first {
-                    #[cfg(debug_assertions)]
-                    self.dump_frame(&frame, now);
-                    self.video.frames_shown += 1;
-                    self.video.shown = Some((frame.image, frame.generation));
-                }
+                // The clock is still the other version's: no frame shows until it is this
+                // video's (then the core's own place decides which frame; the cover stays).
                 return (self.video.shown.as_ref().map(|(i, _)| i.clone()), true);
             }
             let Some((_, engine)) = &self.video.engine else {
@@ -542,6 +672,14 @@ impl AppView {
                 .filter(|(id, _)| *id == t.id)
                 .map(|(_, line)| line.clone())
         });
+        // The fade into the video begins with its first frame of the core's place (until then
+        // the cover stays, for at most 2 s).
+        if self.video.shown.is_none()
+            && let Some(f) = self.video.fade.as_mut().filter(|f| f.into_video)
+            && f.waited.elapsed().as_secs_f32() < 2.
+        {
+            f.started = std::time::Instant::now();
+        }
         let fade = self.fade_in(cx);
         if fade.is_some() {
             window.request_animation_frame();
@@ -686,6 +824,7 @@ impl AppView {
             self.video.fade = Some(Fade {
                 into_video: *is_video,
                 started: std::time::Instant::now(),
+                waited: std::time::Instant::now(),
                 cover: cover.clone(),
                 #[cfg(windows)]
                 frame: if *is_video {
@@ -707,6 +846,20 @@ impl AppView {
             ));
         }
         self.video.last = current.clone();
+        // The other version's cover is measured while the switch gets ready, so at the blend
+        // its colour is known (the same cover: the same colour; never a frame without one).
+        if let Some(other) = self.playback.switch_other.clone() {
+            let path = if has_song(&other) {
+                song_cover(&other)
+            } else {
+                other.artwork.clone().or_else(|| {
+                    picture_link(&other).and_then(|l| super::catalogue_ui::cover_path(&l))
+                })
+            };
+            if let Some(path) = path {
+                let _ = self.look(&path);
+            }
+        }
         // A fade nobody drew (another look): it ends anyway.
         if self
             .video
@@ -931,11 +1084,15 @@ impl AppView {
     /// Play a source's videos from `start` (their sound in Needle's engine, their picture here).
     pub(super) fn play_videos(&mut self, videos: &[CatalogueVideo], start: usize, reason: &str) {
         remember_pictures(videos);
+        // From an album page: the album's cover is these videos' small cover.
+        if let Some(cover) = self.open_album_cover() {
+            played_from_album(videos.iter().map(|v| catalogue::video_track(v).id), &cover);
+        }
         let items: Vec<QueueItem> = videos
             .iter()
             .map(|v| {
                 let mut track = catalogue::video_track(v);
-                track.artwork = super::catalogue_ui::cover_path(&v.cover);
+                track.artwork = small_cover(&track);
                 QueueItem {
                     track,
                     reason: reason.to_string(),
@@ -1017,6 +1174,38 @@ impl AppView {
         if let Some(dump) = self.video.dump.as_mut() {
             let ms = dump.began.elapsed().as_millis();
             let _ = writeln!(dump.file, "t={ms} {line}");
+        }
+    }
+
+    /// The colour the app takes from the playing cover, for the test dump: each frame while a
+    /// switch is on its way (and 2 s after), else when it changes.
+    pub(super) fn dump_colour(&mut self, tint: Option<Hsla>) {
+        if DUMP_PATH.is_none() {
+            return;
+        }
+        let item = self
+            .playback
+            .current
+            .as_ref()
+            .map(|c| c.track.title.clone())
+            .unwrap_or_default();
+        let colour = tint.map_or("none".to_string(), |c| {
+            format!("h={:.3} s={:.3} l={:.3}", c.h, c.s, c.l)
+        });
+        let line = format!(
+            "colour {colour} item=\"{item}\" switch={}",
+            self.playback.switch.name()
+        );
+        let busy = self.playback.switch != SwitchState::None
+            || self.video.pressed.is_some()
+            || self
+                .video
+                .fade
+                .as_ref()
+                .is_some_and(|f| f.started.elapsed().as_secs_f32() < 2.);
+        if busy || self.video.last_colour.as_deref() != Some(line.as_str()) {
+            self.video.last_colour = Some(line.clone());
+            self.dump_line(line);
         }
     }
 

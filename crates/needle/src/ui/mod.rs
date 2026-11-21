@@ -3344,12 +3344,34 @@ impl AppView {
 
     /// The seek bar. While it is held the music is silent and the bar only moves; letting go
     /// jumps once to where it was left and plays on.
+    /// The playing item's length is not known yet (0): its seek bars draw no knob (a knob at
+    /// the start beside a running clock is wrong); the knob and the total come with the length.
+    pub(super) fn length_unknown(&self) -> bool {
+        self.playback
+            .current
+            .as_ref()
+            .is_some_and(|c| c.track.duration <= 0.)
+    }
+
+    /// The seek bar while the length is not known: a plain line, nothing to hold.
+    pub(super) fn length_unknown_line(cx: &App) -> AnyElement {
+        div()
+            .flex_1()
+            .h(px(3.))
+            .rounded_full()
+            .bg(pal(cx).ink.opacity(0.12))
+            .into_any_element()
+    }
+
     pub(super) fn seek_bar(
         &self,
         id: &'static str,
         disabled: bool,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
+        if self.length_unknown() {
+            return Self::length_unknown_line(cx);
+        }
         div()
             .id(id)
             .flex_1()
@@ -3364,6 +3386,7 @@ impl AppView {
                 }))
             })
             .child(gpui_component::slider::Slider::new(&self.seek).disabled(disabled))
+            .into_any_element()
     }
 
     /// The seek bar over the song's shape: its loud and quiet parts as bars, the part played in
@@ -3376,6 +3399,9 @@ impl AppView {
         height: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if self.length_unknown() {
+            return Self::length_unknown_line(cx);
+        }
         let current = self.playback.current.as_ref().map(|c| c.track.id.clone());
         let style = self.settings.seek_style.as_str();
         if style != "shape" {
@@ -3387,7 +3413,7 @@ impl AppView {
             .filter(|(id, _)| Some(id) == current.as_ref())
             .map(|(_, h)| h.clone())
         else {
-            return self.seek_bar(id, disabled, cx).into_any_element();
+            return self.seek_bar(id, disabled, cx);
         };
         let p = pal(cx);
         let duration = self
@@ -3587,7 +3613,10 @@ impl AppView {
 
     /// The seek bar as a thin line (its knob shows under the pointer), for the floating
     /// player's small screen.
-    pub(super) fn thin_seek_bar(&self, disabled: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn thin_seek_bar(&self, disabled: bool, cx: &mut Context<Self>) -> AnyElement {
+        if self.length_unknown() {
+            return Self::length_unknown_line(cx);
+        }
         div()
             .id("thin-seek-bar")
             .flex_1()
@@ -3605,6 +3634,7 @@ impl AppView {
                     .thin()
                     .disabled(disabled),
             )
+            .into_any_element()
     }
 
     /// Lets go of a held seek bar: one jump, if the same song still plays, then the sound

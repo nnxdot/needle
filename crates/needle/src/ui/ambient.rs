@@ -422,6 +422,11 @@ impl AppView {
             match self.page_art() {
                 Some(path) => self.look(&path).map(|l| l.vivid),
                 None => match self.shown_item().map(|c| c.track) {
+                    // A video of a song before its song's cover is known: the theme's own
+                    // colour (never the video's picture's, DESIGN part 13).
+                    Some(track) if track.artwork.is_none() && super::video_ui::has_song(&track) => {
+                        None
+                    }
                     // No cover at all: use the colour of the made-up one.
                     Some(track) if track.artwork.is_none() => Some(super::widgets::seed_color(
                         &super::widgets::track_seed(&track),
@@ -432,6 +437,8 @@ impl AppView {
         } else {
             theme::parse_hex(&self.settings.accent_color)
         };
+        #[cfg(all(debug_assertions, windows))]
+        self.dump_colour(tint);
         let mut target = theme::look(&self.settings.theme, tint, self.ambient_look(), cx);
         match self.material() {
             super::glass::Material::Solid => {}

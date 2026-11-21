@@ -625,6 +625,14 @@ impl Render for MiniView {
                                             .unwrap_or_else(|| "Nothing playing".into()),
                                     ),
                             )
+                            // A music video says so (its cover is its song's).
+                            .when(
+                                current
+                                    .as_ref()
+                                    .is_some_and(|c| needle_core::video::is_video(&c.track))
+                                    && super::video_ui::offered(),
+                                |el| el.child(super::video_ui::video_sign(cx)),
+                            )
                             .child(
                                 meta(
                                     current
@@ -820,6 +828,16 @@ impl Render for MiniView {
 impl MiniView {
     /// The seek bar: silent while held, one jump when let go (as in the main window).
     fn seek_bar(&self, seek: &Entity<SliderState>, disabled: bool, cx: &mut Context<Self>) -> Div {
+        // The length not known yet: no knob beside a running clock (as the main window).
+        let unknown = self
+            .app
+            .upgrade()
+            .is_some_and(|a| a.read(cx).length_unknown());
+        if unknown {
+            return div()
+                .flex_1()
+                .child(super::AppView::length_unknown_line(cx));
+        }
         div()
             .flex_1()
             .when(!disabled, |el| {

@@ -336,8 +336,23 @@ impl Catalogue for Fake {
             artist: artist(name, 0),
             songs: (0..18).map(song).filter(|s| s.artist == name).collect(),
             albums: (0..6).map(album).filter(|a| a.artist == name).collect(),
-            singles: vec![],
-            related: vec![],
+            // A single of theirs (made up), and the other made-up artists as related.
+            singles: (0..6)
+                .map(album)
+                .filter(|a| a.artist == name)
+                .take(1)
+                .map(|mut a| {
+                    a.id = format!("{}-single", a.id);
+                    a.title = format!("{} (Single)", a.title);
+                    a.year += 1;
+                    a
+                })
+                .collect(),
+            related: ["Velvet Lantern Club", "Ostra Wilde"]
+                .iter()
+                .filter(|n| **n != name)
+                .map(|n| artist(n, 1))
+                .collect(),
         })
     }
     fn playlist(&self, id: &str, _page: u32) -> Result<PlaylistPage> {

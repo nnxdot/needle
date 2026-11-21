@@ -102,12 +102,42 @@ pub fn set_scale(scale: f32) {
 /// The file to draw for the cover at `path`, shown `size` points wide: a small copy when the
 /// cover is large, or the original. `None` while the copy is being made.
 pub fn for_size(path: &str, size: f32) -> Option<PathBuf> {
+    copy_for(path, size, false)
+}
+
+/// A copy of the picture at `path` for a square place `size` points wide: a wide picture (a
+/// music video's) is cut to its centred square, then scaled DOWN to the place (never up: a
+/// picture's square smaller than the place is drawn as it is). A square cover is as
+/// `for_size`. Without this a 16:9 picture became a 16:9 copy, which the square place then
+/// stretched up by 1.8 times (blurry in the player bar).
+pub fn for_square(path: &str, size: f32) -> Option<PathBuf> {
+    copy_for(path, size, true)
+}
+
+/// The edge's mark for a square copy.
+const SQUARE: u32 = 1 << 31;
+
+fn copy_for(path: &str, size: f32, square: bool) -> Option<PathBuf> {
     let Some(thumbs) = THUMBS.get() else {
         return Some(PathBuf::from(path));
     };
     let wanted = (size * f32::from_bits(SCALE.load(Ordering::Relaxed))).ceil() as u32;
     let Some(&edge) = EDGES.iter().find(|&&e| e >= wanted) else {
         return Some(PathBuf::from(path));
+    };
+    // Only a picture that is not square needs its own square copy.
+    let dimensions = || {
+        image::ImageReader::open(path)
+            .ok()
+            .and_then(|r| r.with_guessed_format().ok())
+            .and_then(|r| r.into_dimensions().ok())
+    };
+    let edge = if square
+        && dimensions().is_some_and(|(w, h)| w.abs_diff(h) as f32 > w.max(h) as f32 * 0.02)
+    {
+        edge | SQUARE
+    } else {
+        edge
     };
     let mut known = thumbs.known.lock().unwrap_or_else(|p| p.into_inner());
     let Some(version) = stamp(path) else {
@@ -122,12 +152,14 @@ pub fn for_size(path: &str, size: f32) -> Option<PathBuf> {
         _ => {}
     }
     // Close to the size it is drawn: the original as it is. (Reading its size reads only the
-    // start of the file, once a session for each size it is drawn at.)
-    let close = image::ImageReader::open(path)
-        .ok()
-        .and_then(|r| r.with_guessed_format().ok())
-        .and_then(|r| r.into_dimensions().ok())
-        .is_some_and(|(w, h)| w.max(h) as f32 <= edge as f32 * CLOSE_ENOUGH);
+    // start of the file, once a session for each size it is drawn at.) A square copy of a wide
+    // picture is always made.
+    let close = edge & SQUARE == 0
+        && image::ImageReader::open(path)
+            .ok()
+            .and_then(|r| r.with_guessed_format().ok())
+            .and_then(|r| r.into_dimensions().ok())
+            .is_some_and(|(w, h)| w.max(h) as f32 <= edge as f32 * CLOSE_ENOUGH);
     if close {
         known.insert(key, Thumb::Ready(PathBuf::from(path)));
         return Some(PathBuf::from(path));
@@ -136,9 +168,11 @@ pub fn for_size(path: &str, size: f32) -> Option<PathBuf> {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     path.hash(&mut hasher);
     version.hash(&mut hasher);
-    let out = thumbs
-        .folder
-        .join(format!("{:016x}-{edge}.jpg", hasher.finish()));
+    let out = thumbs.folder.join(if edge & SQUARE != 0 {
+        format!("{:016x}-{}s.jpg", hasher.finish(), edge & !SQUARE)
+    } else {
+        format!("{:016x}-{edge}.jpg", hasher.finish())
+    });
     if out.is_file() {
         known.insert(key, Thumb::Ready(out.clone()));
         return Some(out);
@@ -166,7 +200,26 @@ fn make(path: &str, edge: u32, out: &Path) -> bool {
     let Some(image) = image else {
         return false;
     };
-    let small = image.thumbnail(edge, edge).to_rgb8();
+    let small = if edge & SQUARE != 0 {
+        // Its centred square, scaled down to the edge (never up).
+        let edge = edge & !SQUARE;
+        let side = image.width().min(image.height());
+        let square = image.crop_imm(
+            (image.width() - side) / 2,
+            (image.height() - side) / 2,
+            side,
+            side,
+        );
+        if side > edge {
+            square
+                .resize_exact(edge, edge, image::imageops::FilterType::Lanczos3)
+                .to_rgb8()
+        } else {
+            square.to_rgb8()
+        }
+    } else {
+        image.thumbnail(edge, edge).to_rgb8()
+    };
     let Some(folder) = out.parent() else {
         return false;
     };

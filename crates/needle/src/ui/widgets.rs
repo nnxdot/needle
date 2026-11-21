@@ -267,8 +267,9 @@ pub fn cover(path: Option<&str>, seed: &str, size: f32, cx: &App) -> AnyElement 
     let p = pal(cx);
     let radius = px((size * 0.06).clamp(3., 8.));
     if let Some(path) = path {
-        // A small copy of a large cover; a plain tile for the moment it is being made.
-        let Some(file) = super::thumbs::for_size(path, size) else {
+        // A small copy of a large cover (a wide picture cut to its centred square); a plain
+        // tile for the moment it is being made.
+        let Some(file) = super::thumbs::for_square(path, size) else {
             return div()
                 .size(px(size))
                 .flex_shrink_0()

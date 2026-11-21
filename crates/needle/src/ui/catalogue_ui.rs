@@ -23,6 +23,9 @@ use std::{
     time::Duration,
 };
 
+/// The longest a library album's rows wait for its other songs before they show.
+const HOLD: Duration = Duration::from_millis(1500);
+
 /// How long typing pauses before the sources are asked.
 const WAIT: Duration = Duration::from_millis(450);
 /// What Search shows of each source.
@@ -104,6 +107,8 @@ pub enum Msg {
     Sources(Box<super::marks::SourceIndex>),
     /// A tile's play button: its songs, and why they play.
     Play(Result<Vec<CatalogueSong>, String>, String),
+    /// Draw again after this long (a wait that ends by time).
+    Redraw(Duration),
 }
 
 /// The app's catalogue state.
@@ -132,6 +137,91 @@ pub struct CatState {
     pub more: Option<(String, Vec<catalogue::ArtistPage>)>,
     /// The songs of the open library album that are not in the library yet.
     pub album_rest: Option<(Page, Vec<CatalogueSong>)>,
+    /// A library album that is asking a source for its other songs: its rows wait (the list
+    /// is drawn once, whole), at most 1.5 s, then show with a quiet line until the answer.
+    pub album_hold: Option<(Page, std::time::Instant)>,
+    /// When the open source page's answer came: its rows fade in once.
+    pub arrived: Option<(Page, std::time::Instant)>,
+}
+
+/// What a tile already said of a source's album or playlist, for its page's header while the
+/// source's answer comes: its title, artist or owner, cover link, year, and source.
+#[derive(Clone, Debug, Default)]
+pub struct Preview {
+    pub title: String,
+    pub by: String,
+    pub cover: String,
+    pub year: i64,
+    pub source: catalogue::ItemSource,
+    pub playlist: bool,
+}
+
+/// Previews by (source, kind, id).
+type Previews = std::collections::HashMap<(String, CatKind, String), Preview>;
+static PREVIEWS: Mutex<Option<Previews>> = Mutex::new(None);
+
+/// Keep what lists said of albums and playlists, for their pages' headers while they load.
+pub fn remember_previews(albums: &[CatalogueAlbum], playlists: &[CataloguePlaylist]) {
+    let mut all = PREVIEWS.lock().unwrap_or_else(|e| e.into_inner());
+    let map = all.get_or_insert_with(Default::default);
+    if map.len() > 4000 {
+        map.clear();
+    }
+    for a in albums {
+        map.insert(
+            (a.source.id.clone(), CatKind::Album, a.id.clone()),
+            Preview {
+                title: a.title.clone(),
+                by: a.artist.clone(),
+                cover: a.cover.clone(),
+                year: a.year,
+                source: a.source.clone(),
+                playlist: false,
+            },
+        );
+    }
+    for l in playlists {
+        map.insert(
+            (l.source.id.clone(), CatKind::Playlist, l.id.clone()),
+            Preview {
+                title: l.title.clone(),
+                by: l.owner.clone(),
+                cover: l.cover.clone(),
+                year: 0,
+                source: l.source.clone(),
+                playlist: true,
+            },
+        );
+    }
+}
+
+/// An album's cover link, by what the source's lists said of it.
+pub fn album_cover_link(source: &str, album_id: &str) -> Option<String> {
+    if album_id.is_empty() {
+        return None;
+    }
+    PREVIEWS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()?
+        .get(&(source.to_string(), CatKind::Album, album_id.to_string()))
+        .map(|p| p.cover.clone())
+        .filter(|c| !c.is_empty())
+}
+
+fn preview_of(page: &Page) -> Option<Preview> {
+    let Page::Catalogue {
+        source, kind, id, ..
+    } = page
+    else {
+        return None;
+    };
+    PREVIEWS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()?
+        .get(&(source.clone(), *kind, id.clone()))
+        .cloned()
 }
 
 // ---- Covers ---------------------------------------------------------------------------
@@ -311,6 +401,8 @@ pub struct SourceHeader {
     pub playlist: bool,
     /// "Open in <source>" for the album or playlist itself.
     pub page: Option<(String, String)>,
+    /// The source's answer has not come yet: the header is what its tile said.
+    pub loading: bool,
 }
 
 /// A video's wide picture, `width` wide and 16 by 9: the cover's own parts (its plain tile while
@@ -403,6 +495,8 @@ impl AppView {
             Msg::Search(generation, found) => {
                 for group in &found {
                     if let Ok(results) = &group.results {
+                        super::video_ui::remember_song_covers(&results.songs);
+                        remember_previews(&results.albums, &results.playlists);
                         super::video_ui::remember_pictures(&results.videos);
                     }
                 }
@@ -414,21 +508,26 @@ impl AppView {
                 if page != self.page {
                     return;
                 }
+                self.cat.arrived = Some((page.clone(), std::time::Instant::now()));
                 match result {
                     Ok(opened) => {
+                        super::video_ui::remember_song_covers(opened.songs());
                         self.cat.opened_error = None;
                         self.tracks = opened.songs().iter().map(track_of).collect();
                         self.matched_total = self.tracks.len();
                         if let Opened::Artist(artist) = &*opened {
                             super::video_ui::remember_pictures(&artist.videos);
+                            remember_previews(&artist.albums, &[]);
+                            remember_previews(&artist.singles, &[]);
                             self.fill_artist_page(artist);
                         }
                         self.cat.opened = Some((page, *opened));
                     }
                     Err(error) => {
+                        // The source's (or the core's) sentence, in the page's own place (not
+                        // as a search rule's problem).
                         self.cat.opened = None;
-                        self.cat.opened_error = Some(error.clone());
-                        self.query_error = Some(error);
+                        self.cat.opened_error = Some(error);
                     }
                 }
                 self.loading = false;
@@ -449,6 +548,12 @@ impl AppView {
                 }
             }
             Msg::Home(home) => {
+                for (_, page) in &home {
+                    for shelf in &page.shelves {
+                        remember_previews(&shelf.albums, &shelf.playlists);
+                        super::video_ui::remember_song_covers(&shelf.songs);
+                    }
+                }
                 // None yet (the plugins may still be starting): ask again next time.
                 if home.is_empty() {
                     self.cat.home_asked = None;
@@ -461,11 +566,25 @@ impl AppView {
                 Err(error) => self.fail(error),
             },
             Msg::More(name, pages) => {
+                for page in &pages {
+                    remember_previews(&page.albums, &[]);
+                    remember_previews(&page.singles, &[]);
+                    super::video_ui::remember_song_covers(&page.songs);
+                }
                 if self.artist_view.name == name {
                     self.cat.more = Some((name, pages));
                 }
             }
             Msg::AlbumRest(page, rest) => {
+                if self
+                    .cat
+                    .album_hold
+                    .as_ref()
+                    .is_some_and(|(p, _)| *p == page)
+                {
+                    self.cat.album_hold = None;
+                    self.cat.arrived = Some((page.clone(), std::time::Instant::now()));
+                }
                 if page == self.page && !rest.is_empty() {
                     self.tracks.extend(rest.iter().map(track_of));
                     // In their place in the track order.
@@ -475,6 +594,13 @@ impl AppView {
                 }
             }
             Msg::Sources(index) => self.cat.sources = std::rc::Rc::new(*index),
+            Msg::Redraw(after) => {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(after).await;
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                })
+                .detach();
+            }
             Msg::Play(result, reason) => match result {
                 Ok(songs) if !songs.is_empty() => self.play_catalogue(&songs, 0, &reason),
                 Ok(_) => self.fail("There is nothing to play there."),
@@ -674,6 +800,132 @@ impl AppView {
     }
 
     /// The source of the artist page open now, when it is a source's artist.
+    /// A library album waits for its other songs (at most 1.5 s).
+    pub(super) fn album_held(&self) -> bool {
+        self.cat
+            .album_hold
+            .as_ref()
+            .is_some_and(|(p, at)| *p == self.page && at.elapsed() < HOLD)
+    }
+
+    /// How long the album's rows have waited.
+    pub(super) fn loading_since_hold(&self) -> Duration {
+        self.cat
+            .album_hold
+            .as_ref()
+            .map_or(Duration::ZERO, |(_, at)| at.elapsed())
+    }
+
+    /// The album's rows show (after 1.5 s), and its other songs are still on their way.
+    pub(super) fn album_waiting_line(&self) -> bool {
+        self.cat
+            .album_hold
+            .as_ref()
+            .is_some_and(|(p, at)| *p == self.page && at.elapsed() >= HOLD)
+    }
+
+    /// The page's own line for a source page with no rows: what its source gave (nothing), or
+    /// the sentence of a failed request with "Try again"; "Open in <source>" when there is a
+    /// link.
+    pub(super) fn source_page_line(
+        &self,
+        state: Result<String, String>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let failed = state.is_err();
+        let line = match state {
+            Ok(line) | Err(line) => line,
+        };
+        let page = self.catalogue_header().and_then(|h| h.page);
+        div()
+            .px_6()
+            .pt_6()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(meta(line, cx))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .when(failed, |el| {
+                        el.child(
+                            super::widgets::small_button("source-retry", "Try again").on_click(
+                                cx.listener(|this, _, _, cx| this.retry_catalogue_page(cx)),
+                            ),
+                        )
+                    })
+                    // The header has "Open in <source>" when the source gave a link; the line
+                    // has it only when the header does not show (a source's artist).
+                    .when_some(
+                        page.filter(|_| {
+                            !matches!(
+                                self.page,
+                                Page::Catalogue {
+                                    kind: CatKind::Album | CatKind::Playlist,
+                                    ..
+                                }
+                            )
+                        }),
+                        |el, (label, url)| {
+                            el.child(
+                                super::widgets::small_button("source-open-line", label)
+                                    .ghost()
+                                    .icon(super::widgets::icon("external"))
+                                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                            )
+                        },
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// The open source album page's cover link.
+    pub(super) fn open_album_cover(&self) -> Option<String> {
+        match &self.cat.opened {
+            Some((page, Opened::Album(a))) if *page == self.page => {
+                Some(a.album.cover.clone()).filter(|c| !c.is_empty())
+            }
+            _ => None,
+        }
+    }
+
+    /// A source page that failed: ask its source once more.
+    pub(super) fn retry_catalogue_page(&mut self, cx: &mut Context<Self>) {
+        self.cat.opened = None;
+        self.cat.opened_error = None;
+        self.query_error = None;
+        self.load_catalogue_page(cx);
+    }
+
+    /// The open source page's own state when it has no rows: still loading (none: the
+    /// placeholder rule), its source gave nothing, or the request failed (the sentence).
+    pub(super) fn source_page_state(&self) -> Option<Result<String, String>> {
+        let Page::Catalogue { kind, .. } = &self.page else {
+            return None;
+        };
+        if self.loading || !self.tracks.is_empty() {
+            return None;
+        }
+        if let Some(error) = &self.cat.opened_error {
+            return Some(Err(error.clone()));
+        }
+        let (_, opened) = self.cat.opened.as_ref().filter(|(p, _)| *p == self.page)?;
+        let name = match opened {
+            Opened::Album(a) => a.album.source.name.clone(),
+            Opened::Playlist(p) => p.playlist.source.name.clone(),
+            Opened::Artist(a) => a.artist.source.name.clone(),
+        };
+        Some(Ok(format!(
+            "{name} gave no songs for this {}.",
+            match kind {
+                CatKind::Album => "album",
+                CatKind::Playlist => "playlist",
+                CatKind::Artist => "artist",
+            }
+        )))
+    }
+
     /// "Open in <source>" for the open source artist page.
     pub(super) fn artist_web_page(&self) -> Option<(String, String)> {
         match &self.cat.opened {
@@ -803,29 +1055,34 @@ impl AppView {
             return;
         }
         self.cat.album_rest = Some((self.page.clone(), vec![]));
+        // The library's rows wait for the rest (drawn once, whole), at most 1.5 s.
+        self.cat.album_hold = Some((self.page.clone(), std::time::Instant::now()));
+        let _ = self
+            .sender
+            .send(Event::Catalogue(Msg::Redraw(super::SKELETON_AFTER)));
+        let _ = self.sender.send(Event::Catalogue(Msg::Redraw(HOLD)));
         let own = Own::of(&self.tracks);
         let (host, sender, page) = (self.plugins.clone(), self.sender.clone(), self.page.clone());
         std::thread::spawn(move || {
-            let Some((source_id, _)) = row.source() else {
-                return;
-            };
-            let Some(source) = catalogue::source(&host, source_id).filter(|s| may_ask(&s.info()))
-            else {
-                return;
-            };
-            let album_id = ids_of(&*source, &row)
-                .map(|(_, a)| a)
-                .filter(|a| !a.is_empty());
-            let album_id = album_id.or_else(|| find_by_name(&*source, CatKind::Album, &album));
-            let Some(album_id) = album_id else { return };
-            let Ok(whole) = source.album(&album_id) else {
-                return;
-            };
-            let rest: Vec<CatalogueSong> = whole
-                .songs
-                .into_iter()
-                .filter(|s| !own.has_song(s))
-                .collect();
+            // Always an answer (empty when the source has none, or failed): the hold ends.
+            let rest = (|| -> Option<Vec<CatalogueSong>> {
+                let (source_id, _) = row.source()?;
+                let source = catalogue::source(&host, source_id).filter(|s| may_ask(&s.info()))?;
+                let album_id = ids_of(&*source, &row)
+                    .map(|(_, a)| a)
+                    .filter(|a| !a.is_empty());
+                let album_id =
+                    album_id.or_else(|| find_by_name(&*source, CatKind::Album, &album))?;
+                let whole = source.album(&album_id).ok()?;
+                Some(
+                    whole
+                        .songs
+                        .into_iter()
+                        .filter(|s| !own.has_song(s))
+                        .collect(),
+                )
+            })()
+            .unwrap_or_default();
             let _ = sender.send(Event::Catalogue(Msg::AlbumRest(page, rest)));
         });
     }
@@ -1040,10 +1297,32 @@ impl AppView {
 
     /// The header of the open source album or playlist page.
     pub(super) fn catalogue_header(&self) -> Option<SourceHeader> {
-        let (page, opened) = self.cat.opened.as_ref()?;
-        if *page != self.page {
-            return None;
-        }
+        let opened = self
+            .cat
+            .opened
+            .as_ref()
+            .filter(|(page, _)| *page == self.page);
+        let Some((_, opened)) = opened else {
+            // While it loads (or when it failed): what its tile said.
+            let preview = preview_of(&self.page)?;
+            let mut cover = Track {
+                album: preview.title.clone(),
+                album_artist: preview.by.clone(),
+                artist: preview.by.clone(),
+                year: preview.year,
+                ..Default::default()
+            };
+            cover.artwork = cover_path(&preview.cover);
+            return Some(SourceHeader {
+                playlist: preview.playlist,
+                cover,
+                songs: vec![],
+                source: preview.source,
+                artist_page: None,
+                page: None,
+                loading: self.loading,
+            });
+        };
         let first = opened.songs().first();
         let mut cover = first.map(track_of).unwrap_or_default();
         let (title, by, link, year, source, artist_page) = match opened {
@@ -1091,6 +1370,7 @@ impl AppView {
             source,
             artist_page,
             page,
+            loading: false,
         })
     }
 
@@ -1105,12 +1385,22 @@ impl AppView {
         else {
             return;
         };
-        if self
+        // A new load: what an earlier page still sends is not this page's.
+        self.generation += 1;
+        // Its answer is here already (back to it, or opened again): its rows and albums again
+        // (opening a page clears them).
+        if let Some((_, opened)) = self
             .cat
             .opened
-            .as_ref()
-            .is_some_and(|(page, _)| *page == self.page)
+            .clone()
+            .filter(|(page, _)| *page == self.page)
         {
+            self.tracks = opened.songs().iter().map(track_of).collect();
+            self.matched_total = self.tracks.len();
+            if let Opened::Artist(artist) = &opened {
+                self.fill_artist_page(artist);
+            }
+            self.loading = false;
             return;
         }
         self.cat.opened = None;
@@ -1122,6 +1412,16 @@ impl AppView {
         self.groups.clear();
         self.loading = true;
         self.loading_since = std::time::Instant::now();
+        // The placeholder rows show once the load has taken 300 ms (the app's rule).
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(super::SKELETON_AFTER).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.loading {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         let (host, sender, page) = (self.plugins.clone(), self.sender.clone(), self.page.clone());
         std::thread::spawn(move || {
             let result = (|| -> Result<Opened, String> {
@@ -1875,20 +2175,41 @@ impl AppView {
         )
     }
 
-    /// A source's artist while it loads (or when it could not): one quiet line. Once it came,
-    /// Needle's own artist page shows it (see `fill_artist_page`).
+    /// A source's artist while it loads (or when it could not): their name, the placeholder
+    /// rows once the load has taken 300 ms (the app's rule), or the sentence of a failed
+    /// request with "Try again". Once it came, Needle's own artist page shows it (see
+    /// `fill_artist_page`).
     pub(super) fn catalogue_artist_page(&self, _width: f32, cx: &mut Context<Self>) -> AnyElement {
-        let line = self
-            .cat
-            .opened_error
-            .clone()
-            .unwrap_or_else(|| "Loading…".into());
+        let Page::Catalogue { title, .. } = &self.page else {
+            return div().into_any_element();
+        };
+        let body = match &self.cat.opened_error {
+            Some(error) => self.source_page_line(Err(error.clone()), cx),
+            None if self.loading_since.elapsed() >= super::SKELETON_AFTER => {
+                self.skeleton(cx).into_any_element()
+            }
+            None => div().into_any_element(),
+        };
         div()
             .size_full()
             .flex()
-            .items_center()
-            .justify_center()
-            .child(meta(line, cx))
+            .flex_col()
+            .child(
+                div()
+                    .px_6()
+                    .pt(px(96.))
+                    .pb_6()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .child(display(title.clone(), 48.))
+                    .child(
+                        meta("Loading…", cx)
+                            .when(self.cat.opened_error.is_some(), |el| el.invisible()),
+                    ),
+            )
+            .child(body)
             .into_any_element()
     }
 
