@@ -585,7 +585,17 @@ extension BigPlayer {
         if let look = value("--big-look") { store.set(["big_look": look]) }
         if let style = value("--seek-style") { store.set(["seek_style": style]) }
         if let on = value("--immersive-cover") { store.set(["immersive_cover": on == "1"]) }
-        if let pane = value("--big-pane") { store.bigPane = Store.BigSide.allCases.first { $0.rawValue.lowercased().hasPrefix(pane) } }
+        if let pane = value("--big-pane") { store.bigPane = ["lyrics": .lyrics, "queue": .queue, "stems": .stems][pane] }
+        // `--big-size WxH`: the window's size, 3 s in (after it has taken its saved frame).
+        if let size = value("--big-size") {
+            let parts = size.split(separator: "x").compactMap { Double($0) }
+            Task {
+                try? await Task.sleep(for: .seconds(3))
+                if parts.count == 2, let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }) {
+                    window.setContentSize(NSSize(width: parts[0], height: parts[1]))
+                }
+            }
+        }
         if let from = value("--big-more") {
             Task { try? await Task.sleep(for: .seconds(6)); store.bigMore = from == "pill" ? .pill : .top }
         }
