@@ -511,6 +511,8 @@ pub(super) mod tests {
         pub(in crate::audio) slow: Mutex<Duration>,
         /// A server of its own for the videos' sound (another length than the songs').
         pub(in crate::audio) video_base: Mutex<Option<String>>,
+        /// Its videos come with picture and sound in one file only (no sound of their own).
+        pub(in crate::audio) muxed_only: std::sync::atomic::AtomicBool,
     }
 
     impl Catalogue for Pair {
@@ -565,6 +567,16 @@ pub(super) mod tests {
                 }
                 .into());
             }
+            if self.muxed_only.load(Ordering::SeqCst) {
+                return Ok(VideoLinks {
+                    id: id.into(),
+                    muxed: Some(crate::video::PictureLink {
+                        url: format!("{}/muxed/{id}", self.base),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                });
+            }
             Ok(VideoLinks {
                 id: id.into(),
                 sound: Some(Link {
@@ -610,7 +622,7 @@ pub(super) mod tests {
         pub(in crate::audio) links: Arc<crate::sources::LinkResolver>,
         /// A place among the tests with a real-time output, when it has one.
         pub(in crate::audio) place: Option<super::super::tests::RealTime>,
-        _cache: tempfile::TempDir,
+        pub(in crate::audio) cache: tempfile::TempDir,
     }
 
     /// A worker whose streams come from `Pair` (30 s of sound for the song and for the video).
@@ -628,6 +640,7 @@ pub(super) mod tests {
             refuse: Mutex::new(None),
             slow: Mutex::new(Duration::ZERO),
             video_base: Mutex::new(None),
+            muxed_only: Default::default(),
         });
         let links: Arc<crate::sources::LinkResolver> = {
             let pair = pair.clone();
@@ -657,7 +670,7 @@ pub(super) mod tests {
             pair,
             links,
             place: None,
-            _cache: cache,
+            cache,
         }
     }
 

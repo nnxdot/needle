@@ -2983,6 +2983,7 @@ impl Worker {
         self.watch_output();
         self.pause_cut_short();
         self.settle_pending_seek();
+        self.note_nothing_playing();
         let elapsed = elapsed.min(0.25);
         self.last_tick = Instant::now();
         let speed = if self.exclusive() {
