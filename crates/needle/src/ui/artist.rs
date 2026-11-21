@@ -159,6 +159,7 @@ impl AppView {
         if placeholder(name) {
             return;
         }
+        self.load_more_from_sources(name);
         let online = self.settings.online_media;
         let (library, sender, who) = (self.library.clone(), self.sender.clone(), name.to_string());
         std::thread::spawn(move || {
@@ -226,7 +227,9 @@ impl AppView {
                     .when(!self.groups.is_empty(), |el| {
                         el.child(heading("Albums"))
                             .child(self.artist_albums(width, cx))
-                    }),
+                    })
+                    // Part 10: the rest of this artist from each source, not in the library.
+                    .children(self.more_from_sources(name, width, cx)),
             )
             .into_any_element()
     }

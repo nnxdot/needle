@@ -2006,6 +2006,8 @@ impl AppView {
                         if std::mem::take(&mut self.scroll_on_load) {
                             self.restore_scroll();
                         }
+                        // Part 10: a source's album only partly in the library is whole.
+                        self.complete_album();
                     }
                 }
                 Event::LoadedMore(generation, from, tracks) => {

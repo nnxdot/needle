@@ -476,6 +476,18 @@ impl AppView {
                             open(v, page, window, cx)
                         }
                     }
+                    // "album-of:Salt and Satellites": the album page of a library song of it.
+                    Some(("album-of", title)) => {
+                        let rule = format!("album = {}", super::quote(title));
+                        if let Some(track) = v
+                            .library
+                            .search_page(&rule, 0, 1)
+                            .ok()
+                            .and_then(|p| p.tracks.into_iter().next())
+                        {
+                            open(v, super::album_page(&track), window, cx)
+                        }
+                    }
                     // "playlist:Road trip": a playlist's page, by its name.
                     Some(("playlist", name)) => {
                         if let Some(list) = v.playlists.iter().find(|p| p.name == name) {
