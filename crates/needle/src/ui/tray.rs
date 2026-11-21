@@ -253,7 +253,11 @@ impl AppView {
     pub(super) fn follow_title(&mut self, window: &mut Window) {
         let title = match &self.playback.current {
             Some(item) if self.playback.playing => {
-                format!("{} – {}", needle_core::video::shown_title(&item.track), item.track.display_artist())
+                format!(
+                    "{} – {}",
+                    needle_core::video::shown_title(&item.track),
+                    item.track.display_artist()
+                )
             }
             _ => "Needle".to_string(),
         };

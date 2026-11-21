@@ -951,6 +951,40 @@ fn switch_line(v: &AppView) -> String {
     )
 }
 
+/// The playing item's names, total, stars and lyrics, for the part 14 check.
+fn shared_line(v: &AppView) -> String {
+    let Some(c) = v.playback.current.as_ref() else {
+        return "nothing playing".into();
+    };
+    let t = &c.track;
+    let lyrics = match &v.lyrics {
+        Some((id, Some(l))) if *id == t.id => format!(
+            "{} timed lines, plain {} chars, whose: {}",
+            l.lines.len(),
+            l.plain.len(),
+            if v.lyrics_owner == t.id {
+                "its own"
+            } else {
+                "its song's"
+            }
+        ),
+        Some((id, None)) if *id == t.id => "none found".into(),
+        _ => "not answered".into(),
+    };
+    format!(
+        "video {} shown title \"{}\" (own \"{}\"), artist \"{}\", album \"{}\", total {} ({:.1} s), stars {}, lyrics: {}",
+        needle_core::video::is_video(t),
+        needle_core::video::shown_title(t),
+        t.title,
+        t.artist,
+        t.album,
+        needle_core::model::format_duration(t.duration),
+        t.duration,
+        t.rating,
+        lyrics
+    )
+}
+
 async fn log_switch(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::Path, what: &str) {
     if let Ok(line) = view.update(cx, |v, _| switch_line(v)) {
         log(dir, format!("{what}: {line}"));
@@ -1102,10 +1136,10 @@ async fn history_run(
         log(dir, "no song with v1");
         return;
     };
-    let before = view
-        .update(cx, |v, _| v.library.history(20).map(|h| h.len()).unwrap_or(0))
-        .unwrap_or(0);
-    let _ = view.update(cx, |v, _| v.play_catalogue(std::slice::from_ref(&song), 0, "From the test"));
+    let began = chrono::Utc::now().timestamp() - 1;
+    let _ = view.update(cx, |v, _| {
+        v.play_catalogue(std::slice::from_ref(&song), 0, "From the test")
+    });
     let _ = wait(view, cx, Duration::from_secs(20), |v, _| {
         (v.playback.playing && v.playback.position > 3.).then_some(())
     })
@@ -1133,15 +1167,18 @@ async fn history_run(
     until_switched(view, cx, dir, false, pressed).await;
     // To the end (the song is 20 s), and the listen written.
     let _ = wait(view, cx, Duration::from_secs(40), |v, _| {
-        v.playback.current.is_none().then_some(())
+        (!v.playback.playing || v.playback.current.is_none()).then_some(())
     })
     .await;
     sleep(cx, 2.).await;
-    let listens = view
+    let listens: Vec<_> = view
         .update(cx, |v, _| v.library.history(20).unwrap_or_default())
-        .unwrap_or_default();
-    log(dir, format!("new listens: {}", listens.len().saturating_sub(before)));
-    for l in listens.iter().take(listens.len().saturating_sub(before)) {
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|l| l.started_at >= began)
+        .collect();
+    log(dir, format!("new listens: {}", listens.len()));
+    for l in &listens {
         log(
             dir,
             format!(
@@ -1672,6 +1709,14 @@ async fn switch_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::P
         until_switched(view, cx, dir, true, pressed).await;
         sleep(cx, 1.).await;
         log_switch(view, cx, dir, "as a video").await;
+        // What the video shows of its song (DESIGN part 14): its names, its total, its lyrics.
+        let _ = wait(view, cx, Duration::from_secs(10), |v, _| {
+            v.lyrics.as_ref().map(|_| ())
+        })
+        .await;
+        if let Ok(l) = view.update(cx, |v, _| shared_line(v)) {
+            log(dir, format!("  the video shares: {l}"));
+        }
         shot(cx, dir, "switch-real-video").await;
         sleep(cx, 4.).await;
         let pressed = Instant::now();

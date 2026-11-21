@@ -293,9 +293,12 @@ impl AppView {
                     .when(!lyrics, |el| el.items_center())
                     .gap_1()
                     .child(
-                        display(needle_core::video::shown_title(&track), if lyrics { 30. } else { 38. })
-                            .max_w_full()
-                            .truncate(),
+                        display(
+                            needle_core::video::shown_title(track),
+                            if lyrics { 30. } else { 38. },
+                        )
+                        .max_w_full()
+                        .truncate(),
                     )
                     .child(
                         div()

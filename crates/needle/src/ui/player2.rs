@@ -328,12 +328,12 @@ impl AppView {
                                                 .map(|el| {
                                                     super::chrome::full_text(
                                                         el,
-                                                        needle_core::video::shown_title(&track),
+                                                        needle_core::video::shown_title(track),
                                                     )
                                                 })
                                                 .cursor_pointer()
                                                 .hover(|s| s.underline())
-                                                .child(needle_core::video::shown_title(&track))
+                                                .child(needle_core::video::shown_title(track))
                                                 .on_click(cx.listener(
                                                     move |this, _, window, cx| {
                                                         this.navigate(album.clone(), window, cx)

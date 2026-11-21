@@ -405,9 +405,9 @@ impl Render for FloatView {
                             .text_size(px(14.))
                             .font_weight(FontWeight::BOLD)
                             .truncate()
-                            .child(
-                                track.map_or("Nothing playing".to_string(), |t| needle_core::video::shown_title(t)),
-                            ),
+                            .child(track.map_or("Nothing playing".to_string(), |t| {
+                                needle_core::video::shown_title(t)
+                            })),
                     )
                     .child(
                         div()
