@@ -36,6 +36,10 @@ pub struct Lyrics {
     /// for a video that shows its song's lyrics, the song's. "" when not said.
     #[uniffi(default = "")]
     pub belongs_to: String,
+    /// The lines carry times (light the line that sings). False: plain lyrics, also a song's
+    /// timed lyrics shown for its video when the two lengths differ by more than 2 s.
+    #[uniffi(default = false)]
+    pub timed: bool,
 }
 
 #[derive(Clone, uniffi::Record)]
@@ -99,6 +103,7 @@ impl Needle {
             instrumental: false,
             source: "phone".into(),
             belongs_to: id.to_string(),
+            timed: true,
         })
     }
 }
@@ -151,6 +156,7 @@ impl Needle {
                     .collect::<Vec<_>>()
                     .join("\n");
                 theirs.lines.clear();
+                theirs.timed = false;
             }
             return Ok(Some(theirs));
         }
@@ -617,6 +623,7 @@ pub(crate) fn owned_theme_slug(id: &str) -> Result<&str> {
 fn shown(l: media::Lyrics, belongs_to: String) -> Lyrics {
     Lyrics {
         belongs_to,
+        timed: !l.lines.is_empty(),
         source: match l.source {
             media::LyricsSource::Sidecar | media::LyricsSource::Embedded => "file",
             media::LyricsSource::Plugin => "plugin",
@@ -637,4 +644,42 @@ pub enum UsbSample {
     Int16,
     Int32,
     Float32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The app is told whose lyrics they are and whether they are timed.
+    #[test]
+    fn lyrics_say_whose_and_timed() {
+        let timed = shown(
+            media::Lyrics {
+                lines: vec![CoreLine {
+                    time: 1.,
+                    text: "A line".into(),
+                    words: vec![],
+                }],
+                plain: String::new(),
+                instrumental: false,
+                source: media::LyricsSource::Lrclib,
+                provider: String::new(),
+            },
+            "song-1".into(),
+        );
+        assert!(timed.timed);
+        assert_eq!(timed.belongs_to, "song-1");
+        let plain = shown(
+            media::Lyrics {
+                lines: vec![],
+                plain: "A line".into(),
+                instrumental: false,
+                source: media::LyricsSource::Lrclib,
+                provider: String::new(),
+            },
+            "video-1".into(),
+        );
+        assert!(!plain.timed);
+        assert_eq!(plain.belongs_to, "video-1");
+    }
 }
