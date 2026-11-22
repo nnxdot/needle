@@ -140,7 +140,9 @@ class PictureEngine(
     fun attach(view: TextureView?) {
         val old = this.view
         if (old === view) return
-        old?.surfaceTextureListener = null
+        // The old view keeps its listener: when Android takes its surface away, the listener
+        // keeps it alive until the player has let go of it (else Android frees it at once while
+        // the decoder still draws into it, and the drawing thread waits about 150 ms).
         this.view = view
         dropSurface()
         view ?: return
@@ -148,8 +150,9 @@ class PictureEngine(
             override fun onSurfaceTextureAvailable(texture: android.graphics.SurfaceTexture, width: Int, height: Int) = useSurface(texture)
             override fun onSurfaceTextureSizeChanged(texture: android.graphics.SurfaceTexture, width: Int, height: Int) {}
             override fun onSurfaceTextureDestroyed(texture: android.graphics.SurfaceTexture): Boolean {
-                // Released by the engine's thread once the player has let go of it.
-                dropSurface(texture)
+                // Released by the engine's thread once the player has let go of it (an old
+                // view's surface was let go already; its texture goes after that, in order).
+                if (this@PictureEngine.view === view && !released) dropSurface(texture) else work.post { texture.release() }
                 return false
             }
             override fun onSurfaceTextureUpdated(texture: android.graphics.SurfaceTexture) {}
@@ -188,7 +191,6 @@ class PictureEngine(
     fun release() {
         released = true
         stopFollowing?.invoke()
-        view?.surfaceTextureListener = null
         val last = surface
         surface = null
         work.post {

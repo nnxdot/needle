@@ -85,6 +85,14 @@ object VideoUi {
     /** The video whose full screen the listener closed while the phone lay on its side. */
     var sideClosed: String? = null
 
+    /**
+     * A press on Song | Video (DESIGN part 17): true to the video, false to the song, null when
+     * none is on its way. The picture's room answers it at once, before the core's switch.
+     */
+    val pressedToVideo = mutableStateOf<Boolean?>(null)
+    /** The playing song's video's still (its wide picture), known before the press and loaded ahead. */
+    val videoStill = mutableStateOf<String?>(null)
+
     /** Debug builds: a longer fade, for a picture in the middle of it (the file `fade-ms`). */
     private val debugFade: Int? by lazy {
         if (!fyi.nnx.needle.BuildConfig.DEBUG) null
@@ -129,6 +137,9 @@ fun VideoStage(song: Song, edge: Boolean, modifier: Modifier = Modifier, coverUn
     // out (the way back to the song: no engine then).
     val kept = VideoShow.kept?.takeIf { shown.url == null || it.first == shown.url }?.second
     val live = shown.url != null
+    // Into the video, until its first live frame: the video's still (part 17), at once.
+    val still = VideoUi.videoStill.value
+    val waiting = (isVideo || VideoUi.pressedToVideo.value == true) && !frame
     BoxWithConstraints(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         val aspect = (shown.width.toFloat() / shown.height.coerceAtLeast(1)).takeIf { it > 0f } ?: (16f / 9f)
         val roomW = if (edge) maxWidth else minOf(maxWidth, maxHeight)
@@ -143,16 +154,19 @@ fun VideoStage(song: Song, edge: Boolean, modifier: Modifier = Modifier, coverUn
         Box(Modifier.size(w, h).clip(shape).semantics { contentDescription = "The video's picture" }) {
             // The video plays but its frame is not here yet (back from the background, a slow
             // link) or cannot show: the last frame kept, else the cover, in the picture's place.
-            if (isVideo && !frame) {
-                if (kept != null && shown.failure == null) Image(kept.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                else if (edge) Cover(song.shownCover, Modifier.fillMaxSize(), RectangleShape, seed = song.album + song.artist)
+            if (waiting) {
+                when {
+                    kept != null && shown.failure == null && isVideo -> Image(kept.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    still != null -> coil3.compose.AsyncImage(model = coverRequest(fileUri(still)), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    edge -> Cover(song.shownCover, Modifier.fillMaxSize(), RectangleShape, seed = song.album + song.artist)
+                }
             }
             AndroidView(
                 factory = { context -> TextureView(context).also { VideoShow.attach(it) } },
                 onRelease = { VideoShow.detach(it) },
                 // The view's own alpha (a TextureView fades itself); no engine: nothing shows
                 // (never its empty white).
-                update = { it.alpha = if (live) t else 0f },
+                update = { it.alpha = if (live) t else 0f; it.visibility = if (live) android.view.View.VISIBLE else android.view.View.INVISIBLE },
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -196,6 +210,8 @@ fun VersionSwitch(modifier: Modifier = Modifier) {
         }
     }
     val lit = pressed ?: isVideo
+    // The picture's room follows the press at once (cleared when the press ends).
+    LaunchedEffect(pressed) { VideoUi.pressedToVideo.value = pressed }
     val busy = pressed != null && state != "blending"
     val press: (Boolean) -> Unit = { toVideo ->
         fyi.nnx.needle.video.PictureEngine.note("switch pressed: to ${if (toVideo) "video" else "song"} (state $state)")

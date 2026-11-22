@@ -545,6 +545,15 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
     val videoPlays by remember { derivedStateOf { playbackState.value.showsVideo() } }
     val intoVideo by remember { derivedStateOf { playbackState.value.intoVideo() } }
     val hasOther by remember { derivedStateOf { playbackState.value?.otherVersion != null } }
+    // The video's still, known before the press (the core's `other_version.still`), loaded
+    // ahead so a press shows it at once.
+    val nextStill by remember { derivedStateOf { playbackState.value?.otherVersion?.takeIf { it.isVideo }?.still?.ifEmpty { null } } }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(nextStill) {
+        val link = nextStill ?: return@LaunchedEffect
+        VideoUi.videoStill.value = link
+        coil3.SingletonImageLoader.get(context).enqueue(coil3.request.ImageRequest.Builder(context).data(link).build())
+    }
     // The same object while the song is the same: what takes it can then skip a redraw.
     val song = remember(current) { current } ?: return
     val position = { playbackState.value?.position ?: 0.0 }
@@ -753,7 +762,14 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
         val optedOut by VideoUi.optedOut
         // The Video look: the picture in the cover's place (in every layout, the same room).
         val videoLook = videoPlays && optedOut != song.id
-        val stageOn = videoLook || intoVideo
+        // A press answers at once (part 17): to the video, the still in the picture's room; to
+        // the song, its cover, before the core's switch is done.
+        val pressed by VideoUi.pressedToVideo
+        val stageOn = when (pressed) {
+            true -> true
+            false -> false
+            null -> videoLook || intoVideo
+        }
         val hinge = LocalHinge.current
         // Read from the whole player (a foldable held as a book gives it the right half only).
         val layout = when {
@@ -824,7 +840,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
         val statusTop = with(density) { androidx.compose.foundation.layout.WindowInsets.statusBars.getTop(density).toDp() }
         val pictureTall = if (roomFoot < 0f) maxOf(areaWidth, maxHeight * 0.56f) else statusTop + WideTop + with(density) { roomFoot.toDp() }.coerceAtLeast(120.dp)
         val behind = when {
-            videoLook && (immersive || pictureOn) -> Behind.Backdrop
+            stageOn && (immersive || pictureOn) -> Behind.Backdrop
             immersive -> Behind.Top
             pictureOn && tallArea -> Behind.AreaTop
             pictureOn -> Behind.Left
