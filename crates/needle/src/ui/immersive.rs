@@ -38,7 +38,10 @@ impl AppView {
         } else if std::mem::take(&mut self.immersive_toggled) {
             window.toggle_fullscreen();
         }
-        if !on && !quiet && let Some(size) = self.immersive_restore.take() {
+        if !on
+            && !quiet
+            && let Some(size) = self.immersive_restore.take()
+        {
             // After the system has taken the window out of full screen.
             cx.spawn_in(window, async move |_, cx| {
                 cx.background_executor()

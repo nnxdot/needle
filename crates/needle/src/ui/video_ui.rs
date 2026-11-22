@@ -290,6 +290,12 @@ pub struct VideoState {
     pressed: Option<Pressed>,
     /// The playing item whose other version was got ready (once for each item).
     readied: Option<String>,
+    /// The playing item's other still (DESIGN part 17): the item's id, and the still's file
+    /// once it is here (loaded while the big player shows the item, before any press).
+    still: Option<(String, Option<String>)>,
+    /// The playing item whose video's first part was read ahead (once for each item).
+    #[cfg(windows)]
+    prepared: Option<String>,
     /// The playing item last seen: its id, whether it is a video, its cover.
     last: Option<(String, bool, Option<String>)>,
     /// The picture's fade at a switch.
@@ -318,6 +324,8 @@ struct Pressed {
     at: std::time::Instant,
     /// The core's switch was seen on its way (then its end is the press's end).
     seen: bool,
+    /// The press began the picture's fade itself (the blend does not begin another).
+    faded: bool,
 }
 
 /// The picture's fade at a switch: into a video, the cover gives way to the first frame; into
@@ -333,6 +341,24 @@ pub struct Fade {
     frame: Option<Arc<RenderImage>>,
     /// Into the song: the video's last glow (it gives way to the cover's backdrop).
     glow: Option<Arc<RenderImage>>,
+    /// Into a video, from the press: the video's still, which the cover fades to at once and
+    /// which stays until the first live frame has faded in over it.
+    still: Option<String>,
+    /// The video it goes to (its track id), with a still.
+    target: Option<String>,
+    /// When the first live frame showed (it fades in over the still from then).
+    live_at: Option<std::time::Instant>,
+    /// When a frame first drew the change (for the test run).
+    drawn: Option<std::time::Instant>,
+}
+
+/// Into a video, for one frame: the cover under the picture, the still over the cover, how far
+/// the still has come in (0 to 1), and how far the live frame has come in over them.
+struct FadeIn {
+    cover: Option<String>,
+    still: Option<String>,
+    t: f32,
+    live: f32,
 }
 
 /// Where the video glow's switch is kept: the app's own settings (the library's JSON
@@ -342,6 +368,15 @@ const GLOW_KEY: &str = "desktop.video_glow";
 const GLOW_ZOOM: f32 = 1.6;
 /// A new glow picture blends over the last in this long.
 const GLOW_BLEND_MS: f32 = 160.;
+
+/// Test builds: `NEEDLE_E2E_OLD_SWITCH` switches as before part 17 (no fade at the press, no
+/// still, nothing read ahead), for the numbers and pictures before.
+fn old_switch() -> bool {
+    #[cfg(debug_assertions)]
+    return std::env::var_os("NEEDLE_E2E_OLD_SWITCH").is_some();
+    #[cfg(not(debug_assertions))]
+    false
+}
 
 /// The fade's length: a short one, plainer with Reduce motion.
 fn fade_ms(cx: &App) -> f32 {
@@ -361,6 +396,11 @@ fn fade_ms(cx: &App) -> f32 {
 }
 
 impl Fade {
+    /// Into a video: whether it fades to the video's still picture (before its first frame).
+    fn cover_still(&self) -> bool {
+        self.still.is_some()
+    }
+
     /// 0 to 1 along the fade.
     fn at(&self, ms: f32) -> f32 {
         (self.started.elapsed().as_secs_f32() * 1000. / ms).clamp(0., 1.)
@@ -370,6 +410,22 @@ impl Fade {
 // For the test run (debug builds).
 #[cfg_attr(not(debug_assertions), allow(dead_code))]
 impl VideoState {
+    /// Whether the picture is changing on the screen at a switch now: its fade has begun
+    /// (into a video, the fade shows from its first frame or its still).
+    pub fn picture_drawn(&self) -> bool {
+        self.fade.as_ref().is_some_and(|f| f.drawn.is_some())
+    }
+
+    pub fn picture_changing(&self) -> bool {
+        #[cfg(windows)]
+        let shown = self.shown.is_some();
+        #[cfg(not(windows))]
+        let shown = false;
+        self.fade
+            .as_ref()
+            .is_some_and(|f| !f.into_video || shown || f.cover_still())
+    }
+
     /// Whether a picture's reader runs now.
     pub fn running(&self) -> bool {
         #[cfg(windows)]
@@ -396,8 +452,23 @@ impl AppView {
 
     /// Whether the big player shows the Video look now.
     pub(super) fn video_look(&self) -> bool {
-        self.playing_video()
-            .is_some_and(|t| self.video.opted_out.as_deref() != Some(t.id.as_str()))
+        match &self.video.pressed {
+            // Pressed: the side pressed shows at once (DESIGN part 17): the song's look, or the
+            // video's still while its picture comes.
+            Some(p) if !p.to_video && !old_switch() => false,
+            Some(_) if self.still_fade() => true,
+            _ => self
+                .playing_video()
+                .is_some_and(|t| self.video.opted_out.as_deref() != Some(t.id.as_str())),
+        }
+    }
+
+    /// A fade into a video from its still (from the press until its first frame is in).
+    fn still_fade(&self) -> bool {
+        self.video
+            .fade
+            .as_ref()
+            .is_some_and(|f| f.into_video && f.still.is_some())
     }
 
     /// The Look button on a video: from Video to the listener's own look (the setting stays).
@@ -731,14 +802,24 @@ impl AppView {
                 .map(|(_, line)| line.clone())
         });
         // The fade into the video begins with its first frame of the core's place (until then
-        // the cover stays, for at most 2 s).
-        if self.video.shown.is_none()
-            && let Some(f) = self.video.fade.as_mut().filter(|f| f.into_video)
-            && f.waited.elapsed().as_secs_f32() < 2.
-        {
-            f.started = std::time::Instant::now();
+        // the cover stays, for at most 2 s). From a still it began at the press; the first
+        // frame then fades in over the still.
+        if let Some(f) = self.video.fade.as_mut().filter(|f| f.into_video) {
+            if f.still.is_some() {
+                if frame.is_some() && f.live_at.is_none() {
+                    f.live_at = Some(std::time::Instant::now());
+                }
+            } else if frame.is_none() && f.waited.elapsed().as_secs_f32() < 2. {
+                f.started = std::time::Instant::now();
+            }
         }
         let fade = self.fade_in(cx);
+        if let Some(f) = self.video.fade.as_mut().filter(|f| f.into_video)
+            && f.drawn.is_none()
+            && (f.still.is_some() || frame.is_some())
+        {
+            f.drawn = Some(std::time::Instant::now());
+        }
         if fade.is_some() {
             window.request_animation_frame();
         }
@@ -755,27 +836,36 @@ impl AppView {
             (room_w, room_w / aspect)
         };
         #[cfg(all(debug_assertions, windows))]
-        if let Some((cover, t)) = &fade {
+        if let Some(f) = &fade {
             self.dump_line(format!(
-                "fade into the video at {t:.2}: the cover {} under it, the first frame {} at {t:.2}",
-                if cover.is_some() { "shown" } else { "none" },
-                if frame.is_some() { "shown" } else { "not yet" }
+                "fade into the video at {:.2}: the cover {} under it, the still {}, the first frame {} at {:.2}",
+                f.t,
+                if f.cover.is_some() { "shown" } else { "none" },
+                if f.still.is_some() { "shown" } else { "none" },
+                if frame.is_some() { "shown" } else { "not yet" },
+                f.live
             ));
         }
+        let layer = |path: String, opacity: f32| {
+            img(PathBuf::from(path))
+                .absolute()
+                .inset_0()
+                .size_full()
+                .rounded(px(radius))
+                .object_fit(ObjectFit::Cover)
+                .opacity(opacity)
+        };
         let under = fade
             .as_ref()
-            .and_then(|(cover, _)| cover.clone())
-            .map(|path| {
-                img(PathBuf::from(path))
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .rounded(px(radius))
-                    .object_fit(ObjectFit::Cover)
-            });
+            .and_then(|f| f.cover.clone())
+            .map(|path| layer(path, 1.));
+        let still = fade.as_ref().and_then(|f| {
+            let path = f.still.clone()?;
+            Some(layer(path, super::motion::ease_out(f.t)))
+        });
         let strength = fade
             .as_ref()
-            .map_or(1., |(_, t)| super::motion::ease_out(*t));
+            .map_or(1., |f| super::motion::ease_out(f.live));
         let picture = match frame {
             Some(image) => img(ImageSource::Render(image))
                 .absolute()
@@ -784,8 +874,11 @@ impl AppView {
                 .rounded(px(radius))
                 .opacity(strength)
                 .into_any_element(),
-            // In the fade: the cover before stays until the first frame comes.
-            None if fade.as_ref().is_some_and(|(cover, _)| cover.is_some()) => {
+            // In the fade: the cover before (or the still) stays until the first frame comes.
+            None if fade
+                .as_ref()
+                .is_some_and(|f| f.cover.is_some() || f.still.is_some()) =>
+            {
                 div().size_full().into_any_element()
             }
             None => {
@@ -827,6 +920,7 @@ impl AppView {
                         spread_radius: px(-6.),
                     }])
                     .children(under)
+                    .children(still)
                     .child(picture),
             )
             .children(failure.map(|line| div().text_size(px(13.)).text_color(p.ink_2).child(line)))
@@ -857,6 +951,7 @@ impl AppView {
             )
         });
         let was_pressed = self.video.pressed.is_some();
+        let press_faded = self.video.pressed.as_ref().is_some_and(|p| p.faded);
         // The press ends with the core's switch (done, turned round, or failed: then the side
         // shown is the version that plays), or after 2 s if the core changed it at once (paused).
         if let Some(pressed) = self.video.pressed.as_mut() {
@@ -876,6 +971,8 @@ impl AppView {
             && before != now
             && (switching || was_pressed)
             && *was_video != *is_video
+            // The press began it already (to the still, or the last frame to the song).
+            && !press_faded
         {
             if let Some(old) = self.end_fade() {
                 self.video.to_drop.push(old);
@@ -898,6 +995,10 @@ impl AppView {
                 } else {
                     self.video.glow.clone()
                 },
+                still: None,
+                target: None,
+                live_at: None,
+                drawn: None,
             });
             #[cfg(all(debug_assertions, windows))]
             self.dump_line(format!(
@@ -924,12 +1025,25 @@ impl AppView {
                 let _ = self.look(&path);
             }
         }
-        // A fade nobody drew (another look): it ends anyway.
+        // A fade nobody drew (another look): it ends anyway. A still stays until the first
+        // frame is in, while its video is on its way or plays and shows.
+        let goes_on = |f: &Fade| {
+            let Some(target) = f.target.as_deref() else {
+                return false;
+            };
+            let on_way = self.video.pressed.is_some()
+                || self.switch_into_video().is_some_and(|t| t.id == target)
+                || self.playing_video().is_some_and(|t| t.id == target);
+            on_way
+                && (self.big || self.immersive)
+                && self.video_look()
+                && f.live_at.is_none_or(|at| at.elapsed().as_secs_f32() < 1.)
+        };
         if self
             .video
             .fade
             .as_ref()
-            .is_some_and(|f| f.started.elapsed().as_secs_f32() > 1.)
+            .is_some_and(|f| f.started.elapsed().as_secs_f32() > 1. && !goes_on(f))
             && let Some(frame) = self.end_fade()
         {
             self.video.to_drop.push(frame);
@@ -941,6 +1055,7 @@ impl AppView {
             && self
                 .details_track()
                 .is_none_or(|f| current.as_ref().is_some_and(|(id, _, _)| *id == f.id));
+        self.ready_still();
         if offered()
             && (self.big || details)
             // Really playing (the core gets nothing ready while an item still connects).
@@ -958,16 +1073,58 @@ impl AppView {
         }
     }
 
+    /// While the big player shows an item with a pair (DESIGN part 17), before any press: the
+    /// other version's still is loaded (a copy on disk, by the covers' own loader), and for a
+    /// video, its picture's first part (header and index) is read ahead: one request for each
+    /// playing item, never a frame decoded. Nothing while the big player is not in view.
+    fn ready_still(&mut self) {
+        if old_switch() || !offered() || !(self.big || self.immersive) || self.playback.loading {
+            return;
+        }
+        let Some(item) = self.playback.current.as_ref().map(|c| c.track.clone()) else {
+            return;
+        };
+        if self
+            .video
+            .still
+            .as_ref()
+            .is_none_or(|(id, _)| *id != item.id)
+        {
+            self.video.still = video::other_version(&item).map(|_| (item.id.clone(), None));
+        }
+        if let Some((_, path)) = self.video.still.as_mut()
+            && path.is_none()
+            && let Some(link) = video::other_still(&item)
+        {
+            *path = super::catalogue_ui::cover_path(&link);
+        }
+        #[cfg(windows)]
+        if self.video.prepared.as_deref() != Some(item.id.as_str())
+            && self.playback.playing
+            && self.playback.switch == SwitchState::None
+            && let Some(other) = video::other_version(&item).filter(video::shows_picture)
+            && let Some(link) = video::picture_for(&other)
+        {
+            self.video.prepared = Some(item.id.clone());
+            let refresh = self.picture_refresh(&other);
+            super::video_engine::prepare(link, refresh, other.id.clone());
+            #[cfg(debug_assertions)]
+            self.dump_line(format!("read ahead the first part of {}", other.id));
+        }
+    }
+
     /// A press on Song | Video (or the menu's row): the side moves at once; a press while a
     /// switch is on its way turns it round.
     pub(super) fn press_switch(&mut self, to_video: bool) {
         let shown = self.switch_side();
         if self.video.pressed.is_some() || self.playback.switch != SwitchState::None {
             // Turned round: back to the other side.
+            let faded = self.press_fade(!shown);
             self.video.pressed = Some(Pressed {
                 to_video: !shown,
                 at: std::time::Instant::now(),
                 seen: self.playback.switch != SwitchState::None,
+                faded,
             });
             self.player.send(Command::SwitchVersion);
             return;
@@ -975,12 +1132,94 @@ impl AppView {
         if to_video == shown {
             return;
         }
+        let faded = self.press_fade(to_video);
         self.video.pressed = Some(Pressed {
             to_video,
             at: std::time::Instant::now(),
             seen: false,
+            faded,
         });
         self.player.send(Command::SwitchVersion);
+    }
+
+    /// The picture's fade at the press itself (DESIGN part 17): into a video, the cover fades
+    /// to the video's still (loaded before the press; without it the fade waits for the first
+    /// frame, at the blend); into the song, the video's last frame fades to the song's cover.
+    /// Returns whether it began.
+    fn press_fade(&mut self, to_video: bool) -> bool {
+        if old_switch() {
+            return false;
+        }
+        if let Some(old) = self.end_fade() {
+            self.video.to_drop.push(old);
+        }
+        let Some(current) = self.playback.current.as_ref().map(|c| c.track.clone()) else {
+            return false;
+        };
+        let now = std::time::Instant::now();
+        if to_video {
+            let target = self
+                .playback
+                .switch_other
+                .clone()
+                .filter(|_| self.playback.switch != SwitchState::None)
+                .or_else(|| video::other_version(&current))
+                .filter(video::shows_picture);
+            let still = self
+                .video
+                .still
+                .as_ref()
+                .filter(|(id, _)| *id == current.id)
+                .and_then(|(_, path)| path.clone());
+            let (Some(target), Some(still)) = (target, still) else {
+                return false;
+            };
+            // The stage's shape from the press: the picture link's size when it is known.
+            self.video.link_size = video::picture_for(&target)
+                .map(|l| (l.width, l.height))
+                .filter(|(w, h)| *w > 0 && *h > 0);
+            self.video.fade = Some(Fade {
+                into_video: true,
+                started: now,
+                waited: now,
+                cover: current.artwork.clone(),
+                frame: None,
+                glow: None,
+                still: Some(still),
+                target: Some(target.id),
+                live_at: None,
+                drawn: None,
+            });
+        } else {
+            if !video::shows_picture(&current) {
+                return false;
+            }
+            self.video.fade = Some(Fade {
+                into_video: false,
+                started: now,
+                waited: now,
+                cover: None,
+                #[cfg(windows)]
+                frame: self.video.shown.as_ref().map(|(i, _)| i.clone()),
+                #[cfg(not(windows))]
+                frame: None,
+                glow: self.video.glow.clone(),
+                still: None,
+                target: None,
+                live_at: None,
+                drawn: None,
+            });
+        }
+        #[cfg(all(debug_assertions, windows))]
+        self.dump_line(format!(
+            "fade {} begins at the press",
+            if to_video {
+                "into the video's still"
+            } else {
+                "into the song"
+            }
+        ));
+        true
     }
 
     /// Whether Song | Video shows "Video" lit (for the test run).
@@ -1064,15 +1303,26 @@ impl AppView {
 
     /// Into a video: the cover under the picture while its first frame fades in (0 to 1), and
     /// whether the fade is on its way.
-    fn fade_in(&mut self, cx: &App) -> Option<(Option<String>, f32)> {
+    fn fade_in(&mut self, cx: &App) -> Option<FadeIn> {
         let ms = fade_ms(cx);
         let fade = self.video.fade.as_ref().filter(|f| f.into_video)?;
         let t = fade.at(ms);
-        if t >= 1. {
+        let live = match (&fade.still, fade.live_at) {
+            // From a still: the first frame fades in over it, from when it came.
+            (Some(_), Some(at)) => (at.elapsed().as_secs_f32() * 1000. / ms).clamp(0., 1.),
+            (Some(_), None) => 0.,
+            (None, _) => t,
+        };
+        if t >= 1. && live >= 1. {
             self.video.fade = None;
             return None;
         }
-        Some((fade.cover.clone(), t))
+        Some(FadeIn {
+            cover: fade.cover.clone(),
+            still: fade.still.clone(),
+            t,
+            live,
+        })
     }
 
     /// Into the song: the video's last frame over the cover while it fades out (`w` by `h`, the
@@ -1095,6 +1345,9 @@ impl AppView {
             return None;
         }
         let frame = fade.frame.clone()?;
+        if let Some(f) = self.video.fade.as_mut() {
+            f.drawn.get_or_insert_with(std::time::Instant::now);
+        }
         // Pictures the window no longer shows (not the one fading out).
         for image in std::mem::take(&mut self.video.to_drop) {
             if !Arc::ptr_eq(&image, &frame) {

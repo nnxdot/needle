@@ -1957,8 +1957,8 @@ pub static FRAMES: std::sync::Mutex<Option<Vec<(Instant, Duration)>>> = std::syn
 
 /// Test builds: how long each part of a frame's build took, summed over a motion (name:
 /// total ms, longest ms, times), while the frame log runs.
-pub static PARTS: std::sync::Mutex<Option<std::collections::BTreeMap<&'static str, (f64, f64, u32)>>> =
-    std::sync::Mutex::new(None);
+pub static PARTS: std::sync::Mutex<Option<Parts>> = std::sync::Mutex::new(None);
+type Parts = std::collections::BTreeMap<&'static str, (f64, f64, u32)>;
 
 /// Times one part of a frame's build until dropped (only while the frame log runs).
 pub struct Part(&'static str, Option<Instant>);
@@ -1975,7 +1975,10 @@ impl Drop for Part {
         let Some(began) = self.1 else { return };
         let ms = began.elapsed().as_secs_f64() * 1000.;
         let mut parts = PARTS.lock().unwrap_or_else(|e| e.into_inner());
-        let entry = parts.get_or_insert_with(Default::default).entry(self.0).or_default();
+        let entry = parts
+            .get_or_insert_with(Default::default)
+            .entry(self.0)
+            .or_default();
         entry.0 += ms;
         entry.1 = entry.1.max(ms);
         entry.2 += 1;
@@ -1983,10 +1986,16 @@ impl Drop for Part {
 }
 
 fn parts_take() -> String {
-    let parts = PARTS.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+    let parts = PARTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .unwrap_or_default();
     parts
         .iter()
-        .map(|(name, (total, longest, n))| format!("{name} {:.1}/{longest:.1} ms", total / (*n).max(1) as f64))
+        .map(|(name, (total, longest, n))| {
+            format!("{name} {:.1}/{longest:.1} ms", total / (*n).max(1) as f64)
+        })
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -2027,7 +2036,12 @@ fn frames_take() -> Vec<(Instant, Duration)> {
 /// One motion's frames from the press: the first frame's wait, each frame's time (from one
 /// frame's start to the next), the worst, how many took over 2 frame times, and the longest
 /// build of the app's own part.
-fn frame_report(name: &str, pressed: Instant, frames: &[(Instant, Duration)], frame_ms: f64) -> String {
+fn frame_report(
+    name: &str,
+    pressed: Instant,
+    frames: &[(Instant, Duration)],
+    frame_ms: f64,
+) -> String {
     let starts: Vec<f64> = frames
         .iter()
         .map(|(at, _)| at.duration_since(pressed).as_secs_f64() * 1000.)
@@ -2048,6 +2062,143 @@ fn frame_report(name: &str, pressed: Instant, frames: &[(Instant, Duration)], fr
         2. * frame_ms,
         list.join(" ")
     )
+}
+
+/// The Song | Video switch (DESIGN part 17), both ways, in the big player: from the press, the
+/// first change on the screen (the fade begins), the first live frame, and the other version
+/// heard (the switch done); GPUI's frame log has a phase for each.
+async fn switch_fast_run(
+    view: &View,
+    cx: &mut AsyncWindowContext,
+    dir: &std::path::Path,
+    songs: &[CatalogueSong],
+) {
+    let Some(song) = songs.iter().find(|s| s.video_id == "v9").cloned() else {
+        log(dir, "no song with v9");
+        return;
+    };
+    let _ = view.update(cx, |v, cx| {
+        v.big = true;
+        v.big_side = super::now_playing::Side::None;
+        v.settings.immersive_cover = false;
+        cx.notify();
+    });
+    for round in 0..2 {
+        let _ = view.update(cx, |v, _| {
+            v.play_catalogue(std::slice::from_ref(&song), 0, "From the test")
+        });
+        let _ = wait(view, cx, Duration::from_secs(30), |v, _| {
+            (v.playback.playing && v.playback.position > 1.).then_some(())
+        })
+        .await;
+        // The player in view a while (its other version is made ready).
+        sleep(cx, 3.).await;
+        for to_video in [true, false] {
+            let name = format!(
+                "switch {} (round {})",
+                if to_video {
+                    "to the video"
+                } else {
+                    "to the song"
+                },
+                round + 1
+            );
+            let shots = std::env::var_os("NEEDLE_E2E_SHOTS").is_some();
+            if shots {
+                log(dir, format!("SHOT {}-before", shot_name(&name)));
+                sleep(cx, 0.4).await;
+            }
+            let shown_before = view.update(cx, |v, _| v.video.frames_shown).unwrap_or(0);
+            frames_start();
+            gpui::frame_log_phase(&name);
+            let pressed = Instant::now();
+            press(view, cx, dir, to_video).await;
+            let (mut change, mut drawn, mut live, mut heard) = (None, None, None, None);
+            // The engine counts from 0 again when it starts: a frame after the lowest count.
+            let mut low = shown_before;
+            // This loop runs on the drawing thread every 5 ms: a late turn is the thread blocked.
+            let (mut turn, mut blocked) = (Instant::now(), 0f64);
+            // The fade alone (250 ms and 2 frames) in GPUI's log; then the rest.
+            let mut faded = false;
+            while pressed.elapsed() < Duration::from_secs(8) {
+                if !faded && pressed.elapsed() > Duration::from_millis(259) {
+                    faded = true;
+                    gpui::frame_log_phase(&format!("{name}, after the fade"));
+                    if shots {
+                        log(dir, format!("SHOT {}-at-300ms", shot_name(&name)));
+                    }
+                }
+                blocked = blocked.max(turn.elapsed().as_secs_f64() * 1000. - 5.);
+                turn = Instant::now();
+                let state = view
+                    .update(cx, |v, _| {
+                        let fading = (v.video.picture_changing(), v.video.picture_drawn());
+                        let frames = v.video.frames_shown;
+                        let done = v.playback.switch == needle_core::audio::SwitchState::None
+                            && v.playback.current.as_ref().is_some_and(|c| {
+                                needle_core::video::is_video(&c.track) == to_video
+                            });
+                        (fading, frames, done)
+                    })
+                    .unwrap_or(((false, false), 0, false));
+                let at = pressed.elapsed().as_secs_f64() * 1000.;
+                if change.is_none() && state.0.0 {
+                    change = Some(at);
+                }
+                if drawn.is_none() && state.0.1 {
+                    drawn = Some(at);
+                }
+                low = low.min(state.1);
+                if to_video && live.is_none() && state.1 > low {
+                    live = Some(at);
+                }
+                if heard.is_none() && state.2 {
+                    heard = Some(at);
+                }
+                if heard.is_some()
+                    && (!to_video || live.is_some())
+                    && pressed.elapsed() > Duration::from_millis(800)
+                {
+                    break;
+                }
+                sleep(cx, 0.005).await;
+            }
+            gpui::frame_log_phase("idle");
+            let frames = frames_take();
+            let ms = |v: Option<f64>| v.map_or("never".to_string(), |v| format!("{v:.0} ms"));
+            log(
+                dir,
+                format!(
+                    "{name}: the picture changes {} (first drawn {}), the first live frame {}, the other version heard {}; {} app frames; the drawing thread blocked at most {blocked:.0} ms",
+                    ms(change),
+                    ms(drawn),
+                    if to_video { ms(live) } else { "-".into() },
+                    ms(heard),
+                    frames.len()
+                ),
+            );
+            log(dir, format!("  parts (mean/longest): {}", parts_take()));
+            sleep(cx, 1.).await;
+            if shots {
+                log(dir, format!("SHOT {}-after", shot_name(&name)));
+            }
+            sleep(cx, 1.5).await;
+        }
+    }
+    let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
+}
+
+/// A picture's file name from a case's name ("video, card, open" -> "video-card-open").
+fn shot_name(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_matches('-').to_string()
 }
 
 /// The big player's opening and closing (DESIGN part 17), frame by frame, for each case.
@@ -2073,6 +2224,22 @@ async fn fast_run(
         cx.notify();
     });
     sleep(cx, 1.).await;
+    // The covers' copies for this size made first (as on a page seen before), unless
+    // `NEEDLE_E2E_COLD` asks for the first time: until none is made for 1.5 s, 20 s at most.
+    if std::env::var_os("NEEDLE_E2E_COLD").is_none() {
+        let start = Instant::now();
+        let (mut last, mut since) = (super::thumbs::made(), Instant::now());
+        while start.elapsed() < Duration::from_secs(20)
+            && since.elapsed() < Duration::from_millis(1500)
+        {
+            sleep(cx, 0.1).await;
+            let now = super::thumbs::made();
+            if now != last {
+                (last, since) = (now, Instant::now());
+            }
+        }
+        log(dir, format!("covers' copies made before the run: {last}"));
+    }
     // The display's frame time, from a steady run of frames.
     frames_start();
     let _ = view.update(cx, |v, cx| {
@@ -2100,12 +2267,20 @@ async fn fast_run(
                 .find("Tide Shape", 5)
                 .ok()
                 .and_then(|f| f.songs.into_iter().next())
-                .or_else(|| v.library.find("Opening", 5).ok().and_then(|f| f.songs.into_iter().next()))
+                .or_else(|| {
+                    v.library
+                        .find("Opening", 5)
+                        .ok()
+                        .and_then(|f| f.songs.into_iter().next())
+                })
         })
         .ok()
         .flatten();
     let source_song = songs.iter().find(|s| s.video_id.is_empty()).cloned();
-    let video = videos.iter().position(|v| v.id == "v1").map(|i| videos[i..=i].to_vec());
+    let video = videos
+        .iter()
+        .position(|v| v.id == "v1")
+        .map(|i| videos[i..=i].to_vec());
     // One press, then frames until the motion ends (and a little after).
     async fn motion(
         view: &View,
@@ -2138,7 +2313,10 @@ async fn fast_run(
         let wait_for = planned.saturating_duration_since(Instant::now());
         sleep(cx, wait_for.as_secs_f64()).await;
         gpui::frame_log_phase("idle");
-        let _ = wait(view, cx, Duration::from_secs(3), |v, _| (!v.big_moving).then_some(())).await;
+        let _ = wait(view, cx, Duration::from_secs(3), |v, _| {
+            (!v.big_moving).then_some(())
+        })
+        .await;
         let ended = planned.min(Instant::now());
         sleep(cx, 0.15).await;
         let frames: Vec<_> = frames_take()
@@ -2147,6 +2325,11 @@ async fn fast_run(
             .collect();
         log(dir, frame_report(name, pressed, &frames, frame_ms));
         log(dir, format!("  parts (mean/longest): {}", parts_take()));
+        // `NEEDLE_E2E_SHOTS`: a picture of each opened big player, at rest.
+        if open && std::env::var_os("NEEDLE_E2E_SHOTS").is_some() {
+            log(dir, format!("SHOT {}", shot_name(name)));
+            sleep(cx, 0.4).await;
+        }
     }
     let cases: [(&str, bool, bool); 4] = [
         ("card", false, false),
@@ -2157,12 +2340,18 @@ async fn fast_run(
     for (what, item) in [("file song", 0), ("source song", 1), ("video", 2)] {
         let started = view
             .update(cx, |v, _| match item {
-                0 => library_song.clone().map(|t| v.play_tracks(vec![t], "From the test")).is_some(),
+                0 => library_song
+                    .clone()
+                    .map(|t| v.play_tracks(vec![t], "From the test"))
+                    .is_some(),
                 1 => source_song
                     .clone()
                     .map(|s| v.play_catalogue(std::slice::from_ref(&s), 0, "From the test"))
                     .is_some(),
-                _ => video.clone().map(|l| v.play_videos(&l, 0, "From the test")).is_some(),
+                _ => video
+                    .clone()
+                    .map(|l| v.play_videos(&l, 0, "From the test"))
+                    .is_some(),
             })
             .unwrap_or(false);
         if !started {
@@ -2189,8 +2378,24 @@ async fn fast_run(
                 };
                 cx.notify();
             });
-            motion(view, cx, dir, &format!("{what}, {case}, open"), true, frame_ms).await;
-            motion(view, cx, dir, &format!("{what}, {case}, close"), false, frame_ms).await;
+            motion(
+                view,
+                cx,
+                dir,
+                &format!("{what}, {case}, open"),
+                true,
+                frame_ms,
+            )
+            .await;
+            motion(
+                view,
+                cx,
+                dir,
+                &format!("{what}, {case}, close"),
+                false,
+                frame_ms,
+            )
+            .await;
         }
         // Full screen in and out (from the big player).
         let _ = view.update(cx, |v, cx| {
@@ -2204,7 +2409,10 @@ async fn fast_run(
             frames_start();
             let pressed = Instant::now();
             super::motion::mouse_started();
-            gpui::frame_log_phase(&format!("{what}, full screen {}", if on { "in" } else { "out" }));
+            gpui::frame_log_phase(&format!(
+                "{what}, full screen {}",
+                if on { "in" } else { "out" }
+            ));
             let _ = view.update_in(cx, |v, window, cx| v.set_immersive(on, window, cx));
             sleep(cx, 0.4).await;
             gpui::frame_log_phase("idle");
@@ -2352,6 +2560,7 @@ async fn switch_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::P
         "colours" => "o".into(),
         p if p.starts_with("glow") => "o".into(),
         "time-text" => "low lantern".into(),
+        "switch-fast" => "harbour lights again".into(),
         _ => "field choir".into(),
     });
     let (tx, rx) = std::sync::mpsc::channel();
@@ -2449,6 +2658,10 @@ async fn switch_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::P
     }
     if plan == "time-text" {
         time_text_run(view, cx, dir, &songs).await;
+        return;
+    }
+    if plan == "switch-fast" {
+        switch_fast_run(view, cx, dir, &songs).await;
         return;
     }
     if plan == "fast" {
