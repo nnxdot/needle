@@ -4159,6 +4159,33 @@ mod tests {
         rig.until_active("a");
     }
 
+    /// The output cannot open again at a song change (Android said no device, or gave no format:
+    /// the patched sound library's answer for what used to crash): an error, never a crash; the
+    /// request is kept paused, and Play tries again once an output is there.
+    #[test]
+    fn an_output_that_cannot_open_at_a_song_change_is_an_error_and_play_tries_again() {
+        let opener = FakeOpener::with(&["Speakers"], Some("Speakers"));
+        let mut rig = rig(opener.clone(), Settings::default());
+        let list = rig.items(&["a", "b"]);
+        rig.run(Command::Play(list));
+        rig.until("playing", |w| w.position() > 0.5);
+        // The next song opens a new output, and none can open.
+        opener.set(&[], None);
+        let next = rig.items(&["c"]);
+        let error = rig
+            .worker
+            .handle(Command::PlayAt(next, 0))
+            .expect_err("no output can open");
+        assert!(error.to_string().contains("No audio output"), "{error}");
+        assert!(!rig.worker.playing, "not playing with no output");
+        assert!(rig.worker.sink.is_none());
+        // Back: Play tries the kept request again and it plays.
+        opener.set(&["Speakers"], Some("Speakers"));
+        rig.run(Command::Toggle);
+        assert!(rig.worker.playing);
+        rig.until_active("c");
+    }
+
     #[test]
     fn a_server_that_does_not_answer_does_not_hold_up_the_worker() {
         // The server of `slow-test` takes 1.5 s and then fails, as one that does not answer

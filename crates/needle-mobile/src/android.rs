@@ -3,12 +3,27 @@
 //! `System.loadLibrary("needle_mobile")`.
 use jni::{JNIEnv, objects::JObject, sys::jobject};
 
+/// Once a process: the context is kept for good (a second call would be a panic in the core's
+/// sound library's context, which may be set once).
+static ONCE: std::sync::Once = std::sync::Once::new();
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_fyi_nnx_needle_NativeBridge_initAndroid(
     mut env: JNIEnv,
     _this: JObject,
     context: JObject,
 ) {
+    // A panic must never leave a JNI call (it would end the app).
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        ONCE.call_once(|| init(&mut env, context));
+    }));
+    // Nothing is left pending for the app's Java code.
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+}
+
+fn init(env: &mut JNIEnv, context: JObject) {
     let Ok(vm) = env.get_java_vm() else {
         return;
     };
@@ -21,7 +36,15 @@ pub extern "system" fn Java_fyi_nnx_needle_NativeBridge_initAndroid(
             &[],
         )
         .and_then(|value| value.l())
+        .ok()
+        .filter(|c| !c.is_null())
         .unwrap_or(context);
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+    if context.is_null() {
+        return;
+    }
     let Ok(global) = env.new_global_ref(context) else {
         return;
     };
