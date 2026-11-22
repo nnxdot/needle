@@ -50,6 +50,9 @@ struct NeedleApp: App {
             if now == .active { store.cameToFront() }
             // Ticks slowly while no one looks (the lock screen and the watch still follow).
             store.onScreen(now == .active)
+            // A video's picture stops in the background and with the screen locked (the sound
+            // goes on), and comes back at the clock's place.
+            VideoShow.shared.foreground(now != .background)
             // The phone may end the app while it is away: the queue, the place, and what was
             // heard of a paused song are kept now.
             if now == .background {
@@ -278,6 +281,9 @@ struct RootView: View {
         .onReceive(NotificationCenter.default.publisher(for: .testRoot)) { _ in paths = [:]; opened = [:] }
         // Test builds with -frame-watch: frame times while the full player opens and closes.
         .onChange(of: window.showPlayer) { _, on in FrameWatch.shared.core = store.core; FrameWatch.shared.begin(on ? "open" : "close") }
+        // Test builds with -video-script: the music video run (VideoTest.swift).
+        .overlay(alignment: .topLeading) { VideoTestLabels() }
+        .task { await VideoTest.shared.run(store, window) }
         .overlay(alignment: .topTrailing) {
             if CommandLine.arguments.contains("-frame-watch") {
                 Text(FrameWatch.shared.text).font(.system(size: 2)).opacity(0.05).allowsHitTesting(false)

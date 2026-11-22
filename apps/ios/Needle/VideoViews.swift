@@ -1,0 +1,352 @@
+import SwiftUI
+
+/// Music videos on screen (DESIGN parts 11 to 14 and 17): the Video look's picture where the
+/// cover sits, the Song | Video switch, the small "Video" sign, full screen, and a source's
+/// videos as wide tiles. The picture comes from `VideoShow`; the sound is Needle's own engine's.
+
+/// The picture where the cover sits. One way for every layout, so nothing moves when a square
+/// cover and a wide picture change places: the picture keeps the cover's room and stands in its
+/// middle, as wide as the room lets it (`edge`: the immersive cover's room, from edge to edge;
+/// else the cover's square, with its round corners). Before the live frame: its last frame, else
+/// its still, else the song's cover in its square. The live frame fades in over them (0.25 s;
+/// none with Reduce motion), never through black. When the picture cannot show: its line under
+/// it, and the sound plays on.
+struct VideoStage: View {
+    @Environment(Store.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    let song: Song?
+    let seed: String
+    var edge: Bool
+
+    var body: some View {
+        let show = VideoShow.shared
+        let p = store.playback
+        let live = show.live(p)
+        let under = show.under(song)
+        let reduce = systemReduceMotion || store.app.reduceMotion
+        GeometryReader { g in
+            let aspect = show.aspect(p)
+            let room = edge ? g.size : CGSize(width: min(g.size.width, g.size.height), height: min(g.size.width, g.size.height))
+            let fit = room.width / max(1, room.height) > aspect
+                ? CGSize(width: room.height * aspect, height: room.height)
+                : CGSize(width: room.width, height: room.width / aspect)
+            ZStack {
+                // Nothing of the video known yet: the song's cover stays in its square until the
+                // live frame comes.
+                if case .none = under, !edge {
+                    Artwork(path: song?.cover, seed: seed, size: 1000)
+                        .frame(width: room.width, height: room.height)
+                        .clipShape(.soft(Corner.player))
+                        .opacity(live ? 0 : 1)
+                }
+                ZStack {
+                    switch under {
+                    case .frame(let image): Image(uiImage: image).resizable().scaledToFill()
+                    case .still(let link): Artwork(path: link, seed: seed, size: VideoShow.stillSize)
+                    case .none: Color.clear
+                    }
+                    VideoLayer().opacity(live ? 1 : 0)
+                }
+                .frame(width: fit.width, height: fit.height)
+                .clipShape(edge ? AnyShape(.rect) : AnyShape(.soft(Corner.player)))
+                .shadow(color: .black.opacity(edge ? 0 : 0.4), radius: 27, y: 26)
+                #if DEBUG
+                .overlay(alignment: .bottomLeading) { VideoTestClock() }
+                #endif
+                if let line = show.shown.failure, p?.current?.isVideo == true {
+                    Text(line)
+                        .font(.needle(.footnote))
+                        .foregroundStyle(.white.opacity(0.88))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(.black.opacity(0.35), in: .rect(cornerRadius: 8))
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                        .padding(.bottom, 8)
+                        .transition(.opacity)
+                }
+            }
+            .frame(width: g.size.width, height: g.size.height)
+            .animation(VideoShow.fade(reduce), value: live)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(live ? "The video's picture" : "The video's still")
+        .task(id: under.isNone ? "" : "under") {
+            #if DEBUG
+            if !under.isNone { VideoTimes.shared.stillShown() }
+            #endif
+        }
+    }
+}
+
+extension VideoShow.Under {
+    var isNone: Bool { if case .none = self { true } else { false } }
+}
+
+/// Song | Video (DESIGN part 12), only for an item that has both: the app's own row of choices
+/// (More's Look row), smaller. The lit side moves at the press; while the other version gets
+/// ready a small dot breathes on it (still with Reduce motion); a second press turns it round; a
+/// failed switch goes back, and the core's one line shows as the app's message. The place after
+/// it is the core's.
+struct VersionSwitch: View {
+    @Environment(Store.self) private var store
+
+    static func shows(_ p: Playback?) -> Bool {
+        VideoShow.shared.offered && (p?.otherVersion != nil || (p?.switchState ?? "none") != "none")
+    }
+
+    var body: some View {
+        let show = VideoShow.shared
+        let p = store.playback
+        let lit = show.lit(p)
+        let busy = show.busy(p)
+        ChoiceRow(choices: [.init(id: "song", name: "Song"), .init(id: "video", name: "Video")],
+                  chosen: lit ? "video" : "song", height: 32, label: "Song or video",
+                  mark: { id in (id == "video") == lit && busy }) { id in
+            show.press(toVideo: id == "video")
+        }
+        .frame(width: 196)
+        .accessibilityValue(busy ? "Getting ready" : "")
+    }
+}
+
+/// A row of choices on the player's glass: the chosen one filled with the accent, moving to the
+/// next at a press (More's Look row, and Song | Video).
+struct ChoiceRow: View {
+    struct Choice: Identifiable {
+        let id: String
+        let name: String
+    }
+
+    @Environment(Store.self) private var store
+    let choices: [Choice]
+    let chosen: String
+    var height: CGFloat = 36
+    let label: String
+    /// A small quiet mark on a choice (Song | Video while the other version gets ready).
+    var mark: (String) -> Bool = { _ in false }
+    let choose: (String) -> Void
+    @Namespace private var lit
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(choices) { choice in
+                let on = chosen == choice.id
+                Button { withMotion(.smooth(duration: 0.3)) { choose(choice.id) } } label: {
+                    HStack(spacing: 6) {
+                        Text(choice.name)
+                            .font(.needle(.subheadline).weight(.medium))
+                            .lineLimit(1).minimumScaleFactor(0.8)
+                        if mark(choice.id) { Breathing(color: on ? store.colors.onAccent : .white) }
+                    }
+                    .foregroundStyle(on ? store.colors.onAccent : .white.opacity(0.7))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: height)
+                    .background { if on { Capsule().fill(store.colors.accent).matchedGeometryEffect(id: "lit", in: lit) } }
+                    .contentShape(.capsule)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .padding(4)
+        .background(.black.opacity(0.2), in: .capsule)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(label)
+    }
+}
+
+/// The switch's quiet mark while the other version gets ready: a small dot that breathes.
+private struct Breathing: View {
+    @Environment(Store.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    let color: Color
+    @State private var faint = false
+
+    var body: some View {
+        let still = systemReduceMotion || store.app.reduceMotion
+        Circle().fill(color).frame(width: 6, height: 6)
+            .opacity(still ? 0.7 : faint ? 0.35 : 1)
+            .onAppear {
+                guard !still else { return }
+                withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { faint = true }
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+/// The small "Video" sign beside a video's name (the mini player, the floating player, the queue).
+struct VideoSign: View {
+    var tint: Color = .secondary
+
+    var body: some View {
+        Text("Video")
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(tint)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 4).padding(.vertical, 1)
+            .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).stroke(tint.opacity(0.45), lineWidth: 1))
+            .accessibilityLabel("Music video")
+    }
+}
+
+extension Song {
+    /// A music video, shown with the sign where videos are offered.
+    @MainActor var signsVideo: Bool { isVideo && VideoShow.shared.offered }
+}
+
+/// Full screen: the playing video's picture on black, as large as the screen lets it, the
+/// status bar hidden. A tap shows the close button and the song's name for 3 s.
+struct FullVideoView: View {
+    @Environment(Store.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var chrome = true
+
+    var body: some View {
+        let song = store.playback?.current
+        let seed = (song?.album ?? "") + (song?.artist ?? "")
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if VideoShow.shared.showsVideo(store.playback) {
+                VideoStage(song: song, seed: seed, edge: true).ignoresSafeArea()
+            } else {
+                Artwork(path: song?.cover, seed: seed, size: 1000)
+                    .frame(width: 240, height: 240).clipShape(.soft(Corner.player))
+            }
+            if chrome {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(song?.shown ?? "").font(.needle(.title3).bold()).lineLimit(1)
+                    Text(song?.artist ?? "").font(.needle(.body)).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                .padding(24)
+                .transition(.opacity)
+                RoundGlass(symbol: "xmark", label: "Close full screen") { close() }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .padding(16)
+                    .transition(.opacity)
+            }
+        }
+        .foregroundStyle(.white)
+        .contentShape(.rect)
+        .onTapGesture { withFade(.easeOut(duration: 0.2)) { chrome.toggle() } }
+        .task(id: chrome) {
+            guard chrome else { return }
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled { withFade(.easeOut(duration: 0.3)) { chrome = false } }
+        }
+        .onChange(of: store.playback?.current == nil) { _, gone in if gone { close() } }
+        .statusBarHidden()
+        .persistentSystemOverlays(.hidden)
+        .preferredColorScheme(.dark)
+        .accessibilityAction(.escape) { close() }
+    }
+
+    private func close() {
+        if VideoShow.shared.fullBySide { VideoShow.shared.sideClosed = store.playback?.current?.id }
+        VideoShow.shared.fullBySide = false
+        VideoShow.shared.fullScreen = false
+        dismiss()
+    }
+}
+
+/// The source's word for a video, in the app's words.
+func videoKind(_ kind: String) -> String {
+    switch kind.trimmingCharacters(in: .whitespaces).lowercased() {
+    case "omv", "music_video", "official", "official video": "Official video"
+    case "live": "Live"
+    case "performance": "Performance"
+    case "", "uvc", "ugc", "video": "Video"
+    default: kind.trimmingCharacters(in: .whitespaces).capitalized
+    }
+}
+
+/// A source's music video as a wide tile, of the app's own tile parts: its picture (16:9) with
+/// its length at the corner, its name, and its kind and artist with the source's mark under it.
+/// A press plays it and the videos after it.
+struct VideoTile: View {
+    @Environment(Store.self) private var store
+    @Environment(\.wide) private var wide
+    let videos: [CatalogueVideo]
+    let index: Int
+
+    static func width(_ wide: Bool) -> CGFloat { wide ? 280 : 236 }
+
+    var body: some View {
+        let video = videos[index]
+        Button { VideoShow.shared.play(videos, from: index) } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                Artwork(path: video.cover.isEmpty ? nil : video.cover, seed: video.title + video.artist, size: 640)
+                    .aspectRatio(16 / 9, contentMode: .fit)
+                    .overlay(alignment: .bottomTrailing) {
+                        if video.duration > 0 {
+                            Text(clock(video.duration))
+                                .font(.needle(.caption2).weight(.semibold)).monospacedDigit()
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 5).padding(.vertical, 1)
+                                .background(.black.opacity(0.6), in: .rect(cornerRadius: 4))
+                                .padding(6)
+                        }
+                    }
+                    .clipShape(.soft(Corner.cover))
+                    .shadow(color: .black.opacity(0.35), radius: 10, y: 6)
+                    .padding(.bottom, 5)
+                Text(video.title).font(.needle(.subheadline).weight(.medium)).lineLimit(1)
+                HStack(spacing: 4) {
+                    SourceMark(source: video.source, size: 10)
+                    Text([videoKind(video.kind), video.artist].filter { !$0.isEmpty }.joined(separator: " · ")).lineLimit(1)
+                }
+                .font(.needle(.footnote)).foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(width: Self.width(wide))
+            .contentShape(.rect)
+        }
+        .buttonStyle(Pressable())
+        .hoverEffect(.lift)
+        .contextMenu {
+            Button("Play", systemImage: "play.fill") { VideoShow.shared.play(videos, from: index) }
+            OpenInButton(source: video.source.name, url: video.webUrl)
+        }
+        .accessibilityLabel("\(video.title), \(videoKind(video.kind)), \(video.artist)")
+        .accessibilityHint("Plays the video")
+    }
+}
+
+/// A shelf of a source's videos (an artist's, an album's, a playlist's), on the app's shelf.
+struct VideoShelf: View {
+    @Environment(Store.self) private var store
+    let videos: [CatalogueVideo]
+
+    var body: some View {
+        if !videos.isEmpty, VideoShow.shared.offered {
+            SectionTitle(title: "Videos")
+            Shelf {
+                ForEach(Array(videos.prefix(24).enumerated()), id: \.element.key) { i, _ in VideoTile(videos: videos, index: i) }
+            }
+            .onAppear { VideoShow.shared.remember(videos) }
+        }
+    }
+}
+
+#if DEBUG
+/// Test runs (-video-test): the clock's heard place to 0.01 s at the picture's corner, so a
+/// picture proves the picture's time against the clock.
+struct VideoTestClock: View {
+    static let on = CommandLine.arguments.contains("-video-test")
+
+    var body: some View {
+        if Self.on {
+            TimelineView(.animation(minimumInterval: 1 / 30)) { _ in
+                Text(String(format: "clock %.2f", VideoClock.shared.heard()))
+                    .font(.system(size: 13, weight: .bold).monospacedDigit())
+                    .foregroundStyle(.yellow)
+                    .padding(4)
+                    .background(.black.opacity(0.7))
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+}
+#endif

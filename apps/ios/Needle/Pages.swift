@@ -1006,6 +1006,8 @@ struct AlbumView: View {
                     .padding(.vertical, 10)
                 }
             }
+            // A source's album with tracks it has only as music videos: their own shelf.
+            if source != nil, let page = store.streaming.albumPages[album.key] { VideoShelf(videos: page.videos) }
         }
         .padding(.bottom, 30)
     }
@@ -1191,6 +1193,8 @@ struct ArtistView: View {
                         ForEach(page.appearsOn.prefix(24), id: \.key) { AlbumTile(album: store.streaming.album($0), shelf: "appears on") }
                     }
                 }
+                // The artist's music videos on the source: a shelf of their own.
+                if let page { VideoShelf(videos: page.videos) }
                 ForEach(more, id: \.artist.key) { MoreFromSource(page: $0) }
             }
             .padding(.bottom, 24)

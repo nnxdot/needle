@@ -96,9 +96,15 @@ final class SourceSearch {
         let words = text.trimmingCharacters(in: .whitespaces)
         guard !words.isEmpty else { arrivals.clear(); return }
         let sources = streaming.searching
+        #if DEBUG
+        if sources.isEmpty { streaming.store.core.logInfo(message: "Search: no source to ask (\(streaming.sources.count) on)") }
+        #endif
         guard !sources.isEmpty else { arrivals.clear(); return }
         try? await Task.sleep(for: .milliseconds(450))
         guard !Task.isCancelled else { return }
+        #if DEBUG
+        streaming.store.core.logInfo(message: "Search: asking \(sources.count) sources")
+        #endif
         asked += 1
         arrivals.begin(words, asking: sources)
         Task {
@@ -191,6 +197,7 @@ struct SourceGroupView: View {
 
     static func empty(_ group: CatalogueGroup) -> Bool {
         group.songs.isEmpty && group.albums.isEmpty && group.artists.isEmpty && group.playlists.isEmpty
+            && (group.videos.isEmpty || !VideoShow.shared.offered)
     }
 
     var body: some View {
@@ -217,6 +224,15 @@ struct SourceGroupView: View {
                         }
                     }
                     .padding(.horizontal, Tiles.margin(wide)).padding(.top, 6)
+                }
+                // Music videos: a kind of their own, never in the songs' place.
+                if !group.videos.isEmpty, VideoShow.shared.offered {
+                    partHead("Videos", "videos", total: group.videos.count, shown: 12)
+                    let videos = Array(group.videos.prefix(open.contains("videos") ? 500 : 12))
+                    Shelf {
+                        ForEach(Array(videos.enumerated()), id: \.element.key) { i, _ in VideoTile(videos: videos, index: i) }
+                    }
+                    .onAppear { VideoShow.shared.remember(group.videos) }
                 }
                 if !group.albums.isEmpty {
                     partHead("Albums", "albums", total: group.albums.count, shown: 12)

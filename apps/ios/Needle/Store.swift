@@ -326,6 +326,8 @@ final class Store {
         core.logInfo(message: "Streaming: starting")
         streaming.start()
         core.logInfo(message: "Streaming: started")
+        // Music videos: the picture apart from the sound, in time with the core's clock.
+        VideoShow.shared.start(self)
         refreshPlugins()
         #if DEBUG
         // Test builds: -demo-library makes the core's three short demo songs in Needle's folder
@@ -384,14 +386,44 @@ final class Store {
         startTicking(every: seconds)
     }
 
+    /// Reads the core now (a change of the clock, a switch on its way), at most every 40 ms.
+    func tickSoon() {
+        guard CACurrentMediaTime() - lastTick > 0.04 else { return }
+        tick()
+    }
+
+    @ObservationIgnored private var lastTick: CFTimeInterval = 0
+
     private func tick() {
+        lastTick = CACurrentMediaTime()
+        #if DEBUG
+        var parts: [(String, CFTimeInterval)] = []
+        var mark = lastTick
+        func part(_ name: String) {
+            let t = CACurrentMediaTime()
+            parts.append((name, t - mark))
+            mark = t
+        }
+        defer {
+            let took = (CACurrentMediaTime() - lastTick) * 1000
+            if took > 40, CommandLine.arguments.contains("-video-test") {
+                let detail = parts.filter { $0.1 > 0.01 }.map { String(format: "%@ %.0f", $0.0, $0.1 * 1000) }.joined(separator: ", ")
+                core.logInfo(message: String(format: "Video test: a read of the core took %.0f ms on the main thread (%@)", took, detail))
+            }
+        }
+        #else
+        func part(_ name: String) {}
+        #endif
         let now = core.playback()
+        part("playback")
         local = now
         let shown = showComputer(now)
         if shown != onComputer { onComputer = shown }
         let next = shown ? pc.map(Self.playback(of:)) ?? now : now
         // Only a change other than the time redraws what reads `playback`; the time is the clock's.
         if !Self.same(next, playback) { playback = next }
+        // The picture follows what plays (only this phone's: the computer's has none here).
+        VideoShow.shared.follow(shown ? nil : now)
         clock.set(next.position, rate: next.playing ? (shown ? 1 : Double(tempo.speed)) : 0)
         WatchLink.shared.update(next, speed: shown ? 1 : Double(tempo.speed))
         if next.current?.id != playingID { playingID = next.current?.id }
@@ -423,19 +455,24 @@ final class Store {
             shownError = now.error
             if let error = now.error { message = Self.withoutAddresses(error) }
         }
+        part("before now playing")
         updateNowPlaying(now)
+        part("now playing")
         followSleep()
         if next.current?.cover != colorFor { colorFor = next.current?.cover; findCoverColor(next.current?.cover) }
         if (now.current?.id, now.playing) != widgetSong {
             widgetSong = (now.current?.id, now.playing)
             Task { await updateWidgets(library: false) }
         }
+        part("the rest")
         ticks += 1
         // The rest changes slowly: twice a second is enough.
         guard ticks % 2 == 0 else { return }
         let pace = core.speedAndPitch()
+        part("speed")
         if pace != tempo { tempo = pace }
         let status = core.scanStatus()
+        part("scan status")
         if status != scan {
             let changed = status.running != scan.running
             scan = status
@@ -445,7 +482,9 @@ final class Store {
             scansSeen = status.changes
             libraryChanged()
         }
-        for notice in core.takeNotices() {
+        let notices = core.takeNotices()
+        part("notices")
+        for notice in notices {
             switch notice {
             case .message(let text): message = text
             case .question(let id, _, let title, let prompt, let value, let file, _):
