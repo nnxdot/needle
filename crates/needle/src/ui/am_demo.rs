@@ -140,6 +140,7 @@ fn song(n: usize) -> CatalogueSong {
         web_url: String::new(),
         video_id: String::new(),
         video_duration: 0.,
+        video_cover: String::new(),
         source: source(),
         id: format!("demo{}", 1000 + n),
         title: TITLES[n % TITLES.len()].into(),

@@ -491,8 +491,34 @@ pub struct Link {
 pub const CHUNK: u64 = 512 * 1024;
 #[cfg(test)]
 pub const CHUNK: u64 = 16 * 1024;
+/// Tests: the file a link is for, for the time line ("video-sound/v1").
+#[cfg(test)]
+fn test_name(url: &str) -> String {
+    let path = url
+        .split("//")
+        .nth(1)
+        .and_then(|r| r.split_once('/'))
+        .map_or("", |(_, p)| p);
+    path.split('?').next().unwrap_or_default().to_string()
+}
+
+/// Tests: the part size, when one measures with the real one (`CHUNK` otherwise).
+#[cfg(test)]
+pub(crate) static TEST_CHUNK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+fn chunk() -> u64 {
+    #[cfg(test)]
+    {
+        let set = TEST_CHUNK.load(std::sync::atomic::Ordering::SeqCst);
+        if set > 0 {
+            return set;
+        }
+    }
+    CHUNK
+}
 /// How far a catalogue link's download may run ahead of where its song is read.
-const AHEAD: u64 = 3 * CHUNK;
+fn ahead() -> u64 {
+    3 * chunk()
+}
 
 /// A catalogue source's own sentence for why a song cannot play (shown as it is), and, when
 /// the source said so, how many seconds not to ask it again.
@@ -597,16 +623,20 @@ pub fn ready_link(track: &Track, links: Option<Arc<LinkResolver>>) -> bool {
     }
 }
 
-/// A link got ready for this song, when it is still good (it is used once).
+/// A link got ready for this song, when it is still good. It stays for the next open too (a
+/// second press after a switch was turned round, a switch back): the source is not asked again
+/// for a link it gave a moment ago. A link that stops working is asked again as always.
 fn ready_for(plugin: &str, id: &str) -> Option<Link> {
-    let (link, at) = READY
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(&(plugin.to_string(), id.to_string()))?;
+    let key = (plugin.to_string(), id.to_string());
+    let mut ready = READY.lock().unwrap_or_else(|e| e.into_inner());
+    let (link, at) = ready.get(&key)?.clone();
     let fresh = match link.expires_at {
         Some(end) => end > chrono::Utc::now().timestamp() + 30,
         None => at.elapsed() < READY_KEPT,
     };
+    if !fresh {
+        ready.remove(&key);
+    }
     fresh.then_some(link)
 }
 
@@ -1016,6 +1046,22 @@ impl Progress {
         }
         self.ranges = merged;
     }
+    /// Where a waiting reader makes the download (now at `at`, its part from `start`) go: to the
+    /// reader when it waits behind this part or well past it; else nowhere yet. The reader's
+    /// wish stays until the download goes there (or the part arrives): taken and dropped, a
+    /// reader just past the download could wait for ever once the download stops at its lead.
+    fn jump_for_reader(&mut self, start: u64, at: u64) -> Option<u64> {
+        let want = self.want?;
+        if self.covered_until(want).is_some() {
+            self.want = None;
+            return None;
+        }
+        if want < start || want > at + JUMP_AFTER {
+            self.want = None;
+            return Some(want);
+        }
+        None
+    }
     /// The first byte that has not arrived, if any is missing.
     fn first_gap(&self) -> Option<u64> {
         let total = self.total?;
@@ -1178,13 +1224,21 @@ fn download_with(
     resolver: &Resolver,
     links: Option<&Arc<LinkResolver>>,
 ) -> Result<Arc<Download>> {
-    let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(running) = active.get(target) {
+    if let Some(running) = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).get(target) {
         running.add_reader();
         return Ok(running.clone());
     }
     let (plugin, id) = track.source().context("Not a streamed song")?;
+    // Asked with no lock held: a source's answer takes a while, and every other stream that
+    // opens meanwhile (the next song, the other version of a switch) must not wait for it.
     let (link, again) = link_for(plugin, &id, resolver, links)?;
+    crate::switch::mark("link in hand");
+    let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+    // Someone else started it meanwhile: theirs.
+    if let Some(running) = active.get(target) {
+        running.add_reader();
+        return Ok(running.clone());
+    }
     web_link(&link)?;
     let format = link
         .format
@@ -1308,6 +1362,10 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
     // asked for a new one once, and the song goes on from where it was.
     let could_ask = again.is_some();
     let mut chunked = could_ask && !link.open_ended;
+    // This request's part: two parts' worth when it goes to a reader that jumped (a seek, a
+    // switch into the other version, the place looked for by sound: they read on from there, and
+    // one request saves a whole wait for the next answer), else one.
+    let mut part = chunk();
     let mut again = again;
     let mut ask_again = |status: Option<u16>, link: &mut Link| -> Result<bool> {
         let Some(ask) = again.take() else {
@@ -1363,7 +1421,7 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
             }
         }
         let range = if chunked {
-            format!("bytes={start}-{}", start + CHUNK - 1)
+            format!("bytes={start}-{}", start + part - 1)
         } else if start > 0 {
             format!("bytes={start}-")
         } else {
@@ -1376,8 +1434,14 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
         let number = crate::request_cap::ask("sound", &link.url).map_err(anyhow::Error::msg)?;
         let asked_at = Instant::now();
         job.lock().requests += 1;
+        #[cfg(test)]
+        crate::switch::mark(format!("ask {} {range}", test_name(&link.url)));
         let mut response = match request.send() {
-            Ok(response) => response,
+            Ok(response) => {
+                #[cfg(test)]
+                crate::switch::mark(format!("answer {} {range}", test_name(&link.url)));
+                response
+            }
             Err(error) => {
                 crate::request_cap::answered(number, "sound", &link.url, &range, None, 0, asked_at);
                 if may_retry(job, &mut tries, quiet) {
@@ -1481,12 +1545,7 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
             // A reader waiting well past this download, or this download reaching a part
             // that already arrived: go where the song is still missing.
             if ranged {
-                if let Some(want) = progress.want.take()
-                    && progress.covered_until(want).is_none()
-                    && (want < start || want > at + JUMP_AFTER)
-                {
-                    next = Some(want);
-                }
+                next = progress.jump_for_reader(start, at);
                 if next.is_none() && progress.covered_until(at).is_some_and(|end| end > at) {
                     next = progress.first_gap();
                 }
@@ -1521,9 +1580,12 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
         let mut progress = job.lock();
         // No size was given: the end of the answer is the end of the song (a whole part of
         // a bounded download says nothing yet).
-        if progress.total.is_none() && next.is_none() && !(chunked && at - start >= CHUNK) {
+        if progress.total.is_none() && next.is_none() && !(chunked && at - start >= part) {
             progress.total = Some(at);
         }
+        // A reader waits there: go at once (the lead is counted from what was read, and the
+        // reader has read nothing there yet, so pacing would hold it back for ever).
+        let for_reader = next.is_some();
         let gap = next.or_else(|| {
             if !ranged {
                 None
@@ -1541,7 +1603,8 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
         match gap {
             Some(gap) => {
                 start = gap;
-                if chunked {
+                part = if for_reader { 2 * chunk() } else { chunk() };
+                if chunked && !for_reader {
                     pace(job, &mut start)?;
                 }
             }
@@ -1569,7 +1632,7 @@ fn pace(job: &Download, start: &mut u64) -> Result<()> {
             *start = want;
             return Ok(());
         }
-        if progress.want_all || *start <= progress.read_to + AHEAD {
+        if progress.want_all || *start <= progress.read_to + ahead() {
             return Ok(());
         }
         progress = job

@@ -40,6 +40,9 @@ pub(crate) struct Serve {
     pub open_speed: Option<u64>,
     /// Answer 403 to this request (with its number, from 0).
     pub refuse: Refuse,
+    /// Wait this long before each answer, in ms (from the first to the second, by turns), and
+    /// pace the sending smoothly: a real server far away (`None`: at once).
+    pub latency: Option<(u64, u64)>,
 }
 
 impl Serve {
@@ -51,6 +54,7 @@ impl Serve {
             speed: None,
             open_speed: None,
             refuse: Arc::new(|_, _| false),
+            latency: None,
         }
     }
 }
@@ -102,6 +106,12 @@ pub(crate) fn serve(how: Serve) -> (String, Arc<Mutex<Vec<Served>>>) {
                 let n = count.fetch_add(1, Ordering::SeqCst);
                 seen.lock().unwrap().push(served.clone());
                 let mut stream = stream;
+                if let Some((low, high)) = how.latency {
+                    // By turns between the two, as a real network's answers vary.
+                    let spread = high.saturating_sub(low);
+                    let wait = low + (n as u64 * 7919) % (spread + 1);
+                    std::thread::sleep(Duration::from_millis(wait));
+                }
                 if (how.refuse)(&served, n) {
                     let _ = stream.write_all(
                         b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -135,14 +145,27 @@ pub(crate) fn serve(how: Serve) -> (String, Arc<Mutex<Vec<Served>>>) {
                 let bounded = range.is_some_and(|(_, e)| e.is_some());
                 let speed = if bounded { how.speed } else { how.open_speed };
                 let piece = 1024usize;
+                let began = std::time::Instant::now();
+                let mut sent = 0usize;
                 for part in data[start as usize..end as usize].chunks(piece) {
                     if stream.write_all(part).is_err() {
                         return;
                     }
-                    if let Some(speed) = speed {
-                        std::thread::sleep(Duration::from_secs_f64(
+                    sent += part.len();
+                    match speed {
+                        // Smooth pacing (a sleep of under a millisecond is often much longer).
+                        Some(speed) if how.latency.is_some() => {
+                            let due = Duration::from_secs_f64(sent as f64 / speed as f64);
+                            if let Some(wait) = due.checked_sub(began.elapsed())
+                                && wait > Duration::from_millis(2)
+                            {
+                                std::thread::sleep(wait);
+                            }
+                        }
+                        Some(speed) => std::thread::sleep(Duration::from_secs_f64(
                             part.len() as f64 / speed as f64,
-                        ));
+                        )),
+                        None => {}
                     }
                 }
             });
@@ -218,7 +241,7 @@ fn a_link_comes_in_bounded_parts_ahead_of_the_reader() {
     std::thread::sleep(Duration::from_millis(1200));
     let ahead = job.lock().received;
     assert!(
-        ahead <= 1000 + AHEAD + CHUNK,
+        ahead <= 1000 + super::ahead() + CHUNK,
         "stays near the reader: {ahead}"
     );
     assert!(!job.lock().done);
@@ -414,6 +437,113 @@ fn the_sources_own_no_when_asked_again_stays_its_own() {
     };
     assert_eq!(error.to_string(), "This song was taken down.");
     assert!(source_error(&error).is_some());
+}
+
+/// A reader that waits a little past the download keeps its wish until the download gets
+/// there (before, the wish was dropped when it was not far enough for a jump; the download then
+/// stopped at its lead, short of the reader, and the stream waited for ever: a switch into the
+/// song at 99 s did).
+#[test]
+fn a_reader_just_past_the_download_is_never_forgotten() {
+    let mut progress = Progress::default();
+    progress.add(0, 600_000);
+    progress.want = Some(1_582_892);
+    // Within the jump distance: no jump yet, and the wish is kept.
+    assert_eq!(progress.jump_for_reader(0, 600_000), None);
+    assert_eq!(progress.want, Some(1_582_892));
+    // Further on, or behind the part: the download goes there, and the wish is done.
+    assert_eq!(progress.jump_for_reader(0, 100_000), Some(1_582_892));
+    assert_eq!(progress.want, None);
+    progress.want = Some(10);
+    assert_eq!(
+        progress.jump_for_reader(0, 600_000),
+        None,
+        "it is here already"
+    );
+    assert_eq!(progress.want, None);
+}
+
+/// A seek far ahead in a stream that has just opened arrives: the download jumps to the
+/// waiting reader at once (before, the jump waited for the reader to read near there, which it
+/// never could: a switch into a song at 99 s stood still for ever).
+#[test]
+fn a_far_seek_in_a_fresh_stream_arrives() {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    let mut writer = hound::WavWriter::new(
+        &mut bytes,
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: 8000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )
+    .unwrap();
+    for i in 0..8000 * 200 {
+        writer
+            .write_sample(((i as f32 * 0.1).sin() * 300.) as i16)
+            .unwrap();
+    }
+    writer.finalize().unwrap();
+    let mut how = Serve::new(bytes.into_inner(), "audio/wav");
+    how.speed = Some(2_000_000);
+    let (base, _) = serve(how);
+    let links = links_for("far-seek-test", move |id, _| {
+        Ok(Link {
+            url: format!("{base}/{id}"),
+            format: Some("wav".into()),
+            ..Default::default()
+        })
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let track = catalogue_track("far-seek-test", "far", "wav");
+    let mut source = open_with_links(&track, dir.path(), &no_server, Some(&links)).unwrap();
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let sought = source.try_seek(Duration::from_secs(150)).is_ok();
+        let _ = done.send(sought && source.next().is_some());
+    });
+    assert_eq!(
+        finished.recv_timeout(Duration::from_secs(10)),
+        Ok(true),
+        "the seek 2.4 MB ahead arrived"
+    );
+}
+
+/// A source that takes long to give one song's link does not hold back another song's stream
+/// (the source is asked with no lock held).
+#[test]
+fn a_slow_answer_does_not_hold_other_streams_back() {
+    let (base, _) = serve(Serve::new(fragmented(), "audio/mp4"));
+    let links = links_for("lock-test", move |id, _| {
+        if id == "slow" {
+            std::thread::sleep(Duration::from_millis(800));
+        }
+        Ok(Link {
+            url: format!("{base}/{id}"),
+            format: Some("m4a".into()),
+            ..Default::default()
+        })
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().to_path_buf();
+    let slow = {
+        let (links, folder) = (links.clone(), folder.clone());
+        std::thread::spawn(move || {
+            let track = catalogue_track("lock-test", "slow", "m4a");
+            open_with_links(&track, &folder, &no_server, Some(&links)).map(|_| ())
+        })
+    };
+    std::thread::sleep(Duration::from_millis(100));
+    let started = std::time::Instant::now();
+    let track = catalogue_track("lock-test", "fast", "m4a");
+    assert!(open_with_links(&track, &folder, &no_server, Some(&links)).is_ok());
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "not held back: {:?}",
+        started.elapsed()
+    );
+    slow.join().unwrap().unwrap();
 }
 
 /// The fragmented MP4 fixture: AAC in 1 s fragments (ftyp, moov, sidx, then moof + mdat).

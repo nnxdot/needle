@@ -305,9 +305,15 @@ pub fn other_version(track: &Track) -> Option<Track> {
         video_id: if video { own_id.clone() } else { String::new() },
         song_id: if video { String::new() } else { own_id },
         other_length: track.duration,
-        // A video's song wears the cover the video kept of it.
+        // A video's song wears the cover the video kept of it; a song's video its still.
         picture: if video {
             ids.song_cover.clone()
+        } else {
+            ids.other_picture.clone()
+        },
+        // To a song: its video's still is this one's picture.
+        other_picture: if video {
+            ids.picture.clone()
         } else {
             String::new()
         },
@@ -369,6 +375,31 @@ pub fn fill_from_song(video: &mut Track, song: &Track) {
     if ids.song_cover.is_empty() {
         ids.song_cover = theirs.picture;
     }
+}
+
+/// The picture the app shows at once when the listener presses Song | Video (DESIGN part 17),
+/// for the item's other version, before the press: for a song, its video's still (its wide
+/// picture, as the source gave it with the pair or in its lists); for a video, its song's cover.
+/// `None` while it is not known (then the app keeps what it shows until the live frame).
+pub fn other_still(track: &Track) -> Option<String> {
+    let other = other_version(track)?;
+    let link = if is_video(&other) {
+        let own = other
+            .catalogue
+            .as_ref()
+            .map(|ids| ids.picture.clone())
+            .unwrap_or_default();
+        if own.is_empty() {
+            let (source, id) = video_of(&other)?;
+            crate::catalogue::seen_video(&source, &id)?.cover
+        } else {
+            own
+        }
+    } else {
+        small_cover_link(&other)?
+    };
+    let link = link.trim();
+    (link.starts_with("https://") || link.starts_with("http://")).then(|| link.to_string())
 }
 
 /// The link of an item's small cover (the bar, the players, the queue, the system's media
@@ -705,9 +736,10 @@ static PICTURE_STATE: Mutex<Option<(String, bool)>> = Mutex::new(None);
 /// The most a start waits for the picture.
 pub const HOLD_MAX: std::time::Duration = std::time::Duration::from_millis(1500);
 
-/// "Hold the sound until the picture has its first frame, for at most 1.5 s", at a video's
-/// start (not at a seek: then the sound goes on and the picture catches up). Off until the app
-/// asks; an app asks once, at start.
+/// "Hold the sound until the picture has its first frame, for at most 1.5 s", at the start of an
+/// item that STARTS as a video (not at a seek, and not at a Song | Video switch: there the app
+/// shows the video's still at once, `other_still`, and the sound goes in as soon as it is
+/// ready). Off until the app asks; an app asks once, at start.
 pub fn set_hold_for_picture(on: bool) {
     HOLD.store(on, Ordering::SeqCst);
 }
@@ -721,9 +753,17 @@ pub fn set_picture_state(track_id: &str, ready: bool) {
     *PICTURE_STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some((track_id.to_string(), ready));
 }
 
-/// A new start: what the app said of an earlier picture no longer counts.
-pub(crate) fn clear_picture_state() {
-    *PICTURE_STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+/// A new start of these items: what the app said of the picture of one of them no longer counts
+/// (it is said again for this start). What it said of another item never counted for these
+/// (`picture_ready` asks by the item), so it is left alone.
+pub(crate) fn clear_picture_state_of<'a>(ids: impl IntoIterator<Item = &'a str>) {
+    let mut state = PICTURE_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let said = state.as_ref().map(|(id, _)| id.clone());
+    if let Some(said) = said
+        && ids.into_iter().any(|id| id == said)
+    {
+        *state = None;
+    }
 }
 
 /// Whether the app said this item's picture is ready (`None`: it said nothing of it yet).
@@ -740,6 +780,64 @@ pub fn picture_ready(track_id: &str) -> Option<bool> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// The still the app shows at once at a press (DESIGN part 17), known before the press: a
+    /// song's video's wide picture as the source gave it with the pair (kept with the song), or
+    /// from its lists; a video's song's cover; none while not known; the switch keeps it both ways.
+    #[test]
+    fn the_still_is_known_before_the_press() {
+        let source = crate::catalogue::ItemSource::plain("still-test");
+        let song = |id: &str, video_cover: &str| {
+            crate::catalogue::song_track(&crate::catalogue::CatalogueSong {
+                source: source.clone(),
+                id: id.into(),
+                title: "Girls".into(),
+                cover: format!("https://covers.example/{id}.jpg"),
+                video_id: format!("v-{id}"),
+                video_cover: video_cover.into(),
+                ..Default::default()
+            })
+        };
+        let given = song("a", "https://pictures.example/a-wide.jpg");
+        assert_eq!(
+            other_still(&given).as_deref(),
+            Some("https://pictures.example/a-wide.jpg")
+        );
+        // Not given with the pair: from the source's lists, else none.
+        assert_eq!(other_still(&song("b", "")), None);
+        crate::catalogue::remember(
+            &[],
+            &[crate::catalogue::CatalogueVideo {
+                source: source.clone(),
+                id: "v-c".into(),
+                cover: "https://pictures.example/c-wide.jpg".into(),
+                ..Default::default()
+            }],
+        );
+        assert_eq!(
+            other_still(&song("c", "")).as_deref(),
+            Some("https://pictures.example/c-wide.jpg")
+        );
+        // The switch to the video: the video wears its still; back to the song: its cover.
+        let mut to_video = other_version(&given).unwrap();
+        fill_from_song(&mut to_video, &given);
+        assert_eq!(
+            to_video.catalogue.as_ref().unwrap().picture,
+            "https://pictures.example/a-wide.jpg"
+        );
+        assert_eq!(
+            other_still(&to_video).as_deref(),
+            Some("https://covers.example/a.jpg")
+        );
+        let back = other_version(&to_video).unwrap();
+        assert_eq!(
+            other_still(&back).as_deref(),
+            Some("https://pictures.example/a-wide.jpg")
+        );
+        // Only web links.
+        let odd = song("d", "javascript:x");
+        assert_eq!(other_still(&odd), None);
+    }
 
     /// The small cover's one rule (DESIGN part 13): a song's own link; a video of a song wears
     /// its song's cover (kept on the video, else what the lists gave), never its own picture; a

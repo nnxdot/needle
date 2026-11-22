@@ -573,3 +573,44 @@ fn a_switchs_video_picture_can_be_renewed() {
     assert_eq!(fresh.url, "http://127.0.0.1:9/picture-1.mp4");
     assert!(needle_core::video::fresh_picture(&source, &getting_ready, true).is_err());
 }
+
+/// The still for the press is on `other_version` before the press (DESIGN part 17), and a
+/// song's `video_cover` comes back to the core as the app hands it back.
+#[test]
+fn the_still_for_a_press_reaches_the_app() {
+    let song = crate::catalogue::CatalogueSong {
+        key: "bridge-still-test:st1".into(),
+        source: crate::catalogue::SongSource {
+            id: "bridge-still-test".into(),
+            name: "Pretend".into(),
+            mark: None,
+            kind: "built_in".into(),
+        },
+        id: "st1".into(),
+        title: "Girls".into(),
+        artist: "Band".into(),
+        artist_id: String::new(),
+        album: String::new(),
+        album_id: String::new(),
+        duration: 200.,
+        cover: "https://covers.example/st1.jpg".into(),
+        year: 0,
+        track: 0,
+        disc: 0,
+        format: String::new(),
+        explicit: false,
+        library_id: None,
+        video_id: "vst1".into(),
+        video_duration: 200.,
+        web_url: String::new(),
+        playable: true,
+        sound_of_video: false,
+        video_cover: "https://pictures.example/vst1.jpg".into(),
+    };
+    let core_song = song.to_core();
+    assert_eq!(core_song.video_cover, "https://pictures.example/vst1.jpg");
+    let track = core::song_track(&core_song);
+    let other = crate::video::other_of(&track).unwrap();
+    assert!(other.is_video);
+    assert_eq!(other.still, "https://pictures.example/vst1.jpg");
+}

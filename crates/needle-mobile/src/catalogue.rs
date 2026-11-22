@@ -201,6 +201,9 @@ pub struct CatalogueSong {
     /// The track is its music video's sound (no sound recording of its own); never a pair.
     #[uniffi(default = false)]
     pub sound_of_video: bool,
+    /// Its music video's still (wide picture), when the source gave it with the pair.
+    #[uniffi(default = "")]
+    pub video_cover: String,
 }
 
 impl CatalogueSong {
@@ -225,6 +228,7 @@ impl CatalogueSong {
             web_url: core::web_url(&self.web_url),
             playable: self.playable,
             sound_of_video: self.sound_of_video,
+            video_cover: self.video_cover.clone(),
         }
     }
 }
@@ -480,6 +484,7 @@ impl Needle {
             web_url: song.web_url,
             playable: song.playable,
             sound_of_video: song.sound_of_video,
+            video_cover: song.video_cover,
         }
     }
 
