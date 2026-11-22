@@ -228,6 +228,32 @@ pub struct Prepared {
     began: std::time::Instant,
 }
 
+/// Tests: the time line of a switch (each step's name, when it happened), while it is on.
+#[cfg(test)]
+pub(crate) mod timeline {
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::time::Instant;
+    pub(crate) static ON: AtomicBool = AtomicBool::new(false);
+    pub(crate) static MARKS: Mutex<Vec<(Instant, String)>> = Mutex::new(Vec::new());
+    pub(crate) fn mark(what: impl Into<String>) {
+        if ON.load(Ordering::SeqCst) {
+            MARKS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((Instant::now(), what.into()));
+        }
+    }
+}
+/// A step of a switch, for the tests' time line (nothing in a real build).
+#[cfg(test)]
+pub(crate) use timeline::mark;
+#[cfg(not(test))]
+#[inline(always)]
+pub(crate) fn mark(_: &str) {}
+
 /// How long a switch waits for the other version's stream to open before it gives up (the
 /// playing version goes on meanwhile). Opening is the source's answer for the link and the
 /// link's first answer: well under 3 s on a working network, a phone's slow one too. A server
@@ -377,6 +403,7 @@ pub fn prepare_listening(
     std::thread::spawn(move || {
         let mut source = match open() {
             Ok(source) => {
+                mark("opened");
                 helper.opened.store(true, Ordering::SeqCst);
                 source
             }
@@ -450,6 +477,7 @@ pub fn prepare_listening(
                 }
             }
         };
+        mark("place settled");
         if shift != 0. {
             *helper.found.lock().unwrap_or_else(|e| e.into_inner()) = Some(shift);
         }
@@ -460,6 +488,8 @@ pub fn prepare_listening(
         helper
             .start_frame
             .store((start * rate as f64).round() as u64, Ordering::SeqCst);
+        #[cfg(test)]
+        mark(format!("seek to {start:.1} s"));
         if (start > 0.05 || heard.is_some())
             && let Err(error) = source.try_seek(Duration::from_secs_f64(start))
         {
@@ -468,6 +498,7 @@ pub fn prepare_listening(
             ));
             return;
         }
+        mark("at its place");
         let shaped: Boxed = Box::new(UniformSourceIterator::new(source, channels, rate));
         let mut source: Boxed = Box::new(shaped.amplify(gain));
         decode_ahead(
@@ -583,6 +614,7 @@ fn decode_ahead(source: &mut Boxed, tx: &Sender<Msg>, shared: &Shared, ready_aft
         if made >= ready_after || ended {
             let mut status = shared.status.lock().unwrap_or_else(|e| e.into_inner());
             if matches!(*status, Status::Opening) {
+                mark("decoded ahead (ready)");
                 *status = Status::Ready;
             }
         }
@@ -840,6 +872,7 @@ impl Switch {
                     drop(slot);
                     self.mode = Mode::Aligning(Box::new(incoming));
                     self.control.phase.store(ALIGNING, Ordering::SeqCst);
+                    mark("output took it");
                 }
                 Next::Stay
             }
@@ -887,9 +920,13 @@ impl Switch {
                         frames,
                     };
                     self.control.phase.store(BLENDING, Ordering::SeqCst);
+                    mark("first sample of the blend");
                 }
             }
-            Next::Complete => self.complete(),
+            Next::Complete => {
+                mark("blend done");
+                self.complete()
+            }
             Next::Returned(number) => {
                 self.let_go();
                 self.control.returned.store(number, Ordering::SeqCst);
