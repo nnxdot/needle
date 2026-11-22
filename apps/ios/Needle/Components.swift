@@ -34,6 +34,9 @@ enum Route: Hashable {
     case albumFrom(Album, String)
     case albumOf(String)
     case artist(String)
+    /// A source's artist in the artist page: source id, the artist's id there, its name.
+    case sourceArtist(String, String, String)
+    case appleMusic
     case playlist(Playlist)
     case genre(String)
     /// The songs a rule finds (Fix my library's cards: songs with no genre, …): title, rule.
@@ -63,6 +66,8 @@ extension View {
             case .albumFrom(let album, let source): AlbumView(album: album).modifier(CoverZoom(id: source))
             case .albumOf(let id): AlbumOfView(songId: id)
             case .artist(let name): ArtistView(name: name)
+            case .sourceArtist(let source, let id, let name): ArtistView(name: name, from: .init(source: source, id: id))
+            case .appleMusic: AppleMusicSettingsView()
             case .playlist(let playlist): PlaylistView(playlist: playlist)
             case .genre(let name): GenreView(name: name)
             case .rule(let title, let query): PagedSongs(title: title, query: query)
@@ -209,7 +214,13 @@ struct AlbumTile: View {
                     .shadow(color: .black.opacity(0.35), radius: 10, y: 6)
                     .padding(.bottom, 5)
                 Text(litMatches(album.shownTitle, match, accent: store.colors.accent)).font(.needle(.subheadline).weight(.medium)).lineLimit(1)
-                Text(album.shownArtist).font(.needle(.footnote)).foregroundStyle(.secondary).lineLimit(1)
+                HStack(spacing: 4) {
+                    // Where it is from: a source's album, or a library album whose songs all
+                    // come from one source.
+                    if store.app.serverMark, let source = markSource { SourceMark(source: source, size: 10) }
+                    Text(store.streaming.tileLine(album) ?? album.shownArtist).lineLimit(1)
+                }
+                .font(.needle(.footnote)).foregroundStyle(.secondary)
             }
             // Its own height, whatever the others on the row: a lazy row measured by a shorter
             // tile made the rest smaller.
@@ -246,6 +257,10 @@ struct AlbumTile: View {
         .contextMenu { AlbumMenu(album: album) }
         .draggableAlbum(album)
     }
+
+    private var markSource: SongSource? {
+        store.streaming.catalogueAlbum(album)?.source ?? store.streaming.index.of(album)
+    }
 }
 
 struct AlbumMenu: View {
@@ -254,6 +269,34 @@ struct AlbumMenu: View {
     let album: Album
 
     var body: some View {
+        if let source = store.streaming.catalogueAlbum(album) {
+            sourceMenu(source)
+        } else {
+            libraryMenu
+        }
+    }
+
+    /// A source's album: Play, Shuffle, Add to library, Open in its source, its artist.
+    @ViewBuilder
+    private func sourceMenu(_ a: CatalogueAlbum) -> some View {
+        Button("Play", systemImage: "play.fill") { store.playAlbum(album) }
+        Button("Shuffle", systemImage: "shuffle") { store.playAlbum(album, shuffled: true) }
+        Button("Add to Library", systemImage: "plus.circle") {
+            Task {
+                if case .success(let page) = await store.streaming.albumPage(a.source.id, a.id) { store.streaming.add(page.songs) }
+            }
+        }
+        OpenInButton(source: a.source.name, url: a.webUrl)
+        Divider()
+        Button("Go to Artist", systemImage: "music.microphone") {
+            // No id: the page finds the artist of that name on the source.
+            window.opening = .sourceArtist(a.source.id, a.artistId, a.artist)
+        }
+        .disabled(isPlaceholderArtist(a.artist))
+    }
+
+    @ViewBuilder
+    private var libraryMenu: some View {
         Button("Play", systemImage: "play.fill") { store.playAlbum(album) }
         Button("Shuffle", systemImage: "shuffle") { store.playAlbum(album, shuffled: true) }
         Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") { withSongs(store.playNext) }
@@ -308,14 +351,44 @@ struct SongRow: View {
     /// colours the tint is the text's own colour, and the playing song did not stand out.
     private var lit: AnyShapeStyle { AnyShapeStyle(store.colors.accent) }
 
-    /// The title, in the accent while it plays, and the server's mark.
+    /// The title, in the accent while it plays, and the mark of where it is from.
     private func title(_ playing: Bool) -> some View {
         HStack(spacing: 5) {
             Text(litMatches(song.title, match, accent: store.colors.accent)).foregroundStyle(playing ? lit : AnyShapeStyle(.primary)).lineLimit(1)
-            if song.fromServer && store.app.serverMark {
-                Image(systemName: "server.rack").font(.needle(.caption2)).foregroundStyle(.secondary)
-                    .accessibilityLabel("On your music server")
+            if let source = mark {
+                SourceMark(source: source, size: 11).foregroundStyle(.secondary)
             }
+        }
+    }
+
+    /// Where the song is from, for its mark (Settings › Mark where songs are from): its source,
+    /// or a server's when the core did not say. A file on this device has none.
+    private var mark: SongSource? {
+        guard store.app.serverMark else { return nil }
+        if let source = song.source { return source }
+        return song.fromServer ? SongSource(id: "", name: "your music server", mark: nil, kind: "server") : nil
+    }
+
+    /// A source's song not out yet: greyed, and a press starts nothing.
+    private var notOut: Bool { store.streaming.notOut(song) }
+
+    /// The length, or nothing while it is not known (never "0:00").
+    private var length: String { song.duration > 0 ? clock(song.duration) : "" }
+
+    /// A source's song that is not in the library has no heart (nothing to keep it on).
+    private var hearted: Bool { !song.onComputer }
+
+    /// A source's song that is not in the library: a small "+" adds it (and shows which songs
+    /// of a partly added album are not in the library yet).
+    @ViewBuilder
+    private var addButton: some View {
+        if store.streaming.isSourceOnly(song), let c = store.streaming.sourceSong(song) {
+            Button { store.streaming.add([c]) } label: {
+                Image(systemName: "plus.circle").font(.needle(.body)).foregroundStyle(.secondary)
+                    .frame(width: 36, height: 36).contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Add \(song.title) to your library")
         }
     }
 
@@ -333,7 +406,7 @@ struct SongRow: View {
                     .font(.needle(.subheadline).monospacedDigit()).foregroundStyle(playing ? lit : AnyShapeStyle(.secondary))
                     .frame(width: numberWidth)
                 } else if showCover {
-                    Artwork(path: song.artwork, seed: song.album + song.artist, size: 120)
+                    Artwork(path: song.cover, seed: song.album + song.artist, size: 120)
                         .frame(width: 40, height: 40)
                         .clipShape(.soft(Corner.smallCover))
                 }
@@ -360,9 +433,10 @@ struct SongRow: View {
                     Text(song.album.trimmingCharacters(in: .whitespaces).isEmpty ? "Unknown album" : song.album).foregroundStyle(.secondary).lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Text(clock(song.duration)).font(.needle(.subheadline).monospacedDigit()).foregroundStyle(.secondary)
+                Text(length).font(.needle(.subheadline).monospacedDigit()).foregroundStyle(.secondary)
                     .frame(width: timeWidth, alignment: .trailing)
-                if !song.onComputer { HeartButton(song: song) }
+                addButton
+                if hearted { HeartButton(song: song) }
                 Menu {
                     SongMenu(song: song)
                 } label: {
@@ -374,8 +448,10 @@ struct SongRow: View {
             .font(.needle(.subheadline))
             .frame(minHeight: 44)
             .contentShape(.rect)
+            .opacity(notOut ? 0.45 : 1)
         }
         .buttonStyle(.plain)
+        .disabled(notOut)
         // One line under each row, from the row's own edge, whatever its first column holds.
         .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
         .pageRow()
@@ -399,7 +475,7 @@ struct SongRow: View {
                     .font(.needle(.subheadline).monospacedDigit()).foregroundStyle(playing ? lit : AnyShapeStyle(.secondary))
                     .frame(width: 24)
                 } else if showCover {
-                    Artwork(path: song.artwork, seed: song.album + song.artist, size: 120)
+                    Artwork(path: song.cover, seed: song.album + song.artist, size: 120)
                         .frame(width: compact ? 36 : 48, height: compact ? 36 : 48)
                         .clipShape(.soft(compact ? Corner.smallCover : Corner.cover))
                 }
@@ -407,13 +483,15 @@ struct SongRow: View {
                     Text(litMatches(song.title, match, accent: store.colors.accent)).foregroundStyle(playing ? lit : AnyShapeStyle(.primary)).lineLimit(1)
                     if number == nil {
                         HStack(spacing: 4) {
-                            if song.fromServer && store.app.serverMark { Image(systemName: "server.rack").font(.needle(.caption2)) }
+                            if let source = mark { SourceMark(source: source, size: 11) }
                             Text(showAlbum && !song.album.trimmingCharacters(in: .whitespaces).isEmpty ? "\(song.artist) · \(song.album)" : song.artist).lineLimit(1)
                         }
                         .font(.needle(.subheadline)).foregroundStyle(.secondary)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .opacity(notOut ? 0.45 : 1)
+                addButton
                 Menu {
                     SongMenu(song: song)
                 } label: {
@@ -425,6 +503,7 @@ struct SongRow: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .disabled(notOut)
         .contextMenu { SongMenu(song: song) }
     }
 }
@@ -440,17 +519,11 @@ struct HeartButton: View {
     var body: some View {
         let on = chosen ?? (song.rating >= 4)
         Button {
-            let id = song.id
             chosen = !on
             if !on { presses += 1 }
-            Task {
-                if let now = await store.ask({ try $0.toggleFavorite(id: id) }) {
-                    chosen = now
-                    store.ratingsChanged()
-                } else {
-                    chosen = nil
-                }
-            }
+            // Read back (a source's song not in the library keeps no heart yet; Apple Music
+            // keeps a heart it was given).
+            Task { chosen = await store.streaming.toggleHeart(song, wasOn: on) }
         } label: {
             Image(systemName: on ? "heart.fill" : "heart")
                 .foregroundStyle(on ? AnyShapeStyle(store.colors.accent) : AnyShapeStyle(.tertiary))
@@ -469,11 +542,53 @@ struct HeartButton: View {
 struct SongMenu: View {
     @Environment(Store.self) private var store
     @Environment(WindowState.self) private var window
+    /// On an album's own page: no "Go to Album" (it is the page open).
+    @Environment(\.onAlbumPage) private var onAlbumPage
     let song: Song
     var inPlayer = false
 
     var body: some View {
-        if !song.onComputer {
+        if let source = store.streaming.sourceSong(song) {
+            sourceMenu(source)
+        } else if !song.onComputer {
+            libraryMenu
+        }
+    }
+
+    /// A source's song that is not in the library (as the Windows app's menu for one): Add to
+    /// library, Open in its source, its album and artist there, and its radio where the source
+    /// has one.
+    @ViewBuilder
+    private func sourceMenu(_ c: CatalogueSong) -> some View {
+        if !inPlayer {
+            Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") { store.streaming.queue([c], next: true) }
+            Button("Add to Queue", systemImage: "text.line.last.and.arrowtriangle.forward") { store.streaming.queue([c], next: false) }
+        }
+        Button("Add to Library", systemImage: "plus.circle") { store.streaming.add([c]) }
+        OpenInButton(source: c.source.name, url: c.webUrl)
+        if store.streaming.hasRadio(c.source) {
+            Button("Start Radio", systemImage: "dot.radiowaves.left.and.right") {
+                let (source, id) = (c.source.id, c.id)
+                Task {
+                    if let songs = await store.ask({ try $0.catalogueRadio(source: source, seedKind: "song", seedId: id) }), !songs.isEmpty {
+                        store.streaming.play(songs, from: 0)
+                    }
+                }
+            }
+        }
+        Divider()
+        if !onAlbumPage { Button("Go to Album", systemImage: "square.stack") { go { await store.streaming.albumRoute(song) } } }
+        Button("Go to Artist", systemImage: "music.microphone") { go { await store.streaming.artistRoute(song) } }
+            .disabled(isPlaceholderArtist(song.artist))
+    }
+
+    private func go(_ route: @escaping () async -> Route?) {
+        Task { if let found = await route() { window.opening = found } }
+    }
+
+    @ViewBuilder
+    private var libraryMenu: some View {
+        Group {
             if !inPlayer {
                 Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") { store.playNext([song]) }
                 Button("Add to Queue", systemImage: "text.line.last.and.arrowtriangle.forward") { store.enqueue([song]) }
@@ -499,13 +614,20 @@ struct SongMenu: View {
                 Label("Rate", systemImage: "star")
             }
             Divider()
-            Button("Go to Album", systemImage: "square.stack") { window.opening = .albumOf(song.id) }
-            Button("Go to Artist", systemImage: "music.microphone") { window.opening = .artist(song.artist) }
+            if !onAlbumPage { Button("Go to Album", systemImage: "square.stack") { go { await store.streaming.albumRoute(song) } } }
+            Button("Go to Artist", systemImage: "music.microphone") { go { await store.streaming.artistRoute(song) } }
                 .disabled(isPlaceholderArtist(song.artist))
+            if let source = song.source, SourceMark.isCatalogue(source) {
+                OpenInButton(source: source.name, url: song.webUrl)
+            }
             Divider()
             if song.fromServer {
-                Button("Keep Offline", systemImage: "arrow.down.circle") { store.keepOffline([song], keep: true) }
-                Button("Save to This \(Device.name)", systemImage: "square.and.arrow.down") { store.saveToPhone([song]) }
+                // A source whose songs only stream (Apple Music, a plugin that says so): the core
+                // allows no Keep and no Save, so neither is offered.
+                if store.streaming.mayKeep(song) {
+                    Button("Keep Offline", systemImage: "arrow.down.circle") { store.keepOffline([song], keep: true) }
+                    Button("Save to This \(Device.name)", systemImage: "square.and.arrow.down") { store.saveToPhone([song]) }
+                }
             } else {
                 Button("Edit Tags", systemImage: "tag") { window.sheet = .tags([song.id]) }
                 Button("Identify by Sound", systemImage: "waveform.badge.magnifyingglass") { window.sheet = .identify(song.id) }
@@ -689,6 +811,9 @@ struct PlayButtons: View {
     let songs: [Song]
     /// On a page in its picture's colours: Play in the page's ink, its words in the page's colour.
     var look: PageColors?
+    /// A source's page: the source's own list, which plays through the source (the songs that
+    /// are not out yet are left out).
+    var catalogue: [CatalogueSong]?
 
     var body: some View {
         // In a wide window two pills of their own size, at the left, as on the Mac; on a phone
@@ -697,13 +822,13 @@ struct PlayButtons: View {
         // The container's spacing under the gap: Play and Shuffle never melt together.
         GlassEffectContainer(spacing: 4) {
             HStack(spacing: 12) {
-                Button { store.play(songs) } label: {
+                Button { play(shuffled: false) } label: {
                     Label("Play", systemImage: "play.fill").frame(maxWidth: most).padding(.vertical, 6).padding(.horizontal, wide ? 14 : 0)
                         .foregroundStyle(look?.page ?? .white)
                 }
                 .buttonStyle(.glassProminent)
                 .tint(look?.ink)
-                Button { store.shufflePlay(songs) } label: {
+                Button { play(shuffled: true) } label: {
                     Label("Shuffle", systemImage: "shuffle").frame(maxWidth: most).padding(.vertical, 6).padding(.horizontal, wide ? 14 : 0)
                 }
                 .buttonStyle(.glass)
@@ -712,6 +837,17 @@ struct PlayButtons: View {
         }
         .font(.needle(.headline))
         .padding(.vertical, 6)
+    }
+
+    private func play(shuffled: Bool) {
+        if let catalogue, !catalogue.isEmpty {
+            let first = catalogue.firstIndex(where: \.playable) ?? 0
+            store.streaming.play(catalogue, from: first, shuffled: shuffled)
+        } else if shuffled {
+            store.shufflePlay(songs)
+        } else {
+            store.play(songs)
+        }
     }
 }
 
@@ -870,4 +1006,9 @@ struct CoverZoom: ViewModifier {
             content
         }
     }
+}
+
+extension EnvironmentValues {
+    /// The rows are on an album's own page.
+    @Entry var onAlbumPage = false
 }

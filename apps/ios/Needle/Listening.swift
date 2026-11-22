@@ -28,7 +28,7 @@ struct HistoryView: View {
                         if let song = item.song { store.play([song]) }
                     } label: {
                         HStack(spacing: 12) {
-                            Artwork(path: item.song?.artwork, seed: item.album + item.artist, size: 120)
+                            Artwork(path: item.song?.cover ?? (item.coverUrl.isEmpty ? nil : item.coverUrl), seed: item.album + item.artist, size: 120)
                                 .frame(width: 44, height: 44).clipShape(.soft(Corner.smallCover))
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(item.title).lineLimit(1).foregroundStyle(item.song == nil ? .secondary : .primary)
