@@ -333,18 +333,25 @@ struct SourcePlaceholder: View {
             }
             ForEach(shape.parts, id: \.self) { _ in
                 Text("Albums").font(.needle(.headline)).hidden().padding(.top, 16)
-                HStack(alignment: .top, spacing: wide ? 18 : 12) {
-                    ForEach(0..<4, id: \.self) { _ in
-                        VStack(alignment: .leading, spacing: 6) {
-                            RoundedRectangle(cornerRadius: Corner.cover, style: .continuous).fill(fill).aspectRatio(1, contentMode: .fit)
-                            Capsule().fill(fill).frame(width: 90, height: 10)
+                // The row of four is wider than a phone: it is drawn over a strip of the page's
+                // width, so it never widens the page (the page slid sideways while loading).
+                Color.clear
+                    .frame(maxWidth: .infinity)
+                    .frame(height: Tiles.shelf(wide) + 16)
+                    .overlay(alignment: .topLeading) {
+                        HStack(alignment: .top, spacing: wide ? 18 : 12) {
+                            ForEach(0..<4, id: \.self) { _ in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    RoundedRectangle(cornerRadius: Corner.cover, style: .continuous).fill(fill)
+                                        .frame(width: Tiles.shelf(wide), height: Tiles.shelf(wide))
+                                    Capsule().fill(fill).frame(width: 90, height: 10)
+                                }
+                            }
                         }
-                        .frame(width: Tiles.shelf(wide))
+                        .fixedSize()
                     }
-                }
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .clipped()
+                    .clipped()
+                    .padding(.vertical, 6)
             }
         }
     }

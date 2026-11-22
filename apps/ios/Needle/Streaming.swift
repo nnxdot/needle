@@ -500,3 +500,36 @@ extension Song {
     /// not in the library), else nil (the letter tile).
     var cover: String? { artwork ?? (coverUrl.isEmpty ? nil : coverUrl) }
 }
+
+extension Streaming {
+    /// The words when a heart or stars on a source's song were not kept (the song is not in the
+    /// library: the core keeps nothing for it yet).
+    static let heartNotKept = "Add the song to your library to keep its heart."
+    static let starsNotKept = "Add the song to your library to keep its stars."
+
+    /// A heart pressed: the core's refusal first (taking a heart off an Apple Music song: "… Do
+    /// this in Apple Music."), then the press, then the heart read back. Gives the heart as it is
+    /// now, or nil when the press failed.
+    func toggleHeart(_ song: Song, wasOn: Bool) async -> Bool? {
+        let id = song.id
+        if wasOn, let line = await store.load({ $0.songRefusal(id: id, change: "remove_favourite") }) ?? nil {
+            store.message = line
+            return true
+        }
+        guard await store.ask({ try $0.toggleFavorite(id: id) }) != nil else { return nil }
+        let now = await store.load { $0.isFavorite(id: id) } ?? false
+        if !wasOn, !now { store.message = Self.heartNotKept }
+        store.ratingsChanged()
+        return now
+    }
+
+    /// Stars given: read back; not kept for a song not in the library: said so.
+    func rate(_ song: Song, stars: Int) async -> Int {
+        let id = song.id
+        _ = await store.ask { try $0.rate(id: id, stars: UInt8(stars)) }
+        let now = Int(await store.load { $0.rating(id: id) } ?? 0)
+        if stars > 0, now == 0 { store.message = Self.starsNotKept }
+        store.ratingsChanged()
+        return now
+    }
+}

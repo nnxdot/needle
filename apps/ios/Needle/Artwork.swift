@@ -215,7 +215,8 @@ struct PageColors: Equatable {
         if let hit = kept(key) { return hit }
         var rgb: (Double, Double, Double)?
         if let path, let image = await Covers.load(path, size: 64), let cg = image.cgImage {
-            rgb = foot(of: cg)
+            // Counted away from the screen (the player may be opening).
+            rgb = await Task.detached(priority: .userInitiated) { foot(of: cg) }.value
         }
         // The picture could not be read (gone, or on a computer that is off): the made-up
         // cover's colours for now, not kept, so the picture's come once it can be read.

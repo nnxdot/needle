@@ -35,7 +35,7 @@ struct SettingsView: View {
                 row("Music server", "Navidrome and other Subsonic servers", "server.rack", .cyan, .server("subsonic"))
                 // Apple Music, beside the music server: sign in, and how its library is doing.
                 row("Apple Music", store.streaming.apple.signedIn ? count(Int(store.streaming.apple.status.songs), "song") : "Not signed in",
-                    SourceMark.appleMusicPlaceholder, .pink, .appleMusic)
+                    SourceMark.appleMusicPlaceholder, .cyan, .appleMusic)
                 row("Your computer", "Control Needle there, play its music here", "laptopcomputer", .indigo, .computer)
             }
             Section("Tools") {

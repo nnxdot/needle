@@ -374,7 +374,7 @@ struct AppleMusicSettingsView: View {
                     SourceMark(source: SongSource(id: "apple-music", name: "Apple Music", mark: nil, kind: "built_in"), size: 15)
                         .foregroundStyle(.white)
                         .frame(width: 28, height: 28)
-                        .background(Color.pink.gradient, in: .soft(Corner.small))
+                        .background(Color.cyan.gradient, in: .soft(Corner.small))
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Apple Music")
