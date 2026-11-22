@@ -73,7 +73,12 @@ final class StreamingFake {
 
     // MARK: Made-up answers
 
-    private func wait() async { try? await Task.sleep(for: .seconds(delay)) }
+    /// As a real request: a page's task that starts again (the library changed) does not end
+    /// the wait early, so the made-up answer comes when it would.
+    private func wait() async {
+        let delay = delay
+        await Task { try? await Task.sleep(for: .seconds(delay)) }.value
+    }
 
     func search(_ words: String, source info: CatalogueSource) async -> CatalogueGroup {
         await wait()

@@ -38,7 +38,9 @@ final class StreamingShots: XCTestCase {
     private func upright(_ screen: XCUIScreenshot) -> Data {
         let image = screen.image
         let landscape = XCUIDevice.shared.orientation.isLandscape
-        guard landscape, image.size.height > image.size.width, let cg = image.cgImage else { return screen.pngRepresentation }
+        // The image can be upright already while its PNG is not: then the image is written.
+        if landscape, image.size.width > image.size.height { return image.pngData() ?? screen.pngRepresentation }
+        guard landscape, let cg = image.cgImage else { return screen.pngRepresentation }
         let (w, h) = (CGFloat(cg.width), CGFloat(cg.height))
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -207,6 +209,70 @@ final class StreamingShots: XCTestCase {
         shot("\(prefix)-lock-screen-apple-music")
         device.press(.home)
         sleep(3)
+    }
+
+    /// Loading, held back from the start: made-up Apple Music answers after 40 s, and no page
+    /// was opened before (a page opened again shows its last answer at once, as designed).
+    /// "comet" is in no library song; the made-up plugin answers every search, so Apple Music's
+    /// group is under the plugin's (two swipes down).
+    func test5Loading() {
+        XCUIDevice.shared.orientation = .portrait
+        launch(sources + ["-fake-apple-delay", "40000"], settle: 6)
+        go("search=comet", wait: 4)
+        app.swipeUp(); sleep(1)
+        app.swipeUp(); sleep(1)
+        shot("\(prefix)-search-apple-music-loading")
+        sleep(40)
+        shot("\(prefix)-search-apple-music-arrived")
+        go("source-album=l.nf", wait: 4)
+        shot("\(prefix)-source-album-loading")
+        sleep(40)
+        shot("\(prefix)-source-album-whole")
+        go("source-playlist=1", wait: 4)
+        shot("\(prefix)-service-playlist-loading")
+    }
+
+    /// Frame times (DESIGN part 17), twice for each song, so the first open's one-time costs
+    /// show apart: the made-up Apple Music song, then a plugin's song (Needle's own engine).
+    /// The press is on the mini player itself, on Settings, where no tile has the same name.
+    func test6Frames() {
+        XCUIDevice.shared.orientation = .portrait
+        launch(sources, settle: 10)
+        go("install-link=\(link)", wait: 15)
+        go("enable=harbour-tunes", wait: 8)
+        go("route=settings", wait: 8)
+        openAndClose("Cinder Avenue, Ostra Wilde", "frames-apple-music")
+        go("play-source=harbour-tunes", wait: 16)
+        go("route=settings", wait: 8)
+        openAndClose("Harbour Lantern, Velvet Lantern Club", "frames-plugin-song")
+        let frames = app.staticTexts.matching(identifier: "frame-watch").firstMatch
+        print("FRAME WATCH\n" + (frames.exists ? frames.label : "none"))
+    }
+
+    /// The same with a plugin's song as the first song the full player shows (no Apple Music
+    /// song plays): is the first open's cost the player's own, or Apple Music's?
+    func test7FramesPluginFirst() {
+        XCUIDevice.shared.orientation = .portrait
+        launch(["-fake-apple", "-fake-apple-library", "-theme", "night", "-frame-watch"], settle: 10)
+        go("install-link=\(link)", wait: 15)
+        go("enable=harbour-tunes", wait: 8)
+        go("play-source=harbour-tunes", wait: 16)
+        go("route=settings", wait: 8)
+        openAndClose("Harbour Lantern", "frames-plugin-song")
+    }
+
+    private func openAndClose(_ label: String, _ name: String) {
+        for round in 1...2 {
+            let mini = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch
+            guard mini.waitForExistence(timeout: 60) else { XCTFail("no mini player \(label)"); return }
+            mini.tap()
+            sleep(3)
+            if round == 1 { shot("\(prefix)-player-\(name)") }
+            let close = app.buttons["Close the player"].firstMatch
+            guard close.waitForExistence(timeout: 20) else { XCTFail("the player did not open for \(label)"); return }
+            close.tap()
+            sleep(3)
+        }
     }
 
     /// No source at all (no Apple Music sign-in, the plugin off): the app as 2.0.7 is.
