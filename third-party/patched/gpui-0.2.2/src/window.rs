@@ -2232,7 +2232,12 @@ impl Window {
 
         // Layout all root elements.
         let mut root_element = self.root.as_ref().unwrap().clone().into_any();
-        root_element.prepaint_as_root(Point::default(), root_size.into(), self, cx);
+        // Needle patch: the frame log's split (layout with the views' render, prepaint, paint).
+        let split_start = Instant::now();
+        root_element.layout_as_root(root_size.into(), self, cx);
+        let split_layout = Instant::now();
+        root_element.prepaint_at(Point::default(), self, cx);
+        let split_prepaint = Instant::now();
 
         #[cfg(any(feature = "inspector", debug_assertions))]
         let inspector_element = self.prepaint_inspector(_inspector_width, cx);
@@ -2265,7 +2270,13 @@ impl Window {
 
         // Now actually paint the elements.
         self.invalidator.set_phase(DrawPhase::Paint);
+        let split_paint = Instant::now();
         root_element.paint(self, cx);
+        frame_log::split(
+            split_layout - split_start,
+            split_prepaint - split_layout,
+            split_paint.elapsed(),
+        );
 
         #[cfg(any(feature = "inspector", debug_assertions))]
         self.paint_inspector(inspector_element, cx);
@@ -5366,6 +5377,13 @@ mod frame_log {
         presents: Vec<f64>,
         last_end: Option<Instant>,
         longest_gap: f64,
+        /// From one frame's start to the next: the longest, and how many took longer than
+        /// `NEEDLE_FRAME_LOG_LIMIT_MS` (2 frame times; default 8.4, a 239 Hz display's).
+        last_start: Option<Instant>,
+        longest_period: f64,
+        over_limit: usize,
+        /// The root's layout (with the views' render), prepaint and paint, each frame (ms).
+        split: Vec<(f64, f64, f64)>,
         wakes: std::collections::HashMap<String, usize>,
     }
 
@@ -5387,6 +5405,10 @@ mod frame_log {
                     presents: Vec::new(),
                     last_end: None,
                     longest_gap: 0.,
+                    last_start: None,
+                    longest_period: 0.,
+                    over_limit: 0,
+                    split: Vec::new(),
                     wakes: std::collections::HashMap::new(),
                 }))
             })
@@ -5410,8 +5432,20 @@ mod frame_log {
         let mut draws = std::mem::take(&mut s.draws);
         let mut presents = std::mem::take(&mut s.presents);
         let gap = std::mem::take(&mut s.longest_gap);
+        let period = std::mem::take(&mut s.longest_period);
+        let over = std::mem::take(&mut s.over_limit);
+        s.last_start = None;
+        let split = std::mem::take(&mut s.split);
+        let n = split.len().max(1) as f64;
+        let mean = |f: fn(&(f64, f64, f64)) -> f64| split.iter().map(f).sum::<f64>() / n;
+        let split = format!(
+            "layout {:.2} prepaint {:.2} paint {:.2}",
+            mean(|t| t.0),
+            mean(|t| t.1),
+            mean(|t| t.2)
+        );
         let line = format!(
-            "{:<18} {:6.1} frames/s | build ms {} | present ms {} | longest gap ms {gap:6.1}\n",
+            "{:<18} {:6.1} frames/s | {frames} frames | build ms {} | {split} | present ms {} | longest gap ms {gap:6.1} | longest frame ms {period:6.1} | over the limit {over}\n",
             s.phase.as_deref().unwrap_or("-"),
             frames as f64 / seconds,
             summary(&mut draws),
@@ -5430,6 +5464,12 @@ mod frame_log {
         let Some(stats) = stats() else {
             return;
         };
+        // Naming every wake-up costs each frame several ms (a line of text for each animated
+        // element): only when asked (NEEDLE_FRAME_LOG_WAKES), so the frame times stay true.
+        static WAKES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*WAKES.get_or_init(|| std::env::var_os("NEEDLE_FRAME_LOG_WAKES").is_some()) {
+            return;
+        }
         let reason = reason();
         let mut s = stats.lock().unwrap_or_else(|p| p.into_inner());
         *s.wakes.entry(reason).or_default() += 1;
@@ -5456,10 +5496,23 @@ mod frame_log {
             s.presents.clear();
             s.wakes.clear();
             s.longest_gap = 0.;
+            s.longest_period = 0.;
+            s.over_limit = 0;
+            s.split.clear();
             s.since = Instant::now();
         }
         s.phase = Some(name.to_string());
         s.last_end = None;
+        s.last_start = None;
+    }
+
+    pub(super) fn split(layout: Duration, prepaint: Duration, paint: Duration) {
+        let Some(stats) = stats() else {
+            return;
+        };
+        let ms = |d: Duration| d.as_secs_f64() * 1000.;
+        let mut s = stats.lock().unwrap_or_else(|p| p.into_inner());
+        s.split.push((ms(layout), ms(prepaint), ms(paint)));
     }
 
     pub(super) fn record(started: Instant, drawn: Instant, ended: Instant) {
@@ -5478,6 +5531,20 @@ mod frame_log {
             }
         }
         s.last_end = Some(ended);
+        if let Some(last) = s.last_start {
+            let period = (started - last).as_secs_f64() * 1000.;
+            let limit = std::env::var("NEEDLE_FRAME_LOG_LIMIT_MS")
+                .ok()
+                .and_then(|v| v.parse::<f64>().ok())
+                .unwrap_or(8.4);
+            if period < 1000. {
+                s.longest_period = s.longest_period.max(period);
+                if period > limit {
+                    s.over_limit += 1;
+                }
+            }
+        }
+        s.last_start = Some(started);
         if s.phase.is_none() && s.since.elapsed() >= Duration::from_secs(5) {
             flush(&mut s);
         }

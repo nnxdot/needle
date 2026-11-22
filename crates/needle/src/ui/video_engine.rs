@@ -259,6 +259,117 @@ impl Seeker {
 /// The parts of the last video that stopped: its key, its length, its parts.
 type Kept = (String, u64, HashMap<u64, Arc<Vec<u8>>>);
 static KEPT_PARTS: Mutex<Option<Kept>> = Mutex::new(None);
+/// What `prepare` read ahead of a video: its key, its length, and the spans read (where each
+/// starts, its bytes).
+type Head = (String, u64, Vec<(u64, Vec<u8>)>);
+static KEPT_HEAD: Mutex<Option<Head>> = Mutex::new(None);
+/// The video whose header `prepare` reads now (a start of it waits for that).
+static PREPARING: Mutex<Option<String>> = Mutex::new(None);
+static PREPARED: std::sync::Condvar = std::sync::Condvar::new();
+/// What Media Foundation reads first when it opens a file: this much at its start (the header
+/// and its segment list), and the block of this size that holds the file's last bytes (it looks
+/// for an index there). Measured: 256 KB at 0, then the 256 KB block with the end.
+const OPEN_READ: u64 = 256 * 1024;
+/// A header longer than this is not read ahead.
+const HEAD_MOST: usize = 2 * 1024 * 1024;
+
+/// Before a switch (DESIGN part 17): what the decoder reads when it opens the video, read ahead
+/// on a thread of its own, so the switch's picture opens without a wait for the network: its
+/// header and segment list (the first 256 KB), and its end, where the decoder looks for an
+/// index (the last 256 KB; for a header longer than 256 KB, the rest of the header instead).
+/// At most 2 requests of 256 KB or so, none when they are here already or are being read; no
+/// frame is decoded. The frames at the place it plays from are read only when it starts.
+pub fn prepare(link: PictureLink, refresh: Refresh, key: String) {
+    let kept = KEPT_PARTS
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|(k, _, parts)| *k == key && parts.contains_key(&0))
+        || KEPT_HEAD
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|(k, _, _)| *k == key);
+    {
+        let mut preparing = PREPARING.lock().unwrap();
+        if kept || preparing.is_some() {
+            return;
+        }
+        *preparing = Some(key.clone());
+    }
+    let done = |head: Option<Head>| {
+        if head.is_some() {
+            *KEPT_HEAD.lock().unwrap() = head;
+        }
+        *PREPARING.lock().unwrap() = None;
+        PREPARED.notify_all();
+    };
+    let spawned = std::thread::Builder::new()
+        .name("video-ready".into())
+        .spawn(move || {
+            let stop = Arc::new(AtomicBool::new(false));
+            let head = Ranged::bare(link, refresh, stop).ok().and_then(|mut file| {
+                let (mut first, length) = file.fetch_span(0, OPEN_READ).ok()?;
+                let length = length.max(first.len() as u64);
+                file.length = length;
+                let mut spans = vec![];
+                match head_end(&first, length) {
+                    Ok(_) => {
+                        // The file's end (where the decoder looks for an index).
+                        let from = length.saturating_sub(OPEN_READ).max(first.len() as u64);
+                        if from < length
+                            && let Ok((end, _)) = file.fetch_span(from, length - from)
+                        {
+                            spans.push((from, end));
+                        }
+                    }
+                    Err(Some(need)) if need <= HEAD_MOST => {
+                        let have = first.len() as u64;
+                        let (more, _) = file.fetch_span(have, need as u64 - have).ok()?;
+                        first.extend_from_slice(&more);
+                        head_end(&first, length).ok()?;
+                    }
+                    Err(_) => return None,
+                }
+                spans.insert(0, (0, first));
+                Some((key, length, spans))
+            });
+            done(head);
+        });
+    if spawned.is_err() {
+        done(None);
+    }
+}
+
+/// Where a video's header ends in its first bytes: at its first fragment or its media. `Err`
+/// with the bytes it needs to know that, or `Err(None)` when it cannot be known.
+fn head_end(data: &[u8], length: u64) -> Result<usize, Option<usize>> {
+    let mut at = 0usize;
+    loop {
+        if at as u64 >= length {
+            return Ok(at.min(data.len()));
+        }
+        let Some(size) = be32(data, at) else {
+            return Err(Some(at + 16));
+        };
+        let kind = data.get(at + 4..at + 8).ok_or(Some(at + 16))?;
+        if kind == b"moof" || kind == b"mdat" {
+            return Ok(at);
+        }
+        let size = match size {
+            0 => return Err(None),
+            1 => be64(data, at + 8).ok_or(Some(at + 16))? as usize,
+            n => n as usize,
+        };
+        if size < 8 {
+            return Err(None);
+        }
+        if at + size > data.len() {
+            return Err(Some(at + size + 16));
+        }
+        at += size;
+    }
+}
 
 struct Ranged {
     client: reqwest::blocking::Client,
@@ -272,6 +383,9 @@ struct Ranged {
     length: u64,
     /// An index made from the file's segment list, read after its end (see `made_index`).
     tail: Vec<u8>,
+    /// What was read ahead (`prepare`): spans of the file (where each starts, its bytes), read
+    /// from here while the part they are in is not.
+    spans: Vec<(u64, Vec<u8>)>,
     /// The file's fragments: (seconds, place, size), from its segment list.
     segments: Vec<(f64, u64, u64)>,
     parts: Mutex<HashMap<u64, Arc<Vec<u8>>>>,
@@ -293,18 +407,14 @@ struct Ranged {
 }
 
 impl Ranged {
-    fn open(
-        link: PictureLink,
-        refresh: Refresh,
-        stop: Arc<AtomicBool>,
-        key: String,
-    ) -> Result<Arc<Self>, Failure> {
+    /// A reader of `link` with nothing read yet.
+    fn bare(link: PictureLink, refresh: Refresh, stop: Arc<AtomicBool>) -> Result<Self, Failure> {
         let client = reqwest::blocking::Client::builder()
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(45))
             .build()
             .map_err(|_| Failure::Network)?;
-        let mut this = Self {
+        Ok(Self {
             client,
             link: Mutex::new(link),
             refresh,
@@ -312,6 +422,7 @@ impl Ranged {
             key: String::new(),
             length: 0,
             tail: vec![],
+            spans: vec![],
             segments: vec![],
             parts: Mutex::new(HashMap::new()),
             fetching: Mutex::new(Default::default()),
@@ -322,26 +433,54 @@ impl Ranged {
             failed: Mutex::new(None),
             asked: AtomicU64::new(0),
             stop,
-        };
-        // The same video again (its song and back): the parts it had.
+        })
+    }
+
+    fn open(
+        link: PictureLink,
+        refresh: Refresh,
+        stop: Arc<AtomicBool>,
+        key: String,
+    ) -> Result<Arc<Self>, Failure> {
+        let mut this = Self::bare(link, refresh, stop)?;
+        // Its first part read ahead now (`prepare`): it waits for that, at most 10 s.
+        {
+            let preparing = PREPARING.lock().unwrap();
+            let _ = PREPARED
+                .wait_timeout_while(preparing, Duration::from_secs(10), |p| {
+                    p.as_deref() == Some(key.as_str()) && !this.stop.load(Ordering::SeqCst)
+                })
+                .unwrap();
+        }
+        // The same video again (its song and back): the parts it had; read ahead: its header.
         let kept = KEPT_PARTS
             .lock()
             .unwrap()
             .take()
-            .filter(|(k, _, parts)| *k == key && parts.contains_key(&0));
-        let first = match kept {
-            Some((_, length, parts)) => {
-                this.length = length;
-                let first = parts[&0].to_vec();
-                *this.parts.lock().unwrap() = parts;
-                first
+            .filter(|(k, _, _)| *k == key);
+        let head = KEPT_HEAD
+            .lock()
+            .unwrap()
+            .take()
+            .filter(|(k, _, spans)| *k == key && spans.first().is_some_and(|(at, _)| *at == 0));
+        let (first, parts, length) = match (kept, head) {
+            (Some((_, length, parts)), _) if parts.contains_key(&0) => {
+                (parts[&0].to_vec(), parts, length)
             }
-            None => {
+            (kept, Some((_, length, spans))) => {
+                let first = spans[0].1.clone();
+                this.spans = spans;
+                (first, kept.map(|k| k.2).unwrap_or_default(), length)
+            }
+            _ => {
                 let (first, length) = this.fetch(0)?;
-                this.length = length.max(first.len() as u64);
-                first
+                let length = length.max(first.len() as u64);
+                let parts = HashMap::from([(0, Arc::new(first.clone()))]);
+                (first, parts, length)
             }
         };
+        this.length = length;
+        *this.parts.lock().unwrap() = parts;
         this.key = key;
         if let Some(list) = segment_list(&first, this.length) {
             this.segments = list
@@ -355,11 +494,6 @@ impl Ranged {
             tail.extend(made_index(&first, this.length).unwrap_or_default());
             this.tail = tail;
         }
-        this.parts
-            .lock()
-            .unwrap()
-            .entry(0)
-            .or_insert_with(|| Arc::new(first));
         let this = Arc::new(this);
         // The read-ahead: each reader one part at a time, on a thread of its own.
         let (tx, rx) = mpsc::sync_channel::<(u64, u64)>(8);
@@ -422,7 +556,12 @@ impl Ranged {
 
     /// One part: (its bytes, the whole length). A failure is kept: nothing more is asked.
     fn fetch(&self, index: u64) -> Result<(Vec<u8>, u64), Failure> {
-        let result = self.fetch_once(index);
+        self.fetch_span(index * PART, PART)
+    }
+
+    /// `size` bytes from `start` (fewer at the file's end): (the bytes, the whole length).
+    fn fetch_span(&self, start: u64, size: u64) -> Result<(Vec<u8>, u64), Failure> {
+        let result = self.fetch_once(start, size);
         if let Err(failure) = &result
             && !self.stop.load(Ordering::SeqCst)
         {
@@ -431,8 +570,7 @@ impl Ranged {
         result
     }
 
-    fn fetch_once(&self, index: u64) -> Result<(Vec<u8>, u64), Failure> {
-        let start = index * PART;
+    fn fetch_once(&self, start: u64, size: u64) -> Result<(Vec<u8>, u64), Failure> {
         let mut tries = 0;
         let mut got: Vec<u8> = vec![];
         loop {
@@ -456,9 +594,9 @@ impl Ranged {
             }
             let link = self.link.lock().unwrap().clone();
             let end = if self.length > 0 {
-                (start + PART).min(self.length) - 1
+                (start + size).min(self.length) - 1
             } else {
-                start + PART - 1
+                start + size - 1
             };
             // After a short answer: the rest of the part.
             let from = start + got.len() as u64;
@@ -554,7 +692,7 @@ impl Ranged {
             if status == 200 {
                 let total = bytes.len() as u64;
                 let from = start.min(total) as usize;
-                let to = (start + PART).min(total) as usize;
+                let to = (start + size).min(total) as usize;
                 return Ok((bytes[from..to].to_vec(), total));
             }
             if bytes.is_empty() {
@@ -563,9 +701,9 @@ impl Ranged {
             got.extend_from_slice(&bytes);
             let total = total.unwrap_or(0);
             let wanted = if total > 0 {
-                (start + PART).min(total) - start
+                (start + size).min(total) - start
             } else {
-                PART
+                size
             };
             // A short answer (fewer bytes than asked, before the end): ask for the rest.
             if (got.len() as u64) < wanted && total > 0 {
@@ -678,6 +816,19 @@ impl Ranged {
             }
             let index = pos / PART;
             self.near.store(index, Ordering::Relaxed);
+            // Read ahead, while the part it is in is not here.
+            if !self.parts.lock().unwrap().contains_key(&index)
+                && let Some((from, bytes)) = self
+                    .spans
+                    .iter()
+                    .find(|(from, bytes)| pos >= *from && pos < from + bytes.len() as u64)
+            {
+                let inside = (pos - from) as usize;
+                let n = (bytes.len() - inside).min(out.len() - done);
+                out[done..done + n].copy_from_slice(&bytes[inside..inside + n]);
+                done += n;
+                continue;
+            }
             let part = self.part(index)?;
             let inside = (pos % PART) as usize;
             if inside >= part.len() {
@@ -707,6 +858,14 @@ impl Drop for Ranged {
         // Kept for the next start of the same video.
         if !self.key.is_empty() {
             let parts = std::mem::take(&mut *self.parts.lock().unwrap());
+            // Its first part never came (its start was read ahead): what was read ahead is kept.
+            if !parts.contains_key(&0) && !self.spans.is_empty() {
+                *KEPT_HEAD.lock().unwrap() = Some((
+                    self.key.clone(),
+                    self.length,
+                    std::mem::take(&mut self.spans),
+                ));
+            }
             *KEPT_PARTS.lock().unwrap() = Some((std::mem::take(&mut self.key), self.length, parts));
         }
     }
@@ -1405,6 +1564,32 @@ unsafe fn run(
 
 #[cfg(test)]
 mod tests {
+    /// The header read ahead ends at the first fragment; a longer header asks for its size.
+    #[test]
+    fn the_header_ends_at_the_first_fragment() {
+        fn boxed(kind: &[u8; 4], size: usize) -> Vec<u8> {
+            let mut out = (size as u32).to_be_bytes().to_vec();
+            out.extend_from_slice(kind);
+            out.resize(size, 0);
+            out
+        }
+        let file = [
+            boxed(b"ftyp", 24),
+            boxed(b"moov", 1000),
+            boxed(b"sidx", 200),
+            boxed(b"moof", 500),
+        ]
+        .concat();
+        assert_eq!(super::head_end(&file, 50_000), Ok(1224));
+        // Only the first 300 bytes: the header needs all of `moov` and the next box's start.
+        assert_eq!(
+            super::head_end(&file[..300], 50_000),
+            Err(Some(24 + 1000 + 16))
+        );
+        // The whole file is its header.
+        assert_eq!(super::head_end(&file[..1224], 1224), Ok(1224));
+    }
+
     /// A `moov` with one video track whose edit list cuts 1024 of 15360 (2 frames at 30 fps).
     #[test]
     fn an_edit_list_leaves_nothing_to_take_off() {

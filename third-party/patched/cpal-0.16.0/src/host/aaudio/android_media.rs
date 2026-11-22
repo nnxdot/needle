@@ -37,31 +37,24 @@ where
     })
 }
 
-/// Needle: the answers Android gave, for the life of the process. Every output stream that
-/// opens lists its formats (about 50 calls), at each song change too; asked once, later opens
-/// make no Java call at all (Android's own call into its sound server, with no sound device
-/// or while the old stream closes, is where an emulator crashed).
-type Known = std::collections::HashMap<(&'static str, i32, i32, i32), i32>;
-static KNOWN: std::sync::Mutex<Option<Known>> = std::sync::Mutex::new(None);
+/// Needle: the answers Android gave, for the life of the process (a combination it does not
+/// take stays so: its negative answer is kept too). Every output stream that opens lists its
+/// formats (about 50 calls), at each song change too; asked once, later opens make no Java call.
+type Key = (&'static str, i32, i32, i32);
+static KNOWN: std::sync::Mutex<Option<std::collections::HashMap<Key, i32>>> =
+    std::sync::Mutex::new(None);
 
-fn get_min_buffer_size(
-    class: &'static str,
-    sample_rate: i32,
-    channel_mask: i32,
-    format: i32,
-) -> i32 {
-    // Needle: Android returns negative values for parameters it does not take. Any failure
-    // here (no context, a Java exception, a class not found) is "not known" too (-1), never a
-    // panic; only answers that give a size are kept.
-    let key = (class, sample_rate, channel_mask, format);
-    if let Some(known) = KNOWN
-        .lock()
-        .ok()
-        .and_then(|known| known.as_ref().and_then(|k| k.get(&key).copied()))
-    {
-        return known;
-    }
-    let asked = with_attached(|env| {
+/// Needle: the one thread that makes these Java calls. A thread that has just closed an AAudio
+/// stream crashed in ART's `FindClass` (a null in the thread's JNI state, about 1 ms after
+/// `AAudioStream_close` returned on it, one reopen in two on an emulator): the player's thread
+/// closes and opens streams, so it never makes them itself. This thread stays attached to the
+/// Java VM for the life of the process and only ever answers these questions.
+type Ask = (Key, std::sync::mpsc::Sender<Option<i32>>);
+static HELPER: std::sync::Mutex<Option<std::sync::mpsc::Sender<Ask>>> = std::sync::Mutex::new(None);
+
+fn ask_java(key: Key) -> Option<i32> {
+    let (class, sample_rate, channel_mask, format) = key;
+    with_attached(|env| {
         let class = env.find_class(class)?;
         env.call_static_method(
             class,
@@ -70,17 +63,66 @@ fn get_min_buffer_size(
             &[sample_rate.into(), channel_mask.into(), format.into()],
         )?
         .i()
-    });
-    match asked {
-        Ok(size) => {
-            if size > 0 {
-                if let Ok(mut known) = KNOWN.lock() {
-                    known.get_or_insert_with(Default::default).insert(key, size);
-                }
+    })
+    .ok()
+}
+
+fn ask_on_helper(key: Key) -> Option<i32> {
+    let (reply, answer) = std::sync::mpsc::channel();
+    let sent = {
+        let mut helper = HELPER.lock().unwrap_or_else(|e| e.into_inner());
+        if helper.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel::<Ask>();
+            let started = std::thread::Builder::new()
+                .name("needle-android-media".into())
+                .spawn(move || {
+                    for (key, reply) in rx {
+                        let _ = reply.send(ask_java(key));
+                    }
+                });
+            if started.is_ok() {
+                *helper = Some(tx);
+            }
+        }
+        helper
+            .as_ref()
+            .is_some_and(|tx| tx.send((key, reply)).is_ok())
+    };
+    if !sent {
+        *HELPER.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        return None;
+    }
+    answer
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .ok()
+        .flatten()
+}
+
+fn get_min_buffer_size(
+    class: &'static str,
+    sample_rate: i32,
+    channel_mask: i32,
+    format: i32,
+) -> i32 {
+    // Needle: Android returns negative values for parameters it does not take. Any failure
+    // here (no context, a Java exception, a class not found, no answer) is "not known" (-1),
+    // never a panic, and is asked again next time; every answer Android gave is kept.
+    let key = (class, sample_rate, channel_mask, format);
+    if let Some(known) = KNOWN
+        .lock()
+        .ok()
+        .and_then(|known| known.as_ref().and_then(|k| k.get(&key).copied()))
+    {
+        return known;
+    }
+    match ask_on_helper(key) {
+        Some(size) => {
+            if let Ok(mut known) = KNOWN.lock() {
+                known.get_or_insert_with(Default::default).insert(key, size);
             }
             size
         }
-        Err(_) => -1,
+        None => -1,
     }
 }
 

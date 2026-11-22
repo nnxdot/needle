@@ -6,15 +6,29 @@ Serves, on 127.0.0.1 only:
   SHA-256), for Settings > Plugins > Add from a link;
 - the answers its JavaScript asks for: /search, /album/<id>, /artist/<id>, /playlist/<id>,
   /home, /song/<id>;
-- covers (/cover/<name>.png, drawn here) and silent audio (/audio/<id>: zeros only).
+- covers (/cover/<name>.png, drawn here) and silent audio (/audio/<id>: zeros only);
+- music videos (job 2), made by make-video-files.sh into media/ (not in the repository): their
+  links (/vlinks/<id>, what the plugin's `video(id)` gives), the picture-only files
+  (/picture/<file>?v=<id>&t=<n>, byte ranges, only with the header X-Needle-Test), the silent
+  sound files (/sound/<file>, ranges), and their wide stills (/still/<id>.jpg).
 
-Run: python3 server.py [port]   (8765 by default). Search answers after 150 ms.
+Test modes, set with /mode?slow=1&broken=0 (and read back with /stats, which also counts every
+picture request; `go` tells a test run to start): `slow` answers each picture request after 150 to 400 ms and sends at about
+1.5 MB/s; `broken` answers every picture request 503. The video "hvr1" is refused (403) on its
+first link and plays on a fresh one; "hvr2" is refused on every link.
+
+Run: python3 server.py [port] [media folder]   (8765 and ./media by default). Search answers
+after 150 ms.
 """
-import hashlib, http.server, json, os, struct, sys, time, urllib.parse, zlib
+import hashlib, http.server, json, os, random, re, struct, sys, threading, time, urllib.parse, zlib
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
 BASE = f"http://127.0.0.1:{PORT}"
 HERE = os.path.dirname(os.path.abspath(__file__))
+MEDIA = sys.argv[2] if len(sys.argv) > 2 else os.path.join(HERE, "media")
+MODE = {"slow": False, "broken": False, "go": False}
+STATS = {"picture_requests": 0, "picture_bytes": 0, "refused": 0, "no_header": 0, "answered_503": 0, "links": 0, "sound_requests": 0}
+LOCK = threading.Lock()
 
 
 def png(name):
@@ -38,7 +52,7 @@ def png(name):
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 300, 300, 8, 2, 0, 0, 0)) + chunk(b"IDAT", raw) + chunk(b"IEND", b"")
 
 
-def silent_wav(seconds=30, rate=22050):
+def silent_wav(seconds=30, rate=8000):
     frames = seconds * rate
     data = b"\x00\x00" * frames
     return b"RIFF" + struct.pack("<I", 36 + len(data)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, rate, rate * 2, 2, 16) + b"data" + struct.pack("<I", len(data)) + data
@@ -47,14 +61,39 @@ def silent_wav(seconds=30, rate=22050):
 ARTIST = {"id": "vlc", "name": "Velvet Lantern Club", "cover": f"{BASE}/cover/velvet.png", "web_url": "https://tunes.example.com/artist/vlc"}
 
 
-def song(i, title, album="Night Ferry", album_id="nf", seconds=200):
-    return {"id": f"ht{i}", "title": title, "artist": ARTIST["name"], "artist_id": ARTIST["id"], "album": album, "album_id": album_id,
+def song(i, title, album="Night Ferry", album_id="nf", seconds=200, video=None):
+    item = {"id": f"ht{i}", "title": title, "artist": ARTIST["name"], "artist_id": ARTIST["id"], "album": album, "album_id": album_id,
             "duration": seconds, "cover": f"{BASE}/cover/{album_id}.png", "track": i % 10, "format": "wav",
             "web_url": f"https://tunes.example.com/song/ht{i}"}
+    if video:
+        item["video_id"], item["video_duration"] = video
+        item["video_cover"] = f"{BASE}/still/{video[0]}.jpg"
+    return item
 
 
-SONGS = [song(1, "Harbour Lantern"), song(2, "Tidewater"), song(3, "Fog Bell"), song(4, "Harbour Lights Out", "Low Tide", "lt", 185),
-         song(5, "Salt Road", "Low Tide", "lt", 222)]
+# Harbour Lantern and its video have the same length (60 s); Tidewater's video is 8 s longer.
+SONGS = [song(1, "Harbour Lantern", seconds=60, video=("hv1", 60)), song(2, "Tidewater", seconds=60, video=("hv2", 68)), song(3, "Fog Bell"),
+         song(4, "Harbour Lights Out", "Low Tide", "lt", 185), song(5, "Salt Road", "Low Tide", "lt", 222)]
+# Each song's sound: as long as its listed length (silence).
+SOUND_SECONDS = {"ht1": 60, "ht2": 60}
+
+
+def video(vid, title, seconds, kind, song_id=None, song_seconds=0):
+    item = {"id": vid, "title": title, "artist": ARTIST["name"], "artist_id": ARTIST["id"], "duration": seconds, "type": kind,
+            "thumbnail": f"{BASE}/still/{vid}.jpg", "web_url": f"https://tunes.example.com/video/{vid}"}
+    if song_id:
+        item["song_id"], item["song_duration"] = song_id, song_seconds
+    return item
+
+
+VIDEOS = [video("hv1", "Harbour Lantern (Official Video)", 60, "omv", "ht1", 60), video("hv2", "Tidewater (Live at the Pier)", 68, "live", "ht2", 60),
+          video("hv3", "Fog Bell (Performance)", 68, "performance")]
+# Test-only videos (a search for "video <id>" finds one): refused once, refused always.
+TEST_VIDEOS = {"hvr1": video("hvr1", "Harbour Lantern (Refused Once)", 60, "omv"), "hvr2": video("hvr2", "Harbour Lantern (Refused)", 60, "omv")}
+# Each video's picture file, its sound file, and its size.
+FILES = {"hv1": ("v60-1080.mp4", "a60.mp4", 1920, 1080), "hv2": ("v68-720.mp4", "a68.mp4", 1280, 720), "hv3": ("v68-720.mp4", "a68.mp4", 1280, 720),
+         "hvr1": ("v60-1080.mp4", "a60.mp4", 1920, 1080), "hvr2": ("v60-1080.mp4", "a60.mp4", 1920, 1080)}
+LINKS = {}
 ALBUMS = [{"id": "nf", "title": "Night Ferry", "artist": ARTIST["name"], "artist_id": "vlc", "cover": f"{BASE}/cover/nf.png", "year": 2023, "count": 3,
            "web_url": "https://tunes.example.com/album/nf"},
           {"id": "lt", "title": "Low Tide", "artist": ARTIST["name"], "artist_id": "vlc", "cover": f"{BASE}/cover/lt.png", "year": 2025, "count": 2,
@@ -75,7 +114,7 @@ mark = "M8 1.5 14.5 8 8 14.5 1.5 8z"
 PLUGIN_JS = """// Harbour Tunes: a made-up catalogue source for Needle's tests (a local server only).
 const BASE = "%s";
 function catalogue() {
-  return { name: "Harbour Tunes", capabilities: ["search", "album", "artist", "playlist", "home", "song"], stream_only: true, sign_in: "none" };
+  return { name: "Harbour Tunes", capabilities: ["search", "album", "artist", "playlist", "home", "song", "video"], stream_only: true, sign_in: "none" };
 }
 function get(path) {
   const answer = http_request({ url: BASE + path });
@@ -89,6 +128,7 @@ function playlist(id, page) { return get("/playlist/" + id); }
 function home() { return get("/home"); }
 function song(id) { return get("/song/" + id); }
 function stream(id) { return { url: BASE + "/audio/" + id, format: "wav" }; }
+function video(id) { return get("/vlinks/" + id); }
 """ % BASE
 
 
@@ -101,7 +141,74 @@ LIST = {"needle_plugin": 1, "id": "harbour-tunes", "name": "Harbour Tunes", "ver
         "files": [{"path": "plugin.toml", "sha256": sha(PLUGIN_TOML)}, {"path": "main.js", "sha256": sha(PLUGIN_JS)}]}
 
 
+def picture_link(vid):
+    """What `video(id)` gives: a fresh picture link each time (its own number), and the sound."""
+    picture, sound, w, h = FILES[vid]
+    with LOCK:
+        LINKS[vid] = LINKS.get(vid, 0) + 1
+        n = LINKS[vid]
+        STATS["links"] += 1
+    file = os.path.join(MEDIA, picture)
+    size = os.path.getsize(file) if os.path.exists(file) else 0
+    return {"id": vid, "expires_at": int(time.time()) + 6 * 3600, "headers": {"X-Needle-Test": "picture"},
+            "picture": {"url": f"{BASE}/picture/{picture}?v={vid}&t={n}", "codec": "avc1.640028", "mime": "video/mp4", "width": w, "height": h,
+                        "fps": 30, "bitrate": 4000000 if h == 1080 else 2000000, "size": size},
+            "sound": {"url": f"{BASE}/sound/{sound}", "format": "m4a", "headers": {"X-Needle-Test": "sound"}}}
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def plain(self, code):
+        self.send_response(code)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def send_file(self, path, kind, slow=False):
+        """A file in byte ranges (one range), as a real service sends it."""
+        if not os.path.exists(path):
+            return self.plain(404)
+        total = os.path.getsize(path)
+        start, end = 0, total - 1
+        ranged = re.match(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
+        if ranged:
+            if ranged.group(1):
+                start = int(ranged.group(1))
+                end = min(int(ranged.group(2)), total - 1) if ranged.group(2) else total - 1
+            else:
+                start = max(0, total - int(ranged.group(2)))
+            if start >= total:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{total}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return 0
+        length = end - start + 1
+        self.send_response(206 if ranged else 200)
+        self.send_header("Content-Type", kind)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(length))
+        if ranged:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+        self.end_headers()
+        sent = 0
+        with open(path, "rb") as f:
+            f.seek(start)
+            left = length
+            while left > 0:
+                block = f.read(min(left, 64 * 1024))
+                if not block:
+                    break
+                try:
+                    self.wfile.write(block)
+                except (BrokenPipeError, ConnectionResetError):
+                    return sent
+                sent += len(block)
+                left -= len(block)
+                if slow:
+                    time.sleep(len(block) / 1_500_000)
+        return sent
+
     def send(self, body, kind="application/json"):
         data = json.dumps(body).encode() if kind == "application/json" else (body.encode() if isinstance(body, str) else body)
         self.send_response(200)
@@ -122,19 +229,67 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path.startswith("/cover/"):
             return self.send(png(path[7:]), "image/png")
         if path.startswith("/audio/"):
-            return self.send(silent_wav(), "audio/wav")
+            return self.send(silent_wav(SOUND_SECONDS.get(path[7:], 30)), "audio/wav")
+        if path == "/mode":
+            q = urllib.parse.parse_qs(url.query)
+            for key in MODE:
+                if key in q:
+                    MODE[key] = q[key][0] == "1"
+            return self.send(dict(MODE))
+        if path == "/stats":
+            with LOCK:
+                return self.send(dict(STATS, **MODE))
+        if path.startswith("/vlinks/"):
+            vid = path[8:]
+            if vid not in FILES:
+                return self.send({"error": "Harbour Tunes has no such video."})
+            return self.send(picture_link(vid))
+        if path.startswith("/still/"):
+            name = os.path.join(MEDIA, "still-" + os.path.basename(path[7:]))
+            return self.send_file(name, "image/jpeg") if os.path.exists(name) else self.send(png(path[7:]), "image/png")
+        if path.startswith("/sound/"):
+            with LOCK:
+                STATS["sound_requests"] += 1
+            return self.send_file(os.path.join(MEDIA, os.path.basename(path[7:])), "audio/mp4")
+        if path.startswith("/picture/"):
+            q = urllib.parse.parse_qs(url.query)
+            vid, n = q.get("v", [""])[0], int(q.get("t", ["0"])[0] or 0)
+            with LOCK:
+                STATS["picture_requests"] += 1
+            if MODE["slow"]:
+                time.sleep(random.uniform(0.15, 0.4))
+            if self.headers.get("X-Needle-Test") != "picture":
+                with LOCK:
+                    STATS["no_header"] += 1
+                return self.plain(403)
+            if (vid == "hvr1" and n <= 1) or vid == "hvr2":
+                with LOCK:
+                    STATS["refused"] += 1
+                return self.plain(403)
+            if MODE["broken"]:
+                with LOCK:
+                    STATS["answered_503"] += 1
+                return self.plain(503)
+            sent = self.send_file(os.path.join(MEDIA, os.path.basename(path[9:])), "video/mp4", slow=MODE["slow"])
+            with LOCK:
+                STATS["picture_bytes"] += sent or 0
+            return
         if path == "/search":
             time.sleep(0.15)
             q = urllib.parse.parse_qs(url.query).get("q", [""])[0].lower()
-            songs = [s for s in SONGS if q in s["title"].lower()] or SONGS[:2]
-            return self.send({"songs": songs, "albums": ALBUMS, "artists": [ARTIST], "playlists": [PLAYLIST], "more": False})
+            if q.startswith("video "):
+                wanted = q[6:].strip()
+                found = TEST_VIDEOS.get(wanted) or next((v for v in VIDEOS if v["id"] == wanted), None)
+                return self.send({"songs": [], "albums": [], "artists": [], "playlists": [], "videos": [found] if found else [], "more": False})
+            songs = SONGS if q == "all" else [s for s in SONGS if q in s["title"].lower()] or SONGS[:2]
+            return self.send({"songs": songs, "albums": ALBUMS, "artists": [ARTIST], "playlists": [PLAYLIST], "videos": VIDEOS, "more": False})
         if path.startswith("/album/"):
             found = [a for a in ALBUMS if a["id"] == path[7:]]
             if not found:
-                self.send_response(404); self.end_headers(); return
+                return self.plain(404)
             return self.send(dict(found[0], songs=[s for s in SONGS if s["album_id"] == found[0]["id"]]))
         if path.startswith("/artist/"):
-            return self.send(dict(ARTIST, songs=SONGS[:3], albums=ALBUMS[:1], singles=ALBUMS[1:]))
+            return self.send(dict(ARTIST, songs=SONGS[:3], albums=ALBUMS[:1], singles=ALBUMS[1:], videos=VIDEOS))
         if path.startswith("/playlist/"):
             return self.send(dict(PLAYLIST, songs=SONGS[:4], more=False))
         if path == "/home":
@@ -142,8 +297,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path.startswith("/song/"):
             found = [s for s in SONGS if s["id"] == path[6:]]
             return self.send(found[0] if found else SONGS[0])
-        self.send_response(404)
-        self.end_headers()
+        self.plain(404)
 
     def log_message(self, *args):
         pass

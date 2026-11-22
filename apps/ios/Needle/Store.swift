@@ -326,6 +326,8 @@ final class Store {
         core.logInfo(message: "Streaming: starting")
         streaming.start()
         core.logInfo(message: "Streaming: started")
+        // Music videos: the picture apart from the sound, in time with the core's clock.
+        VideoShow.shared.start(self)
         refreshPlugins()
         #if DEBUG
         // Test builds: -demo-library makes the core's three short demo songs in Needle's folder
@@ -384,14 +386,58 @@ final class Store {
         startTicking(every: seconds)
     }
 
+    /// Reads the core now (a change of the clock, a switch on its way), at most every 40 ms.
+    func tickSoon() {
+        guard CACurrentMediaTime() - lastTick > 0.04 else { return }
+        tick()
+    }
+
+    @ObservationIgnored private var lastTick: CFTimeInterval = 0
+
+    /// One read of the core is on its way (never two at once).
+    @ObservationIgnored private var reading = false
+
+    /// Reads the core away from the main thread (a read can wait on the core's own work: on a
+    /// busy device it took up to 0.7 s, which stopped the screen in the player's motion and in a
+    /// switch; DESIGN part 17), then shows what it found here.
     private func tick() {
-        let now = core.playback()
+        guard !reading else { return }
+        reading = true
+        lastTick = CACurrentMediaTime()
+        ticks += 1
+        // The rest changes slowly: twice a second is enough.
+        let slow = ticks % 2 == 0
+        let core = core
+        Task.detached(priority: .userInitiated) {
+            let began = CACurrentMediaTime()
+            let now = core.playback()
+            let rest = slow ? (core.speedAndPitch(), core.scanStatus(), core.takeNotices()) : nil
+            let took = CACurrentMediaTime() - began
+            await MainActor.run {
+                self.reading = false
+                self.apply(now, rest, read: took)
+            }
+        }
+    }
+
+    private func apply(_ now: Playback, _ rest: (SpeedPitch, ScanStatus, [Notice])?, read: CFTimeInterval) {
+        #if DEBUG
+        let began = CACurrentMediaTime()
+        defer {
+            let took = (CACurrentMediaTime() - began) * 1000
+            if took > 30 || read > 0.2, CommandLine.arguments.contains("-video-test") {
+                core.logInfo(message: String(format: "Video test: a read of the core took %.0f ms (away from the main thread), showing it %.0f ms on the main thread", read * 1000, took))
+            }
+        }
+        #endif
         local = now
         let shown = showComputer(now)
         if shown != onComputer { onComputer = shown }
         let next = shown ? pc.map(Self.playback(of:)) ?? now : now
         // Only a change other than the time redraws what reads `playback`; the time is the clock's.
         if !Self.same(next, playback) { playback = next }
+        // The picture follows what plays (only this phone's: the computer's has none here).
+        VideoShow.shared.follow(shown ? nil : now)
         clock.set(next.position, rate: next.playing ? (shown ? 1 : Double(tempo.speed)) : 0)
         WatchLink.shared.update(next, speed: shown ? 1 : Double(tempo.speed))
         if next.current?.id != playingID { playingID = next.current?.id }
@@ -430,12 +476,8 @@ final class Store {
             widgetSong = (now.current?.id, now.playing)
             Task { await updateWidgets(library: false) }
         }
-        ticks += 1
-        // The rest changes slowly: twice a second is enough.
-        guard ticks % 2 == 0 else { return }
-        let pace = core.speedAndPitch()
+        guard let (pace, status, notices) = rest else { return }
         if pace != tempo { tempo = pace }
-        let status = core.scanStatus()
         if status != scan {
             let changed = status.running != scan.running
             scan = status
@@ -445,7 +487,7 @@ final class Store {
             scansSeen = status.changes
             libraryChanged()
         }
-        for notice in core.takeNotices() {
+        for notice in notices {
             switch notice {
             case .message(let text): message = text
             case .question(let id, _, let title, let prompt, let value, let file, _):

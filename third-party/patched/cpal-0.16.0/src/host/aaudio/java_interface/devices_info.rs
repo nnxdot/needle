@@ -17,6 +17,18 @@ impl AudioDeviceInfo {
      * Request audio devices using Android Java API
      */
     pub fn request(direction: AudioDeviceDirection) -> Result<Vec<AudioDeviceInfo>, String> {
+        // Needle: on a thread of its own, never on the thread that opens and closes the audio
+        // streams (see `android_media.rs`: ART's `FindClass` crashed on a thread that had just
+        // closed an AAudio stream).
+        std::thread::Builder::new()
+            .name("needle-android-devices".into())
+            .spawn(move || Self::request_here(direction))
+            .map_err(|error| error.to_string())?
+            .join()
+            .map_err(|_| "Asking Android for its audio devices failed".to_string())?
+    }
+
+    fn request_here(direction: AudioDeviceDirection) -> Result<Vec<AudioDeviceInfo>, String> {
         let context = get_context();
 
         with_attached(context, |env, context| {

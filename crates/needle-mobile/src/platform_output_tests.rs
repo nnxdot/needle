@@ -100,7 +100,7 @@ fn wav(path: &std::path::Path, rate: u32, seconds: u32) {
 }
 
 /// The platform output is one global: the tests that set it take turns.
-static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(crate) static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Whether this machine has no sound output at all (a build server, a container): there,
 /// handing back to the system's output fails with an error instead of a notice.

@@ -283,6 +283,8 @@ pub fn cover_in(path: Option<&str>, coming: bool, seed: &str, size: f32, cx: &Ap
 }
 
 fn cover_with(path: Option<&str>, seed: &str, size: f32, fade: bool, cx: &App) -> AnyElement {
+    #[cfg(debug_assertions)]
+    let _part = super::e2e::Part::new("a cover");
     let p = pal(cx);
     let radius = px((size * 0.06).clamp(3., 8.));
     if let Some(path) = path {
