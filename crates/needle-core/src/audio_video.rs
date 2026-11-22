@@ -517,6 +517,8 @@ pub(super) mod tests {
         pub(in crate::audio) slow: Mutex<Duration>,
         /// How long each of its plugin calls takes (`video`, `stream`): a real plugin's.
         pub(in crate::audio) call: Mutex<Duration>,
+        /// The file type its links say ("wav" unless a test says otherwise).
+        pub(in crate::audio) format: Mutex<String>,
         /// A server of its own for the videos' sound (another length than the songs').
         pub(in crate::audio) video_base: Mutex<Option<String>>,
         /// Its videos come with picture and sound in one file only (no sound of their own).
@@ -558,7 +560,7 @@ pub(super) mod tests {
             crate::switch::mark("plugin answered");
             Ok(Stream::Link(Link {
                 url: format!("{}/song/{id}", self.base),
-                format: Some("wav".into()),
+                format: Some(self.format.lock().unwrap().clone()),
                 ..Default::default()
             }))
         }
@@ -602,7 +604,7 @@ pub(super) mod tests {
                             .as_deref()
                             .unwrap_or(&self.base)
                     ),
-                    format: Some("wav".into()),
+                    format: Some(self.format.lock().unwrap().clone()),
                     ..Default::default()
                 }),
                 picture: Some(crate::video::PictureLink {
@@ -654,6 +656,7 @@ pub(super) mod tests {
             refuse: Mutex::new(None),
             slow: Mutex::new(Duration::ZERO),
             call: Mutex::new(Duration::ZERO),
+            format: Mutex::new("wav".into()),
             video_base: Mutex::new(None),
             muxed_only: Default::default(),
         });

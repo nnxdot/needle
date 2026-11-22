@@ -667,3 +667,113 @@ fn the_other_versions_picture_is_there_after_get_ready() {
         Some(("bridge-ready-picture".to_string(), "vrp1".to_string()))
     );
 }
+
+/// The reads an app calls many times a second never wait on the library (or anything slow)
+/// while the library is written and the machine is busy. Prints the worst time of each read,
+/// and of the old way of reading the playing item's stars (a library read in each `playback`).
+#[test]
+fn frequent_reads_do_not_wait() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // Its load would slow the real-time output test: they take turns.
+    let _turn = crate::platform_output_tests::ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let needle = needle(&dir);
+    let row = needle_core::model::Track {
+        id: "row-1".into(),
+        path: dir.path().join("a.flac").to_string_lossy().into(),
+        title: "A".into(),
+        rating: 3,
+        ..Default::default()
+    };
+    needle.library.upsert(&row).unwrap();
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let mut load = vec![];
+    // The library written all the time (a scan, history, a saved session).
+    {
+        let (stop, library, dir) = (
+            stop.clone(),
+            needle.library.clone(),
+            dir.path().to_path_buf(),
+        );
+        load.push(std::thread::spawn(move || {
+            let mut n = 0;
+            while !stop.load(Ordering::SeqCst) {
+                for _ in 0..50 {
+                    n += 1;
+                    let _ = library.upsert(&needle_core::model::Track {
+                        id: format!("load-{n}"),
+                        path: dir.join(format!("{n}.flac")).to_string_lossy().into(),
+                        title: format!("Load {n}"),
+                        ..Default::default()
+                    });
+                }
+            }
+        }));
+    }
+    // A busy machine (a few threads that only count).
+    for _ in 0..6 {
+        let stop = stop.clone();
+        load.push(std::thread::spawn(move || {
+            let mut x = 0u64;
+            while !stop.load(Ordering::SeqCst) {
+                x = x.wrapping_mul(31).wrapping_add(7);
+            }
+            std::hint::black_box(x);
+        }));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    let worst = |f: &mut dyn FnMut()| {
+        let mut worst = Duration::ZERO;
+        for _ in 0..150 {
+            let start = Instant::now();
+            f();
+            worst = worst.max(start.elapsed());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        worst
+    };
+    let old = worst(&mut || {
+        let _ = needle_core::video::heart_id(&needle.library, &row)
+            .and_then(|id| needle.library.track(&id).ok().flatten());
+    });
+    let new = worst(&mut || {
+        let _ = needle.playing_rating(&row);
+    });
+    let playback = worst(&mut || {
+        let _ = needle.playback();
+    });
+    let clock = worst(&mut || {
+        let _ = needle.playback_clock();
+    });
+    let abilities = worst(&mut || {
+        let _ = needle.playing_abilities();
+    });
+    let other = worst(&mut || {
+        let _ = needle.other_version();
+    });
+    let next = worst(&mut || {
+        let _ = needle.up_next_first(3);
+    });
+    stop.store(true, Ordering::SeqCst);
+    for thread in load {
+        thread.join().unwrap();
+    }
+    eprintln!(
+        "WORST stars the old way {old:?}, the stars now {new:?}, playback {playback:?}, playback_clock {clock:?}, playing_abilities {abilities:?}, other_version {other:?}, up_next_first {next:?}"
+    );
+    // The stars were read for the item by now, and agree with the library.
+    assert_eq!(needle.playing_rating(&row), 3);
+    for (name, time) in [
+        ("the stars", new),
+        ("playback", playback),
+        ("playback_clock", clock),
+        ("playing_abilities", abilities),
+        ("other_version", other),
+        ("up_next_first", next),
+    ] {
+        assert!(time < Duration::from_millis(50), "{name} waited {time:?}");
+    }
+    needle.shutdown();
+}

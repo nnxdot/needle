@@ -482,9 +482,58 @@ pub struct Needle {
     /// Tells Last.fm and ListenBrainz what plays now (each play once), on its own thread: no
     /// call from the app, in the background too.
     _now_playing: needle_core::integrations::NowPlayingWorker,
+    /// The playing item's stars, read from the library off the caller's thread (see
+    /// `playing_rating`): `playback` never waits on the library.
+    hearts: Arc<Mutex<Hearts>>,
+}
+
+/// The playing item's stars as the library has them (a video of a song: the song's).
+#[derive(Default)]
+pub(crate) struct Hearts {
+    /// The item they are for, the row the heart acts on, and its stars once read.
+    item: String,
+    heart: Option<String>,
+    rating: Option<i64>,
 }
 
 impl Needle {
+    /// The playing item's stars for `playback`, with no wait on the library: what was read for
+    /// it, else the queue's copy while the library is read on a helper thread (once an item).
+    fn playing_rating(&self, track: &Track) -> i64 {
+        let mut hearts = self.hearts.lock().unwrap_or_else(|e| e.into_inner());
+        if hearts.item == track.id {
+            return hearts.rating.unwrap_or(track.rating);
+        }
+        *hearts = Hearts {
+            item: track.id.clone(),
+            ..Default::default()
+        };
+        drop(hearts);
+        let now = track.rating;
+        let (cache, library, track) = (self.hearts.clone(), self.library.clone(), track.clone());
+        std::thread::spawn(move || {
+            let heart = needle_core::video::heart_id(&library, &track);
+            let rating = heart
+                .as_deref()
+                .and_then(|id| library.track(id).ok().flatten())
+                .map_or(track.rating, |row| row.rating);
+            let mut hearts = cache.lock().unwrap_or_else(|e| e.into_inner());
+            if hearts.item == track.id {
+                hearts.heart = heart;
+                hearts.rating = Some(rating);
+            }
+        });
+        now
+    }
+
+    /// A rating was set on `heart` (a row): the playing item that acts on it shows it at once.
+    pub(crate) fn rated(&self, heart: &str, stars: i64) {
+        let mut hearts = self.hearts.lock().unwrap_or_else(|e| e.into_inner());
+        if hearts.heart.as_deref() == Some(heart) || hearts.item == heart {
+            hearts.rating = Some(stars);
+        }
+    }
+
     fn open(data_dir: String, read_lyrics: bool) -> Result<Arc<Self>> {
         // Needle's log and crash reports, as on desktop; crashes also go to Android's log.
         needle_core::logfile::init(std::path::Path::new(&data_dir));
@@ -539,6 +588,7 @@ impl Needle {
                 player.clone(),
                 library.clone(),
             ),
+            hearts: Arc::default(),
             library,
             player,
             scan: Arc::default(),
@@ -1115,10 +1165,9 @@ impl Needle {
         Playback {
             current: state.current.as_ref().map(|q| Song {
                 abilities: Some(state.abilities.into()),
-                // A video of a song shows the song's stars (one heart for both).
-                rating: needle_core::video::heart_id(&self.library, &q.track)
-                    .and_then(|id| self.library.track(&id).ok().flatten())
-                    .map_or(q.track.rating, |row| row.rating),
+                // A video of a song shows the song's stars (one heart for both); read from the
+                // library off this thread, so this read never waits on it.
+                rating: self.playing_rating(&q.track),
                 ..Song::from(&q.track)
             }),
             playing: state.playing,
