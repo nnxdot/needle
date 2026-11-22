@@ -1684,7 +1684,7 @@ impl Worker {
         Ok(())
     }
     fn play(&mut self, items: Vec<QueueItem>) -> Result<()> {
-        crate::video::clear_picture_state();
+        crate::video::clear_picture_state_of(items.iter().map(|i| i.track.id.as_str()));
         self.close();
         self.loading = None;
         self.queue.load(items);

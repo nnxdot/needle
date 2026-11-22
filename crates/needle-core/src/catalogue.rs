@@ -427,6 +427,10 @@ pub struct CatalogueSong {
     /// can hold one). It never has a pair (no Song | Video switch).
     #[serde(default)]
     pub sound_of_video: bool,
+    /// Its music video's wide picture (the video's still), when the source gives it with the
+    /// pair: shown at once at a Song | Video switch (DESIGN part 17).
+    #[serde(default)]
+    pub video_cover: String,
 }
 
 fn plays() -> bool {
@@ -455,6 +459,7 @@ impl Default for CatalogueSong {
             web_url: Default::default(),
             playable: true,
             sound_of_video: false,
+            video_cover: String::new(),
         }
     }
 }
@@ -964,12 +969,14 @@ fn song_from(source: &ItemSource, value: &Value) -> Option<CatalogueSong> {
         web_url: page(value),
         playable: value["playable"].as_bool().unwrap_or(true),
         sound_of_video: value["sound_of_video"].as_bool().unwrap_or(false),
+        video_cover: text(value, "video_cover").unwrap_or_default(),
     };
     // A video's sound in a song's place has no pair.
     let song = if song.sound_of_video {
         CatalogueSong {
             video_id: String::new(),
             video_duration: 0.,
+            video_cover: String::new(),
             ..song
         }
     } else {
@@ -1483,6 +1490,14 @@ pub fn parse_catalogue_id(name: &str) -> Option<(&str, &str)> {
 /// source's artist and album ids and its music video's id.
 pub fn song_track(song: &CatalogueSong) -> Track {
     let mut track = song_track_plain(song);
+    // Its video's still: as the source gave it with the pair, else from its lists.
+    let video_still = if !song.video_cover.is_empty() || song.video_id.is_empty() {
+        song.video_cover.clone()
+    } else {
+        seen_video(&song.source.id, &song.video_id)
+            .map(|v| v.cover)
+            .unwrap_or_default()
+    };
     let ids = crate::model::CatalogueIds {
         artist_id: song.artist_id.clone(),
         album_id: song.album_id.clone(),
@@ -1490,6 +1505,7 @@ pub fn song_track(song: &CatalogueSong) -> Track {
         other_length: song.video_duration,
         picture: song.cover.clone(),
         web_url: web_url(&song.web_url),
+        other_picture: video_still,
         ..Default::default()
     };
     if ids != crate::model::CatalogueIds::default() {

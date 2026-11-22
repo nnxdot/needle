@@ -491,20 +491,11 @@ impl Worker {
                 self.switch_failed(&other, &error);
             }
             Readiness::Ready => {
-                let since = *switching.ready_at.get_or_insert_with(Instant::now);
-                // Into a video whose picture the app shows: the blend waits for its first frame.
-                #[cfg(test)]
-                let most = self.clock.hold_max.unwrap_or(video::HOLD_MAX);
-                #[cfg(not(test))]
-                let most = video::HOLD_MAX;
-                let other = &switching.other.track;
-                if video::hold_for_picture()
-                    && video::shows_picture(other)
-                    && video::picture_ready(&other.id) != Some(true)
-                    && since.elapsed() < most
-                {
-                    return;
-                }
+                switching.ready_at.get_or_insert_with(Instant::now);
+                // The sound goes in as soon as it is ready: the app shows the video's still at
+                // the press, so a switch never waits for the first live frame (DESIGN part 17;
+                // the hold is only for a video that starts as a video).
+                crate::switch::mark("handed to the output");
                 switching.same_place = switching.prepared.same_place();
                 control.hand(&mut switching.prepared);
                 switching.handed = true;
@@ -981,10 +972,37 @@ mod tests {
         );
     }
 
-    /// Into a video with the app's picture hold on: the picture link is the app's while the
-    /// sound gets ready, and the blend waits for the first frame (at most the longest wait).
+    /// A press turned round at once, then a press again: the link got ready serves both (the
+    /// source is not asked again for a link it gave a moment ago).
     #[test]
-    fn a_switch_into_a_video_waits_for_its_picture() {
+    fn a_second_press_reuses_the_link_got_ready() {
+        let (mut s, _output) = real_time(setup());
+        s.rig.worker.switch.links = Some(s.links.clone());
+        let (song, video) = pair_items_as("28", 30.);
+        s.rig.run(Command::PlayAt(vec![song.clone()], 0));
+        until_active(&mut s, &song.track.id);
+        s.rig.run(Command::ReadyOther);
+        let pair = s.pair.clone();
+        s.rig
+            .until("the link", move |_| pair.given.load(Ordering::SeqCst) == 1);
+        s.rig.run(Command::SwitchVersion);
+        s.rig.run(Command::SwitchVersion);
+        assert!(s.rig.worker.switch.switching.is_none(), "turned round");
+        tick_for(&mut s, 200);
+        s.rig.run(Command::SwitchVersion);
+        until_active(&mut s, &video.track.id);
+        assert_eq!(
+            s.pair.given.load(Ordering::SeqCst),
+            1,
+            "one request for both presses"
+        );
+    }
+
+    /// Into a video with the app's picture hold on (DESIGN part 17): the picture link is the
+    /// app's while the sound gets ready, and the sound goes in as soon as it is ready, with no
+    /// wait for the first live frame (the app shows the still meanwhile).
+    #[test]
+    fn a_switch_into_a_video_does_not_wait_for_its_picture() {
         let _shape = video::shape_lock();
         let (mut s, _output) = real_time(setup());
         video::set_shape(video::Shape::Apart);
@@ -992,38 +1010,26 @@ mod tests {
         s.rig.worker.clock.hold_max = Some(Duration::from_secs(8));
         let (song, video_item) = pair_items_as("26", 30.);
         let id = video_item.track.id.clone();
+        video::clear_picture_state_of([id.as_str()]);
         s.rig.run(Command::PlayAt(vec![song.clone()], 0));
         until_active(&mut s, &song.track.id);
+        let pressed = Instant::now();
         s.rig.run(Command::SwitchVersion);
-        s.rig.until("ready", |w| {
-            w.switch
-                .switching
+        s.rig.until("its picture link", |w| {
+            w.state
+                .lock()
+                .unwrap()
+                .switch_other
                 .as_ref()
-                .is_some_and(|s| s.ready_at.is_some())
+                .is_some_and(|o| video::picture_for(o).is_some())
         });
-        let other = s.rig.state().switch_other.unwrap();
+        until_active(&mut s, &id);
         assert!(
-            video::picture_for(&other).is_some(),
-            "the picture link is there before the blend"
+            pressed.elapsed() < Duration::from_secs(4),
+            "no wait for the live frame: {:?}",
+            pressed.elapsed()
         );
-        tick_for(&mut s, 150);
-        assert_eq!(s.rig.state().switch, SwitchState::GettingReady);
-        assert_eq!(
-            active(&s),
-            song.track.id,
-            "the song plays while the picture comes"
-        );
-        video::set_picture_state(&id, true);
-        until_active(&mut s, &id);
-        // No word from the app: it goes on after the longest wait.
-        s.rig.worker.clock.hold_max = Some(Duration::from_millis(150));
-        video::clear_picture_state();
-        s.rig.run(Command::SwitchVersion);
-        until_active(&mut s, &song.track.id);
-        s.rig.run(Command::SwitchVersion);
-        let start = Instant::now();
-        until_active(&mut s, &id);
-        assert!(start.elapsed() >= Duration::from_millis(150));
+        assert_eq!(video::picture_ready(&id), None, "the app said nothing");
         video::set_hold_for_picture(false);
         video::set_shape(video::Shape::None);
     }
@@ -1739,5 +1745,157 @@ mod tests {
             "the same output, on"
         );
         assert_eq!(s.rig.worker.outside.failures, 0, "not a failure in a row");
+    }
+
+    /// A fake server that answers like a real one far away (DESIGN part 17): 150 to 400 ms
+    /// before each answer, then 1.5 MB/s.
+    fn far(serve: Serve) -> Serve {
+        Serve {
+            latency: Some((150, 400)),
+            speed: Some(1_500_000),
+            open_speed: Some(1_500_000),
+            ..serve
+        }
+    }
+
+    /// Each case its own pair (no link got ready by another case).
+    fn next_case() -> usize {
+        static CASE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(300);
+        CASE.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// One switch's time line, in ms from the press: each step's first time.
+    fn time_line(
+        song_wav: Vec<u8>,
+        video_wav: Vec<u8>,
+        (song_length, video_length): (f64, f64),
+        to_video: bool,
+        readied: bool,
+        at: f64,
+    ) -> Vec<(String, u128)> {
+        let s = setup_with(far(Serve::new(song_wav, "audio/wav")));
+        let (served, _) =
+            crate::sources::link_tests::serve(far(Serve::new(video_wav, "audio/wav")));
+        *s.pair.video_base.lock().unwrap() = Some(served);
+        *s.pair.call.lock().unwrap() = Duration::from_millis(400);
+        let (mut s, _output) = real_time_alone(s);
+        if readied {
+            s.rig.worker.switch.links = Some(s.links.clone());
+        }
+        let (mut song, mut video) = pair_items_as(&next_case().to_string(), video_length);
+        song.track.duration = song_length;
+        video.track.duration = video_length;
+        video.track.catalogue.as_mut().unwrap().other_length = song_length;
+        song.track.catalogue.as_mut().unwrap().other_length = video_length;
+        let (first, other) = if to_video {
+            (song, video)
+        } else {
+            (video, song)
+        };
+        s.rig.run(Command::PlayAt(vec![first.clone()], 0));
+        until_active(&mut s, &first.track.id);
+        s.rig.until("playing", |w| w.position() > 0.5);
+        s.rig.run(Command::Seek(at));
+        if readied {
+            // The app asks it once the pair is known (the phones: `ready_other_version`).
+            s.rig.run(Command::ReadyOther);
+        }
+        // Heard for a while there (the place by sound looks at the last 8 s).
+        tick_for(&mut s, 9000);
+        crate::switch::timeline::MARKS.lock().unwrap().clear();
+        crate::switch::timeline::ON.store(true, std::sync::atomic::Ordering::SeqCst);
+        let pressed = Instant::now();
+        s.rig.run(Command::SwitchVersion);
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(9)
+            && !(s.rig.worker.switch.switching.is_none()
+                && s.rig
+                    .worker
+                    .queue
+                    .active
+                    .as_ref()
+                    .is_some_and(|i| i.track.id == other.track.id))
+        {
+            s.rig.worker.tick().unwrap();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(9),
+            "the switch never came"
+        );
+        crate::switch::mark("(the end of the wait)");
+        crate::switch::timeline::ON.store(false, std::sync::atomic::Ordering::SeqCst);
+        let marks = std::mem::take(&mut *crate::switch::timeline::MARKS.lock().unwrap());
+        let mut line: Vec<(String, u128)> = vec![];
+        for (when, what) in marks {
+            // The playing version's own requests are not the switch's.
+            let own = if to_video { "song/" } else { "video-sound/" };
+            if what.contains(own.trim_matches('/')) && what.starts_with("a") {
+                continue;
+            }
+            if !line.iter().any(|(w, _)| *w == what) {
+                line.push((what, when.saturating_duration_since(pressed).as_millis()));
+            }
+        }
+        line
+    }
+
+    /// The time line of switches on a network like a real one, by step (DESIGN part 17). It
+    /// measures: run it alone, `cargo test -p needle-core --lib switch_time_lines -- --ignored
+    /// --nocapture --test-threads=1`.
+    #[test]
+    #[ignore]
+    fn switch_time_lines() {
+        let _shape = crate::video::shape_lock();
+        crate::sources::TEST_CHUNK.store(512 * 1024, std::sync::atomic::Ordering::SeqCst);
+        let hold = std::env::var("NEEDLE_HOLD").is_ok();
+        crate::video::set_hold_for_picture(hold);
+        crate::video::set_shape(if hold {
+            crate::video::Shape::Apart
+        } else {
+            crate::video::Shape::None
+        });
+        let song = crate::sound_place::recording(180., 31);
+        let mut longer = crate::sound_place::recording(8., 32);
+        longer.extend_from_slice(&song);
+        let same = || {
+            (
+                crate::sound_place::wav_of(&song),
+                crate::sound_place::wav_of(&song),
+                (180., 180.),
+            )
+        };
+        let other = || {
+            (
+                crate::sound_place::wav_of(&song),
+                crate::sound_place::wav_of(&longer),
+                (180., 188.),
+            )
+        };
+        for (name, make, to_video) in [
+            ("Song to Video, same length", &same as &dyn Fn() -> _, true),
+            ("Video to Song, same length", &same, false),
+            ("Song to Video, another length", &other, true),
+            ("Video to Song, another length", &other, false),
+        ] {
+            for readied in [true, false] {
+                let (a, b, lengths) = make();
+                let line = time_line(a, b, lengths, to_video, readied, 90.);
+                eprintln!(
+                    "== {name}, {}",
+                    if readied {
+                        "after get ready"
+                    } else {
+                        "no get ready"
+                    }
+                );
+                for (what, ms) in line {
+                    eprintln!("  {ms:>6} ms  {what}");
+                }
+            }
+        }
+        crate::sources::TEST_CHUNK.store(0, std::sync::atomic::Ordering::SeqCst);
+        crate::video::set_hold_for_picture(false);
+        crate::video::set_shape(crate::video::Shape::None);
     }
 }

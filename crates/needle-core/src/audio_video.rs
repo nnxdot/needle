@@ -515,6 +515,8 @@ pub(super) mod tests {
         pub(in crate::audio) refuse: Mutex<Option<String>>,
         /// A video's link takes this long to come.
         pub(in crate::audio) slow: Mutex<Duration>,
+        /// How long each of its plugin calls takes (`video`, `stream`): a real plugin's.
+        pub(in crate::audio) call: Mutex<Duration>,
         /// A server of its own for the videos' sound (another length than the songs').
         pub(in crate::audio) video_base: Mutex<Option<String>>,
         /// Its videos come with picture and sound in one file only (no sound of their own).
@@ -551,6 +553,9 @@ pub(super) mod tests {
             bail!("no")
         }
         fn stream(&self, id: &str, _: Option<u16>) -> Result<Stream> {
+            crate::switch::mark("plugin call: stream");
+            std::thread::sleep(*self.call.lock().unwrap());
+            crate::switch::mark("plugin answered");
             Ok(Stream::Link(Link {
                 url: format!("{}/song/{id}", self.base),
                 format: Some("wav".into()),
@@ -562,7 +567,10 @@ pub(super) mod tests {
         }
         fn video(&self, id: &str) -> Result<VideoLinks> {
             let n = self.given.fetch_add(1, Ordering::SeqCst);
+            crate::switch::mark("plugin call: video");
+            std::thread::sleep(*self.call.lock().unwrap());
             std::thread::sleep(*self.slow.lock().unwrap());
+            crate::switch::mark("plugin answered");
             if let Some(sentence) = self.refuse.lock().unwrap().clone() {
                 if sentence.is_empty() {
                     bail!("403 Forbidden");
@@ -645,6 +653,7 @@ pub(super) mod tests {
             given: AtomicUsize::new(0),
             refuse: Mutex::new(None),
             slow: Mutex::new(Duration::ZERO),
+            call: Mutex::new(Duration::ZERO),
             video_base: Mutex::new(None),
             muxed_only: Default::default(),
         });
