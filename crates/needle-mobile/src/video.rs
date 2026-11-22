@@ -139,6 +139,12 @@ pub struct OtherVersion {
     /// The other one is the video (the switch reads "Song | Video" with Song on now).
     pub is_video: bool,
     pub title: String,
+    /// The picture to show AT ONCE when the listener presses the switch (DESIGN part 17), known
+    /// before the press: for the video, its still (its wide picture: fade the cover to it,
+    /// about 0.25 s, then let the first live frame take its place); for the song, its cover.
+    /// "" while it is not known (keep what shows until the live frame). Load it ahead.
+    #[uniffi(default = "")]
+    pub still: String,
 }
 
 /// The clock a video's picture follows: `position` (seconds) was true at host time `at_ns`,
@@ -196,6 +202,7 @@ pub(crate) fn other_of(track: &needle_core::model::Track) -> Option<OtherVersion
     video::other_version(track).map(|other| OtherVersion {
         is_video: video::is_video(&other),
         title: other.title,
+        still: video::other_still(track).unwrap_or_default(),
     })
 }
 
