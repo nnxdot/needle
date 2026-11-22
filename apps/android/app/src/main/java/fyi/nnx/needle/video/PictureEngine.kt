@@ -108,8 +108,10 @@ class PictureEngine(
             val letGo = field && !value
             field = value
             work.post {
-                // Let go (the clock is now this video's): where it is now is looked at at once.
-                if (letGo) lastClock = null
+                // Let go (the clock is now this video's): where it is now is looked at at once;
+                // a small gap is caught up by speed (part 17: a seek here asked for the same
+                // piece again and put the first frame 0.7 s later).
+                if (letGo) { lastClock = null; afterHold = true; holdEndedAt = SystemClock.elapsedRealtime() }
                 follow(VideoClock.clock)
             }
         }
@@ -126,6 +128,9 @@ class PictureEngine(
     /** The clock's own rate, last told (a nudge is not undone by the next message). */
     private var clockRate = 1f
     private var stopFollowing: (() -> Unit)? = null
+    /** The hold just ended: a gap under 1.5 s is not a jump. */
+    private var afterHold = false
+    private var holdEndedAt = 0L
     /** The clock told last: a new one far from where it would be is a jump (a seek, a new place). */
     private var lastClock: PlaybackClock? = null
 
@@ -299,7 +304,9 @@ class PictureEngine(
         val before = lastClock
         lastClock = c
         val jumped = before == null || abs(c.position - VideoClock.at(before, c.atNs.toLong())) > 0.3
-        if (!holding && jumped) {
+        val small = afterHold && abs(p.currentPosition / 1000.0 - VideoClock.heard()) < 1.5
+        if (!holding) afterHold = false
+        if (!holding && jumped && !small) {
             val target = VideoClock.heard()
             if (abs(p.currentPosition / 1000.0 - target) > 0.3) {
                 // The frame drawn is of another place: it does not show until the seek is ready.
@@ -346,7 +353,7 @@ class PictureEngine(
         }
         val rate = c.rate.toFloat().coerceIn(0.25f, 4f)
         when {
-            abs(drift) > 0.25 && now - lastSeekAt > 1500 -> seek(target, true)
+            abs(drift) > 0.25 && now - lastSeekAt > 1500 && !(now - holdEndedAt < 6000 && abs(drift) < 1.5) -> seek(target, true)
             abs(drift) > 0.02 -> {
                 // Back in about a second: ahead, a little slower; behind, a little faster (at
                 // most a quarter, after a seek that took longer than its lead).
