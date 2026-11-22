@@ -161,11 +161,17 @@ impl AppView {
                         .text_size(px(13.)),
                     ),
             )
-            .child(self.start_fast(width, cx))
+            .child({
+                #[cfg(debug_assertions)]
+                let _part = super::e2e::Part::new("home: start fast");
+                self.start_fast(width, cx)
+            })
             .children(self.home_year_card(cx))
             .when(self.home.is_none(), |el| el.child(Self::shelf_skeleton(cx)))
             .children(shelves.into_iter().enumerate().map(
                 |(i, (title, note, groups, round, all))| {
+                    #[cfg(debug_assertions)]
+                    let _part = super::e2e::Part::new("home: a shelf");
                     let tiles: Vec<AnyElement> = groups
                         .iter()
                         .enumerate()
@@ -203,7 +209,11 @@ impl AppView {
                 },
             ))
             // Each catalogue source's own shelves (Recently played, its picks), with its mark.
-            .children(self.catalogue_home_shelves(cx))
+            .children({
+                #[cfg(debug_assertions)]
+                let _part = super::e2e::Part::new("home: source shelves");
+                self.catalogue_home_shelves(cx)
+            })
     }
 
     /// December's card: the year in music is ready.

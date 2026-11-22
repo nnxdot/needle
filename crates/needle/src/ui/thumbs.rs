@@ -117,7 +117,53 @@ pub fn for_square(path: &str, size: f32) -> Option<PathBuf> {
 /// The edge's mark for a square copy.
 const SQUARE: u32 = 1 << 31;
 
+/// What a cover's copy was found to be, by (picture, pixels wanted, square), and when. The
+/// drawing thread asks for each cover in every frame, and finding it reads the disk (the
+/// picture's header, its date, the copy's file): about 80 covers on Home were 80 file opens a
+/// frame. A found copy is taken again for `FOUND_FOR` (1 s) with no disk work; a copy still being
+/// made is taken as not there yet until the next copy is made (`MADE` grows), then looked for
+/// again.
+type Found = HashMap<(String, u32, bool), (std::time::Instant, Option<PathBuf>, u64)>;
+static FOUND: Mutex<Option<Found>> = Mutex::new(None);
+/// A cover replaced on disk shows its new copy after this (the app forgets at once what it
+/// changes itself, `forget_found`).
+const FOUND_FOR: std::time::Duration = std::time::Duration::from_secs(1);
+
 fn copy_for(path: &str, size: f32, square: bool) -> Option<PathBuf> {
+    // Test builds: NEEDLE_E2E_OLD_COVERS measures the way before (every lookup reads the disk).
+    #[cfg(debug_assertions)]
+    if std::env::var_os("NEEDLE_E2E_OLD_COVERS").is_some() {
+        return find_copy(path, size, square);
+    }
+    let wanted = (size * f32::from_bits(SCALE.load(Ordering::Relaxed))).ceil() as u32;
+    let key = (path.to_string(), wanted, square);
+    let made = MADE.load(Ordering::Relaxed);
+    {
+        let found = FOUND.lock().unwrap_or_else(|p| p.into_inner());
+        match found.as_ref().and_then(|f| f.get(&key)) {
+            Some((at, Some(file), _)) if at.elapsed() < FOUND_FOR => return Some(file.clone()),
+            Some((_, None, then)) if *then == made => return None,
+            _ => {}
+        }
+    }
+    let out = find_copy(path, size, square);
+    let mut found = FOUND.lock().unwrap_or_else(|p| p.into_inner());
+    let found = found.get_or_insert_with(Default::default);
+    if found.len() > 8000 {
+        found.clear();
+    }
+    found.insert(key, (std::time::Instant::now(), out.clone(), made));
+    out
+}
+
+/// Forget what was found for `path` (its cover changed, or a copy of it was just made).
+pub fn forget_found(path: &str) {
+    if let Some(found) = FOUND.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+        found.retain(|k, _| k.0 != path);
+    }
+}
+
+fn find_copy(path: &str, size: f32, square: bool) -> Option<PathBuf> {
     let Some(thumbs) = THUMBS.get() else {
         return Some(PathBuf::from(path));
     };
@@ -302,6 +348,8 @@ mod tests {
             .unwrap()
             .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(2))
             .unwrap();
+        // What was found is kept for `FOUND_FOR`, then looked for again.
+        std::thread::sleep(FOUND_FOR + std::time::Duration::from_millis(100));
         assert_ne!(for_size(&big_path, 100.), Some(copy.clone()));
         let started = std::time::Instant::now();
         let refreshed = loop {
@@ -320,6 +368,7 @@ mod tests {
         assert!(refreshed_image.width() <= 108 && refreshed_image.height() <= 108);
         // Removing the generated copy also recovers without restarting the app.
         std::fs::remove_file(&refreshed).unwrap();
+        std::thread::sleep(FOUND_FOR + std::time::Duration::from_millis(100));
         assert_eq!(for_size(&big_path, 100.), None);
         let started = std::time::Instant::now();
         while for_size(&big_path, 100.).is_none() {

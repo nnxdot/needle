@@ -802,6 +802,14 @@ pub struct AppView {
     big_side: now_playing::Side,
     /// The big player's own choices (Buttons, Song format) and its More pane.
     big_opts: big_card::Options,
+    /// Test builds: draw every frame until then (the frame log's steady run).
+    #[cfg(debug_assertions)]
+    frames_until: Option<Instant>,
+    /// The page under the big player, as its own view (made at the first frame).
+    page_under: Option<Entity<PageUnder>>,
+    /// This frame's sidebar width, side panel width, whether the side panel shows, and the
+    /// page's width (for `page_under`).
+    page_layout: (f32, f32, bool, f32),
     /// What the last frame showed, to notice the big player opening or closing.
     big_was: bool,
     /// The big player is growing or shrinking; both layers are drawn meanwhile.
@@ -1595,6 +1603,10 @@ impl AppView {
             big: false,
             big_side: now_playing::Side::Lyrics,
             big_opts: Default::default(),
+            #[cfg(debug_assertions)]
+            frames_until: None,
+            page_under: None,
+            page_layout: (0., 0., false, 0.),
             big_was: false,
             big_moving: false,
             immersive: false,
@@ -1886,6 +1898,8 @@ impl AppView {
 
     fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let _slow = bench::Slow::new("poll");
+        #[cfg(debug_assertions)]
+        let _part = e2e::Part::new("poll (between frames)");
         // A redraw costs the whole window, so poll asks for one only when something shown
         // changed (and once a second, for anything that follows the clock).
         let shown_before = shown_playback(&self.playback);
@@ -1911,7 +1925,11 @@ impl AppView {
         self.watch_sleep_timer();
         #[cfg(windows)]
         self.update_taskbar();
-        self.follow_video();
+        {
+            #[cfg(debug_assertions)]
+            let _part = e2e::Part::new("follow video (poll)");
+            self.follow_video();
+        }
         if let Some(item) = self.playback.current.as_mut()
             && item.track.artwork.is_none()
             && let Some(path) = self.art_override.get(&item.track.id)
@@ -3832,9 +3850,310 @@ fn shown_playback(p: &needle_core::audio::PlaybackState) -> impl PartialEq + use
     )
 }
 
+/// The page under the big player, as its own view (see `AppView::page_under_view`).
+pub struct PageUnder(WeakEntity<AppView>);
+
+impl Render for PageUnder {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.0
+            .update(cx, |app, cx| app.page_under(window, cx))
+            .unwrap_or_else(|_| div())
+    }
+}
+
+impl AppView {
+    /// The page under the big player (the sidebar, the page, the player at the foot), as its
+    /// own view. While the big player moves over it (DESIGN part 17) GPUI reuses its layout and
+    /// paint from the frame before the motion (the page does not change under it) instead of
+    /// building them again in every frame. At rest it is drawn each time, as the rest of the
+    /// window is.
+    fn page_under_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // Test builds: `NEEDLE_E2E_OLD_PAGE` draws it in the window's own view, as before (for
+        // the numbers and pictures before).
+        #[cfg(debug_assertions)]
+        if std::env::var_os("NEEDLE_E2E_OLD_PAGE").is_some() {
+            return div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(self.page_under(window, cx))
+                .into_any_element();
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = window;
+        let view = self
+            .page_under
+            .get_or_insert_with(|| {
+                let app = cx.entity().downgrade();
+                cx.new(|_| PageUnder(app))
+            })
+            .clone();
+        // At rest it is drawn afresh each frame, its layout and paint kept, so the motion's
+        // first frame reuses them too.
+        let moving = self.big_moving;
+        let view = AnyView::from(view)
+            .cached(StyleRefinement::default().size_full())
+            .fresh(!moving);
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(view)
+            .into_any_element()
+    }
+
+    /// What `PageUnder` draws.
+    fn page_under(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        #[cfg(debug_assertions)]
+        let _part = e2e::Part::new("page under");
+        let el = div().size_full().flex().flex_col();
+        let p = pal(cx);
+        let width = widgets::content_size(window).width;
+        let (sidebar, panel_width, show_panel, content_width) = self.page_layout;
+        // With Liquid Glass the system draws the cover behind the whole window instead.
+        let backdrop = if self.liquid() {
+            div().into_any_element()
+        } else {
+            self.page_backdrop(cx)
+        };
+        // macOS Liquid Glass: one surface (the system draws it, under Needle's
+        // layer), with the sidebar, the player, and the side panel floating on it;
+        // the player sits beside the sidebar, which runs the window's height.
+        let floating = self.floating();
+        let on_glass = self.on_glass();
+        // Windows and Linux glass: the page floats as a sheet, inset on every
+        // side, with the panes' corners.
+        let glass_sheet = self.floating_glass();
+        let sheet = div()
+            .id("sheet")
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .relative()
+            .flex()
+            .overflow_hidden()
+            // Elsewhere, the content surface: flush with the window's right edge
+            // and the player, one hairline and a rounded corner where it meets
+            // the sidebar and title bar, like Windows 11's own apps.
+            .when(!on_glass && !glass_sheet, |el| {
+                el.rounded_tl(px(if floating { 12. } else { 10. }))
+                    .bg(p.canvas)
+                    .border_t_1()
+                    .border_l_1()
+                    .border_color(if p.dark { p.line_soft } else { p.line })
+            })
+            .when(glass_sheet, |el| {
+                // A see-through page (Ambient, or Glass behind the page) has
+                // no shadow: GPUI would draw it under the page too.
+                let lift = if p.canvas.a > 0.95 {
+                    glass::Lift::Low
+                } else {
+                    glass::Lift::Flat
+                };
+                glass::edge(el.rounded(px(glass::MEDIUM)).bg(p.canvas), lift, cx)
+            })
+            .when(floating && !on_glass && !glass_sheet, |el| el.size_full())
+            // macOS Liquid Glass: the page is drawn under the glass, so the
+            // floating player shows the songs passing beneath it.
+            .when(on_glass, |el| el.size_full().under_glass())
+            .child(backdrop)
+            // With the side panel floating over the sheet, the page stops beside it
+            // (wide shelves would run on under it).
+            .map(|el| {
+                if floating && !on_glass && show_panel {
+                    el.child(
+                        div()
+                            .w(px(content_width))
+                            .h_full()
+                            .flex_shrink_0()
+                            .overflow_hidden()
+                            .child(self.main(content_width, window, cx)),
+                    )
+                } else {
+                    el.child(self.main(content_width, window, cx))
+                }
+            })
+            .when(show_panel && !floating, |el| {
+                el.child(self.panel(panel_width, window, cx))
+            })
+            // Windows and Linux: the page fades out under the title bar and
+            // under the floating player, not a hard cut.
+            .when(floating && !on_glass && !cfg!(target_os = "macos"), |el| {
+                el.children(self.scroll_edges(cx))
+            });
+        // The player at the bottom; or, with it in the title bar and the
+        // sidebar folded away, the search field there (unless hidden too).
+        let player_foot = !self.settings.layout.player_on_top;
+        let foot = if player_foot && floating && !on_glass {
+            // Needle 2.0: the Mac's floating bar, centred over the page's foot
+            // and clear of the side panel.
+            let room = f32::from(width) - sidebar - if show_panel { panel_width } else { 0. } - 40.;
+            Some(self.floating_player(room, cx).into_any_element())
+        } else if player_foot {
+            Some(
+                self.player_bar(if floating { width - px(sidebar) } else { width }, cx)
+                    .into_any_element(),
+            )
+        } else if !self.settings.layout.search_hidden
+            && !self.big
+            && self.settings.layout.sidebar_hidden
+        {
+            // Only with the sidebar folded away: the sidebar has the search
+            // field at its top. (Over the big player, the title bar has it.)
+            Some(self.search_strip(window, cx).into_any_element())
+        } else {
+            None
+        };
+        let row = div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .bg(p.back)
+            .when(sidebar > 0., |el| {
+                el.child(self.sidebar(sidebar, window, cx))
+            });
+        if floating && !on_glass {
+            // Needle 2.0 on Windows and Linux: the page is a sheet with one
+            // round corner; the side panel floats over its right side and the
+            // player over its foot, both frosted.
+            let (over, below) = if player_foot {
+                (foot, None)
+            } else {
+                (None, foot)
+            };
+            // With the player in the title bar, the line being sung sits right
+            // under it (at the foot, it is in the floating player): across the
+            // window, above the sidebar and the page, so both start at the same
+            // height, and on the title bar's own back layer, drawn once (in the
+            // page's column it was drawn over the row's: a darker band with
+            // glass and Ambient, whose back layer is see-through). Its line
+            // stays centred over the page.
+            let sung_top = if player_foot {
+                None
+            } else {
+                self.player_lyrics(sidebar, cx)
+            };
+            // On glass the sheet is inset, and the panel and the player keep
+            // to it.
+            let inset = if glass_sheet { PAGE_INSET } else { 0. };
+            el.children(sung_top).child(
+                row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .relative()
+                                .when(glass_sheet, |el| {
+                                    el.flex()
+                                        .pl(px(PAGE_INSET))
+                                        .pr(px(PAGE_INSET))
+                                        .pb(px(PAGE_INSET))
+                                })
+                                .child(sheet)
+                                .when(show_panel || self.panel_closing.is_some(), |el| {
+                                    el.child(
+                                        div()
+                                            .absolute()
+                                            .top(px(6. + inset))
+                                            .right(px(10. + inset))
+                                            .bottom(px(10. + inset))
+                                            .child(self.panel_pane(
+                                                panel_width,
+                                                show_panel,
+                                                window,
+                                                cx,
+                                            )),
+                                    )
+                                })
+                                .children(over.map(|player| {
+                                    div()
+                                        .absolute()
+                                        .left(px(inset))
+                                        .right(px(if show_panel {
+                                            panel_width + inset
+                                        } else {
+                                            inset
+                                        }))
+                                        .bottom(px(14. + inset))
+                                        .flex()
+                                        .justify_center()
+                                        .child(player)
+                                })),
+                        )
+                        .children(below),
+                ),
+            )
+        } else if floating {
+            // The page fills the column; the player floats over its foot (the
+            // page leaves room to scroll its end out from under it), and the side
+            // panel floats beside it.
+            let (over, below) = if player_foot {
+                (foot, None)
+            } else {
+                (None, foot)
+            };
+            el.child(
+                row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .flex()
+                                .child(div().flex_1().min_w_0().relative().child(sheet).children(
+                                    over.map(|player| {
+                                        div().absolute().left_0().right_0().bottom_0().child(player)
+                                    }),
+                                ))
+                                .when(show_panel, |el| {
+                                    el.child(self.panel_pane(panel_width, true, window, cx))
+                                }),
+                        )
+                        .children(below),
+                ),
+            )
+        } else {
+            // Lyrics under the player: at the foot, under it; with the player in
+            // the title bar, right under that.
+            let lyrics = self.player_lyrics(0., cx);
+            let (above, under) = if player_foot {
+                (None, lyrics)
+            } else {
+                (lyrics, None)
+            };
+            el.children(above)
+                .child(row.child(sheet))
+                .children(foot)
+                .children(under)
+        }
+    }
+}
+
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         motion::begin_frame();
+        // Test builds: the frame log (when a run asks for it).
+        #[cfg(debug_assertions)]
+        let _frame = e2e::FrameMark::new();
+        #[cfg(debug_assertions)]
+        let _part = e2e::Part::new("render");
+        #[cfg(debug_assertions)]
+        if self.frames_until.is_some_and(|t| Instant::now() < t) {
+            window.request_animation_frame();
+        }
         self.window_height = f32::from(widgets::content_size(window).height);
         let _slow = bench::Slow::new("render");
         // The artist pictures sweep looks only with online lookups and its setting on, and not
@@ -3921,12 +4240,7 @@ impl Render for AppView {
             - if show_panel { panel_width } else { 0. }
             - 1.
             - sheet_insets;
-        // With Liquid Glass the system draws the cover behind the whole window instead.
-        let backdrop = if self.liquid() {
-            div().into_any_element()
-        } else {
-            self.page_backdrop(cx)
-        };
+        self.page_layout = (sidebar, panel_width, show_panel, content_width);
         let grain = self.grain(window, cx);
         let ambient_layer = self.ambient_layer(window, cx);
         self.glide_lyrics(window, cx);
@@ -4262,249 +4576,7 @@ impl Render for AppView {
                         el.child(self.immersive_view(window, cx))
                     })
                     .when(!self.immersive && (!self.big || self.big_moving), |el| {
-                        // macOS Liquid Glass: one surface (the system draws it, under Needle's
-                        // layer), with the sidebar, the player, and the side panel floating on it;
-                        // the player sits beside the sidebar, which runs the window's height.
-                        let floating = self.floating();
-                        let on_glass = self.on_glass();
-                        // Windows and Linux glass: the page floats as a sheet, inset on every
-                        // side, with the panes' corners.
-                        let glass_sheet = self.floating_glass();
-                        let sheet = div()
-                            .id("sheet")
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .relative()
-                            .flex()
-                            .overflow_hidden()
-                            // Elsewhere, the content surface: flush with the window's right edge
-                            // and the player, one hairline and a rounded corner where it meets
-                            // the sidebar and title bar, like Windows 11's own apps.
-                            .when(!on_glass && !glass_sheet, |el| {
-                                el.rounded_tl(px(if floating { 12. } else { 10. }))
-                                    .bg(p.canvas)
-                                    .border_t_1()
-                                    .border_l_1()
-                                    .border_color(if p.dark { p.line_soft } else { p.line })
-                            })
-                            .when(glass_sheet, |el| {
-                                // A see-through page (Ambient, or Glass behind the page) has
-                                // no shadow: GPUI would draw it under the page too.
-                                let lift = if p.canvas.a > 0.95 {
-                                    glass::Lift::Low
-                                } else {
-                                    glass::Lift::Flat
-                                };
-                                glass::edge(el.rounded(px(glass::MEDIUM)).bg(p.canvas), lift, cx)
-                            })
-                            .when(floating && !on_glass && !glass_sheet, |el| el.size_full())
-                            // macOS Liquid Glass: the page is drawn under the glass, so the
-                            // floating player shows the songs passing beneath it.
-                            .when(on_glass, |el| el.size_full().under_glass())
-                            .child(backdrop)
-                            // With the side panel floating over the sheet, the page stops beside it
-                            // (wide shelves would run on under it).
-                            .map(|el| {
-                                if floating && !on_glass && show_panel {
-                                    el.child(
-                                        div()
-                                            .w(px(content_width))
-                                            .h_full()
-                                            .flex_shrink_0()
-                                            .overflow_hidden()
-                                            .child(self.main(content_width, window, cx)),
-                                    )
-                                } else {
-                                    el.child(self.main(content_width, window, cx))
-                                }
-                            })
-                            .when(show_panel && !floating, |el| {
-                                el.child(self.panel(panel_width, window, cx))
-                            })
-                            // Windows and Linux: the page fades out under the title bar and
-                            // under the floating player, not a hard cut.
-                            .when(floating && !on_glass && !cfg!(target_os = "macos"), |el| {
-                                el.children(self.scroll_edges(cx))
-                            });
-                        // The player at the bottom; or, with it in the title bar and the
-                        // sidebar folded away, the search field there (unless hidden too).
-                        let player_foot = !self.settings.layout.player_on_top;
-                        let foot = if player_foot && floating && !on_glass {
-                            // Needle 2.0: the Mac's floating bar, centred over the page's foot
-                            // and clear of the side panel.
-                            let room = f32::from(width)
-                                - sidebar
-                                - if show_panel { panel_width } else { 0. }
-                                - 40.;
-                            Some(self.floating_player(room, cx).into_any_element())
-                        } else if player_foot {
-                            Some(
-                                self.player_bar(
-                                    if floating { width - px(sidebar) } else { width },
-                                    cx,
-                                )
-                                .into_any_element(),
-                            )
-                        } else if !self.settings.layout.search_hidden
-                            && !self.big
-                            && self.settings.layout.sidebar_hidden
-                        {
-                            // Only with the sidebar folded away: the sidebar has the search
-                            // field at its top. (Over the big player, the title bar has it.)
-                            Some(self.search_strip(window, cx).into_any_element())
-                        } else {
-                            None
-                        };
-                        let row = div()
-                            .flex_1()
-                            .min_h_0()
-                            .flex()
-                            .bg(p.back)
-                            .when(sidebar > 0., |el| {
-                                el.child(self.sidebar(sidebar, window, cx))
-                            });
-                        if floating && !on_glass {
-                            // Needle 2.0 on Windows and Linux: the page is a sheet with one
-                            // round corner; the side panel floats over its right side and the
-                            // player over its foot, both frosted.
-                            let (over, below) = if player_foot {
-                                (foot, None)
-                            } else {
-                                (None, foot)
-                            };
-                            // With the player in the title bar, the line being sung sits right
-                            // under it (at the foot, it is in the floating player): across the
-                            // window, above the sidebar and the page, so both start at the same
-                            // height, and on the title bar's own back layer, drawn once (in the
-                            // page's column it was drawn over the row's: a darker band with
-                            // glass and Ambient, whose back layer is see-through). Its line
-                            // stays centred over the page.
-                            let sung_top = if player_foot {
-                                None
-                            } else {
-                                self.player_lyrics(sidebar, cx)
-                            };
-                            // On glass the sheet is inset, and the panel and the player keep
-                            // to it.
-                            let inset = if glass_sheet { PAGE_INSET } else { 0. };
-                            el.children(sung_top).child(
-                                row.child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_h_0()
-                                                .relative()
-                                                .when(glass_sheet, |el| {
-                                                    el.flex()
-                                                        .pl(px(PAGE_INSET))
-                                                        .pr(px(PAGE_INSET))
-                                                        .pb(px(PAGE_INSET))
-                                                })
-                                                .child(sheet)
-                                                .when(
-                                                    show_panel || self.panel_closing.is_some(),
-                                                    |el| {
-                                                        el.child(
-                                                            div()
-                                                                .absolute()
-                                                                .top(px(6. + inset))
-                                                                .right(px(10. + inset))
-                                                                .bottom(px(10. + inset))
-                                                                .child(self.panel_pane(
-                                                                    panel_width,
-                                                                    show_panel,
-                                                                    window,
-                                                                    cx,
-                                                                )),
-                                                        )
-                                                    },
-                                                )
-                                                .children(over.map(|player| {
-                                                    div()
-                                                        .absolute()
-                                                        .left(px(inset))
-                                                        .right(px(if show_panel {
-                                                            panel_width + inset
-                                                        } else {
-                                                            inset
-                                                        }))
-                                                        .bottom(px(14. + inset))
-                                                        .flex()
-                                                        .justify_center()
-                                                        .child(player)
-                                                })),
-                                        )
-                                        .children(below),
-                                ),
-                            )
-                        } else if floating {
-                            // The page fills the column; the player floats over its foot (the
-                            // page leaves room to scroll its end out from under it), and the side
-                            // panel floats beside it.
-                            let (over, below) = if player_foot {
-                                (foot, None)
-                            } else {
-                                (None, foot)
-                            };
-                            el.child(
-                                row.child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_h_0()
-                                                .flex()
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .relative()
-                                                        .child(sheet)
-                                                        .children(over.map(|player| {
-                                                            div()
-                                                                .absolute()
-                                                                .left_0()
-                                                                .right_0()
-                                                                .bottom_0()
-                                                                .child(player)
-                                                        })),
-                                                )
-                                                .when(show_panel, |el| {
-                                                    el.child(self.panel_pane(
-                                                        panel_width,
-                                                        true,
-                                                        window,
-                                                        cx,
-                                                    ))
-                                                }),
-                                        )
-                                        .children(below),
-                                ),
-                            )
-                        } else {
-                            // Lyrics under the player: at the foot, under it; with the player in
-                            // the title bar, right under that.
-                            let lyrics = self.player_lyrics(0., cx);
-                            let (above, under) = if player_foot {
-                                (None, lyrics)
-                            } else {
-                                (lyrics, None)
-                            };
-                            el.children(above)
-                                .child(row.child(sheet))
-                                .children(foot)
-                                .children(under)
-                        }
+                        el.child(self.page_under_view(window, cx))
                     })
                     .children(big_over_page),
             )

@@ -57,6 +57,7 @@ fn placeholder(name: &str) -> bool {
 /// is read again.
 pub(super) fn forget_pictures(paths: Vec<String>, cx: &mut App) {
     for path in paths {
+        super::thumbs::forget_found(&path);
         cx.remove_asset::<gpui::ImgResourceLoader>(&gpui::Resource::Path(Path::new(&path).into()));
     }
 }
