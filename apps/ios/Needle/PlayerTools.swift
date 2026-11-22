@@ -209,11 +209,16 @@ struct SpeedSheet: View {
     var body: some View {
         let colors = store.colors
         let tempo = store.tempo
-        let available = tempo.available
+        // The song playing now cannot have it (an outside player's song): it rests, with the
+        // one quiet line, and comes back with the next song that can use it.
+        let rest = store.restLine(.speed)
+        let available = tempo.available && rest == nil
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Speed and pitch").font(.needle(.title2).weight(.bold))
-                if !available {
+                if let rest {
+                    Text(rest).font(.needle(.subheadline)).foregroundStyle(.secondary)
+                } else if !available {
                     Text("Off for this output, so the sound stays untouched.").font(.needle(.subheadline)).foregroundStyle(.secondary)
                 }
                 HStack {

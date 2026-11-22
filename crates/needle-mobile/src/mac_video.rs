@@ -21,9 +21,14 @@ impl Needle {
     pub fn playing_video_json(&self) -> Result<String> {
         let state = self.player.state();
         let track = state.current.as_ref().map(|c| &c.track);
-        let other = track
-            .and_then(video::other_version)
-            .map(|o| json!({ "is_video": video::is_video(&o), "title": o.title }));
+        let other = track.and_then(video::other_version).map(|o| {
+            json!({
+                "is_video": video::is_video(&o),
+                "title": o.title,
+                // The picture to show at once at the press (DESIGN part 17).
+                "still": track.and_then(video::other_still).unwrap_or_default(),
+            })
+        });
         let value = json!({
             "is_video": track.is_some_and(video::is_video),
             "picture": track.and_then(video::picture_for),

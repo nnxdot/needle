@@ -107,6 +107,10 @@ pub struct CatalogueIds {
     /// video so a restored queue or a later run still shows it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub song_cover: String,
+    /// A song's music video's wide picture (its still), kept with the song: shown at once at a
+    /// Song | Video switch, also after a restart.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub other_picture: String,
 }
 
 impl CatalogueIds {
@@ -122,6 +126,7 @@ impl CatalogueIds {
             (&mut self.web_url, &newer.web_url),
             (&mut self.song_title, &newer.song_title),
             (&mut self.song_cover, &newer.song_cover),
+            (&mut self.other_picture, &newer.other_picture),
         ] {
             if !new.is_empty() {
                 own.clone_from(new);

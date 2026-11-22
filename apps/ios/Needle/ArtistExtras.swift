@@ -287,8 +287,15 @@ struct ArtistsView: View {
                 .frame(width: 52, height: 52).clipShape(.circle)
             VStack(alignment: .leading, spacing: 2) {
                 Text(isPlaceholderArtist(artist.name) ? unknownArtist : artist.name).lineLimit(1)
-                Text(count(Int(artist.albums), "album") + " · " + count(Int(artist.songs), "song"))
-                    .font(.needle(.subheadline)).foregroundStyle(.secondary)
+                HStack(spacing: 4) {
+                    // Where all their songs are from, when that is one source (Apple Music, a
+                    // plugin): the mark, as on a song's row.
+                    if store.app.serverMark, let source = store.streaming.index.of(artist: artist) {
+                        SourceMark(source: source, size: 11)
+                    }
+                    Text(count(Int(artist.albums), "album") + " · " + count(Int(artist.songs), "song"))
+                }
+                .font(.needle(.subheadline)).foregroundStyle(.secondary)
             }
         }
         return Group {
