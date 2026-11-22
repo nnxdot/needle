@@ -802,6 +802,9 @@ pub struct AppView {
     big_side: now_playing::Side,
     /// The big player's own choices (Buttons, Song format) and its More pane.
     big_opts: big_card::Options,
+    /// Test builds: draw every frame until then (the frame log's steady run).
+    #[cfg(debug_assertions)]
+    frames_until: Option<Instant>,
     /// What the last frame showed, to notice the big player opening or closing.
     big_was: bool,
     /// The big player is growing or shrinking; both layers are drawn meanwhile.
@@ -1595,6 +1598,8 @@ impl AppView {
             big: false,
             big_side: now_playing::Side::Lyrics,
             big_opts: Default::default(),
+            #[cfg(debug_assertions)]
+            frames_until: None,
             big_was: false,
             big_moving: false,
             immersive: false,
@@ -1886,6 +1891,8 @@ impl AppView {
 
     fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let _slow = bench::Slow::new("poll");
+        #[cfg(debug_assertions)]
+        let _part = e2e::Part::new("poll (between frames)");
         // A redraw costs the whole window, so poll asks for one only when something shown
         // changed (and once a second, for anything that follows the clock).
         let shown_before = shown_playback(&self.playback);
@@ -1911,7 +1918,11 @@ impl AppView {
         self.watch_sleep_timer();
         #[cfg(windows)]
         self.update_taskbar();
-        self.follow_video();
+        {
+            #[cfg(debug_assertions)]
+            let _part = e2e::Part::new("follow video (poll)");
+            self.follow_video();
+        }
         if let Some(item) = self.playback.current.as_mut()
             && item.track.artwork.is_none()
             && let Some(path) = self.art_override.get(&item.track.id)
@@ -3835,6 +3846,15 @@ fn shown_playback(p: &needle_core::audio::PlaybackState) -> impl PartialEq + use
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         motion::begin_frame();
+        // Test builds: the frame log (when a run asks for it).
+        #[cfg(debug_assertions)]
+        let _frame = e2e::FrameMark::new();
+        #[cfg(debug_assertions)]
+        let _part = e2e::Part::new("render");
+        #[cfg(debug_assertions)]
+        if self.frames_until.is_some_and(|t| Instant::now() < t) {
+            window.request_animation_frame();
+        }
         self.window_height = f32::from(widgets::content_size(window).height);
         let _slow = bench::Slow::new("render");
         // The artist pictures sweep looks only with online lookups and its setting on, and not
@@ -4262,6 +4282,8 @@ impl Render for AppView {
                         el.child(self.immersive_view(window, cx))
                     })
                     .when(!self.immersive && (!self.big || self.big_moving), |el| {
+                        #[cfg(debug_assertions)]
+                        let _part = e2e::Part::new("page under");
                         // macOS Liquid Glass: one surface (the system draws it, under Needle's
                         // layer), with the sidebar, the player, and the side panel floating on it;
                         // the player sits beside the sidebar, which runs the window's height.

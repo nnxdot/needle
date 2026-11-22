@@ -117,7 +117,46 @@ pub fn for_square(path: &str, size: f32) -> Option<PathBuf> {
 /// The edge's mark for a square copy.
 const SQUARE: u32 = 1 << 31;
 
+/// What a cover's copy was found to be, by (picture, pixels wanted, square), and when. The
+/// drawing thread asks for each cover in every frame, and finding it reads the disk (the
+/// picture's header, its date, the copy's file): about 80 covers on Home were 80 file opens a
+/// frame. A found copy is taken again for `FOUND_FOR` with no disk work; a copy still being
+/// made is not kept, so it is looked for again until it is there.
+type Found = HashMap<(String, u32, bool), (std::time::Instant, PathBuf)>;
+static FOUND: Mutex<Option<Found>> = Mutex::new(None);
+const FOUND_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
 fn copy_for(path: &str, size: f32, square: bool) -> Option<PathBuf> {
+    let wanted = (size * f32::from_bits(SCALE.load(Ordering::Relaxed))).ceil() as u32;
+    let key = (path.to_string(), wanted, square);
+    {
+        let found = FOUND.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some((at, file)) = found.as_ref().and_then(|f| f.get(&key))
+            && at.elapsed() < FOUND_FOR
+        {
+            return Some(file.clone());
+        }
+    }
+    let out = find_copy(path, size, square);
+    if let Some(file) = &out {
+        let mut found = FOUND.lock().unwrap_or_else(|p| p.into_inner());
+        let found = found.get_or_insert_with(Default::default);
+        if found.len() > 8000 {
+            found.clear();
+        }
+        found.insert(key, (std::time::Instant::now(), file.clone()));
+    }
+    out
+}
+
+/// Forget what was found for `path` (its cover changed, or a copy of it was just made).
+pub fn forget_found(path: &str) {
+    if let Some(found) = FOUND.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+        found.retain(|k, _| k.0 != path);
+    }
+}
+
+fn find_copy(path: &str, size: f32, square: bool) -> Option<PathBuf> {
     let Some(thumbs) = THUMBS.get() else {
         return Some(PathBuf::from(path));
     };

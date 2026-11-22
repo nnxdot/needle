@@ -36,6 +36,15 @@ opt-level = 3
 lto = "thin"
 strip = "debuginfo"
 
+# Frame-time checks: optimized as a release, with the debug-only test driver and frame log in
+# (cargo build --profile measure). Not for shipping.
+[profile.measure]
+inherits = "release"
+debug-assertions = true
+lto = false
+codegen-units = 16
+incremental = true
+
 # Pure-Rust Opus decoder with a faster MDCT FFT; see THIRD-PARTY-NOTICES.md.
 [patch.crates-io]
 opus-decoder = { path = "third-party/patched/opus-decoder-0.1.1" }

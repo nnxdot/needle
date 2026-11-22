@@ -1951,6 +1951,270 @@ async fn pages_run(
 /// The switch's checks (made-up plugin): `NEEDLE_E2E_SWITCH` = "made-up" (the same length,
 /// another length, a second press before and in the blend, a refused other version) or
 /// "real:<words>" (one song that has a video: to Video and back, once each).
+/// The frame log (test builds): when each frame began to be built, and how long building it
+/// took (the app's own part; the toolkit's layout and paint come after it), while a run asks.
+pub static FRAMES: std::sync::Mutex<Option<Vec<(Instant, Duration)>>> = std::sync::Mutex::new(None);
+
+/// Test builds: how long each part of a frame's build took, summed over a motion (name:
+/// total ms, longest ms, times), while the frame log runs.
+pub static PARTS: std::sync::Mutex<Option<std::collections::BTreeMap<&'static str, (f64, f64, u32)>>> =
+    std::sync::Mutex::new(None);
+
+/// Times one part of a frame's build until dropped (only while the frame log runs).
+pub struct Part(&'static str, Option<Instant>);
+
+impl Part {
+    pub fn new(name: &'static str) -> Self {
+        let on = FRAMES.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+        Self(name, on.then(Instant::now))
+    }
+}
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        let Some(began) = self.1 else { return };
+        let ms = began.elapsed().as_secs_f64() * 1000.;
+        let mut parts = PARTS.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = parts.get_or_insert_with(Default::default).entry(self.0).or_default();
+        entry.0 += ms;
+        entry.1 = entry.1.max(ms);
+        entry.2 += 1;
+    }
+}
+
+fn parts_take() -> String {
+    let parts = PARTS.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+    parts
+        .iter()
+        .map(|(name, (total, longest, n))| format!("{name} {:.1}/{longest:.1} ms", total / (*n).max(1) as f64))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Marks one frame when dropped (at the end of the root's render).
+pub struct FrameMark(Instant);
+
+impl FrameMark {
+    pub fn new() -> Self {
+        Self(Instant::now())
+    }
+}
+
+impl Drop for FrameMark {
+    fn drop(&mut self) {
+        frame_mark(self.0);
+    }
+}
+
+pub fn frame_mark(began: Instant) {
+    if let Some(frames) = FRAMES.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        frames.push((began, began.elapsed()));
+    }
+}
+
+fn frames_start() {
+    *FRAMES.lock().unwrap_or_else(|e| e.into_inner()) = Some(vec![]);
+}
+
+fn frames_take() -> Vec<(Instant, Duration)> {
+    FRAMES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .unwrap_or_default()
+}
+
+/// One motion's frames from the press: the first frame's wait, each frame's time (from one
+/// frame's start to the next), the worst, how many took over 2 frame times, and the longest
+/// build of the app's own part.
+fn frame_report(name: &str, pressed: Instant, frames: &[(Instant, Duration)], frame_ms: f64) -> String {
+    let starts: Vec<f64> = frames
+        .iter()
+        .map(|(at, _)| at.duration_since(pressed).as_secs_f64() * 1000.)
+        .collect();
+    let first = starts.first().copied().unwrap_or(f64::NAN);
+    let gaps: Vec<f64> = starts.windows(2).map(|w| w[1] - w[0]).collect();
+    let worst = gaps.iter().copied().fold(0., f64::max);
+    let over = gaps.iter().filter(|g| **g > 2. * frame_ms).count();
+    let over_60 = gaps.iter().filter(|g| **g > 33.4).count();
+    let build = frames
+        .iter()
+        .map(|(_, d)| d.as_secs_f64() * 1000.)
+        .fold(0., f64::max);
+    let list: Vec<String> = gaps.iter().map(|g| format!("{g:.0}")).collect();
+    format!(
+        "{name}: first frame {first:.1} ms after the press, {} frames, worst {worst:.1} ms, over 2 frame times ({:.1} ms): {over}, over 33.4 ms (2 frames at 60 Hz): {over_60}, longest build {build:.1} ms; frames: [{}]",
+        frames.len(),
+        2. * frame_ms,
+        list.join(" ")
+    )
+}
+
+/// The big player's opening and closing (DESIGN part 17), frame by frame, for each case.
+async fn fast_run(
+    view: &View,
+    cx: &mut AsyncWindowContext,
+    dir: &std::path::Path,
+    songs: &[CatalogueSong],
+    videos: &[catalogue::CatalogueVideo],
+) {
+    if let Some((sw, sh)) = std::env::var("NEEDLE_E2E_SIZE").ok().and_then(|s| {
+        let (w, h) = s.split_once('x')?;
+        Some((w.trim().parse::<f32>().ok()?, h.trim().parse::<f32>().ok()?))
+    }) {
+        let _ = view.update_in(cx, |_, window, _| {
+            window.resize(gpui::size(gpui::px(sw), gpui::px(sh)))
+        });
+        sleep(cx, 1.).await;
+    }
+    // The display's frame time, from a steady run of frames.
+    frames_start();
+    let _ = view.update(cx, |v, cx| {
+        v.frames_until = Some(Instant::now() + Duration::from_millis(600));
+        cx.notify();
+    });
+    sleep(cx, 0.8).await;
+    let steady = frames_take();
+    let mut gaps: Vec<f64> = steady
+        .windows(2)
+        .map(|w| w[1].0.duration_since(w[0].0).as_secs_f64() * 1000.)
+        .filter(|g| *g > 2.)
+        .collect();
+    gaps.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    // The display's own frame time when given (NEEDLE_E2E_FRAME_MS: a test window off the
+    // screens is not paced by it), else the steady run's.
+    let frame_ms = std::env::var("NEEDLE_E2E_FRAME_MS")
+        .ok()
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or_else(|| gaps.get(gaps.len() / 2).copied().unwrap_or(16.7).max(4.));
+    log(dir, format!("frame time: {frame_ms:.2} ms"));
+    let library_song = view
+        .update(cx, |v, _| {
+            v.library
+                .find("Tide Shape", 5)
+                .ok()
+                .and_then(|f| f.songs.into_iter().next())
+                .or_else(|| v.library.find("Opening", 5).ok().and_then(|f| f.songs.into_iter().next()))
+        })
+        .ok()
+        .flatten();
+    let source_song = songs.iter().find(|s| s.video_id.is_empty()).cloned();
+    let video = videos.iter().position(|v| v.id == "v1").map(|i| videos[i..=i].to_vec());
+    // One press, then frames until the motion ends (and a little after).
+    async fn motion(
+        view: &View,
+        cx: &mut AsyncWindowContext,
+        dir: &std::path::Path,
+        name: &str,
+        open: bool,
+        frame_ms: f64,
+    ) {
+        sleep(cx, 0.6).await;
+        // A click, as a real press is (a key opens it with no motion).
+        super::motion::mouse_started();
+        frames_start();
+        gpui::frame_log_phase(name);
+        let pressed = Instant::now();
+        let _ = view.update(cx, |v, cx| {
+            v.big = open;
+            cx.notify();
+        });
+        sleep(cx, 0.08).await;
+        let _ = wait(view, cx, Duration::from_secs(3), |v, _| (!v.big_moving).then_some(())).await;
+        // The frames of the motion: up to its end (the next frame after it is drawn idle).
+        let ended = Instant::now();
+        sleep(cx, 0.15).await;
+        gpui::frame_log_phase("idle");
+        let frames: Vec<_> = frames_take()
+            .into_iter()
+            .filter(|(at, _)| *at <= ended)
+            .collect();
+        log(dir, frame_report(name, pressed, &frames, frame_ms));
+        log(dir, format!("  parts (mean/longest): {}", parts_take()));
+    }
+    let cases: [(&str, bool, bool); 4] = [
+        ("card", false, false),
+        ("immersive", true, false),
+        ("card, pane open", false, true),
+        ("immersive, pane open", true, true),
+    ];
+    for (what, item) in [("file song", 0), ("source song", 1), ("video", 2)] {
+        let started = view
+            .update(cx, |v, _| match item {
+                0 => library_song.clone().map(|t| v.play_tracks(vec![t], "From the test")).is_some(),
+                1 => source_song
+                    .clone()
+                    .map(|s| v.play_catalogue(std::slice::from_ref(&s), 0, "From the test"))
+                    .is_some(),
+                _ => video.clone().map(|l| v.play_videos(&l, 0, "From the test")).is_some(),
+            })
+            .unwrap_or(false);
+        if !started {
+            log(dir, format!("{what}: none in the test data"));
+            continue;
+        }
+        let _ = wait(view, cx, Duration::from_secs(20), |v, _| {
+            (v.playback.playing && v.playback.position > 0.5).then_some(())
+        })
+        .await;
+        if item == 2 {
+            let _ = wait(view, cx, Duration::from_secs(15), |v, _| {
+                (v.video.frames_shown > 10).then_some(())
+            })
+            .await;
+        }
+        for (case, immersive, pane) in cases {
+            let _ = view.update(cx, |v, cx| {
+                v.settings.immersive_cover = immersive;
+                v.big_side = if pane {
+                    super::now_playing::Side::Lyrics
+                } else {
+                    super::now_playing::Side::None
+                };
+                cx.notify();
+            });
+            motion(view, cx, dir, &format!("{what}, {case}, open"), true, frame_ms).await;
+            motion(view, cx, dir, &format!("{what}, {case}, close"), false, frame_ms).await;
+        }
+        // Full screen in and out (from the big player).
+        let _ = view.update(cx, |v, cx| {
+            v.settings.immersive_cover = false;
+            v.big_side = super::now_playing::Side::None;
+            v.big = true;
+            cx.notify();
+        });
+        sleep(cx, 1.).await;
+        for on in [true, false] {
+            frames_start();
+            let pressed = Instant::now();
+            super::motion::mouse_started();
+            let _ = view.update_in(cx, |v, window, cx| v.set_immersive(on, window, cx));
+            sleep(cx, 1.).await;
+            let ended = Instant::now();
+            sleep(cx, 0.2).await;
+            let frames: Vec<_> = frames_take()
+                .into_iter()
+                .filter(|(at, _)| *at <= ended)
+                .collect();
+            log(
+                dir,
+                frame_report(
+                    &format!("{what}, full screen {}", if on { "in" } else { "out" }),
+                    pressed,
+                    &frames,
+                    frame_ms,
+                ),
+            );
+        }
+        let _ = view.update(cx, |v, cx| {
+            v.big = false;
+            cx.notify();
+        });
+        sleep(cx, 0.6).await;
+    }
+    let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
+}
+
 /// Where Search's rows and heads were last drawn (their top, in window pixels), while a run
 /// asks (`search_arrive_run`): for "nothing jumps".
 pub static PLACES: std::sync::Mutex<Option<std::collections::HashMap<String, f32>>> =
@@ -2166,6 +2430,10 @@ async fn switch_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::P
     }
     if plan == "time-text" {
         time_text_run(view, cx, dir, &songs).await;
+        return;
+    }
+    if plan == "fast" {
+        fast_run(view, cx, dir, &songs, &videos).await;
         return;
     }
     if let Some(mode) = plan.strip_prefix("player") {

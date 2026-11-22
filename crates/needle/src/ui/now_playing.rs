@@ -222,9 +222,15 @@ impl AppView {
 
     pub(super) fn big_player(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         use super::big_card::{COLUMN, PANE};
+        #[cfg(debug_assertions)]
+        let _part = super::e2e::Part::new("big player");
         self.load_big_options();
         let p = pal(cx);
+        #[cfg(debug_assertions)]
+        let look_part = super::e2e::Part::new("colours (now_look)");
         let look = self.now_look();
+        #[cfg(debug_assertions)]
+        drop(look_part);
         let tint = look.as_ref().map(|l| l.vivid);
         let size = super::widgets::content_size(window);
         let (w, h) = (f32::from(size.width), f32::from(size.height));
@@ -282,6 +288,8 @@ impl AppView {
             })
             .flatten()
             .map(|path| {
+                #[cfg(debug_assertions)]
+                let _part = super::e2e::Part::new("immersive cover");
                 (
                     top_cover(
                         &path,
@@ -352,9 +360,13 @@ impl AppView {
         // Settings › Appearance › Video glow: the playing video far out of focus, in the
         // backdrop's place, under the same veil.
         let backdrop_opacity = if p.dark { 0.85 } else { 0.55 };
+        #[cfg(debug_assertions)]
+        let glow_part = super::e2e::Part::new("video glow");
         let glow = plain
             .then(|| self.video_glow_layer(w, h, backdrop_opacity, window, cx))
             .flatten();
+        #[cfg(debug_assertions)]
+        drop(glow_part);
         let backdrop = match &glow {
             Some((_, true)) => None,
             _ => backdrop,
@@ -362,6 +374,8 @@ impl AppView {
         // The picture's place: the pane (a window too narrow for both), the video, the look's
         // stage, the card; on an immersive cover, room (the cover is behind).
         let pane_in_picture = side != Side::None && !pane_beside;
+        #[cfg(debug_assertions)]
+        let picture_part = super::e2e::Part::new("picture");
         let picture: AnyElement = if pane_in_picture {
             // The picture's room, as wide as the column.
             let room = (h - title_h - below - 16.).max(150.);
@@ -454,6 +468,10 @@ impl AppView {
                 .children(fade_out)
                 .into_any_element()
         };
+        #[cfg(debug_assertions)]
+        drop(picture_part);
+        #[cfg(debug_assertions)]
+        let column_part = super::e2e::Part::new("column");
         let shift = self.column_shift(pane_beside, area_w / 2., window, cx);
         let column = div()
             .relative()
@@ -488,6 +506,10 @@ impl AppView {
             .child(self.big_seek(col, cx))
             .child(self.big_buttons(col, cx))
             .child(self.big_tools(cx));
+        #[cfg(debug_assertions)]
+        drop(column_part);
+        #[cfg(debug_assertions)]
+        let _pane_part = super::e2e::Part::new("pane");
         let pane = pane_beside.then(|| {
             motion::fade(
                 div()
