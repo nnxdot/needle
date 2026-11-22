@@ -972,6 +972,34 @@ mod tests {
         );
     }
 
+    /// "Get ready" for a song's video keeps the video's picture link too (its source's one
+    /// answer carries it): the app can make its picture engine ready before the press, and no
+    /// request more is made for it.
+    #[test]
+    fn get_ready_keeps_the_videos_picture_link() {
+        let _shape = video::shape_lock();
+        video::set_shape(video::Shape::Apart);
+        let (mut s, _output) = real_time(setup());
+        s.rig.worker.switch.links = Some(s.links.clone());
+        let (song, _) = pair_items_as("29", 30.);
+        s.rig.run(Command::PlayAt(vec![song.clone()], 0));
+        until_active(&mut s, &song.track.id);
+        let other = video::other_version(&song.track).unwrap();
+        assert!(
+            video::picture_for(&other).is_none(),
+            "nothing before get ready"
+        );
+        s.rig.run(Command::ReadyOther);
+        let pair = s.pair.clone();
+        s.rig
+            .until("the link", move |_| pair.given.load(Ordering::SeqCst) == 1);
+        let picture = video::picture_for(&other).expect("its picture link");
+        assert!(picture.url.contains("/picture/v29"), "{}", picture.url);
+        tick_for(&mut s, 100);
+        assert_eq!(s.pair.given.load(Ordering::SeqCst), 1, "one request");
+        video::set_shape(video::Shape::None);
+    }
+
     /// A press turned round at once, then a press again: the link got ready serves both (the
     /// source is not asked again for a link it gave a moment ago).
     #[test]

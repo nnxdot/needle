@@ -145,6 +145,13 @@ pub struct OtherVersion {
     /// "" while it is not known (keep what shows until the live frame). Load it ahead.
     #[uniffi(default = "")]
     pub still: String,
+    /// The video's picture link (with its headers and expiry, as `Playback.picture`), once
+    /// `ready_other_version` has run: for the app's picture engine to read the header and the
+    /// index before the press (DESIGN part 17: at most 2 small requests, while the full player
+    /// is in view). `None` for the song, or before get-ready. A refused or old one:
+    /// `fresh_picture`.
+    #[uniffi(default = None)]
+    pub picture: Option<PictureLink>,
 }
 
 /// The clock a video's picture follows: `position` (seconds) was true at host time `at_ns`,
@@ -185,8 +192,9 @@ pub trait ClockListener: Send + Sync {
     fn changed(&self, clock: PlaybackClock);
 }
 
-/// The video whose picture the app shows now: the playing item when it is a video, else the
-/// video a switch gets ready (the song still plays).
+/// The video whose picture the app shows or makes ready now: the playing item when it is a
+/// video, else the video a switch gets ready (the song still plays), else the playing song's
+/// video (`OtherVersion.picture`, before any press).
 pub(crate) fn picture_item(
     state: &needle_core::audio::PlaybackState,
 ) -> Option<needle_core::model::Track> {
@@ -195,14 +203,20 @@ pub(crate) fn picture_item(
         .filter(|t| video::is_video(t))
         .or(state.switch_other.as_ref().filter(|t| video::is_video(t)))
         .cloned()
+        .or_else(|| {
+            current
+                .and_then(video::other_version)
+                .filter(video::is_video)
+        })
 }
 
 /// The other version of a track, for the bridges.
 pub(crate) fn other_of(track: &needle_core::model::Track) -> Option<OtherVersion> {
     video::other_version(track).map(|other| OtherVersion {
         is_video: video::is_video(&other),
-        title: other.title,
+        picture: video::picture_for(&other).map(Into::into),
         still: video::other_still(track).unwrap_or_default(),
+        title: other.title,
     })
 }
 
@@ -256,7 +270,8 @@ impl Needle {
 
     /// A fresh picture link for the video whose picture the app shows: the playing video, or,
     /// while a switch into a video gets ready (the song still plays), that video
-    /// (`Playback.switch_picture`). Ask when the old link expired, or (`refused`) when the server
+    /// (`Playback.switch_picture`), or, before any press, the playing song's video
+    /// (`Playback.other_version.picture`). Ask when the old link expired, or (`refused`) when the server
     /// refused it. After a refusal one fresh link is given; a second refusal fails with a plain
     /// line (the sound plays on). The fresh link also comes in `Playback.picture` /
     /// `switch_picture`. `None` when no video's picture is shown now. Asks the source: call off

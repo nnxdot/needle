@@ -614,3 +614,56 @@ fn the_still_for_a_press_reaches_the_app() {
     assert!(other.is_video);
     assert_eq!(other.still, "https://pictures.example/vst1.jpg");
 }
+
+/// The other version's picture link is in the app's hands once "get ready" kept it (no request
+/// more), on `other_version.picture`; before any press `fresh_picture` is for that video.
+#[test]
+fn the_other_versions_picture_is_there_after_get_ready() {
+    use needle_core::audio::PlaybackState;
+    let fake = Fake {
+        id: "bridge-ready-picture",
+        wait: Duration::ZERO,
+        fails: false,
+    };
+    let mut song = fake.song("rp1");
+    song.video_id = "vrp1".into();
+    let track = core::song_track(&song);
+    needle_core::video::set_shape(needle_core::video::Shape::Apart);
+    let before = crate::video::other_of(&track).unwrap();
+    assert!(before.picture.is_none(), "nothing before get ready");
+    // What get ready's one answer keeps.
+    needle_core::video::keep(
+        "bridge-ready-picture",
+        "vrp1",
+        &needle_core::video::VideoLinks {
+            id: "vrp1".into(),
+            picture: Some(needle_core::video::PictureLink {
+                url: "http://127.0.0.1:9/picture-vrp1.mp4".into(),
+                headers: vec![("Referer".into(), "x".into())],
+                expires_at: Some(2_000_000_000),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    let after = crate::video::other_of(&track).unwrap();
+    needle_core::video::set_shape(needle_core::video::Shape::None);
+    let picture = after.picture.expect("its picture link");
+    assert_eq!(picture.url, "http://127.0.0.1:9/picture-vrp1.mp4");
+    assert_eq!(picture.expires_at, Some(2_000_000_000));
+    assert_eq!(picture.headers[0].name, "Referer");
+    // Before any press, a fresh link is for the playing song's video.
+    let state = PlaybackState {
+        current: Some(QueueItem {
+            track: track.clone(),
+            reason: String::new(),
+        }),
+        ..Default::default()
+    };
+    let item = crate::video::picture_item(&state).expect("the song's video");
+    assert!(needle_core::video::is_video(&item));
+    assert_eq!(
+        needle_core::video::video_of(&item),
+        Some(("bridge-ready-picture".to_string(), "vrp1".to_string()))
+    );
+}
