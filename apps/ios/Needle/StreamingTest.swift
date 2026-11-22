@@ -550,8 +550,11 @@ final class FrameWatch {
         @objc func tick(_ link: CADisplayLink) { MainActor.assumeIsolated { watch?.tick(link) } }
     }
 
-    func begin(_ name: String) {
+    @ObservationIgnored private var length: CFTimeInterval = 1
+
+    func begin(_ name: String, seconds: CFTimeInterval = 1) {
         guard CommandLine.arguments.contains("-frame-watch") else { return }
+        length = seconds
         link?.invalidate()
         let t = Target()
         t.watch = self
@@ -577,7 +580,7 @@ final class FrameWatch {
             if gap > 2 * max(budget, 1.0 / 120) { long += 1 }
         }
         last = now
-        if now - start >= 1.0 {
+        if now - start >= length {
             link.invalidate()
             self.link = nil
             let line = String(format: "%@: worst %.0f ms, %d of %d frames over two frame times (frame %.1f ms)",

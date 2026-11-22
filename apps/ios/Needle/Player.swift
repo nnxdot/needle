@@ -32,7 +32,11 @@ struct MiniPlayer: View {
                             }
                         }
                     VStack(alignment: .leading, spacing: 0) {
-                        Text(song?.shown ?? "Not Playing").font(.needle(.subheadline).weight(.semibold)).lineLimit(1)
+                        HStack(spacing: 5) {
+                            Text(song?.shown ?? "Not Playing").font(.needle(.subheadline).weight(.semibold)).lineLimit(1)
+                            // A music video: its song's cover here, and the small sign.
+                            if song?.signsVideo == true { VideoSign() }
+                        }
                         if placement != .inline, let song {
                             if store.app.miniPlayerLyrics, !lines.isEmpty {
                                 MiniLyricLine(lines: lines)
@@ -1037,7 +1041,10 @@ private struct QueueList: View {
                                 Artwork(path: song.cover, seed: song.album + song.artist, size: 150)
                                     .frame(width: 50, height: 50).clipShape(.soft(Corner.cover))
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(song.title).lineLimit(1)
+                                    HStack(spacing: 6) {
+                                        Text(song.shown).lineLimit(1)
+                                        if song.signsVideo { VideoSign(tint: .white.opacity(0.7)) }
+                                    }
                                     Text(song.artist).font(.needle(.subheadline)).foregroundStyle(.secondary).lineLimit(1)
                                 }
                                 Spacer()

@@ -72,12 +72,27 @@ struct NowPlayingView: View {
         return pendingLoop ?? []
     }
 
-    /// The look chosen in More: the cover, a turning record, the lyrics, or the visualizer.
+    /// The look chosen in More: the cover, a turning record, the lyrics, or the visualizer; and
+    /// "video" by itself while a video's picture shows (or a switch into one is on its way),
+    /// unless the listener chose another look for this video. The look setting is never changed.
     private var look: String {
+        if stageOn { return "video" }
         let chosen = store.choices.bigLook
         if chosen == "lyrics" && !hasLyrics { return "cover" }
         return ["cover", "record", "lyrics", "visualizer"].contains(chosen) ? chosen : "cover"
     }
+
+    /// The player's place for the picture shows the Video look.
+    private var stageOn: Bool { VideoShow.shared.stageOn(store.playback) }
+
+    /// The immersive cover stays under a video until its still, its last frame, or its live
+    /// frame can take its place (nothing of the video known yet: no black, no empty room).
+    private func coverStays(_ song: Song?) -> Bool {
+        stageOn && store.app.immersiveCover && VideoShow.shared.under(song).isNone && !VideoShow.shared.live(store.playback)
+    }
+
+    /// The phone lies on its side (an iPhone; an iPad keeps its layouts).
+    private var sideways: Bool { !WideReader.isPad && playerSize.width > playerSize.height }
 
     /// The side pane can show: a wide window (an iPad's).
     private var paneOpen: Bool { wide && (side == "lyrics" || side == "queue") }
@@ -122,6 +137,10 @@ struct NowPlayingView: View {
                 }
                 .padding(.trailing, paneOpen ? 12 : 0)
                 .animation(Motion.fade(.easeInOut(duration: 0.3)), value: beside)
+                // Song ↔ Video: the cover and the picture change places with one fade (0.25 s;
+                // none with Reduce motion), never a black flash.
+                .animation(VideoShow.fade(reduceMotion), value: stageOn)
+                .animation(VideoShow.fade(reduceMotion), value: coverStays(song))
                 .onChange(of: beside, initial: true) { _, now in pillShown = !now }
             }
             // How far below the screen's top the player's parts start (the immersive cover
@@ -145,6 +164,28 @@ struct NowPlayingView: View {
         // Stars changed elsewhere: read again, with no blink.
         .task(id: store.ratingVersion) { await readFavorite() }
         .fullScreenCover(isPresented: $showVisualizer) { VisualizerScreen() }
+        .background {
+            Color.clear.fullScreenCover(isPresented: Binding(get: { VideoShow.shared.fullScreen }, set: { VideoShow.shared.fullScreen = $0 })) {
+                FullVideoView()
+            }
+        }
+        // The picture engine starts after the opening motion and stops after the closing one.
+        .onAppear { VideoShow.shared.playerShown(true) }
+        .onDisappear { VideoShow.shared.playerShown(false) }
+        // A phone turned on its side shows the video large: full screen, until it stands up
+        // again (or the listener closes it while it lies on its side).
+        .onChange(of: "\(sideways)|\(look == "video" && VideoShow.shared.showsVideo(store.playback))|\(song?.id ?? "")", initial: true) { _, _ in
+            let show = VideoShow.shared
+            let videoLook = look == "video" && show.showsVideo(store.playback)
+            if sideways, videoLook, show.sideClosed != song?.id, !show.fullScreen {
+                show.fullBySide = true
+                show.fullScreen = true
+            } else if !sideways, show.fullBySide {
+                show.fullBySide = false
+                show.sideClosed = nil
+                show.fullScreen = false
+            }
+        }
         // On a phone the system's glass sheet; in a wide window More's own panel at the foot.
         .sheet(isPresented: Binding(get: { showMore && !wide }, set: { showMore = $0 }), onDismiss: runAfterSheet) {
             moreSheet(song, close: { showMore = false }, after: { work in afterSheet = work; showMore = false })
@@ -174,6 +215,8 @@ struct NowPlayingView: View {
         #if DEBUG
         // Test builds: needle://test?more=1 opens More (see `testLink`).
         .onReceive(NotificationCenter.default.publisher(for: .testShowMore)) { _ in showMore = true }
+        .onReceive(NotificationCenter.default.publisher(for: .testClose)) { _ in showMore = false; showQueue = false }
+        .onChange(of: stageOn) { _, on in VideoTimes.shared.stage(on) }
         .task {
             let args = CommandLine.arguments
             if args.contains("-show-lyrics") { pane = .lyrics; side = "lyrics" }
@@ -199,7 +242,8 @@ struct NowPlayingView: View {
 
     private func moreSheet(_ song: Song?, close: @escaping () -> Void, after: @escaping (@escaping () -> Void) -> Void, width: CGFloat = 720) -> MoreSheet {
         MoreSheet(song: song, loop: loop, pillShown: pillShown, setLoop: setLoop, stopLoop: stopLoop,
-                  setLook: setLook, fullScreen: { showVisualizer = true }, close: close, after: after, width: width)
+                  setLook: setLook, fullScreen: { if look == "video" { VideoShow.shared.fullScreen = true } else { showVisualizer = true } },
+                  close: close, after: after, width: width)
     }
 
     /// More in a wide window (MORE.md, "Wide screens"): the phone sheet's glass, at most 720
@@ -257,6 +301,7 @@ struct NowPlayingView: View {
     /// Taller than wide: the cover across the top (or a card), then the song and its controls.
     private func phoneLayout(_ song: Song?, seed: String, area: CGSize) -> some View {
         let immersive = store.app.immersiveCover && look == "cover" && !lyricsInPlace
+        let immersiveBehind = immersive || (!lyricsInPlace && coverStays(song))
         // The cover from the very top (under the status bar) down to the song's name, its fade
         // ending there: the status bar, the round buttons' row, and the room above the name.
         let coverHeight = roomAbove > 0 ? safeTop + 50 + roomAbove : min(area.width * 1.22, (area.height + safeTop) * 0.62)
@@ -276,12 +321,13 @@ struct NowPlayingView: View {
         }
         .frame(maxWidth: .infinity)
         .background(alignment: .topLeading) {
-            if immersive {
+            if immersiveBehind {
                 // On an iPad beside the pane the cover goes on under it and fades there.
                 SharpCover(song: song, seed: seed, animated: store.app.animatedCovers && !reduceMotion, fadeRight: paneOpen ? 116 : 0)
                     .frame(width: area.width + (paneOpen ? 108 : 0), height: coverHeight)
                     .offset(x: swipe, y: -safeTop)
                     .allowsHitTesting(false)
+                    .transition(.opacity)
             }
         }
     }
@@ -294,7 +340,9 @@ struct NowPlayingView: View {
         // From the screen's very top to its very foot (under the home line too).
         let tall = area.height + safeTop + safeBottom
         let coverWidth = min(max(tall, area.width * 0.40), area.width * 0.58)
-        let leftWidth = immersive ? coverWidth : min(area.width * 0.5, max(area.width * 0.42, min(tall * 0.62, area.width * 0.46) + 48))
+        // The Video look keeps the room of the look it took the place of: nothing moves.
+        let edgeRoom = immersive || (look == "video" && store.app.immersiveCover)
+        let leftWidth = edgeRoom ? coverWidth : min(area.width * 0.5, max(area.width * 0.42, min(tall * 0.62, area.width * 0.46) + 48))
         return ZStack(alignment: .top) {
             HStack(spacing: 0) {
                 ZStack {
@@ -306,6 +354,12 @@ struct NowPlayingView: View {
                         .padding(.leading, 24)
                     } else if immersive {
                         Color.clear
+                            .contentShape(.rect)
+                            .gesture(store.app.swipeCover ? skipDrag : nil)
+                    } else if look == "video", store.app.immersiveCover {
+                        // The picture in the immersive cover's room, from edge to edge.
+                        VideoStage(song: song, seed: seed, edge: true)
+                            .padding(.top, 50)
                             .contentShape(.rect)
                             .gesture(store.app.swipeCover ? skipDrag : nil)
                     } else {
@@ -329,18 +383,19 @@ struct NowPlayingView: View {
                 .environment(\.compactPlayer, short)
             }
             topBar(song, roundTools: true)
-            if !immersive && !lyricsInPlace && !store.onComputer {
+            if !edgeRoom && !lyricsInPlace && !store.onComputer {
                 SpeakerPill()
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                     .padding(.trailing, 24).padding(.bottom, 16)
             }
         }
         .background(alignment: .topLeading) {
-            if immersive {
+            if immersive || (!lyricsInPlace && coverStays(song)) {
                 SharpCover(song: song, seed: seed, animated: store.app.animatedCovers && !reduceMotion, fadeRight: coverWidth * 0.32, fadeBottom: false)
                     .frame(width: coverWidth, height: tall)
                     .offset(x: swipe, y: -safeTop)
                     .allowsHitTesting(false)
+                    .transition(.opacity)
             }
         }
     }
@@ -358,6 +413,11 @@ struct NowPlayingView: View {
                 .contentShape(.rect)
                 .offset(x: swipe)
                 .gesture(store.app.swipeCover ? skipDrag : nil)
+        case "video":
+            VideoStage(song: song, seed: seed, edge: false).frame(width: side, height: side)
+                .contentShape(.rect)
+                .offset(x: swipe)
+                .gesture(store.app.swipeCover ? skipDrag : nil)
         default:
             cover(song, seed: seed).frame(width: side, height: side)
         }
@@ -372,6 +432,12 @@ struct NowPlayingView: View {
                 .contentShape(.rect)
                 .gesture(store.app.swipeCover ? skipDrag : nil)
                 .accessibilityHidden(true)
+        } else if look == "video", store.app.immersiveCover {
+            // The picture in the immersive cover's room, from edge to edge.
+            VideoStage(song: song, seed: seed, edge: true)
+                .contentShape(.rect)
+                .offset(x: swipe)
+                .gesture(store.app.swipeCover ? skipDrag : nil)
         } else {
             GeometryReader { g in
                 // Sized from the room the area leaves, never a fixed size: as large as fits.
@@ -384,6 +450,11 @@ struct NowPlayingView: View {
                             .gesture(store.app.swipeCover ? skipDrag : nil)
                     case "visualizer":
                         VisualizerBars().frame(width: side, height: side * 0.7)
+                            .contentShape(.rect)
+                            .offset(x: swipe)
+                            .gesture(store.app.swipeCover ? skipDrag : nil)
+                    case "video":
+                        VideoStage(song: song, seed: seed, edge: false).frame(width: side, height: side)
                             .contentShape(.rect)
                             .offset(x: swipe)
                             .gesture(store.app.swipeCover ? skipDrag : nil)
@@ -427,6 +498,11 @@ struct NowPlayingView: View {
     private func panel(_ song: Song?, compact: Bool, centred: Bool, withPill: Bool) -> some View {
         let wideTitle = !centred && !compact && wide
         VStack(spacing: 0) {
+            if !lyricsInPlace, VersionSwitch.shows(store.playback) {
+                VersionSwitch()
+                    .frame(maxWidth: .infinity, alignment: centred ? .center : .leading)
+                    .padding(.bottom, compact ? 8 : 14)
+            }
             if !lyricsInPlace {
                 title(song, size: wideTitle ? 44 : compact ? 24 : 30)
                 PlayerLyricLine(song: song, centred: centred) { pane = .lyrics; if paneOpen || (wide && !centred) { side = "lyrics" } }
@@ -478,6 +554,9 @@ struct NowPlayingView: View {
             if look == "visualizer" && !store.onComputer {
                 RoundGlass(symbol: "arrow.up.left.and.arrow.down.right", label: "Full screen") { showVisualizer = true }
             }
+            if look == "video" && VideoShow.shared.showsVideo(store.playback) {
+                RoundGlass(symbol: "arrow.up.left.and.arrow.down.right", label: "Full screen") { VideoShow.shared.fullScreen = true }
+            }
             if roundTools {
                 RoundGlass(symbol: "quote.bubble", label: "Lyrics", on: paneOpen ? side == "lyrics" : lyricsInPlace, action: toggleLyrics)
                 RoundGlass(symbol: "list.bullet", label: "Up Next", on: paneOpen ? side == "queue" : showQueue, action: toggleQueue)
@@ -517,8 +596,16 @@ struct NowPlayingView: View {
 
     private func setLook(_ next: String) {
         hasLyrics = true
+        let show = VideoShow.shared
         withFade(.easeInOut(duration: 0.35)) {
-            store.updateChoices { $0.bigLook = next }
+            if next == "video" {
+                show.optedOut = nil
+                show.again()
+            } else {
+                // Another look for this video only; the next video shows its picture again.
+                if show.showsVideo(store.playback) { show.optedOut = store.playback?.current?.id }
+                store.updateChoices { $0.bigLook = next }
+            }
             if next != "lyrics" { pane = .cover }
         }
     }
@@ -1355,7 +1442,9 @@ struct MoreSheet: View {
     @ViewBuilder
     private var playerPart: some View {
         Text("Look").font(.needle(.footnote)).foregroundStyle(.white.opacity(0.66)).padding(.top, wide ? 0 : 16)
-        LookChoice(chosen: store.choices.bigLook, choose: setLook).padding(.top, 6).padding(.bottom, 6)
+        let videoPlays = VideoShow.shared.showsVideo(store.playback)
+        let videoLook = videoPlays && VideoShow.shared.optedOut != store.playback?.current?.id
+        LookChoice(chosen: videoLook ? "video" : store.choices.bigLook, video: videoPlays, choose: setLook).padding(.top, 6).padding(.bottom, 6)
         if let song, !song.onComputer {
             RestingRow(tool: .abLoop) { loopRow(song) }
         }
@@ -1463,35 +1552,17 @@ private struct MoreSizing: ViewModifier {
     }
 }
 
-/// The four looks as one row: the chosen one filled with the accent.
+/// The looks as one row (the app's row of choices): the chosen one filled with the accent; Video
+/// first while a video's picture shows.
 private struct LookChoice: View {
-    @Environment(Store.self) private var store
     let chosen: String
+    var video = false
     let choose: (String) -> Void
-    @Namespace private var lit
 
     var body: some View {
-        HStack(spacing: 0) {
-            ForEach([("cover", "Cover"), ("record", "Record"), ("lyrics", "Lyrics"), ("visualizer", "Visualizer")], id: \.0) { id, name in
-                let on = chosen == id
-                Button { withMotion(.smooth(duration: 0.3)) { choose(id) } } label: {
-                    Text(name)
-                        .font(.needle(.subheadline).weight(.medium))
-                        .lineLimit(1).minimumScaleFactor(0.8)
-                        .foregroundStyle(on ? store.colors.onAccent : .white.opacity(0.7))
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 36)
-                        .background { if on { Capsule().fill(store.colors.accent).matchedGeometryEffect(id: "look", in: lit) } }
-                        .contentShape(.capsule)
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(on ? .isSelected : [])
-            }
-        }
-        .padding(4)
-        .background(.black.opacity(0.2), in: .capsule)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Look")
+        let looks: [ChoiceRow.Choice] = (video ? [.init(id: "video", name: "Video")] : [])
+            + [.init(id: "cover", name: "Cover"), .init(id: "record", name: "Record"), .init(id: "lyrics", name: "Lyrics"), .init(id: "visualizer", name: "Visualizer")]
+        ChoiceRow(choices: looks, chosen: chosen, label: "Look", choose: choose)
     }
 }
 

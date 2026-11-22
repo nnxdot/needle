@@ -90,7 +90,11 @@ struct FloatingPlayer: View {
                             }
                         }
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(song?.shown ?? "").font(.needle(.subheadline).weight(.semibold)).lineLimit(1)
+                        HStack(spacing: 5) {
+                            Text(song?.shown ?? "").font(.needle(.subheadline).weight(.semibold)).lineLimit(1)
+                            // A music video: its song's cover here, and the small sign.
+                            if song?.signsVideo == true { VideoSign() }
+                        }
                         if store.app.miniPlayerLyrics, !lines.isEmpty {
                             MiniLyricLine(lines: lines)
                         } else {
