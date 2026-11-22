@@ -23,7 +23,14 @@ impl AppView {
         }
         // Leaving undoes what entering did, even when the system has not reported full screen
         // yet (entering and leaving quickly): asking the window would say it is not.
-        if on {
+        // A quiet test copy (debug builds, NEEDLE_TEST_QUIET) draws full screen's layout in its
+        // window off the screens: the system's full screen would put it on a display.
+        #[cfg(debug_assertions)]
+        let quiet = std::env::var_os("NEEDLE_TEST_QUIET").is_some();
+        #[cfg(not(debug_assertions))]
+        let quiet = false;
+        if quiet {
+        } else if on {
             self.immersive_toggled = !window.is_fullscreen();
             if self.immersive_toggled {
                 window.toggle_fullscreen();
@@ -31,7 +38,7 @@ impl AppView {
         } else if std::mem::take(&mut self.immersive_toggled) {
             window.toggle_fullscreen();
         }
-        if !on && let Some(size) = self.immersive_restore.take() {
+        if !on && !quiet && let Some(size) = self.immersive_restore.take() {
             // After the system has taken the window out of full screen.
             cx.spawn_in(window, async move |_, cx| {
                 cx.background_executor()

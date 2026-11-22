@@ -5366,6 +5366,11 @@ mod frame_log {
         presents: Vec<f64>,
         last_end: Option<Instant>,
         longest_gap: f64,
+        /// From one frame's start to the next: the longest, and how many took longer than
+        /// `NEEDLE_FRAME_LOG_LIMIT_MS` (2 frame times; default 8.4, a 239 Hz display's).
+        last_start: Option<Instant>,
+        longest_period: f64,
+        over_limit: usize,
         wakes: std::collections::HashMap<String, usize>,
     }
 
@@ -5387,6 +5392,9 @@ mod frame_log {
                     presents: Vec::new(),
                     last_end: None,
                     longest_gap: 0.,
+                    last_start: None,
+                    longest_period: 0.,
+                    over_limit: 0,
                     wakes: std::collections::HashMap::new(),
                 }))
             })
@@ -5410,8 +5418,11 @@ mod frame_log {
         let mut draws = std::mem::take(&mut s.draws);
         let mut presents = std::mem::take(&mut s.presents);
         let gap = std::mem::take(&mut s.longest_gap);
+        let period = std::mem::take(&mut s.longest_period);
+        let over = std::mem::take(&mut s.over_limit);
+        s.last_start = None;
         let line = format!(
-            "{:<18} {:6.1} frames/s | build ms {} | present ms {} | longest gap ms {gap:6.1}\n",
+            "{:<18} {:6.1} frames/s | {frames} frames | build ms {} | present ms {} | longest gap ms {gap:6.1} | longest frame ms {period:6.1} | over the limit {over}\n",
             s.phase.as_deref().unwrap_or("-"),
             frames as f64 / seconds,
             summary(&mut draws),
@@ -5430,6 +5441,12 @@ mod frame_log {
         let Some(stats) = stats() else {
             return;
         };
+        // Naming every wake-up costs each frame several ms (a line of text for each animated
+        // element): only when asked (NEEDLE_FRAME_LOG_WAKES), so the frame times stay true.
+        static WAKES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*WAKES.get_or_init(|| std::env::var_os("NEEDLE_FRAME_LOG_WAKES").is_some()) {
+            return;
+        }
         let reason = reason();
         let mut s = stats.lock().unwrap_or_else(|p| p.into_inner());
         *s.wakes.entry(reason).or_default() += 1;
@@ -5478,6 +5495,20 @@ mod frame_log {
             }
         }
         s.last_end = Some(ended);
+        if let Some(last) = s.last_start {
+            let period = (started - last).as_secs_f64() * 1000.;
+            let limit = std::env::var("NEEDLE_FRAME_LOG_LIMIT_MS")
+                .ok()
+                .and_then(|v| v.parse::<f64>().ok())
+                .unwrap_or(8.4);
+            if period < 1000. {
+                s.longest_period = s.longest_period.max(period);
+                if period > limit {
+                    s.over_limit += 1;
+                }
+            }
+        }
+        s.last_start = Some(started);
         if s.phase.is_none() && s.since.elapsed() >= Duration::from_secs(5) {
             flush(&mut s);
         }

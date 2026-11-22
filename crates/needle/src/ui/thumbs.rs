@@ -127,6 +127,11 @@ static FOUND: Mutex<Option<Found>> = Mutex::new(None);
 const FOUND_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 
 fn copy_for(path: &str, size: f32, square: bool) -> Option<PathBuf> {
+    // Test builds: NEEDLE_E2E_OLD_COVERS measures the way before (every lookup reads the disk).
+    #[cfg(debug_assertions)]
+    if std::env::var_os("NEEDLE_E2E_OLD_COVERS").is_some() {
+        return find_copy(path, size, square);
+    }
     let wanted = (size * f32::from_bits(SCALE.load(Ordering::Relaxed))).ceil() as u32;
     let key = (path.to_string(), wanted, square);
     {

@@ -2067,6 +2067,12 @@ async fn fast_run(
         });
         sleep(cx, 1.).await;
     }
+    // The search before opened the big player: closed, the first press opens it.
+    let _ = view.update(cx, |v, cx| {
+        v.big = false;
+        cx.notify();
+    });
+    sleep(cx, 1.).await;
     // The display's frame time, from a steady run of frames.
     frames_start();
     let _ = view.update(cx, |v, cx| {
@@ -2120,11 +2126,21 @@ async fn fast_run(
             cx.notify();
         });
         sleep(cx, 0.08).await;
-        let _ = wait(view, cx, Duration::from_secs(3), |v, _| (!v.big_moving).then_some(())).await;
-        // The frames of the motion: up to its end (the next frame after it is drawn idle).
-        let ended = Instant::now();
-        sleep(cx, 0.15).await;
+        // The motion's planned end (its start and length, as the app keeps them), and one frame
+        // after it (the frame that ends it); a frame drawn later is not the motion's.
+        let planned = view
+            .update(cx, |v, _| {
+                let (_, since, ms) = v.big_from;
+                since + Duration::from_secs_f64((ms as f64 + 2. * frame_ms) / 1000.)
+            })
+            .unwrap_or_else(|_| Instant::now());
+        // GPUI's own frame log: this motion's phase ends at its planned end.
+        let wait_for = planned.saturating_duration_since(Instant::now());
+        sleep(cx, wait_for.as_secs_f64()).await;
         gpui::frame_log_phase("idle");
+        let _ = wait(view, cx, Duration::from_secs(3), |v, _| (!v.big_moving).then_some(())).await;
+        let ended = planned.min(Instant::now());
+        sleep(cx, 0.15).await;
         let frames: Vec<_> = frames_take()
             .into_iter()
             .filter(|(at, _)| *at <= ended)
@@ -2188,8 +2204,11 @@ async fn fast_run(
             frames_start();
             let pressed = Instant::now();
             super::motion::mouse_started();
+            gpui::frame_log_phase(&format!("{what}, full screen {}", if on { "in" } else { "out" }));
             let _ = view.update_in(cx, |v, window, cx| v.set_immersive(on, window, cx));
-            sleep(cx, 1.).await;
+            sleep(cx, 0.4).await;
+            gpui::frame_log_phase("idle");
+            sleep(cx, 0.6).await;
             let ended = Instant::now();
             sleep(cx, 0.2).await;
             let frames: Vec<_> = frames_take()
