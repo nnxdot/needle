@@ -11,17 +11,37 @@ pub use jni::{
 };
 
 pub fn get_context() -> AndroidContext {
-    ndk_context::android_context()
+    // Needle: never a panic for a missing context (a program with no app around it): a
+    // context of null pointers, which `with_attached` turns into an error.
+    std::panic::catch_unwind(ndk_context::android_context).unwrap_or_else(|_| unsafe {
+        // SAFETY: `AndroidContext` is two raw pointers; all zero is the "none" one.
+        std::mem::zeroed()
+    })
 }
 
 pub fn with_attached<F, R>(context: AndroidContext, closure: F) -> JResult<R>
 where
     for<'j> F: FnOnce(&mut JNIEnv<'j>, JObject<'j>) -> JResult<R>,
 {
+    // Needle: no Java VM or no context object is an error, never a call through null.
+    if context.vm().is_null() {
+        return Err(jni::errors::Error::NullPtr("the Java VM"));
+    }
+    if context.context().is_null() {
+        return Err(jni::errors::Error::NullPtr("the Android context"));
+    }
     let vm = Arc::new(unsafe { JavaVM::from_raw(context.vm().cast())? });
     let context = context.context();
     let context = unsafe { JObject::from_raw(context as jobject) };
-    Executor::new(vm).with_attached(|env| closure(env, context))
+    Executor::new(vm).with_attached(|env| {
+        let result = closure(env, context);
+        // Needle: a Java exception is never left pending on this thread.
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_describe();
+            let _ = env.exception_clear();
+        }
+        result
+    })
 }
 
 pub fn call_method_no_args_ret_int_array<'j>(
