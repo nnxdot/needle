@@ -155,6 +155,7 @@ final class VideoTest {
         await prepare()
         switch script {
         case "pad": await pad()
+        case "lists": await lists()
         case "faults": await faults()
         default: await phone()
         }
@@ -520,6 +521,34 @@ final class VideoTest {
         await wait(10)
         VideoTimes.shared.note("10 s after a seek to 0:55 with repeat off: current \(store.playback?.current?.shown ?? "none"), video \(store.playback?.current?.isVideo == true), playing \(store.playback?.playing == true)")
         store.core.setRepeat(mode: .one)
+    }
+
+    // MARK: Lists and the small players
+
+    private func lists() async {
+        guard let store, let group else { return }
+        // A video plays; the player closes: the mini player wears the song's cover and the sign.
+        await playVideo("hv1", list: group.videos)
+        await openPlayer(true)
+        await wait(6)
+        await openPlayer(false)
+        await wait(4)
+        await shot("video-mini-player-sign")
+        // Search: the sources asked again first.
+        store.streaming.refresh()
+        await wait(3)
+        VideoTimes.shared.note("search: \(store.streaming.searching.count) sources to ask")
+        NotificationCenter.default.post(name: .testTab, object: "search")
+        await wait(2)
+        NotificationCenter.default.post(name: .testSearch, object: "harbour")
+        await wait(8)
+        await shot("video-search")
+        _ = await ask("scroll-to-videos", until: { false }, limit: 8)
+        await shot("video-search-videos-group")
+        window?.opening = .sourceArtist(source, "vlc", "Velvet Lantern Club")
+        await wait(8)
+        _ = await ask("scroll-to-videos", until: { false }, limit: 8)
+        await shot("video-artist-page-videos")
     }
 
     // MARK: The iPad run

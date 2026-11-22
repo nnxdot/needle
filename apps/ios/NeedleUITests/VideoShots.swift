@@ -146,4 +146,5 @@ final class VideoShots: XCTestCase {
     func test1Phone() { run("phone") }
     func test2Faults() { run("faults") }
     func test3Pad() { run("pad") }
+    func test4Lists() { run("lists") }
 }
