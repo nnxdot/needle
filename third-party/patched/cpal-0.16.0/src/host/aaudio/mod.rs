@@ -141,6 +141,23 @@ fn default_supported_configs(is_output: bool) -> VecIntoIter<SupportedStreamConf
         }
     }
 
+    // Needle: Android gave no size for any of them (no sound device now, or its Java call
+    // failed): the usual formats with the size left to AAudio, so the stream can still open
+    // (or fail to open, as an error) instead of there being no format at all.
+    if output.is_empty() {
+        for sample_format in &FORMATS {
+            for sample_rate in [48000u32, 44100] {
+                output.push(SupportedStreamConfigRange {
+                    channels: 2,
+                    min_sample_rate: SampleRate(sample_rate),
+                    max_sample_rate: SampleRate(sample_rate),
+                    buffer_size: SupportedBufferSize::Unknown,
+                    sample_format: *sample_format,
+                });
+            }
+        }
+    }
+
     output.into_iter()
 }
 
