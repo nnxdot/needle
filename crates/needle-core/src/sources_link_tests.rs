@@ -439,6 +439,77 @@ fn the_sources_own_no_when_asked_again_stays_its_own() {
     assert!(source_error(&error).is_some());
 }
 
+/// A reader that waits a little past the download keeps its wish until the download gets
+/// there (before, the wish was dropped when it was not far enough for a jump; the download then
+/// stopped at its lead, short of the reader, and the stream waited for ever: a switch into the
+/// song at 99 s did).
+#[test]
+fn a_reader_just_past_the_download_is_never_forgotten() {
+    let mut progress = Progress::default();
+    progress.add(0, 600_000);
+    progress.want = Some(1_582_892);
+    // Within the jump distance: no jump yet, and the wish is kept.
+    assert_eq!(progress.jump_for_reader(0, 600_000), None);
+    assert_eq!(progress.want, Some(1_582_892));
+    // Further on, or behind the part: the download goes there, and the wish is done.
+    assert_eq!(progress.jump_for_reader(0, 100_000), Some(1_582_892));
+    assert_eq!(progress.want, None);
+    progress.want = Some(10);
+    assert_eq!(
+        progress.jump_for_reader(0, 600_000),
+        None,
+        "it is here already"
+    );
+    assert_eq!(progress.want, None);
+}
+
+/// A seek far ahead in a stream that has just opened arrives: the download jumps to the
+/// waiting reader at once (before, the jump waited for the reader to read near there, which it
+/// never could: a switch into a song at 99 s stood still for ever).
+#[test]
+fn a_far_seek_in_a_fresh_stream_arrives() {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    let mut writer = hound::WavWriter::new(
+        &mut bytes,
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: 8000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )
+    .unwrap();
+    for i in 0..8000 * 200 {
+        writer
+            .write_sample(((i as f32 * 0.1).sin() * 300.) as i16)
+            .unwrap();
+    }
+    writer.finalize().unwrap();
+    let mut how = Serve::new(bytes.into_inner(), "audio/wav");
+    how.speed = Some(2_000_000);
+    let (base, _) = serve(how);
+    let links = links_for("far-seek-test", move |id, _| {
+        Ok(Link {
+            url: format!("{base}/{id}"),
+            format: Some("wav".into()),
+            ..Default::default()
+        })
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let track = catalogue_track("far-seek-test", "far", "wav");
+    let mut source = open_with_links(&track, dir.path(), &no_server, Some(&links)).unwrap();
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let sought = source.try_seek(Duration::from_secs(150)).is_ok();
+        let _ = done.send(sought && source.next().is_some());
+    });
+    assert_eq!(
+        finished.recv_timeout(Duration::from_secs(10)),
+        Ok(true),
+        "the seek 2.4 MB ahead arrived"
+    );
+}
+
 /// A source that takes long to give one song's link does not hold back another song's stream
 /// (the source is asked with no lock held).
 #[test]

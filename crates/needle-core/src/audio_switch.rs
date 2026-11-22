@@ -1007,10 +1007,10 @@ mod tests {
         let (mut s, _output) = real_time(setup());
         video::set_shape(video::Shape::Apart);
         video::set_hold_for_picture(true);
-        video::clear_picture_state();
         s.rig.worker.clock.hold_max = Some(Duration::from_secs(8));
         let (song, video_item) = pair_items_as("26", 30.);
         let id = video_item.track.id.clone();
+        video::clear_picture_state_of([id.as_str()]);
         s.rig.run(Command::PlayAt(vec![song.clone()], 0));
         until_active(&mut s, &song.track.id);
         let pressed = Instant::now();
@@ -1782,8 +1782,7 @@ mod tests {
         if readied {
             s.rig.worker.switch.links = Some(s.links.clone());
         }
-        let (mut song, mut video) =
-            pair_items_as(&next_case().to_string(), video_length);
+        let (mut song, mut video) = pair_items_as(&next_case().to_string(), video_length);
         song.track.duration = song_length;
         video.track.duration = video_length;
         video.track.catalogue.as_mut().unwrap().other_length = song_length;
@@ -1810,24 +1809,20 @@ mod tests {
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(9)
             && !(s.rig.worker.switch.switching.is_none()
-                && s.rig.worker.queue.active.as_ref().is_some_and(|i| i.track.id == other.track.id))
+                && s.rig
+                    .worker
+                    .queue
+                    .active
+                    .as_ref()
+                    .is_some_and(|i| i.track.id == other.track.id))
         {
             s.rig.worker.tick().unwrap();
             std::thread::sleep(Duration::from_millis(2));
         }
-        if started.elapsed() >= Duration::from_secs(9) {
-            let w = &s.rig.worker;
-            eprintln!(
-                "STUCK active={:?} switching={} loading={} playing={} paused_switch={} hold={:?} error={:?}",
-                w.queue.active.as_ref().map(|i| i.track.id.clone()),
-                w.switch.switching.is_some(),
-                w.loading.is_some(),
-                w.playing,
-                w.switch.paused.is_some(),
-                w.clock.hold,
-                w.state.lock().unwrap().error
-            );
-        }
+        assert!(
+            started.elapsed() < Duration::from_secs(9),
+            "the switch never came"
+        );
         crate::switch::mark("(the end of the wait)");
         crate::switch::timeline::ON.store(false, std::sync::atomic::Ordering::SeqCst);
         let marks = std::mem::take(&mut *crate::switch::timeline::MARKS.lock().unwrap());

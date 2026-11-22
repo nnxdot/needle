@@ -300,15 +300,18 @@ impl Needle {
         video::set_output_latency(seconds);
     }
 
-    /// Ask (at start) that a video's sound waits at its start until the app says its picture
-    /// has its first frame (`picture_state(true)`), for at most 1.5 s. A seek never waits: the
-    /// sound goes on and the picture catches up. Off until asked.
+    /// Ask (at start) that the sound of an item that STARTS as a video waits at its start until
+    /// the app says its picture has its first frame (`picture_state(true)`), for at most 1.5 s.
+    /// A seek never waits, and a Song | Video switch never waits (DESIGN part 17: the app shows
+    /// `other_version.still` at the press, and the sound goes in as soon as it is ready). Off
+    /// until asked.
     pub fn set_picture_hold(&self, on: bool) {
         video::set_hold_for_picture(on);
     }
 
-    /// The playing video's picture: waiting (false) or ready with its first frame (true).
-    /// During a switch into a video, it is that video's picture (`Playback.switch_picture`).
+    /// The playing video's picture: waiting (false) or ready with its first frame (true). Only a
+    /// video's start waits for it (`set_picture_hold`); during a switch into a video it is still
+    /// told (that video's picture, `Playback.switch_picture`), and nothing waits for it.
     pub fn picture_state(&self, ready: bool) {
         let state = self.player.state();
         let into = state.switch_other.filter(video::is_video);

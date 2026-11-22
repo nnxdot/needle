@@ -1046,6 +1046,22 @@ impl Progress {
         }
         self.ranges = merged;
     }
+    /// Where a waiting reader makes the download (now at `at`, its part from `start`) go: to the
+    /// reader when it waits behind this part or well past it; else nowhere yet. The reader's
+    /// wish stays until the download goes there (or the part arrives): taken and dropped, a
+    /// reader just past the download could wait for ever once the download stops at its lead.
+    fn jump_for_reader(&mut self, start: u64, at: u64) -> Option<u64> {
+        let want = self.want?;
+        if self.covered_until(want).is_some() {
+            self.want = None;
+            return None;
+        }
+        if want < start || want > at + JUMP_AFTER {
+            self.want = None;
+            return Some(want);
+        }
+        None
+    }
     /// The first byte that has not arrived, if any is missing.
     fn first_gap(&self) -> Option<u64> {
         let total = self.total?;
@@ -1346,6 +1362,10 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
     // asked for a new one once, and the song goes on from where it was.
     let could_ask = again.is_some();
     let mut chunked = could_ask && !link.open_ended;
+    // This request's part: two parts' worth when it goes to a reader that jumped (a seek, a
+    // switch into the other version, the place looked for by sound: they read on from there, and
+    // one request saves a whole wait for the next answer), else one.
+    let mut part = chunk();
     let mut again = again;
     let mut ask_again = |status: Option<u16>, link: &mut Link| -> Result<bool> {
         let Some(ask) = again.take() else {
@@ -1401,7 +1421,7 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
             }
         }
         let range = if chunked {
-            format!("bytes={start}-{}", start + chunk() - 1)
+            format!("bytes={start}-{}", start + part - 1)
         } else if start > 0 {
             format!("bytes={start}-")
         } else {
@@ -1525,12 +1545,7 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
             // A reader waiting well past this download, or this download reaching a part
             // that already arrived: go where the song is still missing.
             if ranged {
-                if let Some(want) = progress.want.take()
-                    && progress.covered_until(want).is_none()
-                    && (want < start || want > at + JUMP_AFTER)
-                {
-                    next = Some(want);
-                }
+                next = progress.jump_for_reader(start, at);
                 if next.is_none() && progress.covered_until(at).is_some_and(|end| end > at) {
                     next = progress.first_gap();
                 }
@@ -1565,9 +1580,12 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
         let mut progress = job.lock();
         // No size was given: the end of the answer is the end of the song (a whole part of
         // a bounded download says nothing yet).
-        if progress.total.is_none() && next.is_none() && !(chunked && at - start >= chunk()) {
+        if progress.total.is_none() && next.is_none() && !(chunked && at - start >= part) {
             progress.total = Some(at);
         }
+        // A reader waits there: go at once (the lead is counted from what was read, and the
+        // reader has read nothing there yet, so pacing would hold it back for ever).
+        let for_reader = next.is_some();
         let gap = next.or_else(|| {
             if !ranged {
                 None
@@ -1585,7 +1603,8 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
         match gap {
             Some(gap) => {
                 start = gap;
-                if chunked {
+                part = if for_reader { 2 * chunk() } else { chunk() };
+                if chunked && !for_reader {
                     pace(job, &mut start)?;
                 }
             }

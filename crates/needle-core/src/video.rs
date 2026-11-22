@@ -753,9 +753,17 @@ pub fn set_picture_state(track_id: &str, ready: bool) {
     *PICTURE_STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some((track_id.to_string(), ready));
 }
 
-/// A new start: what the app said of an earlier picture no longer counts.
-pub(crate) fn clear_picture_state() {
-    *PICTURE_STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+/// A new start of these items: what the app said of the picture of one of them no longer counts
+/// (it is said again for this start). What it said of another item never counted for these
+/// (`picture_ready` asks by the item), so it is left alone.
+pub(crate) fn clear_picture_state_of<'a>(ids: impl IntoIterator<Item = &'a str>) {
+    let mut state = PICTURE_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let said = state.as_ref().map(|(id, _)| id.clone());
+    if let Some(said) = said
+        && ids.into_iter().any(|id| id == said)
+    {
+        *state = None;
+    }
 }
 
 /// Whether the app said this item's picture is ready (`None`: it said nothing of it yet).

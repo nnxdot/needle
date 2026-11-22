@@ -488,6 +488,8 @@ pub fn prepare_listening(
         helper
             .start_frame
             .store((start * rate as f64).round() as u64, Ordering::SeqCst);
+        #[cfg(test)]
+        mark(format!("seek to {start:.1} s"));
         if (start > 0.05 || heard.is_some())
             && let Err(error) = source.try_seek(Duration::from_secs_f64(start))
         {

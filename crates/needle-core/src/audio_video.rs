@@ -52,7 +52,7 @@ pub(super) struct ClockState {
     #[cfg(test)]
     pub(super) song_finder: Option<Arc<crate::catalogue::SongFinder>>,
     /// A video's sound held at its start for its picture: its item and since when.
-    pub(super) hold: Option<(String, Instant)>,
+    hold: Option<(String, Instant)>,
     /// Tests wait less than `video::HOLD_MAX`.
     #[cfg(test)]
     pub(super) hold_max: Option<Duration>,
