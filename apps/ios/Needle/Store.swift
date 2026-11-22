@@ -394,28 +394,42 @@ final class Store {
 
     @ObservationIgnored private var lastTick: CFTimeInterval = 0
 
+    /// One read of the core is on its way (never two at once).
+    @ObservationIgnored private var reading = false
+
+    /// Reads the core away from the main thread (a read can wait on the core's own work: on a
+    /// busy device it took up to 0.7 s, which stopped the screen in the player's motion and in a
+    /// switch; DESIGN part 17), then shows what it found here.
     private func tick() {
+        guard !reading else { return }
+        reading = true
         lastTick = CACurrentMediaTime()
-        #if DEBUG
-        var parts: [(String, CFTimeInterval)] = []
-        var mark = lastTick
-        func part(_ name: String) {
-            let t = CACurrentMediaTime()
-            parts.append((name, t - mark))
-            mark = t
-        }
-        defer {
-            let took = (CACurrentMediaTime() - lastTick) * 1000
-            if took > 40, CommandLine.arguments.contains("-video-test") {
-                let detail = parts.filter { $0.1 > 0.01 }.map { String(format: "%@ %.0f", $0.0, $0.1 * 1000) }.joined(separator: ", ")
-                core.logInfo(message: String(format: "Video test: a read of the core took %.0f ms on the main thread (%@)", took, detail))
+        ticks += 1
+        // The rest changes slowly: twice a second is enough.
+        let slow = ticks % 2 == 0
+        let core = core
+        Task.detached(priority: .userInitiated) {
+            let began = CACurrentMediaTime()
+            let now = core.playback()
+            let rest = slow ? (core.speedAndPitch(), core.scanStatus(), core.takeNotices()) : nil
+            let took = CACurrentMediaTime() - began
+            await MainActor.run {
+                self.reading = false
+                self.apply(now, rest, read: took)
             }
         }
-        #else
-        func part(_ name: String) {}
+    }
+
+    private func apply(_ now: Playback, _ rest: (SpeedPitch, ScanStatus, [Notice])?, read: CFTimeInterval) {
+        #if DEBUG
+        let began = CACurrentMediaTime()
+        defer {
+            let took = (CACurrentMediaTime() - began) * 1000
+            if took > 30 || read > 0.2, CommandLine.arguments.contains("-video-test") {
+                core.logInfo(message: String(format: "Video test: a read of the core took %.0f ms (away from the main thread), showing it %.0f ms on the main thread", read * 1000, took))
+            }
+        }
         #endif
-        let now = core.playback()
-        part("playback")
         local = now
         let shown = showComputer(now)
         if shown != onComputer { onComputer = shown }
@@ -455,24 +469,15 @@ final class Store {
             shownError = now.error
             if let error = now.error { message = Self.withoutAddresses(error) }
         }
-        part("before now playing")
         updateNowPlaying(now)
-        part("now playing")
         followSleep()
         if next.current?.cover != colorFor { colorFor = next.current?.cover; findCoverColor(next.current?.cover) }
         if (now.current?.id, now.playing) != widgetSong {
             widgetSong = (now.current?.id, now.playing)
             Task { await updateWidgets(library: false) }
         }
-        part("the rest")
-        ticks += 1
-        // The rest changes slowly: twice a second is enough.
-        guard ticks % 2 == 0 else { return }
-        let pace = core.speedAndPitch()
-        part("speed")
+        guard let (pace, status, notices) = rest else { return }
         if pace != tempo { tempo = pace }
-        let status = core.scanStatus()
-        part("scan status")
         if status != scan {
             let changed = status.running != scan.running
             scan = status
@@ -482,8 +487,6 @@ final class Store {
             scansSeen = status.changes
             libraryChanged()
         }
-        let notices = core.takeNotices()
-        part("notices")
         for notice in notices {
             switch notice {
             case .message(let text): message = text

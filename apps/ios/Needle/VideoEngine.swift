@@ -181,6 +181,8 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
         for header in link.headers { asked.setValue(header.value, forHTTPHeaderField: header.name) }
         asked.setValue("bytes=\(load.from)-\(load.to)", forHTTPHeaderField: "Range")
         let task = session.dataTask(with: asked)
+        // A piece asked again (after a refusal, a retry) is this request's now: its end counts.
+        load.dropping = false
         load.task = task
         loads[task.taskIdentifier] = load
         PictureCount.request()
@@ -304,13 +306,13 @@ final class PictureEngine: NSObject {
         var placed: (Bool) -> Void = { _ in }
     }
 
-    let player = AVPlayer()
+    let player: AVPlayer
     private let item: AVPlayerItem
     private let loader: PictureLoader
     /// Every link this engine has read (a fresh one is still this picture).
     private(set) var urls: Set<String>
     /// Kept for the last frame and the test runs' measures.
-    let output = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
+    let output: AVPlayerItemVideoOutput
     private let events: Events
     private var observations: [NSKeyValueObservation] = []
     private var ready = false
@@ -335,27 +337,46 @@ final class PictureEngine: NSObject {
         }
     }
 
-    init(link: PictureLink, core: Needle, events: Events) {
-        urls = [link.url]
-        self.events = events
-        loader = PictureLoader(link: link, core: core)
+    /// The player's parts, made away from the main thread (the first of them took over a second
+    /// there on a busy device: DESIGN part 17).
+    struct Parts: @unchecked Sendable {
+        let player: AVPlayer
+        let item: AVPlayerItem
+        let loader: PictureLoader
+        let output: AVPlayerItemVideoOutput
+    }
+
+    nonisolated static func parts(link: PictureLink, core: Needle, screen: CGSize) -> Parts {
+        let loader = PictureLoader(link: link, core: core)
         let asset = AVURLAsset(url: URL(string: "\(PictureLoader.scheme)://picture/\(UUID().uuidString).mp4")!)
         asset.resourceLoader.setDelegate(loader, queue: loader.queue)
-        item = AVPlayerItem(asset: asset)
-        super.init()
+        let item = AVPlayerItem(asset: asset)
         // A few seconds ahead: about one more 2 s fragment than is shown.
         item.preferredForwardBufferDuration = 6
         // No more lines than the screen needs, and at most 1080.
-        let screen = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.screen.nativeBounds.size ?? CGSize(width: 1920, height: 1080)
         let long = min(1920, max(screen.width, screen.height)), short = min(1080, min(screen.width, screen.height))
         item.preferredMaximumResolution = CGSize(width: long, height: short)
+        // Its frames for the last frame only, in the decoder's own format (no conversion).
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
         item.add(output)
+        let player = AVPlayer()
         player.isMuted = true
         player.allowsExternalPlayback = false
         player.automaticallyWaitsToMinimizeStalling = false
         player.preventsDisplaySleepDuringVideoPlayback = false
         player.audiovisualBackgroundPlaybackPolicy = .pauses
         player.actionAtItemEnd = .pause
+        return Parts(player: player, item: item, loader: loader, output: output)
+    }
+
+    init(link: PictureLink, parts: Parts, events: Events) {
+        urls = [link.url]
+        self.events = events
+        player = parts.player
+        item = parts.item
+        loader = parts.loader
+        output = parts.output
+        super.init()
         loader.onFailure = { [weak self] line, network in self?.fail(line, noDecoder: false, network: network) }
         loader.onFresh = { [weak self] url in self?.urls.insert(url) }
     }

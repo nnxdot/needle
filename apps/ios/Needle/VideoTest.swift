@@ -470,31 +470,19 @@ final class VideoTest {
     private func faults() async {
         guard let store else { return }
         await openPlayer(false)
-        // A video started as a video (its sound waits for its first frame), then its end with
-        // "repeat one" on: it plays again (the core's queue).
-        await playVideo("hv1")
-        await openPlayer(true)
-        await wait(6)
-        VideoTimes.shared.note("a video started as a video: playing \(store.playback?.current?.isVideo == true && store.playback?.playing == true), live \(VideoShow.shared.live(store.playback))")
-        await shot("video-started-as-video")
-        seek(55)
-        await wait(10)
-        VideoTimes.shared.note("10 s after a seek to 0:55 with repeat one: current \(store.playback?.current?.shown ?? "none"), playing \(store.playback?.playing == true), at \(Int(store.position)) s")
-        store.core.setRepeat(mode: .off)
-        seek(55)
-        await wait(10)
-        VideoTimes.shared.note("10 s after a seek to 0:55 with repeat off: current \(store.playback?.current?.shown ?? "none"), video \(store.playback?.current?.isVideo == true), playing \(store.playback?.playing == true)")
-        store.core.setRepeat(mode: .one)
         // Refused once: one fresh link, then it plays.
         await playVideo("hvr1")
         await openPlayer(true)
-        await wait(8)
+        // As long as it takes on a busy machine (at most 40 s).
+        for _ in 0..<160 where !VideoShow.shared.live(store.playback) { await wait(0.25) }
+        await wait(2)
         VideoTimes.shared.note("refused once: live \(VideoShow.shared.live(store.playback)), fresh links \(PictureCount.now.fresh), refusals \(PictureCount.now.refusals), requests \(PictureCount.now.requests)")
         await shot("video-refused-once-plays")
         // Refused always: the core's sentence, the sound on, and no run of requests.
         let start = PictureCount.now.requests
         await playVideo("hvr2")
         await openPlayer(true)
+        for _ in 0..<160 where VideoShow.shared.shown.failure == nil { await wait(0.25) }
         await wait(12)
         let after12 = PictureCount.now.requests
         await wait(20)
@@ -509,14 +497,29 @@ final class VideoTest {
         VideoTimes.shared.note("server answers 503: failure \"\(VideoShow.shared.shown.failure ?? "none")\", playing \(store.playback?.playing == true), requests \(PictureCount.now.requests - broken) in 30 s")
         await shot("video-broken-server-line")
         await mode("broken=0")
-        // A slow link: a video that starts as a video (the hold), its first frame.
+        // A slow link: a video with no song that starts as a video (the hold), its first frame.
         await mode("slow=1")
-        await playVideo("hv1")
+        await playVideo("hv3")
         await openPlayer(true)
         await wait(8)
         DriftWatch.shared.take("slow link, a video started as a video")
         await shot("video-slow-start")
         await mode("slow=0")
+        // Last (in earlier runs the core played nothing more after it): a video of a song,
+        // started as a video, then its end with "repeat one" on, and off.
+        await playVideo("hv1")
+        await openPlayer(true)
+        await wait(6)
+        VideoTimes.shared.note("a video started as a video: playing \(store.playback?.current?.isVideo == true && store.playback?.playing == true), live \(VideoShow.shared.live(store.playback))")
+        await shot("video-started-as-video")
+        seek(55)
+        await wait(10)
+        VideoTimes.shared.note("10 s after a seek to 0:55 with repeat one: current \(store.playback?.current?.shown ?? "none"), playing \(store.playback?.playing == true), at \(Int(store.position)) s")
+        store.core.setRepeat(mode: .off)
+        seek(55)
+        await wait(10)
+        VideoTimes.shared.note("10 s after a seek to 0:55 with repeat off: current \(store.playback?.current?.shown ?? "none"), video \(store.playback?.current?.isVideo == true), playing \(store.playback?.playing == true)")
+        store.core.setRepeat(mode: .one)
     }
 
     // MARK: The iPad run

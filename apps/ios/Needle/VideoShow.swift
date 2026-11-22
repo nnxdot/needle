@@ -269,7 +269,12 @@ final class VideoShow {
     // MARK: The switch
 
     /// The side Song | Video shows lit: the pressed one, else the version that plays.
-    func lit(_ p: Playback?) -> Bool { pressed?.toVideo ?? (p?.current?.isVideo == true) }
+    func lit(_ p: Playback?) -> Bool {
+        if let pressed { return pressed.toVideo }
+        // A switch the core is on (also after a press's own time is over): the side it goes to.
+        if let p, p.switchState != "none" { return p.current?.isVideo != true }
+        return p?.current?.isVideo == true
+    }
 
     /// The other version gets ready (a small quiet mark on the side pressed).
     func busy(_ p: Playback?) -> Bool { pressed != nil && p?.switchState != "blending" }
@@ -398,7 +403,7 @@ final class VideoShow {
         // A switch into a video never holds its sound back for the first frame: the still shows
         // meanwhile (DESIGN part 17).
         if want.holding, told != item { tell(item) }
-        if failedURL == want.link.url { return }
+        if failedURL == want.link.url || making == want.link.url { return }
         // The player's opening motion first: the still or the last frame meanwhile.
         let since = CACurrentMediaTime() - openedAt
         if playerOpen, since < Self.motion {
@@ -450,19 +455,41 @@ final class VideoShow {
             self.stop(keepFailure: true)
             if noDecoder { self.noDecoder() }
         }
-        let made = CACurrentMediaTime()
-        let started = PictureEngine(link: link, core: core, events: events)
-        started.holding = holding
-        engine = started
-        engineKey = key
+        // The player's parts are made away from the main thread; until then the still (or the
+        // last frame) shows, and nothing else starts another engine.
+        making = link.url
         failedURL = nil
-        shown = Shown(url: link.url, width: link.width > 0 ? Int(link.width) : 16, height: link.height > 0 ? Int(link.height) : 9)
-        for view in views { view.show(started.player) }
+        shown = Shown(url: nil, width: link.width > 0 ? Int(link.width) : 16, height: link.height > 0 ? Int(link.height) : 9)
         if told != item, !holding { Task.detached { core.pictureState(ready: false) } }
-        VideoLog.note("engine start (\(holding ? "held for a switch" : "playing"))")
-        started.start(at: VideoClock.shared.heard())
-        VideoLog.note(String(format: "engine made in %.1f ms on the main thread", (CACurrentMediaTime() - made) * 1000))
+        let screen = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.screen.nativeBounds.size ?? CGSize(width: 1920, height: 1080)
+        let asked = CACurrentMediaTime()
+        Task { [weak self] in
+            let parts = await Task.detached(priority: .userInitiated) { PictureEngine.parts(link: link, core: core, screen: screen) }.value
+            guard let self else { return }
+            self.making = nil
+            // Still wanted, by a screen in front?
+            guard self.foreground, !self.views.isEmpty, self.engine == nil,
+                  self.wanted(self.playback)?.link.url == link.url else {
+                parts.loader.close()
+                self.decide()
+                return
+            }
+            let made = CACurrentMediaTime()
+            let started = PictureEngine(link: link, parts: parts, events: events)
+            started.holding = self.wanted(self.playback)?.holding ?? holding
+            self.engine = started
+            self.engineKey = key
+            self.shown.url = link.url
+            for view in self.views { view.show(started.player) }
+            VideoLog.note("engine start (\(holding ? "held for a switch" : "playing"))")
+            started.start(at: VideoClock.shared.heard())
+            VideoLog.note(String(format: "engine made in %.0f ms away from the main thread, %.1f ms on it",
+                                 (made - asked) * 1000, (CACurrentMediaTime() - made) * 1000))
+        }
     }
+
+    /// The picture whose engine is being made (away from the main thread).
+    @ObservationIgnored private var making: String?
 
     /// The engine goes after `seconds` unless a screen holds it again.
     private func letGo(after seconds: Double) {
