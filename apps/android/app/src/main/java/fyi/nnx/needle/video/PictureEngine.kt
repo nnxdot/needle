@@ -62,7 +62,7 @@ import kotlin.math.abs
 class PictureEngine(
     private val context: Context,
     first: PictureLink,
-    private val listener: Listener,
+    answers: Listener,
 ) {
     interface Listener {
         /** The first frame is drawn, `ms` after the start; `hardware`: the graphics chip decodes. */
@@ -76,23 +76,43 @@ class PictureEngine(
         fun drawn() {}
     }
 
+    /**
+     * The engine's own thread (DESIGN part 17): ExoPlayer is made, driven and released there, so
+     * its start and its stop (about 150 ms on the emulator) never hold the thread that draws.
+     * Its answers come back to the main thread.
+     */
+    private val work = Handler(workThread.looper)
+    private val main = Handler(Looper.getMainLooper())
+    private val listener: Listener = object : Listener {
+        override fun firstFrame(ms: Long, hardware: Boolean) { main.post { if (!released) answers.firstFrame(ms, hardware) } }
+        override fun size(width: Int, height: Int) { main.post { if (!released) answers.size(width, height) } }
+        override fun failed(line: String, noDecoder: Boolean) { main.post { if (!released) answers.failed(line, noDecoder) } }
+        override fun placed(at: Boolean) { main.post { if (!released) answers.placed(at) } }
+        override fun drawn() { main.post { if (!released) answers.drawn() } }
+    }
+
     /** The link now (a fresh one replaces it), and every link this engine has read. */
     @Volatile
     private var link = first
-    val urls = mutableSetOf(first.url)
+    val urls: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf(first.url))
     private var player: ExoPlayer? = null
+    @Volatile
     private var view: TextureView? = null
     private var software = false
+    @Volatile
     private var released = false
     /** During a switch into this video: held at its first frame, the clock is still the song's. */
+    @Volatile
     var holding = false
         set(value) {
-            // Let go (the clock is now this video's): where it is now is looked at at once.
-            if (field && !value) lastClock = null
+            val letGo = field && !value
             field = value
-            follow(VideoClock.clock)
+            work.post {
+                // Let go (the clock is now this video's): where it is now is looked at at once.
+                if (letGo) lastClock = null
+                follow(VideoClock.clock)
+            }
         }
-    private val main = Handler(Looper.getMainLooper())
     private val began = SystemClock.elapsedRealtime()
     private var firstShown = false
     private var hardware = true
@@ -109,25 +129,76 @@ class PictureEngine(
     /** The clock told last: a new one far from where it would be is a jump (a seek, a new place). */
     private var lastClock: PlaybackClock? = null
 
+    /**
+     * The view's drawing surface, made here on the main thread (the only thread that touches the
+     * view); the engine's thread gets only the surface (ExoPlayer never sets a view's listener
+     * from its thread: Compose measured the view at that moment and fell over).
+     */
+    @Volatile
+    private var surface: android.view.Surface? = null
+
     fun attach(view: TextureView?) {
+        val old = this.view
+        if (old === view) return
+        old?.surfaceTextureListener = null
         this.view = view
-        if (view != null) player?.setVideoTextureView(view) else player?.clearVideoSurface()
+        dropSurface()
+        view ?: return
+        view.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(texture: android.graphics.SurfaceTexture, width: Int, height: Int) = useSurface(texture)
+            override fun onSurfaceTextureSizeChanged(texture: android.graphics.SurfaceTexture, width: Int, height: Int) {}
+            override fun onSurfaceTextureDestroyed(texture: android.graphics.SurfaceTexture): Boolean {
+                // Released by the engine's thread once the player has let go of it.
+                dropSurface(texture)
+                return false
+            }
+            override fun onSurfaceTextureUpdated(texture: android.graphics.SurfaceTexture) {}
+        }
+        view.surfaceTexture?.let(::useSurface)
+    }
+
+    private fun useSurface(texture: android.graphics.SurfaceTexture) {
+        val next = android.view.Surface(texture)
+        surface = next
+        work.post { if (surface === next) player?.setVideoSurface(next) }
+    }
+
+    /** The surface goes: the player lets go of it first, on its own thread. */
+    private fun dropSurface(texture: android.graphics.SurfaceTexture? = null) {
+        val gone = surface ?: run { texture?.let { t -> work.post { t.release() } }; return }
+        surface = null
+        work.post {
+            player?.clearVideoSurface(gone)
+            gone.release()
+            texture?.release()
+        }
     }
 
     /** Start reading at `at` seconds (where the sound is heard). */
     fun start(at: Double) {
-        stopFollowing = VideoClock.follow { follow(it) }
-        val expires = link.expiresAt
-        if (expires != null && expires < System.currentTimeMillis() / 1000 + 30) fresh(false, at) else build(at)
-        main.postDelayed(tick, 500)
+        stopFollowing = VideoClock.follow { c -> work.post { follow(c) } }
+        work.post {
+            val expires = link.expiresAt
+            if (expires != null && expires < System.currentTimeMillis() / 1000 + 30) fresh(false, at) else build(at)
+        }
+        work.postDelayed(tick, 500)
     }
 
+    /** Let go: at once for the screen; the player is released on the engine's own thread. */
     fun release() {
         released = true
         stopFollowing?.invoke()
-        main.removeCallbacks(tick)
-        player?.release()
-        player = null
+        view?.surfaceTextureListener = null
+        val last = surface
+        surface = null
+        work.post {
+            work.removeCallbacks(tick)
+            val t = System.nanoTime()
+            player?.release()
+            player = null
+            last?.release()
+            note("engine released on its own thread in ${(System.nanoTime() - t) / 1_000_000} ms")
+        }
     }
 
     /** What the last frame drawn looked like (kept while the picture is away). */
@@ -157,12 +228,12 @@ class PictureEngine(
             .setLoadErrorHandlingPolicy(Policy)
             .createMediaSource(MediaItem.fromUri(link.url))
         val p = ExoPlayer.Builder(context, renderers)
-            .setLooper(Looper.getMainLooper())
+            .setLooper(work.looper)
             // A few seconds ahead: about a 2 s fragment more than is shown.
             .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(8_000, 20_000, 400, 800).build())
             .build()
         p.volume = 0f
-        view?.let { p.setVideoTextureView(it) }
+        surface?.let { p.setVideoSurface(it) }
         p.addListener(object : Player.Listener {
             override fun onRenderedFirstFrame() {
                 listener.drawn()
@@ -246,7 +317,7 @@ class PictureEngine(
         override fun run() {
             if (released) return
             correct()
-            main.postDelayed(this, 500)
+            work.postDelayed(this, 500)
         }
     }
 
@@ -307,7 +378,7 @@ class PictureEngine(
         player = null
         thread(name = "needle-picture-link") {
             val answer = runCatching { NeedleApp.instance.core.freshPicture(refused) }
-            main.post {
+            work.post {
                 if (released) return@post
                 val next = answer.getOrNull()
                 when {
@@ -357,6 +428,8 @@ class PictureEngine(
     }
 
     companion object {
+        /** The one thread every picture engine runs on. */
+        private val workThread by lazy { android.os.HandlerThread("needle-picture").apply { start() } }
         /** Requests for picture parts since the app started. */
         val requests = AtomicLong()
         private val Refusals = setOf(401, 403, 410)

@@ -133,11 +133,16 @@ object VideoShow {
         // The picture's link changed while it played (a fresh one): the same engine.
         val same = running != null && link != null && link.url in running.urls
         if (running != null && (!held || link == null || !same)) {
+            val t0 = System.nanoTime()
             running.lastFrame()?.let { bitmap -> running.urls.firstOrNull()?.let { kept = it to bitmap } }
+            val t1 = System.nanoTime()
+            PictureEngine.note("main thread: last frame copy ${(t1 - t0) / 1_000_000} ms")
             // Hidden at once, before the next frame is drawn: a view whose player let go shows
             // white until then. The kept frame stands in its place.
             views.forEach { it.alpha = 0f }
+            val t2 = System.nanoTime()
             running.release()
+            PictureEngine.note("main thread: engine release ${(System.nanoTime() - t2) / 1_000_000} ms")
             engine = null
             _shown.value = Shown()
         }
@@ -194,7 +199,9 @@ object VideoShow {
             val size = (link.width.toInt() to link.height.toInt()).takeIf { it.first > 0 && it.second > 0 } ?: (16 to 9)
             _shown.value = Shown(url = link.url, width = size.first, height = size.second)
             if (told != item) runCatching { NeedleApp.instance.core.pictureState(false) }
+            val t3 = System.nanoTime()
             started.start(VideoClock.heard())
+            PictureEngine.note("main thread: engine start ${(System.nanoTime() - t3) / 1_000_000} ms")
         } else {
             engine?.holding = want.second
         }
