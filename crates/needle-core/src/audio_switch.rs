@@ -1926,4 +1926,94 @@ mod tests {
         crate::video::set_hold_for_picture(false);
         crate::video::set_shape(crate::video::Shape::None);
     }
+
+    /// The end of a version reached by a switch is the end of any item, in every mode
+    /// (DESIGN part 12): Repeat One plays the version that plays again (the video, after a
+    /// switch to it); Repeat All goes on to the next and round the list; a next item plays; the
+    /// last item stops; the sleep timer "at the end of the song" stops there; the same with a
+    /// crossfade.
+    #[test]
+    fn a_switched_version_ends_as_any_item() {
+        #[derive(Debug, Clone, Copy)]
+        enum Mode {
+            RepeatOne,
+            RepeatAll,
+            Next,
+            Last,
+            SleepAtTheEnd,
+            NextWithCrossfade,
+        }
+        for mode in [
+            Mode::RepeatOne,
+            Mode::RepeatAll,
+            Mode::Next,
+            Mode::Last,
+            Mode::SleepAtTheEnd,
+            Mode::NextWithCrossfade,
+        ] {
+            let mut s = setup();
+            let n = format!("50{}", mode as u8);
+            let (song, video) = pair_items_as(&n, 30.);
+            if matches!(mode, Mode::NextWithCrossfade) {
+                let mut settings = s.rig.worker.settings.clone();
+                settings.crossfade = 2.;
+                s.rig.run(Command::Configure(Box::new(settings)));
+            }
+            let mut list = vec![song.clone()];
+            if !matches!(mode, Mode::Last | Mode::RepeatOne | Mode::SleepAtTheEnd) {
+                list.extend(s.rig.items(&["next"]));
+            }
+            s.rig.run(Command::PlayAt(list, 0));
+            until_active(&mut s, &song.track.id);
+            match mode {
+                Mode::RepeatOne => s.rig.run(Command::Repeat(Repeat::One)),
+                Mode::RepeatAll => s.rig.run(Command::Repeat(Repeat::All)),
+                Mode::SleepAtTheEnd => s.rig.run(Command::Sleep(Some(SleepTimer {
+                    kind: SleepKind::EndOfSong,
+                    fade: false,
+                }))),
+                _ => {}
+            }
+            s.rig.run(Command::SwitchVersion);
+            until_active(&mut s, &video.track.id);
+            let at_video = |w: &Worker| {
+                w.queue
+                    .active
+                    .as_ref()
+                    .is_some_and(|i| i.track.id == video.track.id)
+            };
+            // Its end.
+            s.rig.until(&format!("{mode:?}: the end"), |w| {
+                !at_video(w) || !w.playing
+            });
+            match mode {
+                Mode::RepeatOne => {
+                    until_active(&mut s, &video.track.id);
+                    assert!(s.rig.worker.playing, "{mode:?}: the video plays again");
+                }
+                Mode::RepeatAll | Mode::Next | Mode::NextWithCrossfade => {
+                    s.rig.until(&format!("{mode:?}: the next"), |w| {
+                        w.queue
+                            .active
+                            .as_ref()
+                            .is_some_and(|i| i.track.id == "next")
+                    });
+                    assert!(s.rig.worker.playing);
+                    if matches!(mode, Mode::RepeatAll) {
+                        // Round the list: the song as the list has it.
+                        until_active(&mut s, &song.track.id);
+                    }
+                }
+                Mode::Last | Mode::SleepAtTheEnd => {
+                    s.rig.until(&format!("{mode:?}: stopped"), |w| !w.playing);
+                    tick_for(&mut s, 200);
+                    assert!(!s.rig.worker.playing, "{mode:?}: stopped");
+                    assert!(
+                        s.rig.worker.links_idle_since().is_none(),
+                        "{mode:?}: never 'playing' with nothing playing"
+                    );
+                }
+            }
+        }
+    }
 }

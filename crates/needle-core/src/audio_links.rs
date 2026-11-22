@@ -159,17 +159,50 @@ impl Worker {
         }
         self.links.idle_told = true;
         crate::logfile::warn(format!(
-            "A play request ended with no playing item: {} waiting, the output {}, held back: {:?}, failures in a row: {}, the line shown: {:?}",
+            "A play request ended with no playing item: {} waiting, {} staged, the output {} ({} in it), held back: {:?}, failures in a row: {}, repeat {:?}, the last played {:?} (a video: {}), the line shown: {:?}",
             self.queue.pending.len(),
+            self.queue.staged.len(),
             match &self.sink {
                 None => "closed",
                 Some(sink) if sink.empty() => "empty",
                 Some(_) => "not empty",
             },
+            self.sink.as_ref().map_or(0, |s| s.len()),
             self.links.prep_failed,
             self.outside.failures,
+            self.queue.repeat,
+            self.queue.previous.last().map(|i| i.track.title.clone()),
+            self.queue
+                .previous
+                .last()
+                .is_some_and(|i| crate::video::is_video(&i.track)),
             self.state.lock().unwrap().error,
         ));
+        // Never left so: what the output still holds is no item's (the queue does not know it).
+        // It goes, and the end is played as at any end: Repeat One plays the last item again,
+        // Repeat All goes round, else it stops and says so ("playing" with nothing playing is
+        // never shown for long).
+        self.recover_from_nothing_playing();
+    }
+
+    /// Tests: since when it is "playing" with nothing playing.
+    #[cfg(test)]
+    pub(super) fn links_idle_since(&self) -> Option<std::time::Instant> {
+        self.links.idle_since
+    }
+
+    fn recover_from_nothing_playing(&mut self) {
+        self.release();
+        if self.queue.active.is_none()
+            && let Some(last) = self.queue.previous.pop()
+        {
+            self.queue.active = Some(last);
+        }
+        self.queue.touch();
+        if let Err(error) = self.played_to_end() {
+            crate::logfile::warn(format!("After nothing played: {error:#}"));
+            self.playing = false;
+        }
     }
 
     /// The plain line for a catalogue song whose stream gave up part way (the detail is in the

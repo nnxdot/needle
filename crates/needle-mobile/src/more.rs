@@ -220,6 +220,7 @@ impl Needle {
         self.library.rate(&id, stars)?;
         // The player's copies too, so the playing song shows its new stars at once.
         self.player.send(Command::Rated(id.clone(), stars));
+        self.rated(&id, stars);
         self.plugins.send(needle_core::plugins::PluginEvent::Rated {
             track_id: id,
             stars,

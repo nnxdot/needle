@@ -743,4 +743,47 @@ mod tests {
         assert_eq!(s.rig.worker.outside.failures, 1, "counted");
         assert!(s.rig.state().error.is_some(), "its line shows");
     }
+
+    /// "Playing" with no item and nothing on its way while the output still holds something
+    /// (what an iPhone run logged after a switched video's end on Repeat One): within 2 s the
+    /// end is played as at any end. Repeat One plays the last item again; Repeat Off stops and
+    /// says so, the output closed.
+    #[test]
+    fn playing_with_no_item_recovers_as_an_end() {
+        for repeat in [Repeat::One, Repeat::Off] {
+            let s0 = super::super::video_run::tests::setup();
+            let place = super::super::tests::real_time_place();
+            let mut s = s0;
+            s.place = Some(place);
+            s.rig.worker.opener = Box::new(super::super::tests::ClockedOpener::default());
+            let (song, _) = pair_items_as("160", 30.);
+            s.rig.run(Command::Repeat(repeat));
+            s.rig.run(Command::PlayAt(vec![song.clone()], 0));
+            s.rig.until_active(&song.track.id);
+            s.rig.until("playing", |w| w.position() > 0.3);
+            // The state the iPhone logged: the item gone from the queue, the output still on.
+            let active = s.rig.worker.queue.active.take().unwrap();
+            s.rig.worker.queue.previous.push(active);
+            assert!(!s.rig.worker.sink.as_ref().unwrap().empty());
+            let start = Instant::now();
+            s.rig.until("recovered", |w| {
+                w.queue.active.is_some() || w.loading.is_some() || !w.playing
+            });
+            assert!(
+                start.elapsed() < Duration::from_secs(4),
+                "{:?}",
+                start.elapsed()
+            );
+            match repeat {
+                Repeat::One => {
+                    s.rig.until_active(&song.track.id);
+                    assert!(s.rig.worker.playing, "it plays again");
+                }
+                _ => {
+                    assert!(!s.rig.worker.playing, "it stops and says so");
+                    assert!(s.rig.worker.sink.is_none(), "the output closed");
+                }
+            }
+        }
+    }
 }
