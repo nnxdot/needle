@@ -185,9 +185,15 @@ final class VideoShow {
     enum Under { case frame(UIImage), still(String), none }
 
     func under(_ song: Song?) -> Under {
-        guard let key = key(song) else { return .none }
-        if let kept, kept.key == key { return .frame(kept.image) }
-        if let still = stills[key] { return .still(still) }
+        let key = key(song)
+        if let key, let kept, kept.key == key { return .frame(kept.image) }
+        // The core's own still of the video a song switches to (`other_version.still`), known
+        // before the press.
+        if let song, !song.isVideo, song.id == playback?.current?.id, playback?.otherVersion?.isVideo == true,
+           let still = playback?.otherVersion?.still, !still.isEmpty {
+            return .still(still)
+        }
+        if let key, let still = stills[key] { return .still(still) }
         return .none
     }
 
@@ -259,7 +265,15 @@ final class VideoShow {
     /// shows it at once.
     private func prefetchStill(_ p: Playback?) {
         guard playerOpen, p?.otherVersion?.isVideo == true || p?.current?.isVideo == true,
-              case .still(let link) = under(p?.current), !prefetched.contains(link) else { return }
+              case .still(let link) = under(p?.current), !prefetched.contains(link) else {
+            // Video → Song: the song's cover is the still (`other_version.still`).
+            if playerOpen, p?.current?.isVideo == true, p?.otherVersion?.isVideo == false,
+               let cover = p?.otherVersion?.still, !cover.isEmpty, !prefetched.contains(cover) {
+                prefetched.insert(cover)
+                Task { _ = await Covers.load(cover, size: 1000) }
+            }
+            return
+        }
         prefetched.insert(link)
         Task { _ = await Covers.load(link, size: Self.stillSize) }
     }

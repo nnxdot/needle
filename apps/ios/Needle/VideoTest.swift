@@ -541,14 +541,14 @@ final class VideoTest {
         NotificationCenter.default.post(name: .testTab, object: "search")
         await wait(2)
         NotificationCenter.default.post(name: .testSearch, object: "harbour")
-        await wait(8)
-        await shot("video-search")
-        _ = await ask("scroll-to-videos", until: { false }, limit: 8)
-        await shot("video-search-videos-group")
+        await wait(20)
+        await shot("video-search", hold: 8)
+        _ = await ask("scroll-to-videos", until: { false }, limit: 45)
+        await shot("video-search-videos-group", hold: 10)
         window?.opening = .sourceArtist(source, "vlc", "Velvet Lantern Club")
-        await wait(8)
-        _ = await ask("scroll-to-videos", until: { false }, limit: 8)
-        await shot("video-artist-page-videos")
+        await wait(15)
+        _ = await ask("scroll-to-videos", until: { false }, limit: 45)
+        await shot("video-artist-page-videos", hold: 10)
     }
 
     // MARK: The iPad run

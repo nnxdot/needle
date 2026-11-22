@@ -67,6 +67,7 @@ def song(i, title, album="Night Ferry", album_id="nf", seconds=200, video=None):
             "web_url": f"https://tunes.example.com/song/ht{i}"}
     if video:
         item["video_id"], item["video_duration"] = video
+        item["video_cover"] = f"{BASE}/still/{video[0]}.jpg"
     return item
 
 
