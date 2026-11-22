@@ -114,6 +114,14 @@ object VideoShow {
 
     private fun decide() {
         if (!VideoClock.offered()) return
+        // Before a press: the other version's picture head, while the full player is in view.
+        playback?.let { p ->
+            val pair = p.otherVersion
+            val picture = pair?.picture
+            if (pair != null && pair.isVideo && picture != null && foreground && fyi.nnx.needle.ui.playerShowing.value && p.current?.isVideo == false) {
+                PictureEngine.warm(NeedleApp.instance, p.current?.id + ":" + picture.url, picture)
+            }
+        }
         val want = wanted(playback)
         val link = want?.first
         val held = foreground && views.isNotEmpty()

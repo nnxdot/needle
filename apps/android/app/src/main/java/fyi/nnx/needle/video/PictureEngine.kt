@@ -224,8 +224,14 @@ class PictureEngine(
             .setConnectTimeoutMs(8000)
             .setReadTimeoutMs(8000)
             .setTransferListener(Counter)
-        // Every request goes to the link now (a fresh one after a refusal or its end).
-        val source = ResolvingDataSource.Factory(http) { spec -> spec.withUri(link.url.toUri()) }
+        // Every request goes to the link now (a fresh one after a refusal or its end). The file's
+        // head and index may already be in the small cache (read before the press, `warm`):
+        // read from there, never written by playing.
+        val resolving = ResolvingDataSource.Factory(http) { spec -> spec.withUri(link.url.toUri()) }
+        val source = androidx.media3.datasource.cache.CacheDataSource.Factory()
+            .setCache(heads(context))
+            .setUpstreamDataSourceFactory(resolving)
+            .setCacheWriteDataSinkFactory(null)
         val media = ProgressiveMediaSource.Factory(source, androidx.media3.extractor.ExtractorsFactory { arrayOf(FragmentedMp4Extractor()) })
             .setLoadErrorHandlingPolicy(Policy)
             .createMediaSource(MediaItem.fromUri(link.url))
@@ -430,6 +436,50 @@ class PictureEngine(
     }
 
     companion object {
+        /** How much of a picture file "its head and index" is: the moov and the sidx, with room. */
+        private const val HEAD_BYTES = 128L * 1024
+
+        /** The files' heads read before a press, by their link (a few MB at most). */
+        @Volatile
+        private var cache: androidx.media3.datasource.cache.SimpleCache? = null
+
+        private fun heads(context: Context): androidx.media3.datasource.cache.SimpleCache = cache ?: synchronized(this) {
+            cache ?: androidx.media3.datasource.cache.SimpleCache(
+                java.io.File(context.cacheDir, "picture-heads"),
+                androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor(8L * 1024 * 1024),
+                androidx.media3.database.StandaloneDatabaseProvider(context),
+            ).also { cache = it }
+        }
+
+        /** The item whose head was read (once for each playing item). */
+        @Volatile
+        private var warmed: String? = null
+
+        /**
+         * Before a press (DESIGN part 17): the other version's picture file's head and index, read
+         * once for each playing item, in ONE bounded request (no frame decoded), on the engine's
+         * thread. Only while the full player is in view (the caller says so).
+         */
+        fun warm(context: Context, item: String, link: PictureLink) {
+            if (warmed == item) return
+            warmed = item
+            Handler(workThread.looper).post {
+                val t = SystemClock.elapsedRealtime()
+                runCatching {
+                    val http = DefaultHttpDataSource.Factory()
+                        .setDefaultRequestProperties(link.headers.associate { it.name to it.value })
+                        .setConnectTimeoutMs(8000).setReadTimeoutMs(8000)
+                        .setTransferListener(Counter)
+                    val writing = androidx.media3.datasource.cache.CacheDataSource.Factory()
+                        .setCache(heads(context))
+                        .setUpstreamDataSourceFactory(http)
+                        .createDataSource()
+                    androidx.media3.datasource.cache.CacheWriter(writing, DataSpec(link.url.toUri(), 0, HEAD_BYTES), null, null).cache()
+                }.onSuccess { note("warm: head and index read in ${SystemClock.elapsedRealtime() - t} ms") }
+                    .onFailure { note("warm: not read (${it.message})") }
+            }
+        }
+
         /** The one thread every picture engine runs on. */
         private val workThread by lazy { android.os.HandlerThread("needle-picture").apply { start() } }
         /** Requests for picture parts since the app started. */
