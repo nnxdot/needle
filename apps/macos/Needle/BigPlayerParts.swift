@@ -529,6 +529,8 @@ struct BigMore: View {
                 .popover(isPresented: $speed, arrowEdge: .leading) { SpeedPane().themedPane().closesOnEsc { speed = false } }
                 .rests(Resting.now?.speed == false)
         }
+        // A music video's picture: Video quality (only with two heights or more).
+        VideoQualityRow()
         row(store.immersive ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
             store.immersive ? "Leave full screen" : "Full screen", detail: "⌃⌘F", help: store.immersive ? "Leave full screen · Esc" : "Full screen · ⌃⌘F") {
             close()

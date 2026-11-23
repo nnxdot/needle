@@ -257,6 +257,8 @@ struct PlaybackSettingsView: View {
                     SettingSwitch(key: "smart_mix", on: s.smartMix)
                 }
             }
+            // Music videos: smaller pictures (the same switch as in the player's More).
+            LowDataRow()
             SettingRow(title: "Shuffle stays on", detail: "As in Spotify: the shuffle button turns shuffle on and off, and the song playing goes on.", icon: "shuffle") {
                 RowToggle(isOn: Binding(get: { s.shuffleStays }, set: { store.setShuffleStays($0) }))
                 .toggleStyle(.switch).labelsHidden()

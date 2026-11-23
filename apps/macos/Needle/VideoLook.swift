@@ -58,6 +58,10 @@ struct VideoStage: View {
         .frame(width: area, alignment: .topLeading)
         .allowsHitTesting(false)
         .animation(store.motion ? .easeInOut(duration: 0.25) : nil, value: edge)
+        // Video quality (Auto): the core learns how large the picture is drawn, in pixels.
+        .task(id: "\(Int(size.width))x\(Int(size.height))|\(store.immersive)") {
+            VideoShow.shared.view(points: min(size.width, size.height), scale: NSScreen.main?.backingScaleFactor ?? 2, full: store.immersive)
+        }
         .transition(.opacity)
     }
 
