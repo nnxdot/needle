@@ -1160,18 +1160,7 @@ impl AppView {
         };
         let mut entries = vec![choose(quality::AUTO, "Auto".into())];
         entries.extend(heights.iter().map(|&h| choose(h, format!("{h}p"))));
-        entries.push(Entry::Separator);
-        let low = quality::low_data();
-        entries.push(Entry::item_keep(
-            if low { "check" } else { "blank" },
-            "Low data mode",
-            None,
-            move |this: &mut AppView, _, _| {
-                if let Err(error) = quality::set_low_data(&this.library, !low) {
-                    this.fail(error.to_string());
-                }
-            },
-        ));
+        // "Low data mode" lives in Settings › Playback only (the owner, 2026-11-23).
         entries
     }
 

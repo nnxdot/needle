@@ -160,6 +160,22 @@ impl AppView {
                 move |this, window, cx| this.navigate(target.clone(), window, cx),
             )
         }));
+        // One setting found by its own words (DESIGN part 19: "low data", "data", "video"): it
+        // sits at the end of Settings › Playback.
+        if super::video_ui::offered() {
+            items.push(item(
+                "Settings",
+                "signal",
+                "Low data mode",
+                "Settings › Playback · Smaller video pictures, to use less data.",
+                None,
+                |this, window, cx| {
+                    this.settings_tab = 0;
+                    this.navigate(Page::Settings, window, cx);
+                    this.settings_scroll.scroll_to_bottom();
+                },
+            ));
+        }
         items.extend(SETTINGS_TABS.iter().enumerate().map(|(i, (name, icon))| {
             item(
                 "Settings",
