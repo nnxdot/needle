@@ -1551,6 +1551,12 @@ struct MoreSheet: View {
         let videoPlays = VideoShow.shared.showsVideo(store.playback)
         let videoLook = videoPlays && VideoShow.shared.optedOut != store.playback?.current?.id
         LookChoice(chosen: videoLook ? "video" : store.choices.bigLook, video: videoPlays, choose: setLook).padding(.top, 6).padding(.bottom, 6)
+        // Video quality (DESIGN part 19): only while a video's picture shows and it offers two
+        // heights or more. Read wait-free; a new link in `playback` (another height) redraws it.
+        if videoPlays, !store.onComputer, store.playback?.picture != nil {
+            let quality = store.core.videoQuality()
+            if quality.heights.count >= 2 { qualityRow(quality) }
+        }
         if let song, !song.onComputer {
             RestingRow(tool: .abLoop) { loopRow(song) }
         }
@@ -1594,6 +1600,33 @@ struct MoreSheet: View {
                 row("puzzlepiece.extension", command.command.title) { store.runCommand(command, on: [song]); close() }
             }
         }
+    }
+
+    /// "Video quality" and its value; the choices "Auto", then the heights, the chosen one
+    /// marked. One press chooses and closes the list. ("Low data mode" is in Settings only.)
+    private func qualityRow(_ quality: VideoQuality) -> some View {
+        let value = Self.qualityValue(quality)
+        return Menu {
+            Picker("Video quality", selection: Binding(get: { quality.choice }, set: { height in
+                store.run { try $0.setVideoQuality(height: height) }
+                Task { try? await Task.sleep(for: .milliseconds(150)); store.tickSoon() }
+            })) {
+                Text("Auto").tag(UInt32(0))
+                ForEach(quality.heights, id: \.self) { height in Text("\(height)p").tag(height) }
+            }
+        } label: {
+            rowLabel("sparkles.tv", text: nil, "Video quality", detail: value)
+        }
+        .accessibilityLabel("Video quality")
+        .accessibilityValue(value)
+    }
+
+    /// "Auto · 720p", "Auto · 480p · Low data", "Auto" while the height is not known, or the
+    /// chosen height ("1080p").
+    static func qualityValue(_ quality: VideoQuality) -> String {
+        if quality.choice != 0 { return "\(quality.choice)p" }
+        guard quality.playingHeight > 0 else { return "Auto" }
+        return quality.lowDataLimits ? "Auto · \(quality.playingHeight)p · Low data" : "Auto · \(quality.playingHeight)p"
     }
 
     private func loopRow(_ song: Song) -> some View {
