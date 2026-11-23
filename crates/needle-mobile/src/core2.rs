@@ -240,6 +240,14 @@ static SWEEP: OnceLock<PictureSweep> = OnceLock::new();
 
 #[uniffi::export]
 impl Needle {
+    /// Facts for test builds, as plain text (wait-free): the last 40 plugin calls (what, why:
+    /// listener / ahead / pair, the wait in the plugin's line, the run, the requests with their
+    /// time in the network and their size, heavy work, how it ended) and the steps of the last
+    /// Song | Video switch in ms from the press. No links, ids or keys.
+    pub fn plugin_call_facts(&self) -> String {
+        needle_core::plugin_calls::facts_text()
+    }
+
     /// The listener's choice for a joined artist name ("Simon & Garfunkel", "A, B & C"): "one"
     /// (one artist), "separate" (separate artists), or "" (no choice: Needle decides).
     pub fn artist_credit_choice(&self, name: String) -> String {

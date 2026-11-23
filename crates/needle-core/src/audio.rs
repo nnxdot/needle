@@ -1520,6 +1520,7 @@ impl Worker {
     /// A song has started (on the output, or in an outside player): the speed, the listen, the
     /// speaker's details, and the queue.
     fn song_started(&mut self, item: QueueItem) {
+        crate::plugin_calls::switch_step("an item started playing");
         // A song plays: the network is there.
         self.links.network_since = None;
         {
@@ -1822,9 +1823,13 @@ impl Worker {
             // until it is in, so the queue shows it and any change to the queue drops it.
             if front.track.is_streamed() && !crate::sources::is_cached(&front.track) {
                 let item = front.clone();
-                if self.sink.as_ref().unwrap().empty() {
+                // Nothing plays: the listener waits for it. Else it opens ahead of its turn.
+                let why = if self.sink.as_ref().unwrap().empty() {
                     self.show_loading(&item);
-                }
+                    crate::plugin_calls::Why::Listener
+                } else {
+                    crate::plugin_calls::Why::Ahead
+                };
                 self.opening = Some(Opening {
                     epoch: self.epoch,
                     id: item.track.id.clone(),
@@ -1834,6 +1839,7 @@ impl Worker {
                 #[cfg(test)]
                 let opener = self.stream_opener.clone();
                 std::thread::spawn(move || {
+                    crate::plugin_calls::set_why(why);
                     #[cfg(test)]
                     if let Some(open) = opener {
                         let source = open(&item.track);
@@ -2626,7 +2632,10 @@ impl Worker {
                     self.suspend(items, position);
                 }
             }
-            Command::SwitchVersion => self.switch_version()?,
+            Command::SwitchVersion => {
+                crate::plugin_calls::switch_pressed();
+                self.switch_version()?
+            }
             Command::ReadyOther => self.ready_other(),
             Command::Rated(id, stars) => {
                 if let Some(item) = self.loading.as_mut().filter(|i| i.track.id == id) {

@@ -219,7 +219,9 @@ impl Worker {
         let (found, library_id) = (self.rows.found.clone(), track.id.clone());
         std::thread::spawn(move || {
             let started = Instant::now();
-            let outcome = match crate::plugins::first_in_line(|| finder(&source, &id)) {
+            let outcome = match crate::plugin_calls::as_why(crate::plugin_calls::Why::Pair, || {
+                finder(&source, &id)
+            }) {
                 // The source could not look for the video now: a failed request (tried again),
                 // not an answer of "no video".
                 Some(song) if song.video_id.is_empty() && song.video_checked == Some(false) => {

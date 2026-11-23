@@ -397,6 +397,9 @@ pub enum PluginEvent {
         function: String,
         args: Vec<serde_json::Value>,
         reply: Sender<Result<serde_json::Value, String>>,
+        /// Why it is asked (its place in the line, and the facts), and when.
+        why: crate::plugin_calls::Why,
+        asked_at: std::time::Instant,
     },
     /// Ask the plugins that find lyrics for a song's.
     Lyrics {
@@ -546,7 +549,7 @@ struct Loaded {
 #[derive(Clone)]
 pub struct PluginHost {
     tx: Sender<PluginEvent>,
-    /// Calls that go before the others waiting (see [`first_in_line`]).
+    /// The listener's calls: before the others that wait (see `plugin_calls::Why`).
     first: Sender<PluginEvent>,
     infos: Arc<Mutex<Vec<PluginInfo>>>,
     folder: PathBuf,
@@ -756,18 +759,22 @@ impl PluginHost {
         args: Vec<serde_json::Value>,
     ) -> Result<serde_json::Value> {
         let (reply, answer) = crossbeam_channel::bounded(1);
-        // A call made first in line goes before the others that wait (the one under way ends
-        // first: a plugin does one thing at a time).
-        let line = if FIRST_IN_LINE.get() {
-            &self.first
-        } else {
+        // What the listener pressed, typed or opened goes before the others that wait (the
+        // one under way ends first: a plugin does one thing at a time); work ahead and pair
+        // lookups go after it.
+        let why = crate::plugin_calls::why_now();
+        let line = if why.background() {
             &self.tx
+        } else {
+            &self.first
         };
         line.send(PluginEvent::Catalogue {
             plugin: plugin.into(),
             function: function.into(),
             args,
             reply,
+            why,
+            asked_at: std::time::Instant::now(),
         })
         .map_err(|_| anyhow::anyhow!("Plugins are not running"))?;
         match answer.recv_timeout(CATALOGUE_WAIT) {
@@ -1091,16 +1098,20 @@ fn run(
                 function,
                 args,
                 reply,
+                why,
+                asked_at,
             } => {
                 let target = loaded
                     .iter_mut()
                     .find(|p| p.info.manifest.id == plugin && p.info.enabled);
+                let started = crate::plugin_calls::begin();
                 let answer = match target {
                     None => Err(format!(
                         "Turn on the plugin {plugin} in Settings › Plugins to use it"
                     )),
                     Some(target) => catalogue_answer(target, &function, args),
                 };
+                crate::plugin_calls::end(&function, why, asked_at, started, &answer);
                 let _ = reply.send(answer);
             }
             PluginEvent::SourceLyrics { plugin, id, reply } => {
@@ -2485,6 +2496,17 @@ fn engine_for(api: Arc<HostApi>) -> Engine {
             },
         );
     }
+    {
+        let api = api.clone();
+        engine.register_fn(
+            "http_requests",
+            move |requests: Array| -> Result<Dynamic, Fail> {
+                let requests = serde_json::to_value(Dynamic::from(requests))
+                    .map_err(|e| fail(e.to_string()))?;
+                json(api.http_requests(&requests).map_err(fail)?)
+            },
+        );
+    }
     // Asking the person: type something, or choose a file.
     {
         let api = api.clone();
@@ -3022,21 +3044,6 @@ fn same_as_bundled(dir: &Path, id: &str) -> bool {
     !files.is_empty()
         && fingerprint_on_disk(dir, id)
             == fingerprint(files.iter().map(|(f, c)| (*f, c.as_bytes().to_vec())))
-}
-
-thread_local! {
-    /// This thread's catalogue calls go first in the plugin's line.
-    static FIRST_IN_LINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Run `f` with its catalogue calls first in the plugin's line: before calls that wait (lists,
-/// pictures, links for later songs), after the one under way. For small calls the listener
-/// waits on now (a playing song's music video).
-pub fn first_in_line<T>(f: impl FnOnce() -> T) -> T {
-    FIRST_IN_LINE.set(true);
-    let out = f();
-    FIRST_IN_LINE.set(false);
-    out
 }
 
 /// Whether the plugin in `dir` is one Needle ships: its id is a bundled plugin's, in the

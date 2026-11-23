@@ -1307,6 +1307,7 @@ fn download_with(
     // opens meanwhile (the next song, the other version of a switch) must not wait for it.
     let (link, again) = link_for(plugin, &id, resolver, links)?;
     crate::switch::mark("link in hand");
+    crate::plugin_calls::switch_step("a sound link in hand");
     let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
     // Someone else started it meanwhile: theirs.
     if let Some(running) = active.get(target) {
@@ -1433,6 +1434,21 @@ fn waits_for_network(error: &anyhow::Error) -> bool {
     crate::network::seems_down() && source_error(error).is_none()
 }
 
+/// The web client of every stream: ONE for the run, so a stream's parts, its fresh links and
+/// the next song reuse its connections (and their TLS). `timeout` bounds each read of an
+/// answer, so a server that goes quiet ends the download (and frees its place for the next
+/// try) instead of hanging it.
+fn stream_client() -> Result<reqwest::blocking::Client> {
+    static CLIENT: LazyLock<Result<reqwest::blocking::Client, String>> = LazyLock::new(|| {
+        reqwest::blocking::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(STALL)
+            .build()
+            .map_err(|e| format!("{e:#}"))
+    });
+    CLIENT.clone().map_err(anyhow::Error::msg)
+}
+
 /// Fresh links for a catalogue source's song (DESIGN part 18): one for each refusal (a changed
 /// network refuses the old link, and that may happen more than once for one song), never two
 /// within [`FRESH_GAP`]; a fresh link refused before any of it came, two times in a row, is the
@@ -1529,12 +1545,7 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
         link.expires_at
             .is_some_and(|at| chrono::Utc::now().timestamp() >= at)
     };
-    // `timeout` bounds each read of the answer, so a server that goes quiet ends the
-    // download (and frees its place for the next try) instead of hanging it.
-    let client = reqwest::blocking::Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .timeout(STALL)
-        .build()?;
+    let client = stream_client()?;
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(true)
@@ -1705,6 +1716,7 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
             }
             (quiet, tries) = (Instant::now(), 0);
             fresh.came();
+            crate::plugin_calls::switch_step("a sound's first bytes");
             file.write_all(&buffer[..n])?;
             file.flush()?;
             let mut progress = job.lock();
@@ -2441,6 +2453,8 @@ fn prefetch_with(track: &Track, cache: &Path, resolver: Arc<Resolver>) {
     }
     let (track, cache) = (track.clone(), cache.to_path_buf());
     std::thread::spawn(move || {
+        // Ahead of its turn: after what the listener asks for.
+        crate::plugin_calls::set_why(crate::plugin_calls::Why::Ahead);
         if let Ok(job) = download_with(
             &track,
             &target,

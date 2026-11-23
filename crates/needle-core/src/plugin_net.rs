@@ -186,6 +186,52 @@ pub fn reachable(url: &str) -> Result<reqwest::Url, String> {
     Ok(parsed)
 }
 
+/// The most requests `http_requests` sends at once.
+pub const TOGETHER: usize = 4;
+/// The most requests one `http_requests` call takes.
+pub const MOST_IN_ONE: usize = 16;
+
+/// Send requests side by side, at most [`TOGETHER`] at once, and give their answers (or `{
+/// error }`) in the same order. The budget is counted by the caller. Each request's time and
+/// size count for the plugin call under way (on this thread).
+pub fn send_together(requests: Vec<Result<Request, String>>) -> Vec<Value> {
+    let mut answers: Vec<Value> = Vec::with_capacity(requests.len());
+    for group in requests.chunks(TOGETHER) {
+        let sent: Vec<(Result<Response, String>, u64)> = std::thread::scope(|scope| {
+            let running: Vec<_> = group
+                .iter()
+                .map(|request| {
+                    scope.spawn(move || {
+                        let began = std::time::Instant::now();
+                        let answer = match request {
+                            Ok(request) => send(request),
+                            Err(error) => Err(error.clone()),
+                        };
+                        (answer, began.elapsed().as_millis() as u64)
+                    })
+                })
+                .collect();
+            running
+                .into_iter()
+                .map(|r| {
+                    r.join()
+                        .unwrap_or_else(|_| (Err("The request failed".into()), 0))
+                })
+                .collect()
+        });
+        for (answer, ms) in sent {
+            answers.push(match answer {
+                Ok(response) => {
+                    crate::plugin_calls::note_request(ms, response.body.len() as u64);
+                    response.to_value()
+                }
+                Err(error) => json!({ "error": error }),
+            });
+        }
+    }
+    answers
+}
+
 /// Send a plugin's request. The budget is counted by the caller.
 pub fn send(request: &Request) -> Result<Response, String> {
     let url = reachable(&request.url)?;
@@ -251,6 +297,7 @@ pub fn send(request: &Request) -> Result<Response, String> {
         bytes.len() as u64,
         asked_at,
     );
+    crate::plugin_calls::note_request(asked_at.elapsed().as_millis() as u64, bytes.len() as u64);
     if bytes.len() > MAX_REPLY {
         return Err(format!(
             "The answer from {host} is over {} MB, too big for a plugin",
@@ -323,6 +370,96 @@ pub fn cache_set(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A plugin's requests share one kept-alive client: ten requests to one server use one
+    /// connection (each new client opened its own, with its own TLS on https).
+    #[test]
+    fn a_plugins_requests_reuse_one_connection() {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let connections = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = connections.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut stream = stream;
+                    loop {
+                        let mut line = String::new();
+                        // One request: lines up to the empty one.
+                        loop {
+                            line.clear();
+                            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                                return;
+                            }
+                            if line == "\r\n" {
+                                break;
+                            }
+                        }
+                        if stream
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        for _ in 0..10 {
+            let request =
+                Request::from_value(&json!({ "url": format!("http://127.0.0.1:{port}/x") }))
+                    .unwrap();
+            let answer = send(&request).unwrap();
+            assert_eq!(answer.body, "ok");
+        }
+        assert_eq!(
+            connections.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "one connection for ten requests"
+        );
+    }
+
+    /// Not a test: the time of ten https requests with a new client each, against one kept
+    /// client (a local https server: `NEEDLE_TLS_URL`, its certificate in `NEEDLE_TLS_CERT`).
+    #[test]
+    #[ignore]
+    fn measure_a_kept_client() {
+        let (Ok(url), Ok(cert)) = (
+            std::env::var("NEEDLE_TLS_URL"),
+            std::env::var("NEEDLE_TLS_CERT"),
+        ) else {
+            return;
+        };
+        let cert = reqwest::Certificate::from_pem(&std::fs::read(cert).unwrap()).unwrap();
+        let build = || {
+            reqwest::blocking::Client::builder()
+                .add_root_certificate(cert.clone())
+                .build()
+                .unwrap()
+        };
+        let began = std::time::Instant::now();
+        for _ in 0..10 {
+            build().get(&url).send().unwrap().bytes().unwrap();
+        }
+        let each = began.elapsed();
+        let kept = build();
+        let began = std::time::Instant::now();
+        for _ in 0..10 {
+            kept.get(&url).send().unwrap().bytes().unwrap();
+        }
+        println!(
+            "MEASURE ten https requests: a new client each {each:?}, one kept client {:?}",
+            began.elapsed()
+        );
+        let began = std::time::Instant::now();
+        for _ in 0..10 {
+            let _ = build();
+        }
+        println!("MEASURE building a client: {:?} each", began.elapsed() / 10);
+    }
 
     #[test]
     fn the_budget_holds_a_plugin_to_its_minute_and_its_day() {

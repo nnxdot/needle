@@ -14,7 +14,17 @@ use std::{
 static MB_LAST: Mutex<Option<Instant>> = Mutex::new(None);
 static ACOUSTID_LAST: Mutex<Option<Instant>> = Mutex::new(None);
 static SCROBBLE_LOCK: Mutex<()> = Mutex::new(());
+/// The web client most of Needle's requests use: ONE for the whole run, kept alive, so its
+/// connections (and their TLS) are used again and HTTP/2 is used where a server offers it.
+/// Building a client and opening a connection cost time on every request when each made its
+/// own (a phone's most of all). A request that needs another time limit sets its own.
 pub(crate) fn client() -> Result<Client> {
+    static CLIENT: std::sync::LazyLock<Result<Client, String>> =
+        std::sync::LazyLock::new(|| new_client().map_err(|e| format!("{e:#}")));
+    CLIENT.clone().map_err(anyhow::Error::msg)
+}
+
+fn new_client() -> Result<Client> {
     Ok(Client::builder()
         .timeout(Duration::from_secs(20))
         .user_agent(std::env::var("NEEDLE_HTTP_USER_AGENT").unwrap_or_else(|_| {

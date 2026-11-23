@@ -500,6 +500,7 @@ impl Worker {
                 // the press, so a switch never waits for the first live frame (DESIGN part 17;
                 // the hold is only for a video that starts as a video).
                 crate::switch::mark("handed to the output");
+                crate::plugin_calls::switch_step("the other version's sound handed to the output");
                 switching.same_place = switching.prepared.same_place();
                 control.hand(&mut switching.prepared);
                 switching.handed = true;
@@ -760,8 +761,11 @@ impl Worker {
         let links = self.switch.links.clone();
         #[cfg(not(test))]
         let links = None;
+        // Ahead of a press: after what the listener asks for.
         std::thread::spawn(move || {
-            crate::sources::ready_link(&other, links);
+            crate::plugin_calls::as_why(crate::plugin_calls::Why::Ahead, || {
+                crate::sources::ready_link(&other, links)
+            });
         });
     }
 }
