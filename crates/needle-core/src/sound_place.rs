@@ -32,7 +32,7 @@ const FINE_SPAN: f64 = 0.015;
 pub const FINE_FLOOR: f64 = 0.5;
 
 /// The other version's piece the search reads: from [`LISTEN`] + [`SEARCH`] seconds before the
-/// place to [`SEARCH`] seconds after it (about 38 s).
+/// place to [`SEARCH`] seconds after it (about 38 s). Near a guessed shift: round `at` plus it.
 pub fn piece_around(at: f64) -> (f64, f64) {
     let from = (at - LISTEN - SEARCH).max(0.);
     (from, at + SEARCH + 1.)
@@ -204,6 +204,18 @@ fn correlation(a: &[f32], b: &[f32]) -> Option<f64> {
 /// Find where `heard` (8 kHz mono, its last sample at `heard_end` seconds of its own time) is in
 /// `other` (8 kHz mono, its first sample at `other_start` seconds of the other's time).
 pub fn find(heard: &[f32], heard_end: f64, other: &[f32], other_start: f64) -> Verdict {
+    find_near(heard, heard_end, other, other_start, 0.)
+}
+
+/// As [`find`], looked for up to [`SEARCH`] seconds either way of the shift `near` (a guess: a
+/// shift found before for the pair, DESIGN part 20); the shift it gives is the whole shift.
+pub fn find_near(
+    heard: &[f32],
+    heard_end: f64,
+    other: &[f32],
+    other_start: f64,
+    near: f64,
+) -> Verdict {
     let not_sure = |score: f64, second: f64, fine: f64| Verdict::NotSure {
         score,
         second,
@@ -218,8 +230,9 @@ pub fn find(heard: &[f32], heard_end: f64, other: &[f32], other_start: f64) -> V
     let ours = summary(heard);
     let theirs = summary(other);
     let blocks = ours.len();
-    // Shift 0: the heard start's block in the other's summary.
-    let zero = ((heard_start - other_start) * 100.).round() as i64;
+    // Shift `near`: the heard start's block (plus it) in the other's summary.
+    let near = (near * 100.).round() / 100.;
+    let zero = ((heard_start + near - other_start) * 100.).round() as i64;
     let span = (SEARCH * 100.) as i64;
     let mut scores: Vec<(i64, f64)> = vec![];
     for lag in -span..=span {
@@ -245,7 +258,7 @@ pub fn find(heard: &[f32], heard_end: f64, other: &[f32], other_start: f64) -> V
         return not_sure(best, second, 0.);
     }
     // The fine check: the last half second heard, ±15 ms round the place found.
-    let coarse = best_lag as f64 / 100.;
+    let coarse = near + best_lag as f64 / 100.;
     let window = (FINE_WINDOW * RATE as f64) as usize;
     let span = (FINE_SPAN * RATE as f64) as i64;
     let tail = &heard[heard.len() - window..];

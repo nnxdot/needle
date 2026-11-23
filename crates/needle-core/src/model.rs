@@ -153,6 +153,19 @@ pub struct CatalogueIds {
     /// Song | Video switch, also after a restart.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub other_picture: String,
+    /// The pair's shifts found by sound, part by part (DESIGN part 20; see `shift_map`): in the
+    /// SONG's time, the same on both versions; kept with `shift_lengths` like `other_shift`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shift_parts: Vec<ShiftPart>,
+}
+
+/// A part of a song where its video's place is the song's plus `shift` seconds: from `from` to
+/// `to` seconds of the song's time (found by sound; see `shift_map`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ShiftPart {
+    pub from: f64,
+    pub to: f64,
+    pub shift: f64,
 }
 
 impl CatalogueIds {
@@ -185,6 +198,7 @@ impl CatalogueIds {
         if newer.other_shift.is_some() {
             self.other_shift = newer.other_shift;
             self.shift_lengths = newer.shift_lengths;
+            self.shift_parts.clone_from(&newer.shift_parts);
         }
     }
 
