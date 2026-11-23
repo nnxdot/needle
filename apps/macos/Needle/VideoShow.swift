@@ -425,7 +425,7 @@ final class VideoShow {
         }
         events.longWait = {
             // DESIGN part 18 point 5: the plain words; the picture still tries.
-            Store.shared.notify("No connection. Needle tries again when it is back.")
+            Store.shared.notify(Store.noConnection)
         }
         events.failed = { [weak self] line, noDecoder in
             guard let self else { return }
@@ -660,13 +660,17 @@ private struct GlowFrame: Identifiable {
 enum NetworkWatch {
     private static let monitor = NWPathMonitor()
     private static var last: String?
+    /// The path is a hotspot, a phone's connection, or Low Data Mode (as `Store` tells the core).
+    private static var metered = false
 
     static func start(_ core: Needle) {
         monitor.pathUpdateHandler = { path in
             // What the path is: up or not, and through which interfaces.
             let now = path.status == .satisfied ? "up " + path.availableInterfaces.map(\.name).joined(separator: ",") : "down"
+            let expensive = path.isExpensive || path.isConstrained
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
+                    metered = expensive
                     let before = last
                     last = now
                     // Back, or a different way out: tell the reads (not the first look at start).
@@ -684,8 +688,9 @@ enum NetworkWatch {
     private static func changed(_ core: Needle) {
         VideoLog.note("network back or changed (or the Mac woke)")
         VideoShow.shared.networkChanged()
-        // The core's call for the sound, when the core builder names it (one line):
-        // Task.detached { core.networkChanged() }
-        _ = core
+        // The sound: `set_metered` is the core's "the network changed / is back"; it retries the
+        // sound at once. (`Store` tells it at every path change too; here also at wake.)
+        let on = metered
+        Task.detached { core.setMetered(on: on) }
     }
 }
