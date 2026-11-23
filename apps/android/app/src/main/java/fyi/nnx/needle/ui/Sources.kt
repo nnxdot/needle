@@ -94,6 +94,9 @@ object Sources {
     private val _list = MutableStateFlow<List<CatalogueSource>>(emptyList())
     val list: StateFlow<List<CatalogueSource>> = _list
 
+    /** The sources were read once since the start (until then Home cannot know it has music). */
+    val read = MutableStateFlow(false)
+
     /** Reads which sources are on, and whether Apple Music is signed in. Off the main thread. */
     fun refresh() {
         NeedleApp.instance.scope.launch(Dispatchers.IO) {
@@ -102,6 +105,7 @@ object Sources {
                 AppleMusicToken.gate.signedIn = it.signedIn
             }
             runCatching { api.sources() }.getOrNull()?.let { _list.value = it }
+            read.value = true
         }
     }
 

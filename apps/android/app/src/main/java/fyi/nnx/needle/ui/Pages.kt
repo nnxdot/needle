@@ -1201,10 +1201,26 @@ fun HomeScreen(open: (Route) -> Unit) {
             }
         }
         if (count == 0u) {
-            item { HomeEmpty(scan.running, scan.scanned, open) }
-            // Nothing of its own yet, but a source's music (YouTube Music, Apple Music): its
-            // shelves still fill Home, as on the desktop (2026-11-25, the owner).
-            sourceShelves(sourceHome, open)
+            when {
+                // No songs of its own, but a source's music (YouTube Music, Apple Music): Home is
+                // its shelves at once, as a Home with music; at its foot one small quiet row to
+                // add one's own (the owner, 2026-11-27).
+                sourceHome.full -> {
+                    sourceShelves(sourceHome.shelves, open)
+                    item(key = "add-own-music") { AddOwnMusicRow(scan.running, open) }
+                }
+                // A source's Home is still read: its shelves' places, never the big block first.
+                sourceHome.loading -> {
+                    item { ShelfTitle(" ", " ") }
+                    item {
+                        val tile = if (isWide()) 176.dp else 148.dp
+                        LazyRow(contentPadding = PaddingValues(horizontal = Edge), horizontalArrangement = Arrangement.spacedBy(16.dp), userScrollEnabled = false) {
+                            items(5) { AlbumPlaceholder(Modifier.width(tile)) }
+                        }
+                    }
+                }
+                else -> item { HomeEmpty(scan.running, scan.scanned, open) }
+            }
             return@LazyColumn
         }
         // Start fast: there whether music plays or not, so the page never moves with the player.
@@ -1231,7 +1247,7 @@ fun HomeScreen(open: (Route) -> Unit) {
         }
         shelf("Favorites", "Albums with the songs you love", h.favorites, open)
         artistShelf(h.artists, open)
-        sourceShelves(sourceHome, open)
+        sourceShelves(sourceHome.shelves, open)
     }
 }
 
@@ -1482,6 +1498,31 @@ private fun LazyListScope.artistShelf(artists: List<fyi.nnx.needle.core.Artist>,
     }
 }
 
+@Composable
+private fun AddOwnMusicRow(scanning: Boolean, open: (Route) -> Unit) {
+    // One plain row in the app's row style: one line and one small action, nothing more.
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = Edge, end = Edge, top = 28.dp, bottom = 8.dp)
+            .clip(RowShape)
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            if (scanning) "Reading your music…" else "Add your own music",
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (!scanning) TextButton(onClick = { open(Route.Settings) }) { Text("Choose a music folder") }
+    }
+}
+
+/** Home with no songs of its own and no source's music: what to do first. */
 @Composable
 private fun HomeEmpty(scanning: Boolean, read: UInt, open: (Route) -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {

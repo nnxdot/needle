@@ -796,16 +796,28 @@ private fun GroupHead(source: CatalogueSource) {
 
 /** Each source's home shelves, asked once when Home opens (only sources that may be asked). */
 @Composable
-fun rememberSourceHome(): List<Pair<CatalogueSource, CatalogueShelf>> {
+fun rememberSourceHome(): SourceHome {
     val appleIn by Sources.appleSignedIn.collectAsState()
     val list by Sources.list.collectAsState()
+    val read by Sources.read.collectAsState()
     val asking = remember(list, appleIn) { list.filter { it.canHome && Sources.mayAsk(it, appleIn) } }
-    val shelves by produceState(emptyList<Pair<CatalogueSource, CatalogueShelf>>(), asking) {
-        value = asking.flatMap { source ->
+    val home by produceState(SourceHome(emptyList(), loading = !read || asking.isNotEmpty()), asking, read) {
+        value = SourceHome(value.shelves, loading = !read || asking.isNotEmpty())
+        if (!read) return@produceState
+        val shelves = asking.flatMap { source ->
             offMain { Sources.api.home(source.id) }.getOrDefault(emptyList()).take(4).map { source to it }
         }
+        value = SourceHome(shelves, loading = false)
     }
-    return shelves
+    return home
+}
+
+/**
+ * Each source's shelves for Home, and whether a source's Home is still being read (Home shows no
+ * "no music yet" block meanwhile). `full`: the shelves with something in them.
+ */
+class SourceHome(val shelves: List<Pair<CatalogueSource, CatalogueShelf>>, val loading: Boolean) {
+    val full: Boolean get() = shelves.any { (_, s) -> s.songs.isNotEmpty() || s.albums.isNotEmpty() || s.artists.isNotEmpty() || s.playlists.isNotEmpty() }
 }
 
 /** A source's shelf: the app's own shelf, its title with the source's mark. */
