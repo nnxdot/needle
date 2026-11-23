@@ -66,6 +66,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DataSaverOn
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.WavingHand
@@ -682,6 +683,16 @@ private fun PlaybackSettingsPage() {
             // Turned off while shuffle is on: back to the list's own order.
             if (!on) NeedleApp.instance.scope.launch(Dispatchers.IO) {
                 if (runCatching { core.playback().shuffle }.getOrDefault(false)) runCatching { core.setShuffle(false) }
+            }
+        }
+        // DESIGN part 19, "Low data mode": the same setting as the switch in the player's More
+        // menu; only where this device shows a video's picture (a TV plays it as its sound).
+        if (fyi.nnx.needle.video.VideoClock.offered()) {
+            Divider()
+            var lowData by remember { mutableStateOf(runCatching { core.videoQuality().lowData }.getOrDefault(false)) }
+            SwitchRow("Low data mode", "Smaller video pictures, to use less data.", lowData, icon = Icons.Rounded.DataSaverOn) { on ->
+                runCatching { core.setLowDataMode(on) }
+                lowData = runCatching { core.videoQuality().lowData }.getOrDefault(on)
             }
         }
     }

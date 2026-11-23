@@ -78,6 +78,8 @@ import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Extension
@@ -2165,6 +2167,9 @@ private fun PlayerMoreSheet(
         MoreRow({ Text("A-B", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }, "A-B loop", loopText, rest = restNote(Tool.AbLoop)) { act(work = onLoop) }
         if (mine) MoreRow({ Icon(Icons.Rounded.Speed, contentDescription = null) }, "Speed and pitch", speed, rest = restNote(Tool.Speed)) { act(then = true) { Ui.sheet.value = Sheet.SpeedPitch } }
         MoreRow({ Icon(Icons.Rounded.Fullscreen, contentDescription = null) }, "Full screen") { act(work = onFull) }
+        // DESIGN part 19: the video's quality, only while its picture shows and it offers two
+        // heights or more (a TV plays a video as its sound: no row there).
+        if (videoOffered) VideoQualityRows { act(work = it) }
         // Nothing is lost: where the pill of tools is not on the screen, its rows stay here.
         if (!tools) {
             MoreRow({ Icon(Icons.Rounded.Bedtime, contentDescription = null) }, "Sleep timer", sleepText) { act(then = true, work = onSleep) }
@@ -2187,6 +2192,54 @@ private fun PlayerMoreSheet(
                 songPart()
                 playerPart(16.dp)
                 rarePart()
+            }
+        }
+    }
+}
+
+/**
+ * "Video quality" (DESIGN part 19, QUALITY-APPS.md): the row with its value, and under it, once
+ * pressed, the choices: Auto first, then each height largest first, the chosen one marked; after a
+ * divider the switch "Low data mode". A choice is taken and the menu closes (`close`); the switch
+ * leaves the list open. The words are the same on every app.
+ */
+@Composable
+private fun VideoQualityRows(close: (() -> Unit) -> Unit) {
+    var quality by remember { mutableStateOf(runCatching { core.videoQuality() }.getOrNull()) }
+    // The height that plays can change while the menu is open (Auto steps down): read it again.
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(1000)
+            quality = runCatching { core.videoQuality() }.getOrNull()
+        }
+    }
+    val q = quality ?: return
+    if (q.heights.size < 2) return
+    var open by remember { mutableStateOf(false) }
+    val value = when {
+        q.choice != 0u -> "${q.choice}p"
+        q.lowDataLimits -> "Auto · ${if (q.playingHeight > 0u) q.playingHeight else 480u}p · Low data"
+        q.playingHeight > 0u -> "Auto · ${q.playingHeight}p"
+        else -> "Auto"
+    }
+    MoreRow({ Icon(Icons.Rounded.HighQuality, contentDescription = null) }, "Video quality", value) { open = !open }
+    androidx.compose.animation.AnimatedVisibility(open) {
+        Column(Modifier.padding(start = 12.dp)) {
+            val choose: (UInt) -> Unit = { height ->
+                close {
+                    fyi.nnx.needle.video.PictureEngine.note("video quality set to ${if (height == 0u) "Auto" else "${height}p"}")
+                    runCatching { core.setVideoQuality(height) }
+                }
+            }
+            val mark: @Composable (Boolean) -> Unit = { on ->
+                if (on) Icon(Icons.Rounded.Check, contentDescription = "Chosen", tint = MaterialTheme.colorScheme.primary) else Spacer(Modifier.size(24.dp))
+            }
+            MoreRow({ mark(q.choice == 0u) }, "Auto") { choose(0u) }
+            q.heights.forEach { h -> MoreRow({ mark(q.choice == h) }, "${h}p") { choose(h) } }
+            Box(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 2.dp).height(1.dp).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.13f)))
+            SwitchRow("Low data mode", "Smaller video pictures, to use less data.", q.lowData) { on ->
+                runCatching { core.setLowDataMode(on) }
+                quality = runCatching { core.videoQuality() }.getOrNull()
             }
         }
     }
