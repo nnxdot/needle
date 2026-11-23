@@ -464,6 +464,11 @@ final class Store {
             lastNotice = now.outputNotice
             if let notice = now.outputNotice { notify(notice) }
         }
+        // DESIGN part 18: while the sound waits for the network, one quiet line that stays.
+        if now.waitingForNetwork != waitingNetwork {
+            waitingNetwork = now.waitingForNetwork
+            networkLine(waitingNetwork)
+        }
         if now.current != before?.current || now.artwork != before?.artwork || now.rating != before?.rating {
             reloadCurrent(started: now.current != before?.current)
         }
@@ -601,6 +606,22 @@ final class Store {
         toastTask = Task {
             try? await Task.sleep(for: .seconds(next.error ? 14 : 6))
             if !Task.isCancelled, toast?.id == next.id { closeToast() }
+        }
+    }
+
+    @ObservationIgnored private var waitingNetwork = false
+    static let noConnection = "No connection. Needle tries again when it is back."
+
+    /// The sound waits for the network (on), or plays again (off): the quiet line (not an
+    /// error's colour) stays while it waits, and goes when it plays.
+    private func networkLine(_ on: Bool) {
+        if on {
+            let next = Toast(text: Self.noConnection, error: false)
+            withAnimation(toast != nil ? nil : motion ? .smooth(duration: 0.3) : .easeInOut(duration: 0.2)) { toast = next }
+            // No time limit: it stays until the sound plays again.
+            toastTask?.cancel()
+        } else if toast?.text == Self.noConnection {
+            closeToast()
         }
     }
 
