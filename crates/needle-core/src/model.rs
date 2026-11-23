@@ -218,6 +218,39 @@ impl Track {
     /// The short format text every app shows for the song: "FLAC 24/96", "FLAC 16/44.1",
     /// "MP3 320", "DSD64", or the format alone when nothing more is known. The same rules as
     /// the desktop's Quality (its player, Details panel, and Quality column).
+    /// The quality badge's level, one rule for every app (from the real format: the stream's
+    /// once it is open, the file's otherwise): "hi-res-lossless" for a lossless format above
+    /// 48 kHz, "lossless" for one up to 48 kHz, "" for a lossy format (show the format's name,
+    /// as today). The hover keeps `quality()`.
+    pub fn quality_level(&self) -> &'static str {
+        let dsd = self.bit_depth == 1 && self.sample_rate >= 2_822_400;
+        let lossless = dsd
+            || matches!(
+                self.format.trim().to_ascii_lowercase().as_str(),
+                "flac"
+                    | "alac"
+                    | "wav"
+                    | "wave"
+                    | "aiff"
+                    | "aif"
+                    | "ape"
+                    | "wv"
+                    | "wavpack"
+                    | "tta"
+                    | "pcm"
+                    | "dsd"
+                    | "dsf"
+                    | "dff"
+            );
+        if !lossless {
+            ""
+        } else if self.sample_rate > 48_000 {
+            "hi-res-lossless"
+        } else {
+            "lossless"
+        }
+    }
+
     pub fn quality(&self) -> String {
         // 1-bit DSD is named by its multiple of 44.1 kHz: DSD64, DSD128, …
         if self.bit_depth == 1 && self.sample_rate >= 2_822_400 {
@@ -242,6 +275,25 @@ impl Track {
 #[cfg(test)]
 mod quality_tests {
     use super::Track;
+
+    #[test]
+    fn the_badge_level_is_one_rule() {
+        let level = |format: &str, bits: i64, rate: i64| {
+            Track {
+                format: format.into(),
+                bit_depth: bits,
+                sample_rate: rate,
+                ..Track::default()
+            }
+            .quality_level()
+        };
+        assert_eq!(level("FLAC", 24, 96_000), "hi-res-lossless");
+        assert_eq!(level("FLAC", 16, 44_100), "lossless");
+        assert_eq!(level("ALAC", 24, 48_000), "lossless");
+        assert_eq!(level("AAC", 0, 44_100), "");
+        assert_eq!(level("MP3", 0, 48_000), "");
+        assert_eq!(level("", 1, 2_822_400), "hi-res-lossless", "DSD");
+    }
 
     fn track(format: &str, bit_depth: i64, sample_rate: i64, bitrate: i64) -> Track {
         Track {

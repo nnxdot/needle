@@ -524,6 +524,15 @@ impl Worker {
             .get(&switching.from)
             .cloned()
             .or_else(|| self.queue.active.as_ref().map(|i| i.track.clone()));
+        if let Some(left) = &left {
+            // Never a 0 total: an unknown length is the heard version's until the stream says.
+            if other.track.duration <= 0. && left.duration > 0. {
+                other.track.duration = left.duration;
+            }
+            // The pair's real lengths, written back on both (the queue's copy, the library's
+            // rows), so data kept from a source that gave none heals by itself.
+            self.keep_pair_lengths(left, &mut other.track);
+        }
         if let Some(left) = left {
             if let Some(shift) = switching.prepared.shift() {
                 self.keep_shift(&left, &mut other.track, Some(shift));
@@ -584,6 +593,46 @@ impl Worker {
             return limit;
         }
         crate::switch::OPEN_LIMIT
+    }
+
+    /// After a switch: each of the pair knows the other's real length (on the playing copy and
+    /// on the library's rows of either).
+    fn keep_pair_lengths(&mut self, left: &crate::model::Track, other: &mut crate::model::Track) {
+        if left.duration > 0.
+            && let Some(ids) = other.catalogue.as_mut()
+            && (ids.other_length - left.duration).abs() > 0.5
+        {
+            ids.other_length = left.duration;
+            let ids = ids.clone();
+            self.keep_on_row(&other.id, &ids);
+        }
+        if other.duration > 0.
+            && let Some(mut ids) = left.catalogue.clone()
+            && (ids.other_length - other.duration).abs() > 0.5
+        {
+            ids.other_length = other.duration;
+            self.keep_on_row(&left.id, &ids);
+            // Its copies in the queue (the list, played before) know it too.
+            let (id, length) = (left.id.clone(), other.duration);
+            for item in self
+                .queue
+                .previous
+                .iter_mut()
+                .chain(self.queue.cycle.iter_mut())
+                .chain(self.queue.pending.iter_mut())
+            {
+                if item.track.id == id
+                    && let Some(ids) = item.track.catalogue.as_mut()
+                {
+                    ids.other_length = length;
+                }
+            }
+            if let Some(kept) = self.clock.left_behind.get_mut(&id)
+                && let Some(ids) = kept.catalogue.as_mut()
+            {
+                ids.other_length = length;
+            }
+        }
     }
 
     /// The other version could not start: the playing one goes on, and one plain line says so.
@@ -1083,6 +1132,31 @@ mod tests {
     /// The other version's length is not known (its video was not in the same answer): the
     /// switch decides once it is open. The stream is 30 s like the song: the same second, and
     /// the video's length is the stream's.
+    #[test]
+    fn a_pair_with_no_lengths_keeps_the_place_and_a_total() {
+        let (mut s, _output) = real_time(setup());
+        let (mut song, video) = pair_items_as("62", 0.);
+        // Kept from an old plugin: the song's own length is not known either.
+        song.track.duration = 0.;
+        s.rig.run(Command::PlayAt(vec![song.clone()], 0));
+        until_active(&mut s, &song.track.id);
+        s.rig.until("a second in", |w| w.position() > 1.5);
+        let before = s.rig.state().position;
+        s.rig.run(Command::SwitchVersion);
+        until_active(&mut s, &video.track.id);
+        s.rig.worker.tick().unwrap();
+        let state = s.rig.state();
+        assert!(
+            state.position > before,
+            "not reset: {before} -> {}",
+            state.position
+        );
+        assert!(
+            state.current.unwrap().track.duration > 0.,
+            "never a 0 total"
+        );
+    }
+
     #[test]
     fn an_unknown_length_that_fits_keeps_the_place() {
         let (mut s, _output) = real_time(setup());

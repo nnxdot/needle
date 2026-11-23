@@ -77,6 +77,8 @@ pub enum LyricsSource {
     Lrclib,
     /// A plugin that finds lyrics; `Lyrics::provider` names it.
     Plugin,
+    /// The listener's own (written or timed in Needle), kept in the library with no file.
+    Own,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -270,6 +272,45 @@ pub fn to_lrc(lines: &[LyricLine]) -> String {
     out
 }
 
+/// The key of a song's own lyrics in the library.
+fn own_key(song_id: &str) -> String {
+    format!("own-lyrics:{song_id}")
+}
+
+/// The listener's own lyrics for a song (written or timed in Needle), kept in the library: no
+/// file is needed (a music server's song, a source's song in the library or not, an Apple Music
+/// song). They belong to the SONG: an app saves to `belongs_to` of what `shown_lyrics` gave,
+/// so a video of the song shows them too (moved by the shift when one is known). They come
+/// first, survive a library refresh and a re-add (the song's id stays), and are in the backup.
+pub fn own_lyrics(library: &Library, song_id: &str) -> Option<Lyrics> {
+    let text: String = library.get_json(&own_key(song_id)).ok().flatten()?;
+    Lyrics::from_text(&text, LyricsSource::Own)
+}
+
+/// Save the listener's own lyrics for a song as text (plain lines, or LRC with times). Empty
+/// text forgets them.
+pub fn save_lyrics_text(library: &Library, song_id: &str, text: &str) -> Result<()> {
+    if text.trim().is_empty() {
+        return delete_own_lyrics(library, song_id);
+    }
+    library.set_json(&own_key(song_id), &text.to_string())?;
+    // What is shown can be searched for (Search › In the lyrics).
+    if let Ok(Some(track)) = library.track(song_id) {
+        let _ = library.keep_lyrics(&track, Lyrics::from_text(text, LyricsSource::Own).as_ref());
+    }
+    Ok(())
+}
+
+/// Save the listener's own timing of a song's lyrics (one time per line, words too).
+pub fn save_lyrics_timed(library: &Library, song_id: &str, lines: &[LyricLine]) -> Result<()> {
+    save_lyrics_text(library, song_id, &to_lrc(lines))
+}
+
+/// Forget the listener's own lyrics for a song (a file's own lyrics stay as they are).
+pub fn delete_own_lyrics(library: &Library, song_id: &str) -> Result<()> {
+    library.delete_json(&own_key(song_id))
+}
+
 /// Write `lines` to an `.lrc` file beside the song, where Needle looks first.
 pub fn save_lrc(track: &Track, lines: &[LyricLine]) -> Result<PathBuf> {
     if track.cue.is_some() {
@@ -456,6 +497,10 @@ fn find_lyrics(
     online: bool,
     plugins: Option<&crate::plugins::PluginHost>,
 ) -> Result<Option<Lyrics>> {
+    // The listener's own come first (a song with no file too).
+    if let Some(own) = own_lyrics(library, &track.id) {
+        return Ok(Some(own));
+    }
     if let Some(local) = local_lyrics(track) {
         return Ok(Some(local));
     }
@@ -2197,5 +2242,59 @@ mod test_lyrics_server {
                 .is_none()
         );
         assert!(set_test_lyrics_server(Some("ftp://x".into())).is_err());
+    }
+
+    /// The listener's own lyrics for a song with no file: kept in the library, first in the
+    /// order, shown for its video (moved by a kept shift), there after the library opens again,
+    /// gone when deleted.
+    #[test]
+    fn own_lyrics_need_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path().join("library")).unwrap();
+        let source = crate::catalogue::ItemSource::plain("own-lyrics-test");
+        let song = crate::catalogue::song_track(&crate::catalogue::CatalogueSong {
+            source: source.clone(),
+            id: "s1".into(),
+            title: "Girls".into(),
+            artist: "Band".into(),
+            duration: 30.,
+            video_id: "v1".into(),
+            video_duration: 40.,
+            ..Default::default()
+        });
+        let line = |time: f64, text: &str| LyricLine {
+            time,
+            text: text.into(),
+            words: vec![],
+        };
+        save_lyrics_timed(&library, &song.id, &[line(1., "Mine")]).unwrap();
+        let library = Library::open(dir.path().join("library")).unwrap();
+        let (found, owner) = shown_lyrics(&library, &song, false, None).unwrap().unwrap();
+        assert_eq!(found.source, LyricsSource::Own);
+        assert_eq!(
+            (found.lines[0].text.as_str(), owner.as_str()),
+            ("Mine", song.id.as_str())
+        );
+        let mut video = crate::video::other_version(&song).unwrap();
+        crate::video::fill_from_song(&mut video, &song);
+        video.duration = 40.;
+        let ids = video.catalogue.as_mut().unwrap();
+        ids.other_shift = Some(-10.);
+        ids.shift_lengths = Some((40., 30.));
+        let (shown, owner) = shown_lyrics(&library, &video, false, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(owner, song.id, "they belong to the song");
+        assert!(
+            (shown.lines[0].time - 11.).abs() < 1e-9,
+            "moved: {}",
+            shown.lines[0].time
+        );
+        delete_own_lyrics(&library, &song.id).unwrap();
+        assert!(
+            shown_lyrics(&library, &song, false, None)
+                .unwrap()
+                .is_none()
+        );
     }
 }
