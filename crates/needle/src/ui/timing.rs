@@ -34,9 +34,10 @@ pub fn bind_keys(cx: &mut App) {
 /// system.
 pub struct Timing {
     pub track: Track,
-    /// Where the timed lyrics are saved: the playing item, or for a video showing its song's
-    /// lyrics, the song (`belongs_to`).
-    pub saves_to: Track,
+    /// Whose lyrics these are (the lyrics answer's `belongs_to`): the playing item's id, or for
+    /// a video showing its song's lyrics, the song's. The listener's own lyrics are kept in the
+    /// library under it, with no file needed, for every kind of song.
+    pub saves_to: String,
     pub editor: LyricTiming,
     /// Asking for the words first, when the song has none.
     pub writing: Option<Entity<InputState>>,
@@ -64,30 +65,17 @@ impl AppView {
         };
         let track = item.track;
         self.big = false;
-        if track.cue.is_some() {
-            self.notify("This song is part of a CUE sheet, so it has no file of its own to put lyrics beside.");
-            return;
-        }
         let lyrics = match &self.lyrics {
             Some((id, lyrics)) if *id == track.id => lyrics.clone(),
             _ => None,
         };
         // The lyrics shown are the song's (a video showing its song's): the edit is the song's.
         let owner = self.lyrics_owner.clone();
-        let saves_to = if lyrics.is_some() && !owner.is_empty() && owner != track.id {
-            self.library
-                .track(&owner)
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| track.clone())
+        let saves_to = if !owner.is_empty() {
+            owner
         } else {
-            track.clone()
+            track.id.clone()
         };
-        // Saved lyrics are a .lrc file beside the song's file: a song that streams has none.
-        if saves_to.is_streamed() || needle_core::video::is_video(&saves_to) {
-            self.notify("Lyrics are saved beside a song's file. This song streams, so its lyrics cannot be saved here yet.");
-            return;
-        }
         let editor = match &lyrics {
             Some(l) => LyricTiming::from_lyrics(l),
             None => LyricTiming::default(),
@@ -125,6 +113,21 @@ impl AppView {
             self.notify("Write the words first, one line per sung line.");
             return;
         }
+        // The words are kept at once (the song's own lyrics), timed or not.
+        match media::save_lyrics_text(&self.library, &timing.saves_to, &text) {
+            Ok(()) => {
+                let shown = media::own_lyrics(&self.library, &timing.saves_to);
+                self.lyrics = Some((timing.track.id.clone(), shown));
+                self.lyric_line = None;
+            }
+            Err(e) => {
+                self.fail(format!("Could not save the lyrics: {e:#}"));
+                return;
+            }
+        }
+        let Some(timing) = &mut self.timing else {
+            return;
+        };
         timing.editor = editor;
         timing.editor.changed = true;
         timing.writing = None;
@@ -165,8 +168,8 @@ impl AppView {
             cx.notify();
             return;
         };
-        match media::save_lrc(&timing.saves_to, &lines) {
-            Ok(path) => {
+        match media::save_lyrics_timed(&self.library, &timing.saves_to, &lines) {
+            Ok(()) => {
                 timing.changed = false;
                 let plain = lines
                     .iter()
@@ -180,17 +183,13 @@ impl AppView {
                         lines,
                         plain,
                         instrumental: false,
-                        source: LyricsSource::Sidecar,
+                        source: LyricsSource::Own,
                         provider: String::new(),
                     }),
                 ));
                 self.lyric_line = None;
                 self.follow_lyrics();
-                let name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                self.notify(format!("Saved as {name}, beside the song."));
+                self.notify("Lyrics saved.");
             }
             Err(e) => self.fail(format!("Could not save the lyrics: {e:#}")),
         }

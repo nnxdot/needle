@@ -367,7 +367,7 @@ impl AppView {
             return message(
                 "No lyrics for this song",
                 if self.settings.online_media {
-                    "None were found next to the file, inside it, or on LRCLIB. Put an .lrc file beside the song to add your own."
+                    "None were found next to the file, inside it, or on LRCLIB. Write your own: they are kept for this song."
                 } else {
                     "Needle checked for an .lrc file and the file's own tags. Turn on online lookups to search LRCLIB too."
                 },
