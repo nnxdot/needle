@@ -36,6 +36,15 @@ pub struct Capsules {
 #[derive(Default)]
 pub struct Measure {
     pub list: Rc<std::cell::Cell<(f32, f32)>>,
+    /// The title's least width in the rows: its need (the rows scroll sideways before the
+    /// title is cut).
+    pub title_min: std::cell::Cell<f32>,
+    /// The track list's whole area (its card and the shelf under it), as last drawn.
+    pub area: Rc<std::cell::Cell<f32>>,
+    /// An album page's "More by": the artist, and their albums in the library.
+    pub more_by: RefCell<Option<(String, Vec<needle_core::browse::AlbumSummary>)>>,
+    /// The crate's free height, as last drawn.
+    pub crate_high: Rc<std::cell::Cell<f32>>,
     pub wide: std::cell::Cell<Option<f32>>,
     pub empty: RefCell<Option<EmptyColumns>>,
 }
