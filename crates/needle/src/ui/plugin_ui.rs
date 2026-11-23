@@ -189,11 +189,31 @@ impl AppView {
                                     .flex()
                                     .flex_col()
                                     .gap_1()
-                                    .child(strong(format!(
-                                        "{}{}",
-                                        plugin.manifest.name,
-                                        if plugin.manifest.version.is_empty() { String::new() } else { format!("  {}", plugin.manifest.version) }
-                                    )))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(strong(format!(
+                                                "{}{}",
+                                                plugin.manifest.name,
+                                                if plugin.manifest.version.is_empty() { String::new() } else { format!("  {}", plugin.manifest.version) }
+                                            )))
+                                            // Not from the Needle team: a small quiet label.
+                                            .when(!plugin.verified, |el| {
+                                                el.child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .px(px(7.))
+                                                        .rounded_full()
+                                                        .border_1()
+                                                        .border_color(p.line)
+                                                        .text_size(px(11.))
+                                                        .text_color(p.ink_3)
+                                                        .child(needle_core::plugins::UNVERIFIED_LABEL),
+                                                )
+                                            }),
+                                    )
                                     .when(!plugin.manifest.description.is_empty(), |el| el.child(meta(plugin.manifest.description.clone(), cx).w_full()))
                                     .when(!plugin.manifest.author.is_empty(), |el| {
                                         el.child(
@@ -211,7 +231,7 @@ impl AppView {
                                                     )
                                                     .tooltip(|window, cx| {
                                                         gpui_component::tooltip::Tooltip::new(
-                                                            "Verified: comes with Needle and is unchanged",
+                                                            "Verified: from the Needle team",
                                                         )
                                                         .build(window, cx)
                                                     })
