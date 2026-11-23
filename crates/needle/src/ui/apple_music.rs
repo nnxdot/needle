@@ -69,6 +69,7 @@ impl AmView {
 
 static SIGNING_IN: AtomicBool = AtomicBool::new(false);
 /// The player page sets its own volume (it says so with each time it reports).
+#[cfg(windows)]
 static VOLUME_APPLIED: AtomicBool = AtomicBool::new(true);
 static PROBLEM: Mutex<Option<String>> = Mutex::new(None);
 

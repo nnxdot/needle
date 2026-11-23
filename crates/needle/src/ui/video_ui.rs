@@ -303,6 +303,7 @@ pub struct VideoState {
     /// The picture's fade at a switch.
     fade: Option<Fade>,
     /// The item whose picture the core was told is ready (or will not show).
+    #[cfg(windows)]
     told_ready: Option<String>,
     /// The size the picture link says, before the first frame (the stage has its size).
     link_size: Option<(u32, u32)>,
@@ -318,6 +319,7 @@ pub struct VideoState {
     glow: Option<Arc<RenderImage>>,
     glow_prev: Option<Arc<RenderImage>>,
     glow_at: Option<std::time::Instant>,
+    #[cfg(windows)]
     glow_item: Option<String>,
 }
 
