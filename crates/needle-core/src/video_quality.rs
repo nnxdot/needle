@@ -63,6 +63,9 @@ struct Offer {
     playing: Option<(u32, Asked)>,
     /// Auto's highest height after stalls (for this video).
     cap: Option<u32>,
+    /// Auto plays a smaller picture than it would without Low data mode ("Auto · 480p · Low
+    /// data").
+    low_data_limits: bool,
     stalls: Vec<Instant>,
 }
 
@@ -103,8 +106,8 @@ pub fn set_low_data(library: &Library, on: bool) -> Result<()> {
     Ok(())
 }
 
-/// What the app knows of the picture, for Auto: the lines (pixels, not points) it is drawn
-/// with, whether the player is full screen, and the measured speed in bytes a second (0: not
+/// What the app knows of the picture, for Auto: the lines (pixels, not points; the drawn
+/// picture's shorter side) it is drawn with, whether the player is full screen, and the measured speed in bytes a second (0: not
 /// measured yet). Wait-free; say it when one of them changes.
 pub fn set_view(lines: u32, full_screen: bool, bytes_per_second: u64) {
     LINES.store(lines, Ordering::SeqCst);
@@ -139,7 +142,7 @@ pub fn stalled() {
     if let Some(lower) = offer
         .pictures
         .iter()
-        .map(|p| p.height)
+        .map(lines_of)
         .find(|&h| h > 0 && h < playing)
     {
         offer.cap = Some(lower);
@@ -161,8 +164,12 @@ pub(crate) fn offer(source: &str, id: &str, pictures: &[PictureLink]) {
         .entry((source.to_string(), id.to_string()))
         .or_default();
     let mut pictures: Vec<PictureLink> = pictures.to_vec();
-    pictures.sort_by(|a, b| b.height.cmp(&a.height).then(b.bitrate.cmp(&a.bitrate)));
-    pictures.dedup_by_key(|p| p.height);
+    pictures.sort_by(|a, b| {
+        lines_of(b)
+            .cmp(&lines_of(a))
+            .then(b.bitrate.cmp(&a.bitrate))
+    });
+    pictures.dedup_by_key(|p| lines_of(p));
     offer.pictures = pictures;
 }
 
@@ -185,20 +192,37 @@ pub(crate) fn picked(key: &(String, String)) -> Option<PictureLink> {
             if playing.is_some_and(|(_, then)| then.full_screen_state != asked.full_screen_state) {
                 offer.cap = None;
             }
+            let (lines, speed) = (LINES.load(Ordering::SeqCst), SPEED.load(Ordering::SeqCst));
             let height = pick(
                 &offer.pictures,
                 asked.choice,
                 asked.low_data,
-                LINES.load(Ordering::SeqCst),
-                SPEED.load(Ordering::SeqCst),
+                lines,
+                speed,
                 offer.cap,
             );
+            offer.low_data_limits = asked.choice == AUTO
+                && asked.low_data
+                && pick(&offer.pictures, AUTO, false, lines, speed, offer.cap) > height;
             offer.playing = Some((height, asked));
             height
         }
     };
     *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some(key.clone());
-    offer.pictures.iter().find(|p| p.height == height).cloned()
+    offer
+        .pictures
+        .iter()
+        .find(|p| lines_of(p) == height)
+        .cloned()
+}
+
+/// A picture's height as its choice names it: a standing video counts its shorter side.
+fn lines_of(picture: &PictureLink) -> u32 {
+    if picture.width > 0 && picture.height > 0 {
+        picture.width.min(picture.height)
+    } else {
+        picture.height
+    }
 }
 
 /// Which height to read (DESIGN part 19), from `pictures` (largest first).
@@ -210,32 +234,29 @@ fn pick(
     speed: u64,
     cap: Option<u32>,
 ) -> u32 {
-    let smallest = pictures.last().map_or(0, |p| p.height);
+    let smallest = pictures.last().map_or(0, lines_of);
     let largest_that = |fits: &dyn Fn(&PictureLink) -> bool| {
-        pictures
-            .iter()
-            .find(|p| fits(p))
-            .map_or(smallest, |p| p.height)
+        pictures.iter().find(|p| fits(p)).map_or(smallest, lines_of)
     };
     if choice != AUTO {
         // The nearest below the choice, else the smallest.
-        return largest_that(&|p| p.height <= choice);
+        return largest_that(&|p| lines_of(p) <= choice);
     }
     // The room: the drawn lines, and one height above them (never two).
     let above = pictures
         .iter()
         .rev()
-        .find(|p| p.height > lines)
-        .map(|p| p.height);
+        .find(|p| lines_of(p) > lines)
+        .map(lines_of);
     largest_that(&|p| {
-        let room = lines == 0 || p.height <= lines || Some(p.height) == above;
+        let room = lines == 0 || lines_of(p) <= lines || Some(lines_of(p)) == above;
         let line = if speed > 0 {
             p.bitrate == 0 || p.bitrate <= speed * 8 / 2
         } else {
-            p.height <= UNMEASURED_LINES
+            lines_of(p) <= UNMEASURED_LINES
         };
-        let data = !low_data || p.height <= LOW_DATA_LINES;
-        let stalls = cap.is_none_or(|c| p.height <= c);
+        let data = !low_data || lines_of(p) <= LOW_DATA_LINES;
+        let stalls = cap.is_none_or(|c| lines_of(p) <= c);
         room && line && data && stalls
     })
 }
@@ -249,8 +270,21 @@ pub fn heights(track: &Track) -> Vec<u32> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(&key)
-        .map(|o| o.pictures.iter().map(|p| p.height).collect())
+        .map(|o| o.pictures.iter().map(lines_of).collect())
         .unwrap_or_default()
+}
+
+/// Whether Low data mode is why Auto plays a smaller picture of this video now ("Auto · 480p ·
+/// Low data").
+pub fn low_data_limits(track: &Track) -> bool {
+    let Some(key) = crate::video::video_of(track) else {
+        return false;
+    };
+    OFFERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .is_some_and(|o| o.playing.is_some() && o.low_data_limits)
 }
 
 /// The height that plays now for a video (0: not known, or no choice).
@@ -418,8 +452,37 @@ mod tests {
         // Low data mode, then the listener's own choice.
         LOW_DATA.store(true, Ordering::SeqCst);
         assert_eq!(picked(&key).unwrap().height, 480);
+        let track_of = |id: &str| {
+            crate::catalogue::video_track(&crate::catalogue::CatalogueVideo {
+                source: crate::catalogue::ItemSource::plain("quality-test"),
+                id: id.into(),
+                title: "Video".into(),
+                ..Default::default()
+            })
+        };
+        assert!(low_data_limits(&track_of("v1")), "Auto · 480p · Low data");
         CHOICE.store(360, Ordering::SeqCst);
         assert_eq!(picked(&key).unwrap().height, 360);
+        assert!(!low_data_limits(&track_of("v1")), "chosen by hand");
+        // A standing video: its shorter side names its choices.
+        let standing: Vec<PictureLink> = [(1080, 1920), (720, 1280), (480, 854)]
+            .into_iter()
+            .map(|(width, height)| PictureLink {
+                url: format!("https://pictures.example/standing-{width}.mp4"),
+                width,
+                height,
+                ..Default::default()
+            })
+            .collect();
+        offer("quality-test", "standing", &standing);
+        CHOICE.store(720, Ordering::SeqCst);
+        assert_eq!(
+            picked(&("quality-test".into(), "standing".into()))
+                .unwrap()
+                .width,
+            720
+        );
+        assert_eq!(heights(&track_of("standing")), [1080, 720, 480]);
         let track = crate::catalogue::video_track(&crate::catalogue::CatalogueVideo {
             source: crate::catalogue::ItemSource::plain("quality-test"),
             id: "v1".into(),

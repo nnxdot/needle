@@ -237,6 +237,8 @@ pub struct VideoQuality {
     pub heights: Vec<u32>,
     /// The height that plays now (0 when not known): "Auto · 720p".
     pub playing_height: u32,
+    /// Low data mode is why Auto plays this smaller picture: "Auto · 480p · Low data".
+    pub low_data_limits: bool,
 }
 
 #[uniffi::export]
@@ -256,6 +258,9 @@ impl Needle {
                 .as_ref()
                 .map(needle_core::video_quality::playing_height)
                 .unwrap_or(0),
+            low_data_limits: track
+                .as_ref()
+                .is_some_and(needle_core::video_quality::low_data_limits),
         }
     }
 
@@ -275,8 +280,9 @@ impl Needle {
         Ok(needle_core::video_quality::set_low_data(&self.library, on)?)
     }
 
-    /// What only the app knows, for Auto (wait-free): the lines (pixels, not points) the
-    /// picture is drawn with, whether the player is full screen, and the picture reader's
+    /// What only the app knows, for Auto (wait-free): the lines (pixels, not points; the
+    /// shorter side of the drawn picture, as a standing video's height counts its shorter side)
+    /// the picture is drawn with, whether the player is full screen, and the picture reader's
     /// measured speed in bytes a second (0 before a measure). Say it when one changes.
     pub fn picture_view(&self, lines: u32, full_screen: bool, bytes_per_second: u64) {
         needle_core::video_quality::set_view(lines, full_screen, bytes_per_second);
