@@ -75,9 +75,13 @@ fn shape(name: &str) -> Option<String> {
         // One note: the placeholder mark for Apple Music songs (named in `marks::APPLE_MUSIC_MARK`).
         "music-note" => "<path d='M13.4 16.6V4.4l5.6 1.8'/><circle cx='10.1' cy='16.6' r='3.3' fill='currentColor' stroke='none'/>".into(),
         "undo" => "<path d='M9 14 4 9l5-5'/><path d='M4 9h10.5a5.5 5.5 0 0 1 0 11H11'/>".into(),
-        // A speech bubble with a note in it: words to sing, readable when small.
-        "lyrics" => "<path d='M4 6a2.5 2.5 0 0 1 2.5-2.5h11A2.5 2.5 0 0 1 20 6v7.5a2.5 2.5 0 0 1-2.5 2.5H10l-4.5 4v-4A1.5 1.5 0 0 1 4 14.5z'/><path d='M11 12.2V6.8l4.5-1v5.4'/><circle cx='9.6' cy='12.2' r='1.5' fill='currentColor'/><circle cx='14.1' cy='11.2' r='1.5' fill='currentColor'/>".into(),
-        "mini" => "<rect x='3' y='5' width='18' height='14' rx='2.5'/><rect x='11.5' y='11.5' width='7' height='5' rx='1' fill='currentColor' stroke='none'/>".into(),
+        // A speech bubble with quotation marks in it: words, in the strokes of the other icons
+        // (two filled drops, each with its tail, read clearly at 14 px).
+        "lyrics" => format!("<path d='M6.5 3.8h11a3 3 0 0 1 3 3v6.7a3 3 0 0 1-3 3h-5.8l-4.3 3.6a.5.5 0 0 1-.8-.4v-3.2h-.1a3 3 0 0 1-3-3V6.8a3 3 0 0 1 3-3z'/><circle cx='9.4' cy='11.4' r='1.65' {FILLED}/><path d='M7.85 11.2c0-1.9.8-3.1 2.3-3.7' stroke-width='1.5'/><circle cx='14.6' cy='11.4' r='1.65' {FILLED}/><path d='M13.05 11.2c0-1.9.8-3.1 2.3-3.7' stroke-width='1.5'/>"),
+        // The quality badge's mark (Lossless, Hi-Res Lossless): a small record, Needle's own,
+        // drawn heavier so it holds at 11 px.
+        "badge-lossless" => format!("<circle cx='12' cy='12' r='8.4' stroke-width='2.6'/><circle cx='12' cy='12' r='3.1' {FILLED}/>"),
+        "mini" =>"<rect x='3' y='5' width='18' height='14' rx='2.5'/><rect x='11.5' y='11.5' width='7' height='5' rx='1' fill='currentColor' stroke='none'/>".into(),
         "expand" => "<path d='M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7'/>".into(),
         "fullscreen" => "<path d='M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5'/>".into(),
         "fullscreen-exit" => "<path d='M9 4v5H4M15 4v5h5M20 15h-5v5M4 15h5v5'/>".into(),

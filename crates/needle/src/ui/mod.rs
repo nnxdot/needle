@@ -9,6 +9,7 @@ mod artist;
 mod artist_photos;
 mod artists_ui;
 mod assets;
+mod badge;
 mod bench;
 mod big_card;
 mod big_looks;
@@ -3474,6 +3475,10 @@ impl AppView {
     ) -> AnyElement {
         if self.length_unknown() {
             return Self::length_unknown_line(cx);
+        }
+        // The mini player draws the chosen seek style with its own slider over it.
+        if mini::seek_paint_only() {
+            return div().flex_1().into_any_element();
         }
         div()
             .id(id)

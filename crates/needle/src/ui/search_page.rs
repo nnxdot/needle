@@ -1245,7 +1245,18 @@ impl AppView {
                                     .id("search-artists-line")
                                     .overflow_x_scroll()
                                     .sideways_only()
-                                    .child(div().flex().gap(px(16.)).children(tiles)),
+                                    // Room round the covers for their hover light (the line
+                                    // clips it), taken back, so the line stays where it was.
+                                    .mx(px(-super::library::GLOW_ROOM))
+                                    .mt(px(-super::library::GLOW_ROOM))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .px(px(super::library::GLOW_ROOM))
+                                            .pt(px(super::library::GLOW_ROOM))
+                                            .gap(px(16.))
+                                            .children(tiles),
+                                    ),
                             ),
                     )
                     .child(div().flex_1().min_w_0().child(lyric_rows(cx)))
