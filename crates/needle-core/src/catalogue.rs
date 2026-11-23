@@ -435,6 +435,11 @@ pub struct CatalogueSong {
     /// `artist_id` are the first).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artists: Vec<crate::model::ArtistCredit>,
+    /// Whether the source looked for the song's music video when it answered: `Some(true)` it
+    /// looked (`video_id` is what it found, or there is none), `Some(false)` it could not look
+    /// now (a failed request, no budget left: ask again later), `None` it does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_checked: Option<bool>,
 }
 
 fn plays() -> bool {
@@ -465,6 +470,7 @@ impl Default for CatalogueSong {
             sound_of_video: false,
             video_cover: String::new(),
             artists: vec![],
+            video_checked: None,
         }
     }
 }
@@ -1004,6 +1010,7 @@ fn song_from(source: &ItemSource, value: &Value) -> Option<CatalogueSong> {
         sound_of_video: value["sound_of_video"].as_bool().unwrap_or(false),
         video_cover: text(value, "video_cover").unwrap_or_default(),
         artists: crate::model::artist_credits(&value["artists"]),
+        video_checked: value["video_checked"].as_bool(),
     };
     // A video's sound in a song's place has no pair.
     let song = if song.sound_of_video {

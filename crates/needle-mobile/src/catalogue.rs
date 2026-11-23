@@ -244,6 +244,7 @@ impl CatalogueSong {
             sound_of_video: self.sound_of_video,
             video_cover: self.video_cover.clone(),
             artists: core_artists(&self.artists),
+            video_checked: None,
         }
     }
 }

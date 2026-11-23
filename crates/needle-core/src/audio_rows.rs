@@ -220,6 +220,15 @@ impl Worker {
         std::thread::spawn(move || {
             let started = Instant::now();
             let outcome = match crate::plugins::first_in_line(|| finder(&source, &id)) {
+                // The source could not look for the video now: a failed request (tried again),
+                // not an answer of "no video".
+                Some(song) if song.video_id.is_empty() && song.video_checked == Some(false) => {
+                    crate::logfile::info(format!(
+                        "Pair of {source}:{id}: the source could not look now ({} ms)",
+                        started.elapsed().as_millis()
+                    ));
+                    Outcome::Failed(library_id)
+                }
                 Some(song) => {
                     let mut ids = ids_of(&song);
                     // Answered: a song with no video is not asked again for a while.
@@ -641,6 +650,76 @@ mod tests {
         s.rig.until("tried again at the next start", |_| {
             asked.load(Ordering::SeqCst) == 5
         });
+    }
+
+    /// What the source says of its looking (`video_checked`): "looked, no video" is kept;
+    /// "could not look" is a failed request, tried again until it looks; not said is as before
+    /// (kept).
+    #[test]
+    fn a_source_that_could_not_look_is_asked_again() {
+        let answer = |checked: Option<bool>| {
+            move |id: &str, n: usize| {
+                let mut found = song(id.trim_start_matches('s'), false);
+                found.video_checked = checked;
+                // Could not look, two times; then it looks and finds the video.
+                if checked == Some(false) && n >= 3 {
+                    found = song(id.trim_start_matches('s'), true);
+                    found.video_checked = Some(true);
+                }
+                Some(found)
+            }
+        };
+        let kept = |s: &super::super::video_run::tests::Setup, id: &str| {
+            s.rig
+                .worker
+                .library
+                .track(id)
+                .ok()
+                .flatten()
+                .and_then(|t| t.catalogue)
+                .is_some_and(|c| c.looked_up)
+        };
+        // Looked, no video: kept, not asked again.
+        let mut s = setup();
+        let asked = counting(&mut s, answer(Some(true)));
+        let looked = unpaired("70");
+        s.rig.worker.library.upsert(&looked).unwrap();
+        play(&mut s, looked.clone());
+        let id = looked.id.clone();
+        let until = Instant::now() + Duration::from_secs(5);
+        while !kept(&s, &id) {
+            assert!(Instant::now() < until, "kept as no video");
+            s.rig.worker.tick().unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        tick_for(&mut s, Duration::from_millis(400));
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        // Could not look: asked again (not kept), until it looks and finds the video.
+        drop(s);
+        let mut s = setup();
+        let asked = counting(&mut s, answer(Some(false)));
+        let unsure = unpaired("71");
+        s.rig.worker.library.upsert(&unsure).unwrap();
+        play(&mut s, unsure.clone());
+        s.rig.until("the pair after it could look", has_pair);
+        assert_eq!(asked.load(Ordering::SeqCst), 3);
+        assert_eq!(row_of(&s, &unsure.id).catalogue.unwrap().video_id, "v71");
+        // Not said (an older plugin, another source): as before, kept.
+        drop(s);
+        let mut s = setup();
+        let asked = counting(&mut s, answer(None));
+        let older = unpaired("72");
+        s.rig.worker.library.upsert(&older).unwrap();
+        play(&mut s, older.clone());
+        let id = older.id.clone();
+        let until = Instant::now() + Duration::from_secs(5);
+        while !kept(&s, &id) {
+            assert!(Instant::now() < until, "kept as before");
+            s.rig.worker.tick().unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        tick_for(&mut s, Duration::from_millis(400));
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
     }
 
     /// "No video" is an answer: not asked again while fresh (ticks, plays, a restart); asked

@@ -225,8 +225,75 @@ pub(crate) fn other_of(track: &needle_core::model::Track) -> Option<OtherVersion
     })
 }
 
+/// A video's picture quality, for the player's More menu (DESIGN part 19).
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct VideoQuality {
+    /// The listener's choice: 0 for Auto, else a height (such as 720).
+    pub choice: u32,
+    /// "Low data mode" is on: Auto picks at most 480 lines.
+    pub low_data: bool,
+    /// The heights the video whose picture shows offers, largest first. Fewer than two: show no
+    /// "Video quality" row.
+    pub heights: Vec<u32>,
+    /// The height that plays now (0 when not known): "Auto · 720p".
+    pub playing_height: u32,
+    /// Low data mode is why Auto plays this smaller picture: "Auto · 480p · Low data".
+    pub low_data_limits: bool,
+}
+
 #[uniffi::export]
 impl Needle {
+    /// The video quality now, wait-free (any thread, also the drawing one): the choice, Low data
+    /// mode, what the video whose picture shows offers, and the height that plays.
+    pub fn video_quality(&self) -> VideoQuality {
+        let track = picture_item(&self.player.state());
+        VideoQuality {
+            choice: needle_core::video_quality::choice(),
+            low_data: needle_core::video_quality::low_data(),
+            heights: track
+                .as_ref()
+                .map(needle_core::video_quality::heights)
+                .unwrap_or_default(),
+            playing_height: track
+                .as_ref()
+                .map(needle_core::video_quality::playing_height)
+                .unwrap_or(0),
+            low_data_limits: track
+                .as_ref()
+                .is_some_and(needle_core::video_quality::low_data_limits),
+        }
+    }
+
+    /// Set the choice for every video on this device: 0 for Auto, else a height. It is kept,
+    /// and the playing video changes at once: its new picture link comes in `Playback.picture`
+    /// (read on at the same second, the last frame standing in, as with a fresh link).
+    pub fn set_video_quality(&self, height: u32) -> Result<()> {
+        Ok(needle_core::video_quality::set_choice(
+            &self.library,
+            height,
+        )?)
+    }
+
+    /// Turn "Low data mode" on or off (kept; off at the start): Auto picks at most 480 lines on
+    /// every network. A height the listener chose is kept.
+    pub fn set_low_data_mode(&self, on: bool) -> Result<()> {
+        Ok(needle_core::video_quality::set_low_data(&self.library, on)?)
+    }
+
+    /// What only the app knows, for Auto (wait-free): the lines (pixels, not points; the
+    /// shorter side of the drawn picture, as a standing video's height counts its shorter side)
+    /// the picture is drawn with, whether the player is full screen, and the picture reader's
+    /// measured speed in bytes a second (0 before a measure). Say it when one changes.
+    pub fn picture_view(&self, lines: u32, full_screen: bool, bytes_per_second: u64) {
+        needle_core::video_quality::set_view(lines, full_screen, bytes_per_second);
+    }
+
+    /// The picture stalled (it waited for its next part). Two in 30 s step Auto down one height
+    /// (a new link in `Playback.picture`, at the same second). Wait-free.
+    pub fn picture_stalled(&self) {
+        needle_core::video_quality::stalled();
+    }
+
     /// Play catalogue music videos from `start` (their sound in Needle's engine; the picture
     /// is the app's to show: `Playback.picture`).
     pub fn play_catalogue_videos(&self, videos: Vec<CatalogueVideo>, start: u32) {
