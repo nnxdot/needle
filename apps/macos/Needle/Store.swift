@@ -441,6 +441,10 @@ final class Store {
     }
 
     private func follow(_ now: MacPlayback) {
+        // A switch between a song and its video: the core keeps an item all through it (7c9d6678);
+        // should a read still have none while a switch runs, the last song is held (the big
+        // player never flashes "Nothing playing").
+        if now.current == nil, playback?.current != nil, VideoShow.shared.switching { VideoShow.shared.follow(now); return }
         // A source's song with no cover file: its cover link, everywhere a cover shows.
         var now = now
         if now.artwork == nil, !now.coverUrl.isEmpty { now.artwork = Covers.largest(now.coverUrl) }

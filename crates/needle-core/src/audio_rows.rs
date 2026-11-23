@@ -1233,6 +1233,7 @@ mod tests {
     /// (from its start: a press of an item is a new play of it). Its song after it: plays too.
     #[test]
     fn a_video_already_here_plays_again_after_a_restart() {
+        let _quality = crate::video_quality::test_lock();
         let _shape = crate::video::shape_lock();
         crate::video::set_shape(crate::video::Shape::Apart);
         crate::video::set_hold_for_picture(true);
@@ -1284,6 +1285,27 @@ mod tests {
             std::fs::write(&file, super::super::video_run::tests::wav(120)).unwrap();
         }
         let mut s = setup();
+        // No answer of the source in this run (its sound is here): when the video plays with
+        // its picture shown, its source is asked once (its `video(id)`, as the app's source
+        // would answer it), and the picture link and what it offers come.
+        *s.pair.pictures.lock().unwrap() = [1080u32, 720, 480, 360]
+            .into_iter()
+            .map(|height| crate::video::PictureLink {
+                url: format!("https://pictures.example/lemonade-{height}.mp4"),
+                height,
+                bitrate: height as u64 * 1000,
+                ..Default::default()
+            })
+            .collect();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let (count, answers) = (asked.clone(), s.pair.clone());
+        *crate::video_quality::ASKER.lock().unwrap() =
+            Some(Arc::new(move |source: &str, id: &str| {
+                if id == "lemonade" {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    let _ = catalogue::resolve_video(&*answers, source, id);
+                }
+            }));
         let plays = |s: &mut super::super::video_run::tests::Setup, item: &QueueItem| {
             s.rig.run(Command::PlayAt(vec![item.clone()], 0));
             let id = item.track.id.clone();
@@ -1299,6 +1321,16 @@ mod tests {
             assert!(state.playing);
         };
         plays(&mut s, &video);
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "asked once");
+        assert!(
+            crate::video::picture_for(&video.track).is_some(),
+            "its picture link came"
+        );
+        assert!(
+            crate::video_quality::heights(&video.track).len() >= 2,
+            "{:?}",
+            crate::video_quality::heights(&video.track)
+        );
         // Paused, the app stops, and starts again with the kept session.
         s.rig.run(Command::Toggle);
         assert!(!s.rig.worker.handle(Command::Shutdown).unwrap());
@@ -1325,6 +1357,8 @@ mod tests {
         assert!(!s.rig.worker.handle(Command::Shutdown).unwrap());
         restart(&mut s);
         plays(&mut s, &song);
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "not again in this run");
+        *crate::video_quality::ASKER.lock().unwrap() = None;
         crate::video::set_hold_for_picture(false);
         crate::video::set_shape(crate::video::Shape::None);
     }

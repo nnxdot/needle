@@ -189,13 +189,24 @@ pub fn stalled() {
 /// Keep what a video offers (each time its source gives its links: a fresh link keeps the
 /// height that plays).
 pub(crate) fn offer(source: &str, id: &str, pictures: &[PictureLink]) {
+    let key = (source.to_string(), id.to_string());
     let mut offers = OFFERS.lock().unwrap_or_else(|e| e.into_inner());
     if offers.len() > 200 {
-        offers.clear();
+        // Old ones go, never the one shown or one read in the last hour.
+        let shown = shown_key();
+        offers.retain(|k, o| {
+            *k == key
+                || Some(k) == shown.as_ref()
+                || o.first_at
+                    .is_some_and(|at| at.elapsed() < Duration::from_secs(3600))
+        });
     }
-    let offer = offers
-        .entry((source.to_string(), id.to_string()))
-        .or_default();
+    let offer = offers.entry(key).or_default();
+    // An answer with no pictures (an older plugin's, or one that left them out) never takes
+    // the place of what the video was known to offer.
+    if pictures.is_empty() && !offer.pictures.is_empty() {
+        return;
+    }
     let mut pictures: Vec<PictureLink> = pictures.to_vec();
     pictures.sort_by(|a, b| {
         lines_of(b)
@@ -204,6 +215,54 @@ pub(crate) fn offer(source: &str, id: &str, pictures: &[PictureLink]) {
     });
     pictures.dedup_by_key(|p| lines_of(p));
     offer.pictures = pictures;
+}
+
+/// The video whose picture the app read last.
+pub(crate) fn shown_key() -> Option<(String, String)> {
+    SHOWN.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Videos whose source was asked for their offers in this run (once each).
+static ASKED: LazyLock<Mutex<std::collections::HashSet<(String, String)>>> =
+    LazyLock::new(Default::default);
+
+/// Tests: how the source is asked for a video's offers.
+#[cfg(test)]
+type Asker = dyn Fn(&str, &str) + Send + Sync;
+#[cfg(test)]
+pub(crate) static ASKER: Mutex<Option<std::sync::Arc<Asker>>> = Mutex::new(None);
+
+/// A video's picture is to show, and what it offers is not known (no answer with its
+/// `pictures` came in this run: a stream already on the device, a start of the app with it
+/// playing, an answer that left them out): ask its source once (its `video(id)`, on a helper thread, after what the listener asks for). Not
+/// again for that video in this run, also when it fails.
+pub(crate) fn know_offers(key: &(String, String)) {
+    let known = OFFERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(key)
+        .is_some_and(|o| !o.pictures.is_empty());
+    if known
+        || !ASKED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.clone())
+    {
+        return;
+    }
+    let key = key.clone();
+    std::thread::spawn(move || {
+        crate::plugin_calls::set_why(crate::plugin_calls::Why::Ahead);
+        #[cfg(test)]
+        if let Some(ask) = ASKER.lock().unwrap().clone() {
+            ask(&key.0, &key.1);
+            return;
+        }
+        // The video's links: `resolve_video` keeps its pictures (and its offers).
+        if let Some(links) = crate::sources::link_resolver() {
+            let _ = links(&key.0, &format!("{}{}", crate::video::PREFIX, key.1), None);
+        }
+    });
 }
 
 /// The picture to read now for a video (`None` when its source offers no choice).
@@ -337,12 +396,46 @@ pub fn playing_height(track: &Track) -> u32 {
     let Some(key) = crate::video::video_of(track) else {
         return 0;
     };
-    OFFERS
+    let playing = OFFERS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(&key)
-        .and_then(|o| o.playing.map(|(h, _)| h))
+        .and_then(|o| o.playing.map(|(h, _)| h));
+    // Not picked yet (the app has not read the picture): the one it would get.
+    playing
+        .or_else(|| picked(&key).map(|p| lines_of(&p)))
         .unwrap_or(0)
+}
+
+/// One line for the facts (`plugin_calls::facts_text`): what the video shown last offers, and
+/// what plays.
+pub fn facts_line() -> String {
+    let Some(key) = shown_key() else {
+        return "Quality: no video's picture shown yet".into();
+    };
+    let (offered, playing, low) = OFFERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .map(|o| {
+            (
+                o.pictures.len(),
+                o.playing.map(|(h, _)| h),
+                o.low_data_limits,
+            )
+        })
+        .unwrap_or((0, None, false));
+    let how = match choice() {
+        AUTO if low => "Auto, Low data".to_string(),
+        AUTO => "Auto".to_string(),
+        height => format!("chosen {height}"),
+    };
+    match playing {
+        Some(height) => format!("Quality: {offered} heights offered, {height} plays ({how})"),
+        None => {
+            format!("Quality: {offered} heights offered, the source's one picture plays ({how})")
+        }
+    }
 }
 
 /// Tests share the process-wide choice, view and offers: one at a time.
@@ -704,5 +797,84 @@ mod tests {
                 ..Default::default()
             })
         }
+    }
+
+    /// While a video's picture shows, what it offers stays known: an answer with no pictures
+    /// never replaces a good offer; 250 other videos do not wipe the one shown; an offer not
+    /// known is asked once (not again, also when that fails); the playing height is known
+    /// before the app reads the picture; the facts say it in one line.
+    #[test]
+    fn the_offer_of_the_video_shown_stays_known() {
+        let _lock = test_lock();
+        CHOICE.store(AUTO, Ordering::SeqCst);
+        LOW_DATA.store(false, Ordering::SeqCst);
+        set_view(720, false, 10_000_000);
+        let key = ("quality-kept".to_string(), "k1".to_string());
+        offer(&key.0, &key.1, &four());
+        let track = crate::catalogue::video_track(&crate::catalogue::CatalogueVideo {
+            source: crate::catalogue::ItemSource::plain("quality-kept"),
+            id: "k1".into(),
+            title: "Video".into(),
+            ..Default::default()
+        });
+        assert!(
+            playing_height(&track) > 0,
+            "known before the picture is read"
+        );
+        assert!(picked(&key).is_some());
+        // An answer with no pictures (a fresh sound link): the offer stays.
+        offer(&key.0, &key.1, &[]);
+        assert_eq!(heights(&track).len(), 4);
+        // Many other videos: the one shown stays.
+        for n in 0..250 {
+            offer("quality-many", &format!("m{n}"), &four());
+        }
+        assert_eq!(heights(&track).len(), 4, "the shown one is never wiped");
+        picked(&key);
+        let line = facts_line();
+        assert!(line.starts_with("Quality: 4 heights offered,"), "{line}");
+        assert!(line.contains("plays (Auto)"), "{line}");
+        // Not known while a picture shows: asked once, then known.
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = asked.clone();
+        *ASKER.lock().unwrap() = Some(std::sync::Arc::new(move |source: &str, id: &str| {
+            count.fetch_add(1, Ordering::SeqCst);
+            if id == "u1" {
+                offer(source, id, &four());
+            }
+        }));
+        let unknown = ("quality-unknown".to_string(), "u1".to_string());
+        for _ in 0..5 {
+            know_offers(&unknown);
+        }
+        let failing = ("quality-unknown".to_string(), "u2".to_string());
+        for _ in 0..5 {
+            know_offers(&failing);
+        }
+        let until = Instant::now() + Duration::from_secs(5);
+        while asked.load(Ordering::SeqCst) < 2 {
+            assert!(Instant::now() < until, "asked");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(asked.load(Ordering::SeqCst), 2, "once for each video");
+        assert_eq!(
+            OFFERS
+                .lock()
+                .unwrap()
+                .get(&unknown)
+                .map(|o| o.pictures.len()),
+            Some(4)
+        );
+        know_offers(&failing);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            asked.load(Ordering::SeqCst),
+            2,
+            "a failed one is not asked again"
+        );
+        *ASKER.lock().unwrap() = None;
+        LINES.store(0, Ordering::SeqCst);
+        SPEED.store(0, Ordering::SeqCst);
     }
 }

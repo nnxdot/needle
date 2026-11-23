@@ -218,6 +218,7 @@ pub fn facts_text() -> String {
         }
         None => text.push_str("No switch yet.\n"),
     }
+    let _ = writeln!(text, "{}", crate::video_quality::facts_line());
     text
 }
 

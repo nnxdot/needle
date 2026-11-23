@@ -780,7 +780,7 @@ pub fn set_link_resolver(
     *LINK_RESOLVER.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(resolver));
 }
 
-fn link_resolver() -> Option<Arc<LinkResolver>> {
+pub(crate) fn link_resolver() -> Option<Arc<LinkResolver>> {
     LINK_RESOLVER
         .read()
         .unwrap_or_else(|e| e.into_inner())

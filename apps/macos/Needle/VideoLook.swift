@@ -30,6 +30,9 @@ struct VideoStage: View {
         let fitted = min(free.width, free.height * aspect)
         let edge = fitted >= free.width - 0.5
         let size = edge ? CGSize(width: area, height: area / aspect) : CGSize(width: fitted, height: fitted / aspect)
+        // `foot` is the top of the room above the title (22 × the player's scale over it): a card
+        // ends 22 above that, 39.6 to 44 above the title, clear of the "Video" chip (it needs 38,
+        // P8); an edge-to-edge picture's soft foot may lie under the chip.
         let bottom = foot - (edge ? 6 : 22)
         let y = max(edge ? 0 : top, bottom - size.height)
         let reaches = y <= 0.5
@@ -86,41 +89,38 @@ struct VideoStage: View {
     }
 }
 
-/// The Song | Video switch (A1): one small capsule of Needle's glass, two parts each with a small
-/// sign and its word; the chosen part a filled pill in the accent that slides to the other side
-/// (0.2 s; none with Reduce motion); a quiet breathing dot on the side pressed while the other
-/// version gets ready. Only for an item that has both. The place after a switch is the core's.
-struct VideoSwitch: View {
+/// The "Video" chip (P8, the owner's way 1): one small capsule, the video sign and the word
+/// "Video", at the left just above the title. Off (the song plays): the player's small glass,
+/// white at 85 %. On (the video shows): filled with the accent (the old switch's lit part), its
+/// sign and word in the accent's ink. One click changes between the song and the video with the
+/// same call and rules as before (getting ready, the blend, a second click turns it round);
+/// while the other version gets ready a small breathing dot at the chip's size. Shown only for an
+/// item that has both; when the pair comes late it comes in with a short fade and a scale from
+/// 0.95 (150 ms). A press scales it to 0.97. No sliding pill. With Reduce motion: the blend only.
+struct VideoChip: View {
     private var store: Store { .shared }
-    @Namespace private var lit
     @State private var breathe = false
 
     var body: some View {
         let show = VideoShow.shared
-        if show.hasPair {
-            HStack(spacing: 2) {
-                part("music.note", "Song", video: false)
-                part("play.rectangle", "Video", video: true)
+        let motion = store.motion
+        ZStack(alignment: .leading) {
+            if show.hasPair {
+                chip(on: show.lit, busy: show.busy)
+                    .transition(motion ? .opacity.combined(with: .scale(scale: 0.95, anchor: .leading)) : .opacity)
             }
-            .padding(3)
-            .playerGlass(Capsule(), interactive: true)
-            .animation(store.motion ? .easeOut(duration: 0.2) : nil, value: show.lit)
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Song or video")
-            .transition(.opacity)
         }
+        .animation(.easeOut(duration: 0.15), value: show.hasPair)
     }
 
-    private func part(_ symbol: String, _ word: String, video: Bool) -> some View {
+    private func chip(on: Bool, busy: Bool) -> some View {
         let show = VideoShow.shared
-        let on = show.lit == video
-        let busy = on && show.busy
-        return Button { show.press(toVideo: video) } label: {
+        return Button { show.press(toVideo: !show.lit) } label: {
             HStack(spacing: 5) {
-                Image(systemName: symbol).font(.system(size: 11, weight: .semibold))
-                Text(word).font(.needle(.callout).weight(.medium))
+                Image(systemName: "play.rectangle").font(.system(size: 11, weight: .semibold))
+                Text("Video").font(.needle(.callout).weight(.medium))
                 if busy {
-                    Circle().fill(store.colors.accentInk).frame(width: 5, height: 5)
+                    Circle().fill(on ? store.colors.accentInk : .white).frame(width: 5, height: 5)
                         .opacity(store.motion ? (breathe ? 0.9 : 0.3) : 0.6)
                         .onAppear {
                             guard store.motion else { return }
@@ -129,18 +129,34 @@ struct VideoSwitch: View {
                         .onDisappear { breathe = false }
                 }
             }
-            .foregroundStyle(on ? store.colors.accentInk : .white.opacity(0.8))
-            .padding(.horizontal, 12)
-            .frame(height: 28)
+            .foregroundStyle(on ? store.colors.accentInk : .white.opacity(0.85))
+            .padding(.horizontal, 11)
+            .frame(height: 26)
             .background {
-                if on { Capsule().fill(store.colors.accent).matchedGeometryEffect(id: "lit", in: lit) }
+                // The fill blends in 150 ms (on the glass when off).
+                Capsule().fill(store.colors.accent).opacity(on ? 1 : 0)
             }
-            .contentShape(Capsule())
+            .playerGlass(Capsule(), interactive: true)
+            .animation(.easeOut(duration: 0.15), value: on)
+            // The area that takes a click: at least 44 high, larger than what is drawn.
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(PlayerPress())
-        .help(video ? "The music video" : "The song")
-        .accessibilityLabel(word)
+        .buttonStyle(ChipPress())
+        .help(on ? "Show the song" : "Show the video")
+        .accessibilityLabel("Video")
+        .accessibilityValue(on ? "On" : "Off")
         .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+/// A press on the chip: a little smaller while held (0.97; none with Reduce motion).
+private struct ChipPress: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        let motion = Store.shared.motion
+        configuration.label
+            .scaleEffect(configuration.isPressed && motion ? 0.97 : 1)
+            .animation(motion ? .easeOut(duration: 0.12) : nil, value: configuration.isPressed)
     }
 }
 

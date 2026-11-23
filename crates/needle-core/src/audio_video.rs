@@ -540,6 +540,8 @@ pub(super) mod tests {
         pub(in crate::audio) video_base: Mutex<Option<String>>,
         /// Its videos come with picture and sound in one file only (no sound of their own).
         pub(in crate::audio) muxed_only: std::sync::atomic::AtomicBool,
+        /// Every picture its videos have (`VideoLinks::pictures`; none unless a test says).
+        pub(in crate::audio) pictures: Mutex<Vec<crate::video::PictureLink>>,
     }
 
     impl Catalogue for Pair {
@@ -633,7 +635,7 @@ pub(super) mod tests {
                     ..Default::default()
                 }),
                 muxed: None,
-                pictures: vec![],
+                pictures: self.pictures.lock().unwrap().clone(),
             })
         }
     }
@@ -677,6 +679,7 @@ pub(super) mod tests {
             format: Mutex::new("wav".into()),
             video_base: Mutex::new(None),
             muxed_only: Default::default(),
+            pictures: Default::default(),
         });
         let links: Arc<crate::sources::LinkResolver> = {
             let pair = pair.clone();

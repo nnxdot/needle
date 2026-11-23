@@ -1521,6 +1521,13 @@ impl Worker {
     /// speaker's details, and the queue.
     fn song_started(&mut self, item: QueueItem) {
         crate::plugin_calls::switch_step("an item started playing");
+        // A video plays with its picture shown: what it offers is known, also when no answer of
+        // its source came in this run (its stream already here, a start of the app with it).
+        if crate::video::shows_picture(&item.track)
+            && let Some(key) = crate::video::video_of(&item.track)
+        {
+            crate::video_quality::know_offers(&key);
+        }
         // A song plays: the network is there.
         self.links.network_since = None;
         {
