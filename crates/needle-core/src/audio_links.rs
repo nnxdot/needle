@@ -230,9 +230,11 @@ impl Worker {
     /// "Playing" with no item playing and none on its way, for more than 2 s: said once in the
     /// log, with what is known, so a report shows the cause (a moment between songs is no fault).
     pub(super) fn note_nothing_playing(&mut self) {
+        // A video's start held for its picture is on its way (see `video_run`).
         let idle = self.playing
             && self.queue.active.is_none()
             && self.loading.is_none()
+            && self.clock.hold.is_none()
             && self.outside.run.is_none()
             && self.switch.switching.is_none();
         if !idle {
