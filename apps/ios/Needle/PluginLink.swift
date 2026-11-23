@@ -49,6 +49,15 @@ struct PluginLinkSheet: View {
             ToolbarItem(placement: .cancellationAction) {
                 Button(update ? "Not Now" : "Cancel") { forget(); dismiss() }
             }
+            // Add stays in view however long the offer is (with a warning too).
+            if let offer = offer ?? waiting {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(update ? "Update" : "Add") { install(offer) }
+                        .disabled(busy)
+                        .bold()
+                        .tint(store.colors.accent)
+                }
+            }
         }
         #if DEBUG
         // Test builds: -plugin-link <url> fills the field and looks.
@@ -68,14 +77,38 @@ struct PluginLinkSheet: View {
                 SourceMark(source: SongSource(id: offer.id, name: offer.name, mark: offer.mark, kind: "catalogue"), size: 15)
                     .foregroundStyle(.secondary)
                 Text(title(offer)).font(.needle(.headline))
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Text(offer.secure ? "From \(offer.from)" : "From \(offer.from) · not over https")
                 .font(.needle(.subheadline)).foregroundStyle(offer.secure ? AnyShapeStyle(.secondary) : AnyShapeStyle(.red))
             if !offer.author.isEmpty {
                 Text("By \(offer.author)").font(.needle(.footnote)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if !offer.description.isEmpty {
                 Text(offer.description).font(.needle(.subheadline))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        // Not from Needle's team (not inside Needle, not from needle.nnx.fyi): the core's words,
+        // in a calm warning block; nothing is blocked.
+        if !offer.verified {
+            let warning = pluginWarning()
+            Section {
+                HStack(alignment: .top, spacing: 12) {
+                    Image(systemName: "exclamationmark.shield")
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(.orange)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(warning.title).font(.needle(.subheadline).weight(.semibold))
+                        Text(warning.text).font(.needle(.footnote)).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.vertical, 2)
+                .accessibilityElement(children: .combine)
+                .listRowBackground(Color.orange.opacity(0.1))
             }
         }
         Section {
@@ -83,18 +116,15 @@ struct PluginLinkSheet: View {
             if texts.isEmpty {
                 Text("Needs no permissions.").foregroundStyle(.secondary)
             }
-            ForEach(texts, id: \.self) { Text($0) }
+            ForEach(texts, id: \.self) { Text($0).fixedSize(horizontal: false, vertical: true) }
             if offer.heavy {
                 Text(offer.heavyText).font(.needle(.footnote)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         } header: {
             Text(update && !offer.newPermissions.isEmpty ? "This version asks for more:" : "It may")
         }
         Section {
-            Button(update ? "Update" : "Add") { install(offer) }
-                .disabled(busy)
-                .bold()
-                .foregroundStyle(store.colors.accent)
         } footer: {
             if !update { Text("It comes turned off. Turn it on in the list below.") }
         }

@@ -990,6 +990,15 @@ struct PluginsView: View {
                             HStack(spacing: 6) {
                                 Text(plugin.name)
                                 if plugin.official { Image(systemName: "checkmark.seal.fill").foregroundStyle(.tint).font(.needle(.caption)) }
+                                // Not from Needle's team: a small quiet label (the core's word).
+                                if !plugin.verified {
+                                    Text(pluginWarning().label)
+                                        .font(.system(size: 10, weight: .medium))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 5).padding(.vertical, 1)
+                                        .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).stroke(.secondary.opacity(0.5), lineWidth: 1))
+                                        .fixedSize()
+                                }
                             }
                             Text(plugin.enabled ? plugin.description : "Off").font(.needle(.caption)).foregroundStyle(.secondary).lineLimit(2)
                             if let error = plugin.error { Text(error).font(.needle(.caption)).foregroundStyle(.red) }
