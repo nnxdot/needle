@@ -274,10 +274,13 @@ impl AppView {
         let look = self.now_look();
         #[cfg(debug_assertions)]
         drop(look_part);
-        let tint = look.as_ref().map(|l| l.vivid);
         let size = super::widgets::content_size(window);
         let (w, h) = (f32::from(size.width), f32::from(size.height));
         let big_look = self.big_look();
+        // The Video look takes nothing from the song's cover: a plain backdrop (or the Video
+        // glow), so the words read on any video.
+        let look = look.filter(|_| big_look != "video");
+        let tint = look.as_ref().map(|l| l.vivid);
         // The Lyrics look shows the words itself: no lyrics beside them too.
         let side = match self.big_side {
             Side::Lyrics if big_look == "lyrics" => Side::None,
@@ -423,9 +426,16 @@ impl AppView {
         // a free area 1.8 times wider than tall or more puts the parts beside the video.
         let video_here = big_look == "video" && !pane_in_picture;
         let side_by_side = video_here && area_w / (h - title_h).max(1.) >= SIDE_BY_SIDE;
-        // Settings › Appearance › Immersive cover on a video: from the top edge, a soft halo of
-        // the frame round it instead of the card.
-        let melt_video = self.settings.immersive_cover && video_here;
+        // Settings › Appearance › Immersive cover on a video: edge to edge from the top edge,
+        // melting at its foot, only when the whole frame fills the free area's width; else (the
+        // height limits it) a card, as with the setting off.
+        let melt_room_h = (h - below - 16.).max(150.);
+        let melt_video = self.settings.immersive_cover
+            && video_here
+            && !side_by_side
+            && melt_room_h * self.video_aspect() >= area_w - 1.;
+        // The small line at the top lies on the frame there: it hides.
+        self.big_opts.video_edge.set(melt_video);
         #[cfg(debug_assertions)]
         let picture_part = super::e2e::Part::new("picture");
         let picture: AnyElement = if pane_in_picture {
@@ -440,7 +450,7 @@ impl AppView {
                     (h - 2. * title_h).max(150.),
                 ),
                 // From the top edge, the whole width, down to the parts.
-                (false, true) => (area_w, (h - below - 16.).max(150.)),
+                (false, true) => (area_w, melt_room_h),
                 (false, false) => (
                     (area_w - 96.).max(260.),
                     (h - title_h - below - 16.).max(150.),
@@ -449,7 +459,7 @@ impl AppView {
             self.video_stage(
                 room_w,
                 room_h,
-                if melt_video { 0. } else { 12. },
+                if melt_video { 0. } else { 13. },
                 melt_video,
                 window,
                 cx,
@@ -572,7 +582,7 @@ impl AppView {
                 .justify_center()
                 .gap(px(SIDE_GAP))
                 .px(px(SIDE_GAP))
-                .pt(px(if melt_video { 0. } else { title_h / 2. }))
+                .pt(px(title_h / 2.))
                 .child(
                     div()
                         .flex_shrink()
