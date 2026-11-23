@@ -263,7 +263,8 @@ impl AppView {
         let room = |cols: &[ColumnSetting]| {
             width - fixed - cols.iter().map(|c| c.width + 12.).sum::<f32>()
         };
-        let squeeze = |columns: &mut Vec<ColumnSetting>, least: &dyn Fn(&ColumnSetting) -> Option<f32>| {
+        let squeeze = |columns: &mut Vec<ColumnSetting>,
+                       least: &dyn Fn(&ColumnSetting) -> Option<f32>| {
             let deficit = TITLE_ROOM - room(columns);
             if deficit <= 0. {
                 return;

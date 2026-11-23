@@ -2356,30 +2356,31 @@ async fn glance_run(
     songs: &[CatalogueSong],
 ) {
     let step = |name: &str| format!("STEP {name}");
+    // A library song plays (the bar shows it on each page).
+    let song = view
+        .update(cx, |v, _| {
+            v.library
+                .find("Low Tide", 5)
+                .ok()
+                .and_then(|f| f.songs.into_iter().next())
+        })
+        .ok()
+        .flatten();
     let _ = view.update(cx, |v, cx| {
         v.big = false;
+        if let Some(t) = song.clone() {
+            v.play_tracks(vec![t], "From the test");
+        }
         cx.notify();
     });
+    sleep(cx, 1.5).await;
     for (name, page) in [("songs", Page::Songs), ("artists", Page::Artists)] {
         let _ = view.update_in(cx, |v, window, cx| v.navigate(page, window, cx));
         log(dir, step(name));
         sleep(cx, 2.5).await;
     }
-    let album = view
-        .update(cx, |v, _| {
-            v.library
-                .find("", 50)
-                .ok()
-                .and_then(|f| f.songs.into_iter().find(|t| !t.album.is_empty()))
-        })
-        .ok()
-        .flatten();
-    if let Some(t) = album {
-        let page = Page::Album {
-            album: t.album.clone(),
-            artist: t.artist.clone(),
-            query: format!("album = \"{}\"", t.album.replace('"', "")),
-        };
+    if let Some(t) = song {
+        let page = super::album_page(&t);
         let _ = view.update_in(cx, |v, window, cx| v.navigate(page, window, cx));
         log(dir, step(&format!("album {}", t.album)));
         sleep(cx, 2.5).await;
@@ -3412,7 +3413,8 @@ async fn list_pages_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::pat
     let _ = view.update_in(cx, go(Page::Songs));
     sleep(cx, 2.).await;
     let _ = view.update_in(cx, |v, window, cx| {
-        v.search.update(cx, |s, cx| s.set_value("Harbor", window, cx));
+        v.search
+            .update(cx, |s, cx| s.set_value("Harbor", window, cx));
         v.refresh(cx);
     });
     sleep(cx, 2.5).await;
@@ -3441,7 +3443,8 @@ async fn list_pages_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::pat
     let _ = view.update_in(cx, go(Page::Search));
     sleep(cx, 1.5).await;
     let _ = view.update_in(cx, |v, window, cx| {
-        v.search.update(cx, |s, cx| s.set_value("Harbor", window, cx));
+        v.search
+            .update(cx, |s, cx| s.set_value("Harbor", window, cx));
         v.run_find(cx);
     });
     sleep(cx, 3.).await;

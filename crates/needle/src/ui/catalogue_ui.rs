@@ -433,7 +433,10 @@ fn even_album_rows(tracks: &mut [Track], places: &[(String, i64, i64)]) {
     for track in tracks.iter().filter(|t| t.year > 0) {
         *years.entry(track.year).or_default() += 1;
     }
-    let year = years.into_iter().max_by_key(|(y, n)| (*n, *y)).map(|(y, _)| y);
+    let year = years
+        .into_iter()
+        .max_by_key(|(y, n)| (*n, *y))
+        .map(|(y, _)| y);
     let formats: Vec<(String, Track)> = tracks
         .iter()
         .filter(|t| !t.format.is_empty())
