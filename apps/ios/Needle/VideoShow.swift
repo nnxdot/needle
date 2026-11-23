@@ -48,6 +48,9 @@ final class VideoShow {
     var optedOut: String?
     /// Full screen shows the playing video's picture.
     var fullScreen = false
+    /// The upright phone's immersive Video look shows the whole video (a tap), not Fill: holds
+    /// while the app runs; a new start begins with Fill (PORT-1123 P6).
+    var wholeVideo = false
     /// Full screen was opened by the phone turning on its side (it closes when it stands again).
     @ObservationIgnored var fullBySide = false
     /// The video whose full screen the listener closed while the phone lay on its side.
@@ -700,16 +703,36 @@ final class PictureView: UIView {
         guard playerLayer.player !== player else { return }
         playerLayer.player = player
     }
+
+    /// Fill (sides cut) or whole: the same layer and player, only its gravity changes, in about
+    /// 250 ms ease-out (PORT-1123 P6); with Reduce motion at once.
+    func setFill(_ fill: Bool, animated: Bool) {
+        let gravity: AVLayerVideoGravity = fill ? .resizeAspectFill : .resizeAspect
+        guard playerLayer.videoGravity != gravity else { return }
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(animated ? 0.25 : 0)
+        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+        CATransaction.setDisableActions(!animated)
+        playerLayer.videoGravity = gravity
+        CATransaction.commit()
+    }
 }
 
 struct VideoLayer: UIViewRepresentable {
+    /// Scaled to fill its frame (sides cut) instead of whole (PORT-1123 P6).
+    var fill = false
+    var reduceMotion = false
+
     func makeUIView(context: Context) -> PictureView {
         let view = PictureView()
+        view.setFill(fill, animated: false)
         VideoShow.shared.attach(view)
         return view
     }
 
-    func updateUIView(_ view: PictureView, context: Context) {}
+    func updateUIView(_ view: PictureView, context: Context) {
+        view.setFill(fill, animated: !reduceMotion)
+    }
 
     static func dismantleUIView(_ view: PictureView, coordinator: ()) {
         VideoShow.shared.detach(view)

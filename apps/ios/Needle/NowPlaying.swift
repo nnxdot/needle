@@ -427,7 +427,10 @@ struct NowPlayingView: View {
         } else if look == "video" {
             // The whole frame: edge to edge from the screen's top where the immersive cover is
             // and the frame is as wide as the room, else a card (PORT-1123 A2).
-            VideoStage(song: song, seed: seed, lift: store.app.immersiveCover ? safeTop + 50 : nil)
+            // An iPhone held upright: the immersive cover's room, filled (PORT-1123 P6); an iPad
+            // keeps P2 / P3.
+            VideoStage(song: song, seed: seed, lift: store.app.immersiveCover ? safeTop + 50 : nil,
+                       fillRoom: store.app.immersiveCover && !WideReader.isPad)
                 .contentShape(.rect)
                 .offset(x: swipe)
                 .gesture(store.app.swipeCover ? skipDrag : nil)
