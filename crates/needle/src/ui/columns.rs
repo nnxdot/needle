@@ -179,9 +179,7 @@ fn cap(key: &str) -> f32 {
 /// text is a little larger).
 fn text_width(key: &str, track: &Track) -> f32 {
     match key {
-        "quality" => {
-            super::lists::badge_text(track, false).chars().count() as f32 * 6.4 + 34.
-        }
+        "quality" => super::lists::badge_text(track, false).chars().count() as f32 * 6.4 + 34.,
         "rating" => 84.,
         "album" => cell_text(key, track).chars().count() as f32 * 7.1 + 10.,
         _ => cell_text(key, track).chars().count() as f32 * 6.8 + 8.,
@@ -247,7 +245,9 @@ impl AppView {
                 .iter()
                 .filter(|t| has_value(k, t))
                 .map(|t| text_width(k, t))
-                .fold(None, |most: Option<f32>, w| Some(most.map_or(w, |m| m.max(w))));
+                .fold(None, |most: Option<f32>, w| {
+                    Some(most.map_or(w, |m| m.max(w)))
+                });
             if let Some(longest) = longest {
                 needs.insert(k.to_string(), longest);
             }

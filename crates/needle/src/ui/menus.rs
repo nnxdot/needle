@@ -1101,11 +1101,12 @@ impl AppView {
     fn credit_entries(&self, name: &str, joined: Option<&str>) -> Vec<Entry> {
         use needle_core::artists::CreditChoice;
         let set = |who: String, choice: Option<CreditChoice>| {
-            move |this: &mut AppView, _: &mut Window, cx: &mut Context<AppView>| {
-                match this.library.set_artist_credit_choice(&who, choice) {
-                    Ok(()) => this.refresh(cx),
-                    Err(error) => this.fail(format!("{error:#}")),
-                }
+            move |this: &mut AppView, _: &mut Window, cx: &mut Context<AppView>| match this
+                .library
+                .set_artist_credit_choice(&who, choice)
+            {
+                Ok(()) => this.refresh(cx),
+                Err(error) => this.fail(format!("{error:#}")),
             }
         };
         let mut rows = vec![];

@@ -384,9 +384,9 @@ impl AppView {
                 .cursor_pointer()
                 .hover(|s| s.underline())
                 .child(text)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.navigate(page.clone(), window, cx)
-                }))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.navigate(page.clone(), window, cx)),
+                )
         };
         if names.len() <= 1 {
             return div()
@@ -396,8 +396,11 @@ impl AppView {
         }
         let outside = self.artist_target(track);
         let last = names.len() - 1;
-        div().min_w_0().flex().overflow_hidden().children(names.into_iter().enumerate().map(
-            |(i, name)| {
+        div()
+            .min_w_0()
+            .flex()
+            .overflow_hidden()
+            .children(names.into_iter().enumerate().map(|(i, name)| {
                 let source_id = track
                     .artists
                     .iter()
@@ -428,10 +431,15 @@ impl AppView {
                     .when(i < last, |d| d.flex_shrink_0())
                     .child(el)
                     .when(i < last, |d| {
-                        d.child(div().flex_shrink_0().text_color(color).opacity(0.8).child(", "))
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(color)
+                                .opacity(0.8)
+                                .child(", "),
+                        )
                     })
-            },
-        ))
+            }))
     }
 
     /// The joined credit a library artist came from (a part of "A, B & C"), as the last
@@ -442,18 +450,20 @@ impl AppView {
             .search(&format!("artist contains {}", super::quote(name)))
             .ok()?;
         tracks.iter().take(200).find_map(|t| {
-            needle_core::artists::credits(&t.artist).into_iter().find(|credit| {
-                if credit.eq_ignore_ascii_case(name) {
-                    return false;
-                }
-                let probe = Track {
-                    artist: credit.clone(),
-                    ..Default::default()
-                };
-                needle_core::artists::names_of(&probe)
-                    .iter()
-                    .any(|n| n.eq_ignore_ascii_case(name))
-            })
+            needle_core::artists::credits(&t.artist)
+                .into_iter()
+                .find(|credit| {
+                    if credit.eq_ignore_ascii_case(name) {
+                        return false;
+                    }
+                    let probe = Track {
+                        artist: credit.clone(),
+                        ..Default::default()
+                    };
+                    needle_core::artists::names_of(&probe)
+                        .iter()
+                        .any(|n| n.eq_ignore_ascii_case(name))
+                })
         })
     }
 }
@@ -491,7 +501,12 @@ pub fn text_field(
 }
 
 /// A quiet pill: a flat soft fill (for use on glass), its icon and words.
-pub fn quiet_pill(id: impl Into<ElementId>, icon: &str, label: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
+pub fn quiet_pill(
+    id: impl Into<ElementId>,
+    icon: &str,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
     let p = pal(cx);
     let (fill, _) = field_colors(&p);
     div()
@@ -519,7 +534,12 @@ pub fn quiet_pill(id: impl Into<ElementId>, icon: &str, label: impl Into<SharedS
 
 /// A menu field in Needle's look: the chosen value and a small chevron; a click opens
 /// Needle's own menu of the choices (`open_pick`).
-pub fn menu_field(id: impl Into<ElementId>, value: impl Into<SharedString>, height: f32, cx: &App) -> Stateful<Div> {
+pub fn menu_field(
+    id: impl Into<ElementId>,
+    value: impl Into<SharedString>,
+    height: f32,
+    cx: &App,
+) -> Stateful<Div> {
     let p = pal(cx);
     let (fill, line) = field_colors(&p);
     div()
@@ -616,13 +636,9 @@ impl AppView {
                 cx.notify();
             }))
             .children(rows);
-        let body = motion::fade(
-            body,
-            ("pick-menu-in", menu.serial),
-            140,
-            cx,
-            |el, f, m| el.opacity(f).mt(px(6. * (1. - m))),
-        );
+        let body = motion::fade(body, ("pick-menu-in", menu.serial), 140, cx, |el, f, m| {
+            el.opacity(f).mt(px(6. * (1. - m)))
+        });
         Some(
             deferred(
                 anchored()
