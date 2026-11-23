@@ -642,7 +642,7 @@ impl AppView {
     }
 
     /// Play, in the chosen style, `size` across.
-    fn big_play(&self, style: &str, size: f32, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn big_play(&self, style: &str, size: f32, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
         let playing = self.shows_playing();
         let (w, h, radius) = match style {
