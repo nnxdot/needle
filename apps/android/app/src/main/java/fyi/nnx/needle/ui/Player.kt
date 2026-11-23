@@ -993,11 +993,18 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                     }
                 }
             }
+            // P8: the pair not yet known when this item came: its chip comes in when it is.
+            val pairLate = remember(song.id) { !hasOther }
             val title: @Composable (TitleSize) -> Unit = { size ->
                 // Song | Video, under the picture, for an item that has both.
                 Column(Modifier.fillMaxWidth()) {
                     if (hasOther && fyi.nnx.needle.video.VideoClock.offered()) {
-                        Box(Modifier.fillMaxWidth().padding(bottom = 12.dp), contentAlignment = if (size == TitleSize.Wide) Alignment.CenterStart else Alignment.Center) { VersionSwitch(glassTint) }
+                        // P8: the "Video" chip at the left, on the title's left edge, about 8 dp
+                        // over it, in the room the two-part switch had (42 dp): no part moves.
+                        // Its 48 dp press area stands out of that room by a few dp, drawn nothing.
+                        Box(Modifier.fillMaxWidth().height(42.dp)) {
+                            VersionSwitch(glassTint, Modifier.align(Alignment.BottomStart).offset(y = 2.dp), comesLate = pairLate)
+                        }
                     }
                     SongTitle(song, favorite.takeIf { !song.onComputer() && !notInLibrary }, toggleFavorite, size, { openArtistOf(song, open) }) { a -> openSongArtist(song, a, open) }
                 }
