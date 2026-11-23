@@ -489,13 +489,21 @@ struct NowPlayingView: View {
     private func panel(_ song: Song?, compact: Bool, centred: Bool, withPill: Bool) -> some View {
         let wideTitle = !centred && !compact && wide
         VStack(spacing: 0) {
-            if !lyricsInPlace, VersionSwitch.shows(store.playback) {
-                VersionSwitch()
-                    .frame(maxWidth: .infinity, alignment: centred ? .center : .leading)
-                    .padding(.bottom, compact ? 8 : 14)
-            }
             if !lyricsInPlace {
                 title(song, size: wideTitle ? 44 : compact ? 24 : 30)
+                    // The "Video" chip (PORT-1123 P8): its left edge on the title's, 8 above it, in
+                    // room that is there already (it moves no part). A pair known later comes in
+                    // with a fade and a scale from 0.95 (150 ms); with Reduce motion a fade.
+                    .overlay(alignment: .topLeading) {
+                        let chip = VideoChip.shows(store.playback)
+                        ZStack(alignment: .bottomLeading) {
+                            if chip {
+                                VideoChip().transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.95, anchor: .bottomLeading)))
+                            }
+                        }
+                        .alignmentGuide(.top) { d in d[.bottom] + 8 }
+                        .animation(.easeOut(duration: 0.15), value: chip)
+                    }
                 PlayerLyricLine(song: song, centred: centred) { pane = .lyrics; if paneOpen || (wide && !centred) { side = "lyrics" } }
             }
             SeekBar(duration: song?.duration ?? 0, loop: loop).padding(.top, compact ? 8 : 14)

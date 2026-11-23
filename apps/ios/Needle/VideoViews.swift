@@ -157,13 +157,16 @@ extension VideoShow.Under {
     var isNone: Bool { if case .none = self { true } else { false } }
 }
 
-/// Song | Video (DESIGN part 12), only for an item that has both: the app's own row of choices
-/// (More's Look row), smaller. The lit side moves at the press; while the other version gets
-/// ready a small dot breathes on it (still with Reduce motion); a second press turns it round; a
-/// failed switch goes back, and the core's one line shows as the app's message. The place after
-/// it is the core's.
-struct VersionSwitch: View {
+/// The "Video" chip (PORT-1123 P8, the owner's way 1): one small capsule over the title, its
+/// left edge on the title's, only for an item that has both versions. Off (the song plays): the
+/// app's small glass, white at 85 %; on (the video shows): filled with the accent, in its dark
+/// colour. One press changes between the song and the video (DESIGN part 12: getting ready, the
+/// blend, a second press turns it round, a failed switch goes back with the core's line); while
+/// the other version gets ready a small dot breathes on it. A long press copies "Video facts"
+/// (test builds only).
+struct VideoChip: View {
     @Environment(Store.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
 
     static func shows(_ p: Playback?) -> Bool {
         VideoShow.shared.offered && (p?.otherVersion != nil || (p?.switchState ?? "none") != "none")
@@ -172,23 +175,52 @@ struct VersionSwitch: View {
     var body: some View {
         let show = VideoShow.shared
         let p = store.playback
-        let lit = show.lit(p)
+        let on = show.lit(p)
         let busy = show.busy(p)
-        ChoiceRow(choices: [.init(id: "song", name: "Song", symbol: "music.note"), .init(id: "video", name: "Video", symbol: "play.rectangle")],
-                  chosen: lit ? "video" : "song", height: 30, label: "Song or video", glass: true,
-                  mark: { id in (id == "video") == lit && busy },
-                  longPress: show.factsAllowed ? { id in if id == "video" { show.copyFacts() } } : nil) { id in
-            show.press(toVideo: id == "video")
+        let reduce = systemReduceMotion || store.app.reduceMotion
+        Button { show.press(toVideo: !on) } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "play.rectangle").font(.system(size: 11, weight: .semibold))
+                Text("Video").font(.needle(.footnote).weight(.medium)).lineLimit(1).fixedSize()
+                if busy { Breathing(color: on ? store.colors.onAccent : .white, size: 5) }
+            }
+            .foregroundStyle(on ? store.colors.onAccent : .white.opacity(0.85))
+            .padding(.leading, 9).padding(.trailing, 10)
+            .frame(height: 28)
+            .background {
+                ZStack {
+                    Capsule().fill(.clear).glassEffect(.regular.tint((store.coverColor ?? .clear).opacity(0.22)), in: .capsule)
+                    // The fill blends in (150 ms, ease-out); with Reduce motion too (a blend only).
+                    Capsule().fill(store.colors.accent).opacity(on ? 1 : 0)
+                }
+            }
+            // The press area is at least 44 points high, larger than what is drawn.
+            .contentShape(Rectangle().inset(by: -8))
+            .animation(.easeOut(duration: 0.15), value: on)
         }
-        .frame(width: 204)
-        .accessibilityValue(busy ? "Getting ready" : "")
+        .buttonStyle(ChipPress(still: reduce))
+        .highPriorityGesture(LongPressGesture(minimumDuration: 0.6).onEnded { _ in show.copyFacts() },
+                             including: show.factsAllowed ? .all : .subviews)
+        .accessibilityLabel("Video")
+        .accessibilityValue(busy ? (on ? "On, getting ready" : "Off, getting ready") : (on ? "On" : "Off"))
+        .accessibilityAddTraits(.isToggle)
+    }
+}
+
+/// The chip's press: 0.97 (none with Reduce motion).
+private struct ChipPress: ButtonStyle {
+    let still: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !still ? 0.97 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
 
 /// A row of choices on the player: the chosen one a filled pill in the accent that slides to the
 /// next at a press (0.2 s; none with Reduce motion). More's Look row (on the sheet's glass: a
-/// quiet fill, never glass on glass) and Song | Video (one small capsule of Needle's glass, each
-/// part with its small sign and its word) are this one part.
+/// quiet fill, never glass on glass) is this part.
 struct ChoiceRow: View {
     struct Choice: Identifiable {
         let id: String
@@ -250,16 +282,17 @@ struct ChoiceRow: View {
     }
 }
 
-/// The switch's quiet mark while the other version gets ready: a small dot that breathes.
+/// The quiet mark while the other version gets ready: a small dot that breathes.
 private struct Breathing: View {
     @Environment(Store.self) private var store
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     let color: Color
+    var size: CGFloat = 6
     @State private var faint = false
 
     var body: some View {
         let still = systemReduceMotion || store.app.reduceMotion
-        Circle().fill(color).frame(width: 6, height: 6)
+        Circle().fill(color).frame(width: size, height: size)
             .opacity(still ? 0.7 : faint ? 0.35 : 1)
             .onAppear {
                 guard !still else { return }
