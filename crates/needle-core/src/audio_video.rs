@@ -181,29 +181,10 @@ impl Worker {
             .left_behind
             .insert(active.track.id.clone(), active.track.clone());
         // The same second when the two REAL lengths are within 2 s; else the place found by
-        // sound (DESIGN part 16), or one kept from an earlier switch; else its beginning. Decided
-        // once the other is open (the playing one's length is real by then; a listed length is
-        // only a first guess, used when the stream does not say).
+        // sound (DESIGN parts 16 and 20: a kept shift is only a first guess, checked).
         let length = active.track.duration;
         let at = self.position();
-        let kept = kept_shift(&active.track);
-        let place = match kept {
-            // The playing version's own length is not known (old kept data): the same second,
-            // never its beginning (a playing song is never reset).
-            _ if length <= 0. => crate::switch::Start::Same(at),
-            Some((shift, other_length)) => crate::switch::Start::Kept {
-                at,
-                shift,
-                length,
-                other_length,
-                guess: other.duration,
-            },
-            None => crate::switch::Start::Decide {
-                at,
-                length,
-                guess: other.duration,
-            },
-        };
+        let place = switch_start(&active.track, at, other.duration);
         // Playing in Needle's engine: the playing version goes on until the other is ready,
         // then the two blend (see `switch_run`).
         let item = QueueItem {
@@ -213,19 +194,24 @@ impl Worker {
         if self.smooth_switch(&active, item.clone(), place) {
             return Ok(());
         }
-        // Paused (nothing plays): a kept shift is used at once; else, when the lengths may
-        // differ and enough was heard before the pause, the place is looked for by sound first
-        // (the switch shows it is getting ready); else the first-guess rule below.
-        if let Some((shift, _)) = kept {
-            return self.switch_in_place(&active, other, (at + shift).max(0.), None);
-        }
+        // Paused (nothing plays): when the lengths may differ and enough was heard before the
+        // pause, the place is looked for by sound first, near the kept shifts too (the switch
+        // shows it is getting ready); else the first-guess rule below.
         let guess_fits = other.duration > 0. && video::same_length(length, other.duration);
         if !self.playing
             && !guess_fits
             && length > 0.
-            && self.search_while_paused(&active, item, at)
+            && self.search_while_paused(&active, item, place)
         {
             return Ok(());
+        }
+        // Nothing to check by sound: a part of the pair's map found by sound that covers this
+        // place (never a kept shift unchecked: DESIGN part 20).
+        if let crate::switch::Start::Kept {
+            here: Some(here), ..
+        } = place
+        {
+            return self.switch_in_place(&active, other, (at + here).max(0.), None);
         }
         // Connecting, or too little heard: the same second (DESIGN part 16, changed 2026-11-23),
         // held inside the other version's listed length; once it is open, its real length can
@@ -279,13 +265,42 @@ impl Worker {
     }
 }
 
-/// A shift kept on this version for its pair that still fits its real length: the shift and
-/// the other's length it was found for.
-pub(super) fn kept_shift(track: &Track) -> Option<(f64, f64)> {
+/// Where a switch from `track` at `at` seconds starts the other version (listed `guess`
+/// seconds long). The same second when the two REAL lengths are within 2 s; else the place found
+/// by sound (DESIGN part 16) at THIS place, near the shifts the pair's map knows (part 20: only
+/// first guesses); else the same second. Decided once the other is open (the playing one's
+/// length is real by then; a listed length is only a first guess, used when the stream does
+/// not say).
+pub(super) fn switch_start(track: &Track, at: f64, guess: f64) -> crate::switch::Start {
+    let length = track.duration;
+    match kept_guesses(track, at) {
+        // The playing version's own length is not known (old kept data): the same second,
+        // never its beginning (a playing song is never reset).
+        _ if length <= 0. => crate::switch::Start::Same(at),
+        Some((shift, also, here, other_length)) => crate::switch::Start::Kept {
+            at,
+            shift,
+            also,
+            here,
+            length,
+            other_length,
+            guess,
+        },
+        None => crate::switch::Start::Decide { at, length, guess },
+    }
+}
+
+/// The shifts kept on this version for its pair, while they still fit its real length, as
+/// guesses for a switch at `at`: the best, the next, the one of a part found by sound that
+/// covers this place, and the other's length they were found for.
+pub(super) fn kept_guesses(track: &Track, at: f64) -> Option<(f64, Option<f64>, Option<f64>, f64)> {
     let ids = track.catalogue.as_ref()?;
-    let shift = ids.other_shift?;
     let (this, other) = ids.shift_lengths?;
-    ((this - track.duration).abs() <= 0.5).then_some((shift, other))
+    if (this - track.duration).abs() > 0.5 {
+        return None;
+    }
+    let (guesses, here) = crate::shift_map::guesses(ids, video::is_video(track), at);
+    Some((*guesses.first()?, guesses.get(1).copied(), here, other))
 }
 
 impl Worker {
@@ -716,6 +731,39 @@ pub(super) mod tests {
     /// The videos' sound is really `seconds` long (the songs' stays 30 s).
     pub(in crate::audio) fn videos_last(s: &Setup, seconds: u32) {
         videos_sound(s, wav(seconds));
+    }
+
+    /// A stereo WAV (8 kHz) whose LEFT side tells its own time (a ramp from -0.45 to 0.45 over
+    /// 128 s, to a few ms: `told_time`) and whose two sides together are `sound` (half as
+    /// loud): the place by sound hears only `sound` (it mixes the two sides).
+    pub(in crate::audio) fn told_wav(sound: &[f32]) -> Vec<u8> {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        let mut writer = hound::WavWriter::new(
+            &mut bytes,
+            hound::WavSpec {
+                channels: 2,
+                sample_rate: 8000,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+        )
+        .unwrap();
+        for (i, x) in sound.iter().enumerate() {
+            let left = -0.45 + 0.9 * (i as f32 / 8000.) / 128.;
+            let right = 0.45 * x.clamp(-1., 1.) - left;
+            for side in [left, right] {
+                writer
+                    .write_sample((side * i16::MAX as f32) as i16)
+                    .unwrap();
+            }
+        }
+        writer.finalize().unwrap();
+        bytes.into_inner()
+    }
+
+    /// The time (seconds) a left sample of `told_wav` tells.
+    pub(in crate::audio) fn told_time(sample: f32) -> f64 {
+        (sample as f64 + 0.45) / 0.9 * 128.
     }
 
     /// The videos' sound is this WAV.

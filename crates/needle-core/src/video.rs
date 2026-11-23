@@ -420,6 +420,8 @@ pub fn other_version(track: &Track) -> Option<Track> {
         // A shift kept on this one is the other's, turned round.
         other_shift: ids.other_shift.map(|s| -s),
         shift_lengths: ids.shift_lengths.map(|(this, other)| (other, this)),
+        // The parts are in the song's time on both.
+        shift_parts: ids.shift_parts.clone(),
     });
     // A video takes its song's album (the "From <album>" line, the links).
     if !video {
