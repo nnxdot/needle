@@ -541,21 +541,18 @@ impl Render for MiniView {
             .text_color(p.ink)
             .flex()
             .flex_col()
-            .when_some(
-                now.blur.clone().filter(|_| !self.art),
-                |el, (blur, fit)| {
-                    el.child(
-                        img(blur)
-                            .absolute()
-                            .top(px(-30.))
-                            .left(px(-36.))
-                            .w(px(432.))
-                            .h(px(height + 60.))
-                            .object_fit(ObjectFit::Cover)
-                            .opacity(if p.dark { 0.85 } else { 0.55 } * fit),
-                    )
-                },
-            )
+            .when_some(now.blur.clone().filter(|_| !self.art), |el, (blur, fit)| {
+                el.child(
+                    img(blur)
+                        .absolute()
+                        .top(px(-30.))
+                        .left(px(-36.))
+                        .w(px(432.))
+                        .h(px(height + 60.))
+                        .object_fit(ObjectFit::Cover)
+                        .opacity(if p.dark { 0.85 } else { 0.55 } * fit),
+                )
+            })
             .when(!self.art, |el| {
                 el.child(div().absolute().inset_0().bg(linear_gradient(
                     180.,
@@ -607,24 +604,25 @@ impl MiniView {
         let p = pal(cx);
         const H: f32 = 30.;
         let tab = self.tab;
-        let window_button = |id: &'static str, icon: &'static str, label: &'static str, lit: bool| {
-            div()
-                .id(id)
-                .w(px(32.))
-                .h_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(|s| s.bg(super::glass::hover_fill(&p)))
-                .active(|s| s.bg(super::glass::active_fill(&p)))
-                .child(
-                    glyph(icon)
-                        .size(px(14.))
-                        .text_color(if lit { p.accent } else { p.ink }),
-                )
-                .tooltip(tip(label))
-        };
+        let window_button =
+            |id: &'static str, icon: &'static str, label: &'static str, lit: bool| {
+                div()
+                    .id(id)
+                    .w(px(32.))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(super::glass::hover_fill(&p)))
+                    .active(|s| s.bg(super::glass::active_fill(&p)))
+                    .child(
+                        glyph(icon)
+                            .size(px(14.))
+                            .text_color(if lit { p.accent } else { p.ink }),
+                    )
+                    .tooltip(tip(label))
+            };
         let pin = can_stay_on_top(window).then(|| {
             window_button(
                 "mini-pin",
@@ -902,12 +900,7 @@ impl MiniView {
                         )
                     }),
             )
-            .child(
-                faint(left, cx)
-                    .text_size(px(11.))
-                    .w(px(34.))
-                    .text_right(),
-            )
+            .child(faint(left, cx).text_size(px(11.)).w(px(34.)).text_right())
     }
 
     /// The volume at the left; Previous, Play (in the listener's style: the big player's own

@@ -227,12 +227,12 @@ impl Worker {
         {
             return Ok(());
         }
-        // Connecting, or too little heard: the listed length is the first guess. A listed
-        // length that differs starts at 0; one that fits (or none) keeps the place, and once the
-        // other is open its real length can still send it to 0 (`placed`).
-        let guess_fits = other.duration <= 0. || video::same_length(length, other.duration);
-        let start = if guess_fits { at } else { 0. };
-        let check = (guess_fits && length > 0.).then(|| (other.id.clone(), length));
+        // Connecting, or too little heard: the same second (DESIGN part 16, changed 2026-11-23),
+        // held inside the other version's listed length; once it is open, its real length can
+        // still send it to its beginning when it has no such second (`placed`).
+        let fits = other.duration <= 0. || at < other.duration - 0.5;
+        let start = if fits { at } else { 0. };
+        let check = (fits && length > 0.).then(|| (other.id.clone(), length));
         self.switch_in_place(&active, other, start, check)
     }
 
@@ -863,7 +863,8 @@ pub(super) mod tests {
         for _ in 0..10 {
             s.rig.worker.tick().unwrap();
         }
-        assert!(s.rig.state().position < 1., "{}", s.rig.state().position);
+        // Not sure where: the same second (DESIGN part 16, changed 2026-11-23).
+        assert!(s.rig.state().position > 11., "{}", s.rig.state().position);
         // A song with no video has nothing to switch to.
         let mut plain = s.rig.items(&["plain"]);
         s.rig.run(Command::PlayAt(std::mem::take(&mut plain), 0));

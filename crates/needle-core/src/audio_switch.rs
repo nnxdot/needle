@@ -671,11 +671,9 @@ impl Worker {
             return position;
         };
         self.switch.place = None;
-        if video::same_length(real, heard) {
-            position
-        } else {
-            0.
-        }
+        let _ = heard;
+        // The same second when the other version has it, else its beginning.
+        if position < real - 0.5 { position } else { 0. }
     }
 
     /// The switch's state and the version it goes to, for the apps.
@@ -860,9 +858,10 @@ mod tests {
         assert_ne!(song.track.id, video.track.id);
     }
 
-    /// Another length: the other version starts at its beginning (with the blend).
+    /// Another length, and too little heard to find the place by sound: the other version
+    /// starts at the same second (with the blend), not at its beginning.
     #[test]
-    fn another_length_starts_at_the_beginning() {
+    fn another_length_not_sure_keeps_the_same_second() {
         let (mut s, _output) = real_time(setup());
         // The video's sound is really 45 s (the song's 30 s).
         videos_last(&s, 45);
@@ -874,13 +873,11 @@ mod tests {
         s.rig.run(Command::SwitchVersion);
         until_active(&mut s, &video.track.id);
         s.rig.worker.tick().unwrap();
-        // From its beginning: it has played no longer than since the press (the song was
-        // further on), and its place is its own (behind the place the output counts).
+        // Not sure where (too little heard): the same second (DESIGN part 16, changed
+        // 2026-11-23), not its beginning.
         let at = s.rig.state().position;
-        assert!(
-            at <= pressed.elapsed().as_secs_f64() + 0.05,
-            "from its beginning: {at}"
-        );
+        let _ = pressed;
+        assert!(at > 0.9, "the same second: {at}");
         let offset = s
             .rig
             .worker
@@ -890,7 +887,7 @@ mod tests {
             .unwrap()
             .control
             .offset();
-        assert!(offset < -0.5, "{offset}");
+        assert!(offset.abs() < 0.6, "{offset}");
         assert_eq!(
             s.rig.worker.queue.active.as_ref().unwrap().track.duration,
             45.
@@ -1198,7 +1195,7 @@ mod tests {
     /// Not known, and the stream's length is far from the song's: its beginning, and the
     /// position, the sound and the picture clock all say so at once.
     #[test]
-    fn an_unknown_length_that_does_not_fit_starts_at_the_beginning() {
+    fn an_unknown_length_that_does_not_fit_keeps_the_same_second() {
         let (mut s, _output) = real_time(setup());
         let (mut song, video) = pair_items_as("62", 0.);
         // The song says 2 minutes (its stream is 30 s, which wins); the video's is 45 s.
@@ -1212,9 +1209,10 @@ mod tests {
         until_active(&mut s, &video.track.id);
         s.rig.worker.tick().unwrap();
         let state = s.rig.state();
+        let _ = pressed;
         assert!(
-            state.position <= pressed.elapsed().as_secs_f64() + 0.05,
-            "from its beginning: {}",
+            state.position > 1.4,
+            "the same second (not sure where): {}",
             state.position
         );
         assert!(
@@ -1231,7 +1229,9 @@ mod tests {
     /// keeps the place, one that does not starts at 0.
     #[test]
     fn paused_an_unknown_length_is_decided_when_it_opens() {
-        for (n, video_seconds, keeps) in [("63", 30, true), ("64", 45, false)] {
+        // Another length keeps the same second too (not sure where); a video with no such
+        // second starts at its beginning.
+        for (n, video_seconds, keeps) in [("63", 30, true), ("64", 45, true), ("65", 1, false)] {
             let (mut s, _output) = real_time(setup());
             videos_last(&s, video_seconds);
             let (song, video) = pair_items_as(n, 0.);
@@ -1395,7 +1395,10 @@ mod tests {
             .unwrap()
             .control
             .offset();
-        assert!(offset < -0.5, "its beginning: {offset}");
+        assert!(
+            offset.abs() < 0.6,
+            "the same second (not sure where): {offset}"
+        );
         let total = s.rig.worker.queue.active.as_ref().unwrap().track.duration;
         assert!((total - 45.).abs() < 0.1, "{total}");
         drop(s);
@@ -1606,6 +1609,30 @@ mod tests {
         (sw.prepared.shift(), sw.prepared.searched().is_some())
     }
 
+    /// Lengths 8 s apart and a press right after a seek (too little heard to look for the place
+    /// by sound, as in the live LEMONADE case): the other version starts at the same second,
+    /// never at its beginning; going back the same way.
+    #[test]
+    fn not_sure_means_the_same_second() {
+        let (mut s, song, video) = shifted_pair("170");
+        s.rig.run(Command::PlayAt(vec![song.clone()], 0));
+        until_active(&mut s, &song.track.id);
+        s.rig.run(Command::Seek(43.));
+        s.rig.run(Command::SwitchVersion);
+        until_active(&mut s, &video.track.id);
+        s.rig.worker.tick().unwrap();
+        let at = s.rig.state().position;
+        assert!(at > 40., "the video at about 0:43, not its beginning: {at}");
+        s.rig.run(Command::SwitchVersion);
+        until_active(&mut s, &song.track.id);
+        s.rig.worker.tick().unwrap();
+        let back = s.rig.state().position;
+        assert!(
+            back > at - 1. && back < 58.,
+            "the song near where it was: {back}"
+        );
+    }
+
     /// Lengths 8 s apart: the place is found by sound (the video is the song plus 8 s), to a
     /// few ms; the blend lands there; the shift is kept with the pair; going back uses it with
     /// no new search, to the same place.
@@ -1673,7 +1700,7 @@ mod tests {
 
     /// Too little heard (just after the start): not sure, the beginning.
     #[test]
-    fn too_little_heard_is_the_beginning() {
+    fn too_little_heard_is_the_same_second() {
         let (mut s, song, video) = shifted_pair("102");
         // A real-time output: 2 s heard when it is pressed.
         s.rig.worker.opener = Box::new(ClockedOpener::default());
@@ -1685,7 +1712,7 @@ mod tests {
         let (shift, _) = settled(&mut s);
         assert_eq!(shift, None, "not sure: no shift");
         until_active(&mut s, &video.track.id);
-        assert!(offset(&s) < -1., "its beginning: {}", offset(&s));
+        assert!(offset(&s).abs() < 0.6, "the same second: {}", offset(&s));
     }
 
     /// Paused: the same result as playing (what was heard before the pause is kept): the

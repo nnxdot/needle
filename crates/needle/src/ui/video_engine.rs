@@ -137,9 +137,15 @@ impl GlowMaker {
         // smooth, half the reading).
         let mut small = vec![0f32; w * h * 3];
         for oy in 0..h {
-            let (y0, y1) = (oy * height / h, ((oy + 1) * height / h).max(oy * height / h + 1));
+            let (y0, y1) = (
+                oy * height / h,
+                ((oy + 1) * height / h).max(oy * height / h + 1),
+            );
             for ox in 0..w {
-                let (x0, x1) = (ox * width / w, ((ox + 1) * width / w).max(ox * width / w + 1));
+                let (x0, x1) = (
+                    ox * width / w,
+                    ((ox + 1) * width / w).max(ox * width / w + 1),
+                );
                 let mut sum = [0u64; 3];
                 let mut count = 0u64;
                 for y in (y0..y1).step_by(2) {
@@ -174,7 +180,11 @@ impl GlowMaker {
         // Larger by smooth steps, each shade dithered (two noises: a soft triangle).
         let (ow, oh) = (GLOW_OUT, (h * GLOW_OUT / w).max(1));
         let mut out = vec![0u8; ow * oh * 4];
-        let mut seed = if self.seed == 0 { 0x9E37_79B9 } else { self.seed };
+        let mut seed = if self.seed == 0 {
+            0x9E37_79B9
+        } else {
+            self.seed
+        };
         let mut noise = || {
             seed ^= seed << 13;
             seed ^= seed >> 17;
@@ -188,8 +198,7 @@ impl GlowMaker {
             let (y0, ty) = (fy.floor() as usize, fy.fract());
             let y1 = (y0 + 1).min(h - 1);
             for ox in 0..ow {
-                let fx =
-                    ((ox as f32 + 0.5) * w as f32 / ow as f32 - 0.5).clamp(0., (w - 1) as f32);
+                let fx = ((ox as f32 + 0.5) * w as f32 / ow as f32 - 0.5).clamp(0., (w - 1) as f32);
                 let (x0, tx) = (fx.floor() as usize, fx.fract());
                 let x1 = (x0 + 1).min(w - 1);
                 let o = (oy * ow + ox) * 4;
