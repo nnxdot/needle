@@ -51,9 +51,33 @@ final class VideoShow {
     var optedOut: String?
     /// Full screen shows the playing video's picture.
     var fullScreen = false { didSet { if fullScreen != oldValue { viewChanged() } } }
-    /// The upright phone's immersive Video look shows the whole video (a tap), not Fill: holds
-    /// while the app runs; a new start begins with Fill (PORT-1123 P6).
+    /// The upright phone's immersive Video look shows the normal view (a tap), not the picture
+    /// behind the whole player: holds while the app runs; a new start begins filled (P6, P7).
     var wholeVideo = false
+    /// A short dark veil for the change with Reduce motion (a fade, not a move).
+    private(set) var veil = false
+
+    /// A tap on the picture (P7): the normal view, or filled again. With Reduce motion a short
+    /// fade over it. The core hears the new drawn size once the change is done.
+    func toggleWhole(reduce: Bool) {
+        if reduce {
+            withAnimation(.easeOut(duration: 0.12)) { veil = true }
+            Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(130))
+                guard let self else { return }
+                var now = Transaction()
+                now.disablesAnimations = true
+                withTransaction(now) { self.wholeVideo.toggle() }
+                withAnimation(.easeOut(duration: 0.12)) { self.veil = false }
+            }
+        } else {
+            wholeVideo.toggle()
+        }
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(320))
+            self?.viewChanged()
+        }
+    }
     /// Full screen was opened by the phone turning on its side (it closes when it stands again).
     @ObservationIgnored var fullBySide = false
     /// The video whose full screen the listener closed while the phone lay on its side.
@@ -784,15 +808,18 @@ final class PictureView: UIView {
     }
 
     /// The shorter side, in pixels, of the picture as this place draws it: whole (fit) or
-    /// filling its place (fill: larger than the place). 0 while not on a screen.
+    /// filling its place (fill: larger than the place), with the place's scale on screen (P7's
+    /// normal view is the same place, scaled). 0 while not on a screen.
     func drawnLines(aspect: CGFloat) -> UInt32 {
         guard window != nil, bounds.width > 0, bounds.height > 0, aspect > 0 else { return 0 }
-        let box = bounds.width / bounds.height
+        let place = convert(bounds, to: nil).size
+        guard place.width > 0, place.height > 0 else { return 0 }
+        let box = place.width / place.height
         let fill = playerLayer.videoGravity == .resizeAspectFill
         // Fit: the side that meets the place first sets the size; fill: the other one.
         let byWidth = fill ? aspect < box : aspect >= box
-        let size = byWidth ? CGSize(width: bounds.width, height: bounds.width / aspect)
-                           : CGSize(width: bounds.height * aspect, height: bounds.height)
+        let size = byWidth ? CGSize(width: place.width, height: place.width / aspect)
+                           : CGSize(width: place.height * aspect, height: place.height)
         return UInt32((min(size.width, size.height) * traitCollection.displayScale).rounded())
     }
 

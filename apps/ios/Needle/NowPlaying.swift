@@ -85,6 +85,24 @@ struct NowPlayingView: View {
     /// The player's place for the picture shows the Video look.
     private var stageOn: Bool { VideoShow.shared.stageOn(store.playback) }
 
+    /// The video behind the whole player (PORT-1123 P7): the phone's layout (an iPhone upright, an
+    /// iPad's narrow views; not beside, not with the pane, not an iPad's wide window), the Video
+    /// look, "Immersive cover" on, the lyrics not in the cover's place (they show over the dark
+    /// backdrop, the video fading out, as before P7).
+    private var wholePlayerVideo: Bool {
+        stageOn && store.app.immersiveCover && !lyricsInPlace && !paneOpen
+            && !(playerSize.height > 0 && playerSize.width >= playerSize.height * 1.1)
+            && (!WideReader.isPad || !wide)
+    }
+
+    /// P7 filled and something to show (the live frame, the last frame, the still): the backdrop
+    /// and the glow under it are not drawn, but stay built (they show in the same frame when a
+    /// panel opens or a tap gives the normal view).
+    private var pictureIsBackdrop: Bool {
+        let show = VideoShow.shared
+        return wholePlayerVideo && !show.wholeVideo && (show.live(store.playback) || !show.under(store.playback?.current).isNone)
+    }
+
     /// The phone lies on its side (an iPhone; an iPad keeps its layouts).
     private var sideways: Bool { !WideReader.isPad && playerSize.width > playerSize.height }
 
@@ -103,6 +121,9 @@ struct NowPlayingView: View {
         ZStack {
             // In the Video look the song's cover is not drawn: its colour only (PORT-1123 A4).
             PlayerBackdrop(song: song, seed: seed, plain: stageOn)
+                .opacity(pictureIsBackdrop ? 0 : 1)
+                // With the picture's own fade (no black between).
+                .animation(VideoShow.fade(reduceMotion), value: pictureIsBackdrop)
             GeometryReader { geo in
                 let full = geo.size
                 let paneWidth: CGFloat = paneOpen ? min(380, max(300, full.width * 0.34)) : 0
@@ -183,6 +204,7 @@ struct NowPlayingView: View {
         // On a phone the system's glass sheet; in a wide window More's own panel at the foot.
         .sheet(isPresented: Binding(get: { showMore && !wide }, set: { showMore = $0 }), onDismiss: runAfterSheet) {
             moreSheet(song, close: { showMore = false }, after: { work in afterSheet = work; showMore = false })
+                .modifier(DarkOverPicture(on: pictureIsBackdrop))
         }
         .overlay {
             if wide && showMore { morePanel(song) }
@@ -190,6 +212,7 @@ struct NowPlayingView: View {
         .animation(Motion.fade(.smooth(duration: 0.3)), value: showMore && wide)
         .sheet(isPresented: $showQueue, onDismiss: runAfterSheet) {
             UpNextSheet(addSongs: { afterSheet = { showAddSongs = true }; showQueue = false })
+                .modifier(DarkOverPicture(on: pictureIsBackdrop))
         }
         .sheet(isPresented: $showAddSongs) { AddSongsSheet() }
         .onChange(of: song == nil) { _, gone in if gone { dismiss() } }
@@ -323,6 +346,14 @@ struct NowPlayingView: View {
                     .offset(x: swipe, y: -safeTop)
                     .allowsHitTesting(false)
                     .transition(.opacity)
+            } else if wholePlayerVideo {
+                // P7: the picture behind the whole player, from the screen's top to its foot.
+                // Only the picture goes edge to edge; the parts keep the phone's layout.
+                WholePlayerVideo(song: song, seed: seed,
+                                 size: CGSize(width: area.width, height: area.height + safeTop + safeBottom),
+                                 room: coverHeight, reduce: reduceMotion)
+                    .offset(x: swipe, y: -safeTop)
+                    .transition(.opacity)
             }
         }
     }
@@ -426,15 +457,21 @@ struct NowPlayingView: View {
                 .contentShape(.rect)
                 .gesture(store.app.swipeCover ? skipDrag : nil)
                 .accessibilityHidden(true)
+        } else if look == "video" && wholePlayerVideo {
+            // P7: the picture is drawn behind the whole player; here only the room to tap (the
+            // normal view, or filled again) and to swipe.
+            Color.clear
+                .contentShape(.rect)
+                .onTapGesture { VideoShow.shared.toggleWhole(reduce: reduceMotion) }
+                .gesture(store.app.swipeCover ? skipDrag : nil)
+                .accessibilityHidden(true)
         } else if look == "video" {
             // The whole frame: edge to edge from the screen's top where the immersive cover is
-            // and the frame is as wide as the room, else a card (PORT-1123 A2).
-            // An iPhone held upright: the immersive cover's room, filled (PORT-1123 P6); an iPad
-            // keeps P2 / P3.
-            let fillRoom = store.app.immersiveCover && !WideReader.isPad
-            VideoStage(song: song, seed: seed, lift: store.app.immersiveCover ? safeTop + 50 : nil, fillRoom: fillRoom)
-                // A card leaves the chip's room at its foot (P8); the filled room melts there.
-                .padding(.bottom, fillRoom ? 0 : Self.chipRoom)
+            // and the frame is as wide as the room, else a card (PORT-1123 A2; an iPad's wide
+            // window in the phone's layout keeps P2 / P3).
+            VideoStage(song: song, seed: seed, lift: store.app.immersiveCover ? safeTop + 50 : nil)
+                // A card leaves the chip's room at its foot (P8).
+                .padding(.bottom, Self.chipRoom)
                 .contentShape(.rect)
                 .offset(x: swipe)
                 .gesture(store.app.swipeCover ? skipDrag : nil)
@@ -1695,6 +1732,16 @@ struct MoreSheet: View {
         Task { try? await Task.sleep(for: .milliseconds(600)); acted = false }
     }
 
+}
+
+/// A glass sheet over the video behind the whole player (P7): a dark layer under its parts, so
+/// they read over a bright video too.
+private struct DarkOverPicture: ViewModifier {
+    let on: Bool
+
+    func body(content: Content) -> some View {
+        content.background { if on { Color.black.opacity(0.32).ignoresSafeArea() } }
+    }
 }
 
 /// More's size: on a phone as tall as its parts (it scrolls inside when taller than the
