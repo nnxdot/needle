@@ -2424,15 +2424,16 @@ impl AppView {
             || self.polled_redraw.elapsed() >= Duration::from_secs(1)
         {
             self.polled_redraw = Instant::now();
-            // A server's song has its shape once it has fully downloaded: ask again now and
-            // then while it has none.
+            // A stream's shape fills in while it downloads: ask again now and then until it
+            // is known whole.
             if let Some(item) = self.playback.current.clone()
                 && item.track.source().is_some()
-                && self
+                && (self
                     .waveform
                     .as_ref()
                     .is_none_or(|(id, _)| *id != item.track.id)
-                && self.waveform_asked.elapsed() >= Duration::from_secs(10)
+                    || !lyrics::shape_whole(&item.track.id))
+                && self.waveform_asked.elapsed() >= Duration::from_secs(3)
             {
                 self.waveform_asked = Instant::now();
                 self.load_waveform(&item.track);
@@ -3573,7 +3574,7 @@ impl AppView {
             .h(px(height))
             .relative()
             // Waiting for the shape: the same bars, low and even.
-            .when(!known, |el| el.child(bars(vec![0.1; 120])))
+            .when(!known, |el| el.child(bars(vec![0.06; 120])))
             .children(shape)
             .child(
                 div()

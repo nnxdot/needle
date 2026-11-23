@@ -22,6 +22,18 @@ pub enum LyricsKind {
 /// The bundled plugin that finds lyrics on NetEase Cloud Music.
 const NETEASE: &str = "netease-lyrics";
 
+/// The song whose shape is known whole (a stream's start is asked for again until it is).
+static SHAPE_WHOLE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Whether the shape of `id` is known whole.
+pub(super) fn shape_whole(id: &str) -> bool {
+    SHAPE_WHOLE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_deref()
+        == Some(id)
+}
+
 impl AppView {
     /// Install (if needed) and turn on the NetEase lyrics plugin, then look again.
     fn add_netease(&mut self, cx: &mut Context<Self>) {
@@ -60,23 +72,44 @@ impl AppView {
         self.load_waveform(track);
     }
 
-    /// The song's shape for the waveform seek bar, measured once (about a second) and kept.
+    /// The song's shape for the waveform seek bar, as far as the core knows it
+    /// (`waveform_as_known`): a file's or a whole stream's, measured once and kept; a stream's
+    /// start while it downloads (asked again until it is whole). Nothing for a song with no
+    /// sound here (an outside player): the bar keeps its quiet waiting form.
     pub(super) fn load_waveform(&mut self, track: &Track) {
         if self
             .waveform
             .as_ref()
             .is_some_and(|(id, _)| *id == track.id)
+            && shape_whole(&track.id)
         {
             return;
         }
-        self.waveform = None;
+        if self
+            .waveform
+            .as_ref()
+            .is_some_and(|(id, _)| *id != track.id)
+        {
+            self.waveform = None;
+        }
         let (library, sender, track) = (self.library.clone(), self.sender.clone(), track.clone());
         std::thread::spawn(move || {
-            if let Ok(shape) = library.waveform_now(&track)
-                && !shape.loudness.is_empty()
+            use needle_core::waveform::ShapeKnown;
+            let Ok(shape) = library.waveform_as_known(&track) else {
+                return;
+            };
+            if !matches!(shape.known, Some(ShapeKnown::Known | ShapeKnown::Partly))
+                || shape.waveform.loudness.is_empty()
             {
-                let _ = sender.send(Event::Waveform(track.id.clone(), shape.heights(120)));
+                return;
             }
+            if shape.known == Some(ShapeKnown::Known) {
+                *SHAPE_WHOLE.lock().unwrap_or_else(|e| e.into_inner()) = Some(track.id.clone());
+            }
+            let _ = sender.send(Event::Waveform(
+                track.id.clone(),
+                shape.waveform.heights(120),
+            ));
         });
     }
 
