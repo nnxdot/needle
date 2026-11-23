@@ -5,49 +5,53 @@ use super::{
 use gpui::{prelude::*, *};
 use needle_core::audio::Command;
 
-/// The immersive cover across the top (Settings › Appearance › Immersive cover): sharp at the
-/// top, edge to edge, melting into the backdrop below it (the blurred cover, the card look's
-/// own) with no edge. GPUI cannot fade a picture with a mask, so the cover is drawn as nested
-/// copies of itself, the outer ones more see-through toward the sides and the foot. In a window much wider than tall it
-/// spans 1.35 times its height, in the middle (a square cover edge to edge would be a thin
-/// band). A moving cover is one picture (its frames step only in one image), melting at its
-/// foot into the page's colour. With the side pane beside the column (`under` wide on the
-/// right), a cover that fills the column goes on under the pane and fades to nothing there (no
-/// hard edge where the pane starts; the phone's rule).
+/// The immersive cover across the top (Settings › Appearance › Immersive cover): the whole
+/// square, sharp, as large as the free area (`w` wide, `h` tall at most) lets it be and never
+/// above 1.25 times its own pixels; at the top, centred, melting into the player's soft
+/// backdrop at its foot and, when it is narrower than the area, at its sides (the backdrop
+/// fills the room beside it and under the pane). GPUI cannot fade a picture with a mask, so
+/// the cover is drawn as nested copies of itself, the outer ones more see-through. A moving
+/// cover is one picture, its foot and sides under a veil of the page's colour.
 fn top_cover(
     path: &str,
     moving: bool,
     veil: Hsla,
     w: f32,
+    full: f32,
     h: f32,
-    under: f32,
     scale: f32,
 ) -> AnyElement {
     /// Nested copies, from the edge in.
     const LAYERS: usize = 64;
     // On whole screen pixels, so the copies' edges and pictures line up exactly.
     let snap = |v: f32| (v * scale).round() / scale.max(0.5);
-    let cover_w = snap(w.min(h * 1.35).max(1.));
-    let x0 = snap((w - cover_w) / 2.);
-    // The pane beside the column: the cover runs on to the window's right edge, under the
-    // pane and the top buttons, and fades out under the pane (no gap before it, no edge).
-    let under = snap(under.max(0.));
-    let (cover_w, w) = if under > 0. {
-        (w + under - x0, w + under)
-    } else {
-        (cover_w, w)
-    };
+    let most = (!moving)
+        .then(|| cover_pixels(path))
+        .flatten()
+        .map_or(f32::MAX, |px| px as f32 * 1.25 / scale.max(0.5));
+    let side_len = snap(w.min(h).min(most).max(1.));
+    let x0 = snap((w - side_len) / 2.);
+    let narrower = side_len < w - 1.;
     let frames = moving
         .then(|| super::moving::image(std::path::Path::new(path)))
         .flatten();
+    // As wide as the window (`full`): the darker strip at its top runs under the pane too.
     let mut layer = div()
         .absolute()
         .top_0()
         .left_0()
-        .w(px(w))
-        .h(px(h))
+        .w(px(full.max(w)))
+        .h(px(side_len))
         .overflow_hidden();
     if let Some(frames) = frames {
+        let veil_edge = |angle: f32| {
+            linear_gradient(
+                angle,
+                linear_color_stop(veil.opacity(0.), 0.),
+                linear_color_stop(veil, 1.),
+            )
+        };
+        let edge = side_len * 0.18;
         layer = layer
             .child(
                 img(frames)
@@ -56,8 +60,7 @@ fn top_cover(
                     .absolute()
                     .top_0()
                     .left(px(x0))
-                    .w(px(cover_w))
-                    .h(px(h))
+                    .size(px(side_len))
                     .object_fit(ObjectFit::Cover),
             )
             .child(
@@ -66,40 +69,39 @@ fn top_cover(
                     .left_0()
                     .right_0()
                     .bottom_0()
-                    .h(px(h * 0.5))
-                    .bg(linear_gradient(
-                        180.,
-                        linear_color_stop(veil.opacity(0.), 0.),
-                        linear_color_stop(veil, 1.),
-                    )),
+                    .h(px(side_len * 0.5))
+                    .bg(veil_edge(180.)),
             )
-            .when(under > 0., |el| {
+            .when(narrower, |el| {
                 el.child(
                     div()
                         .absolute()
                         .top_0()
                         .bottom_0()
-                        .right_0()
-                        .w(px(under))
-                        .bg(linear_gradient(
-                            90.,
-                            linear_color_stop(veil.opacity(0.), 0.),
-                            linear_color_stop(veil, 1.),
-                        )),
+                        .left(px(x0))
+                        .w(px(edge))
+                        .bg(veil_edge(270.)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(px(x0 + side_len - edge))
+                        .w(px(edge))
+                        .bg(veil_edge(90.)),
                 )
             });
     } else {
-        let still: ImageSource = super::thumbs::for_size(path, cover_w.max(h))
+        // The largest copy kept for this size (never one smaller than it is drawn).
+        let still: ImageSource = super::thumbs::for_size(path, side_len)
             .unwrap_or_else(|| path.into())
             .into();
         // Nested copies of the cover, each a little smaller (in from the sides, up from the
         // foot): their strengths stack to a smooth ramp, and no two copies meet edge to edge,
         // so there is no seam. Over the blurred copy of the same picture the steps vanish.
-        // In from the sides when the cover is narrower than its room; under the pane, in from
-        // the right across the part under it.
-        let side = if cover_w < w - 1. { cover_w * 0.24 } else { 0. };
-        let side_r = if under > 0. { under } else { side };
-        let foot = h * 0.5;
+        let side = if narrower { side_len * 0.18 } else { 0. };
+        let foot = side_len * 0.45;
         let mut shown = 0f32;
         for k in 0..LAYERS {
             let t = (k + 1) as f32 / LAYERS as f32;
@@ -112,9 +114,8 @@ fn top_cover(
             };
             shown = target;
             let inset = snap(side * k as f32 / LAYERS as f32);
-            let inset_r = snap(side_r * k as f32 / LAYERS as f32);
             let lift = snap(foot * k as f32 / LAYERS as f32);
-            let (x, cw, ch) = (x0 + inset, cover_w - inset - inset_r, h - lift);
+            let (x, cw, ch) = (x0 + inset, side_len - 2. * inset, side_len - lift);
             layer = layer.child(
                 div()
                     .absolute()
@@ -129,8 +130,7 @@ fn top_cover(
                             .absolute()
                             .left(px(x0 - x))
                             .top_0()
-                            .w(px(cover_w))
-                            .h(px(h))
+                            .size(px(side_len))
                             .object_fit(ObjectFit::Cover),
                     ),
             );
@@ -152,6 +152,47 @@ fn top_cover(
                 )),
         )
         .into_any_element()
+}
+
+/// A cover file's own size in pixels (its longer side), read from its header once.
+fn cover_pixels(path: &str) -> Option<u32> {
+    use std::{collections::HashMap, sync::Mutex};
+    static KNOWN: Mutex<Option<HashMap<String, Option<u32>>>> = Mutex::new(None);
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let known = known.get_or_insert_with(HashMap::new);
+    if let Some(found) = known.get(path) {
+        return *found;
+    }
+    let found = image::ImageReader::open(path)
+        .ok()
+        .and_then(|r| r.with_guessed_format().ok())
+        .and_then(|r| r.into_dimensions().ok())
+        .map(|(w, h)| w.max(h));
+    if known.len() > 500 {
+        known.clear();
+    }
+    known.insert(path.to_string(), found);
+    found
+}
+
+/// A larger copy of a source's cover for the immersive cover, when its link names its size
+/// (YouTube Music's `…=w544-h544-…`): the same link at 1200 pixels, from the covers' own
+/// loader (asked once; `None` until it is here, then the small one shows meanwhile).
+fn larger_cover(track: &needle_core::model::Track) -> Option<String> {
+    let link = &track.catalogue.as_ref()?.picture;
+    let at = link.rfind("=w")?;
+    let rest = &link[at + 2..];
+    let w_end = rest.find(|c: char| !c.is_ascii_digit())?;
+    let after_w = &rest[w_end..];
+    let h_digits = after_w.strip_prefix("-h")?;
+    let h_end = h_digits
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(h_digits.len());
+    if w_end == 0 || h_end == 0 || rest[..w_end].parse::<u32>().ok()? >= 1200 {
+        return None;
+    }
+    let larger = format!("{}=w1200-h1200{}", &link[..at], &h_digits[h_end..]);
+    super::catalogue_ui::cover_path(&larger)
 }
 
 /// The Video look puts the parts beside the video when the free area is this much wider than
@@ -328,9 +369,12 @@ impl AppView {
         };
         let immersive = (self.settings.immersive_cover && big_look == "cover")
             .then(|| {
-                moving
-                    .clone()
-                    .or_else(|| current.as_ref().and_then(|c| c.track.artwork.clone()))
+                moving.clone().or_else(|| {
+                    // The largest cover the app has or can get for it.
+                    current
+                        .as_ref()
+                        .and_then(|c| larger_cover(&c.track).or_else(|| c.track.artwork.clone()))
+                })
             })
             .flatten()
             .map(|path| {
@@ -342,8 +386,8 @@ impl AppView {
                         moving.is_some(),
                         p.canvas,
                         area_w,
+                        w,
                         imm_h,
-                        w - area_w,
                         window.scale_factor(),
                     ),
                     tone_of(tint),

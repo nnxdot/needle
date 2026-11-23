@@ -342,7 +342,10 @@ impl AppView {
             // Room beyond the title's need: first to the columns their cap cut short (up to
             // their longest value, 480 px at most), then the title takes the rest.
             let mut extra = -deficit;
-            for c in columns.iter_mut().filter(|c| !by_hand(c) && c.key != "rating") {
+            for c in columns
+                .iter_mut()
+                .filter(|c| !by_hand(c) && c.key != "rating")
+            {
                 let need = needs.get(&c.key).copied().unwrap_or(0.).min(480.);
                 if need > c.width && extra > 0. {
                     let more = (need - c.width).min(extra);
