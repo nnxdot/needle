@@ -386,6 +386,8 @@ struct LibrarySettingsView: View {
 struct PlaybackSettingsView: View {
     @Environment(Store.self) private var store
     @State private var settings: PlaybackSettings?
+    /// "Low data mode" (DESIGN part 19): the core's device setting, off at the start.
+    @State private var lowData = false
 
     var body: some View {
         Form {
@@ -427,11 +429,26 @@ struct PlaybackSettingsView: View {
                 Section("Sleep timer") {
                     SleepMenu()
                 }
+                // One plain row at the page's end, no heading (SETTINGS-STYLE.md: a row, not a
+                // new group); this page has no group about streaming or the network.
+                if VideoShow.shared.offered {
+                    Section {
+                        Toggle(isOn: Binding(get: { lowData }, set: { on in
+                            lowData = on
+                            store.run { try $0.setLowDataMode(on: on) }
+                        })) {
+                            SettingLabel(title: "Low data mode", detail: "Smaller video pictures, to use less data.", icon: "arrow.down.circle", tint: .orange)
+                        }
+                    }
+                }
             }
         }
         .navigationTitle("Playback")
         .themed()
-        .task { settings = await store.load { try $0.playbackSettings() } }
+        .task {
+            settings = await store.load { try $0.playbackSettings() }
+            lowData = store.core.videoQuality().lowData
+        }
     }
 }
 

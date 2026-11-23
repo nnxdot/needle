@@ -50,7 +50,7 @@ final class VideoShow {
     /// next video.
     var optedOut: String?
     /// Full screen shows the playing video's picture.
-    var fullScreen = false
+    var fullScreen = false { didSet { if fullScreen != oldValue { viewChanged() } } }
     /// The upright phone's immersive Video look shows the whole video (a tap), not Fill: holds
     /// while the app runs; a new start begins with Fill (PORT-1123 P6).
     var wholeVideo = false
@@ -455,6 +455,7 @@ final class VideoShow {
         leaving?.cancel()
         leaving = nil
         decide()
+        viewChanged()
     }
 
     func detach(_ view: PictureView) {
@@ -462,6 +463,7 @@ final class VideoShow {
         views.removeAll { $0 === view }
         view.show(nil)
         decide()
+        viewChanged()
     }
 
     /// A view's layer drew a frame of the engine's player.
@@ -487,9 +489,15 @@ final class VideoShow {
             var same = want.map { running.urls.contains($0.link.url) } ?? false
             // Another link from the core for the same video, the same size (after a network
             // change, DESIGN part 18): the same engine reads from it; the player stays.
-            if !same, foreground, let want, let k = key(p?.current), k == engineKey,
-               want.link.width == running.linkSize.width, want.link.height == running.linkSize.height {
-                running.adopt(want.link)
+            if !same, foreground, let want, let k = key(p?.current), k == engineKey {
+                if want.link.width == running.linkSize.width, want.link.height == running.linkSize.height {
+                    running.adopt(want.link)
+                } else if running.swapping != want.link.url {
+                    // Another quality of the same video (DESIGN part 19): another file in the
+                    // same player and layers, at the sound's second; the last frame stands in.
+                    keepFrame()
+                    running.swap(to: want.link, core: core, screen: Self.screenSize)
+                }
                 same = true
             }
             if !foreground {
@@ -577,6 +585,7 @@ final class VideoShow {
             guard let self, self.shown.width != w || self.shown.height != h else { return }
             self.shown.width = w
             self.shown.height = h
+            self.viewChanged()
         }
         events.placed = { [weak self] at in
             guard let self, self.shown.placed != at else { return }
@@ -590,6 +599,15 @@ final class VideoShow {
             guard let self else { return }
             let note = state == .long ? Self.noConnection : nil
             if self.shown.note != note { self.shown.note = note }
+        }
+        events.stalled = { [weak self] in
+            guard let core = self?.core else { return }
+            core.pictureStalled()
+        }
+        events.speed = { [weak self] bytes in
+            guard let self else { return }
+            self.speed = bytes
+            self.viewChanged()
         }
         events.restart = { [weak self] in
             guard let self else { return }
@@ -612,7 +630,7 @@ final class VideoShow {
         failedURL = nil
         shown = Shown(url: nil, width: link.width > 0 ? Int(link.width) : 16, height: link.height > 0 ? Int(link.height) : 9)
         if told != item, !holding { Task.detached { core.pictureState(ready: false) } }
-        let screen = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.screen.nativeBounds.size ?? CGSize(width: 1920, height: 1080)
+        let screen = Self.screenSize
         let asked = CACurrentMediaTime()
         Task { [weak self] in
             let parts = await Task.detached(priority: .userInitiated) { PictureEngine.parts(link: link, core: core, screen: screen) }.value
@@ -632,6 +650,8 @@ final class VideoShow {
             self.engineKey = key
             self.shown.url = link.url
             for view in self.views { view.show(started.player) }
+            self.toldView = nil
+            self.viewChanged()
             VideoLog.note("engine start (\(holding ? "held for a switch" : "playing"))")
             started.start(at: VideoClock.shared.heard())
             VideoLog.note(String(format: "engine made in %.0f ms away from the main thread, %.1f ms on it",
@@ -641,6 +661,31 @@ final class VideoShow {
 
     /// The picture whose engine is being made (away from the main thread).
     @ObservationIgnored private var making: String?
+
+    static var screenSize: CGSize {
+        (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.screen.nativeBounds.size ?? CGSize(width: 1920, height: 1080)
+    }
+
+    // MARK: What Auto needs from this device (DESIGN part 19)
+
+    /// The reader's measured speed, bytes a second (0 before a measure).
+    @ObservationIgnored private var speed: UInt64 = 0
+    @ObservationIgnored private var toldView: (lines: UInt32, full: Bool, speed: UInt64)?
+
+    /// The picture's place, its size, full screen or the speed changed: the core hears the lines
+    /// the picture is drawn with (pixels, the shorter side, the largest place showing it), full
+    /// screen or not, and the speed; again only when one changes (the lines by more than 4 %).
+    func viewChanged() {
+        guard let core, engine != nil else { return }
+        let aspect = CGFloat(max(1, shown.width)) / CGFloat(max(1, shown.height))
+        let lines = views.map { $0.drawnLines(aspect: aspect) }.max() ?? 0
+        guard lines > 0 else { return }
+        if let told = toldView, told.full == fullScreen, told.speed == speed,
+           abs(Double(lines) - Double(told.lines)) <= Double(told.lines) * 0.04 { return }
+        toldView = (lines, fullScreen, speed)
+        let full = fullScreen, bytes = speed
+        core.pictureView(lines: lines, fullScreen: full, bytesPerSecond: bytes)
+    }
 
     /// The engine goes after `seconds` unless a screen holds it again.
     private func letGo(after seconds: Double) {
@@ -728,6 +773,24 @@ final class PictureView: UIView {
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        VideoShow.shared.viewChanged()
+    }
+
+    /// The shorter side, in pixels, of the picture as this place draws it: whole (fit) or
+    /// filling its place (fill: larger than the place). 0 while not on a screen.
+    func drawnLines(aspect: CGFloat) -> UInt32 {
+        guard window != nil, bounds.width > 0, bounds.height > 0, aspect > 0 else { return 0 }
+        let box = bounds.width / bounds.height
+        let fill = playerLayer.videoGravity == .resizeAspectFill
+        // Fit: the side that meets the place first sets the size; fill: the other one.
+        let byWidth = fill ? aspect < box : aspect >= box
+        let size = byWidth ? CGSize(width: bounds.width, height: bounds.width / aspect)
+                           : CGSize(width: bounds.height * aspect, height: bounds.height)
+        return UInt32((min(size.width, size.height) * traitCollection.displayScale).rounded())
+    }
+
     func show(_ player: AVPlayer?) {
         guard playerLayer.player !== player else { return }
         playerLayer.player = player
@@ -744,6 +807,7 @@ final class PictureView: UIView {
         CATransaction.setDisableActions(!animated)
         playerLayer.videoGravity = gravity
         CATransaction.commit()
+        VideoShow.shared.viewChanged()
     }
 }
 
