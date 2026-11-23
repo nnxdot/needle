@@ -1418,7 +1418,11 @@ impl AppView {
             .child(
                 div()
                     .flex_1()
-                    .min_w(px(self.list_measure.title_min.get().max(super::columns::TITLE_LEAST)))
+                    .min_w(px(self
+                        .list_measure
+                        .title_min
+                        .get()
+                        .max(super::columns::TITLE_LEAST)))
                     .flex()
                     .gap_1()
                     .child(self.sort_label("sort-title", "Title", "title", cx))
@@ -1594,7 +1598,10 @@ impl AppView {
         let tiles: Vec<AnyElement> = groups
             .iter()
             .enumerate()
-            .map(|(i, group)| self.shelf_tile(70_000 + i, group, false, cx).into_any_element())
+            .map(|(i, group)| {
+                self.shelf_tile(70_000 + i, group, false, cx)
+                    .into_any_element()
+            })
             .collect();
         Some(
             div()
@@ -1783,7 +1790,11 @@ impl AppView {
             .child(
                 div()
                     .flex_1()
-                    .min_w(px(self.list_measure.title_min.get().max(super::columns::TITLE_LEAST)))
+                    .min_w(px(self
+                        .list_measure
+                        .title_min
+                        .get()
+                        .max(super::columns::TITLE_LEAST)))
                     .overflow_hidden()
                     .flex()
                     .flex_col()

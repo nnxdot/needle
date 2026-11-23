@@ -2431,6 +2431,52 @@ async fn paused_run(
     let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
 }
 
+/// The immersive cover on a song (the owner's 2026-11-23 report): wide with the pane open (a
+/// picture) and closed, and tall (a picture).
+async fn covers_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::Path) {
+    let song = view
+        .update(cx, |v, _| {
+            v.library
+                .find("Low Tide", 5)
+                .ok()
+                .and_then(|f| f.songs.into_iter().next())
+        })
+        .ok()
+        .flatten();
+    let Some(song) = song else {
+        log(dir, "no song");
+        return;
+    };
+    let _ = view.update(cx, |v, cx| {
+        v.settings.immersive_cover = true;
+        v.play_tracks(vec![song], "From the test");
+        v.big = true;
+        cx.notify();
+    });
+    sleep(cx, 2.).await;
+    for (name, w, h, pane) in [
+        ("46-cover-wide-pane", 1435., 880., true),
+        ("", 1435., 880., false),
+        ("46-cover-tall", 800., 1100., false),
+    ] {
+        let _ = view.update_in(cx, |v, window, cx| {
+            window.resize(gpui::size(gpui::px(w), gpui::px(h)));
+            v.big_side = if pane {
+                super::now_playing::Side::Lyrics
+            } else {
+                super::now_playing::Side::None
+            };
+            cx.notify();
+        });
+        sleep(cx, 1.5).await;
+        if !name.is_empty() {
+            log(dir, format!("SHOT {name}"));
+        }
+        sleep(cx, 0.6).await;
+    }
+    let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
+}
+
 /// The Video look in four window shapes (the owner's A3), Immersive cover on: a picture of each.
 async fn shapes_run(
     view: &View,
@@ -3251,6 +3297,10 @@ async fn switch_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::P
         paused_run(view, cx, dir, &videos).await;
         return;
     }
+    if plan == "covers" {
+        covers_run(view, cx, dir).await;
+        return;
+    }
     if plan == "shapes" {
         shapes_run(view, cx, dir, &videos).await;
         return;
@@ -3550,7 +3600,8 @@ async fn list_pages_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::pat
     });
     sleep(cx, 2.).await;
     let _ = view.update_in(cx, |v, window, cx| {
-        v.search.update(cx, |s, cx| s.set_value("Harbor", window, cx));
+        v.search
+            .update(cx, |s, cx| s.set_value("Harbor", window, cx));
         v.refresh(cx);
     });
     sleep(cx, 3.).await;

@@ -189,11 +189,17 @@ impl AppView {
                     .items_center()
                     .gap_3()
                     .child(
-                        self.round_pill("crate-back", "chevron-left", "The record in front of it", false, cx)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.crate_index = this.crate_index.saturating_sub(1);
-                                cx.notify();
-                            })),
+                        self.round_pill(
+                            "crate-back",
+                            "chevron-left",
+                            "The record in front of it",
+                            false,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.crate_index = this.crate_index.saturating_sub(1);
+                            cx.notify();
+                        })),
                     )
                     .child(
                         self.pill("crate-play", "play", "Play", true, true, cx)
@@ -208,18 +214,26 @@ impl AppView {
                             })),
                     )
                     .child(
-                        self.round_pill("crate-next", "chevron-right", "The record behind it", false, cx)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.crate_index = (this.crate_index + 1).min(count - 1);
-                                cx.notify();
-                            })),
+                        self.round_pill(
+                            "crate-next",
+                            "chevron-right",
+                            "The record behind it",
+                            false,
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.crate_index = (this.crate_index + 1).min(count - 1);
+                            cx.notify();
+                        })),
                     ),
             )
-            .child(div().flex_shrink_0().text_size(px(11.5)).text_color(p.ink_3).child(format!(
-                "{} of {}",
-                front + 1,
-                count
-            )))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(11.5))
+                    .text_color(p.ink_3)
+                    .child(format!("{} of {}", front + 1, count)),
+            )
             .into_any_element()
     }
 }
