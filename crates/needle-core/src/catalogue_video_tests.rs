@@ -189,7 +189,9 @@ fn music_videos_from_a_catalogue_source() {
     );
 
     // The picture is handed over (in an app that shows pictures), and renewed: on expiry, and
-    // once after a refusal; a second refusal is the end, in plain words.
+    // after a refusal; a fresh link refused at once two times in a row is the end, in plain
+    // words.
+    video::set_picture_gap_for_tests(std::time::Duration::from_millis(100));
     let _shape = video::shape_lock();
     video::set_shape(video::Shape::None);
     assert!(
@@ -203,6 +205,7 @@ fn music_videos_from_a_catalogue_source() {
     let after_refusal = video::fresh_picture(&*source, &track, true).unwrap();
     assert_ne!(after_refusal.url, expired.url);
     assert_eq!(video::picture_for(&track).unwrap().url, after_refusal.url);
+    // That fresh link refused at once too: two in a row, the end.
     let again = video::fresh_picture(&*source, &track, true).unwrap_err();
     assert!(again.to_string().contains("sound plays on"), "{again}");
     let given = server.given.load(Ordering::SeqCst);

@@ -210,8 +210,47 @@ static PARTS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, (u64, PartShape)>>,
 > = std::sync::LazyLock::new(Default::default);
 
-/// Measured again once this much more of a stream has come.
-const PART_STEP: u64 = 256 * 1024;
+/// Measured again once this much more of a stream has come (or an eighth more, for a big one:
+/// each measure decodes from the start).
+const PART_STEP: u64 = 32 * 1024;
+/// Measured again once this much more has come, when the last measure found no sound yet (only
+/// the stream's header had come).
+const FIRST_STEP: u64 = 8 * 1024;
+
+/// For an MP4 (it starts with `ftyp`): how many bytes from the start hold only whole top-level
+/// boxes; 0 for anything else.
+fn whole_boxes(data: &[u8]) -> usize {
+    if data.get(4..8) != Some(b"ftyp") {
+        return 0;
+    }
+    let mut at = 0usize;
+    while let Some(head) = data.get(at..at + 8) {
+        let mut size = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as u64;
+        if size == 1 {
+            let Some(large) = data.get(at + 8..at + 16) else {
+                break;
+            };
+            size = u64::from_be_bytes(large.try_into().unwrap_or([0; 8]));
+        }
+        // 0: to the end of the file (not known while it comes); too small: not a box.
+        if size < 8 || at as u64 + size > data.len() as u64 {
+            break;
+        }
+        at += size as usize;
+    }
+    at
+}
+
+/// Whether a stream's start, measured from `measured_at` bytes as `kept`, is measured again now
+/// that `bytes` have come.
+fn measure_again(measured_at: u64, kept: &PartShape, bytes: u64) -> bool {
+    let step = if kept.known == Some(ShapeKnown::Partly) {
+        PART_STEP.max(measured_at / 8)
+    } else {
+        FIRST_STEP
+    };
+    bytes >= measured_at + step
+}
 
 /// `BINS` parts of a song `length` seconds long, from the first part of it in `source` (the
 /// rest stays 0), and how much of the song that covers.
@@ -301,37 +340,58 @@ impl Library {
                 until: 1.,
             });
         }
+        Ok(self.part_shape(track, crate::sources::partial_copy(track)))
+    }
+
+    /// The shape of the start of a stream that downloads (`part`: its file and how many bytes
+    /// from its start have come).
+    pub(crate) fn part_shape(
+        &self,
+        track: &Track,
+        part: Option<(std::path::PathBuf, u64)>,
+    ) -> PartShape {
         let waiting = PartShape {
             known: Some(ShapeKnown::NotYet),
             ..Default::default()
         };
-        let Some((part, bytes)) = crate::sources::partial_copy(track) else {
-            return Ok(waiting);
+        let Some((part, bytes)) = part else {
+            return waiting;
         };
         if track.duration <= 0. || bytes == 0 {
-            return Ok(waiting);
+            return waiting;
         }
         if let Some((measured_at, kept)) = PARTS
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&track.id)
             .cloned()
-            && bytes < measured_at + PART_STEP
+            && !measure_again(measured_at, &kept, bytes)
         {
-            return Ok(kept);
+            return kept;
         }
         let Ok(mut data) = std::fs::read(&part) else {
-            return Ok(waiting);
+            return waiting;
         };
         data.truncate(bytes as usize);
+        // An MP4 (a fragmented one, as sources stream) ends at its last whole box: a box cut
+        // short makes the decoder give up on all of it.
+        let whole = whole_boxes(&data);
+        if whole > 0 {
+            data.truncate(whole);
+        }
         let length = data.len() as u64;
+        // The format the stream came as (a source's song often names none).
+        let hint = Some(track.format.to_lowercase())
+            .filter(|f| !f.is_empty())
+            .or_else(|| crate::sources::link_format(&track.id))
+            .unwrap_or_default();
         let decoder = rodio::Decoder::builder()
             .with_data(std::io::Cursor::new(data))
             .with_byte_len(length)
-            .with_hint(&track.format.to_lowercase())
+            .with_hint(&hint)
             .build();
         let Ok(decoder) = decoder else {
-            return Ok(waiting);
+            return waiting;
         };
         let (waveform, until) = measure_start(decoder, track.duration);
         let shape = PartShape {
@@ -348,12 +408,12 @@ impl Library {
             parts.clear();
         }
         parts.insert(track.id.clone(), (bytes, shape.clone()));
-        Ok(shape)
+        shape
     }
 
     /// A server's song's shape from `file`, its whole song on this device; none yet (and
     /// nothing kept) while there is no such file.
-    fn streamed_waveform(
+    pub(crate) fn streamed_waveform(
         &self,
         track: &Track,
         file: Option<std::path::PathBuf>,

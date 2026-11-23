@@ -45,7 +45,30 @@ pub(super) struct Links {
     /// was told (see `note_nothing_playing`).
     idle_since: Option<std::time::Instant>,
     idle_told: bool,
+    /// Stopped at a streamed song because the network is away (DESIGN part 18): it is tried
+    /// again by itself (see `network_tick`).
+    pub(super) network_wait: Option<NetworkWait>,
+    /// Since when the network has been away, kept over the tries until a song starts.
+    pub(super) network_since: Option<std::time::Instant>,
+    /// Tests: whether the network is away (`network::seems_down` is shared by every test).
+    #[cfg(test)]
+    pub(super) network_down: Option<bool>,
 }
+
+/// A stop at a streamed song while the network is away.
+pub(super) struct NetworkWait {
+    since: std::time::Instant,
+    tried_at: std::time::Instant,
+    /// The network's change count then (`network::epoch`): another one tries again at once.
+    epoch: u64,
+}
+
+/// What the player says while it waits for the network (DESIGN part 18, point 5).
+pub const NO_NETWORK: &str = "No connection. Needle tries again when it is back.";
+/// While the network is away: a stopped song is tried again this often...
+const NETWORK_TRY_EVERY: std::time::Duration = std::time::Duration::from_secs(15);
+/// ...for this long; after that only when the network comes back or changes, or on Play.
+const NETWORK_TRY_FOR: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 /// What the listener calls a song's source ("The music source" when it is not known).
 pub(super) fn source_name(track: &Track) -> String {
@@ -108,6 +131,21 @@ impl Worker {
         self.links.prep_failed = None;
         self.loading = None;
         self.queue.touch();
+        // The network is away (DESIGN part 18): stop at this song, paused, and try it again
+        // when the network is back; the queue does not run through its songs meanwhile. A
+        // source that said when to try again keeps its own rule.
+        if self.network_away() && !resting {
+            self.outside.failures = 0;
+            self.finish_listen();
+            if let Some(active) = self.queue.active.take() {
+                self.queue.previous.push(active);
+            }
+            let items = self.queue.tail();
+            self.suspend(items, 0.);
+            self.playing = false;
+            self.wait_for_network();
+            return;
+        }
         self.outside.failures += 1;
         if resting || self.outside.failures >= MAX_FAILURES {
             // The source's own sentence wins; else one line for the stop.
@@ -134,6 +172,58 @@ impl Worker {
         self.queue.pending.pop_front();
         if self.outside.failures == 1 {
             self.set_error(sentence, ErrorKind::Source);
+        }
+    }
+
+    /// Whether the network seems away now (see `network::seems_down`).
+    pub(super) fn network_away(&self) -> bool {
+        // Tests share the global one: each player test says its own (away only when it says).
+        #[cfg(test)]
+        return self.links.network_down.unwrap_or(false);
+        #[cfg(not(test))]
+        crate::network::seems_down()
+    }
+
+    /// Stopped at a streamed song because the network is away: say so, and try again by itself.
+    pub(super) fn wait_for_network(&mut self) {
+        let now = std::time::Instant::now();
+        let since = *self.links.network_since.get_or_insert(now);
+        self.links.network_wait = Some(NetworkWait {
+            since,
+            tried_at: now,
+            epoch: crate::network::epoch(),
+        });
+        crate::logfile::info("The network is away: the song waits for it");
+        self.set_error(NO_NETWORK.into(), ErrorKind::Source);
+    }
+
+    /// Waiting for the network: try the song again (as Play does) when the network came back or
+    /// changed, else every [`NETWORK_TRY_EVERY`] for [`NETWORK_TRY_FOR`]. Anything that plays
+    /// meanwhile (Play, another song chosen) ends the wait.
+    pub(super) fn network_tick(&mut self) {
+        let Some(wait) = &self.links.network_wait else {
+            return;
+        };
+        if self.playing || self.sink.is_some() || self.queue.active.is_none() {
+            self.links.network_wait = None;
+            return;
+        }
+        let changed = crate::network::epoch() != wait.epoch;
+        let due =
+            wait.since.elapsed() < NETWORK_TRY_FOR && wait.tried_at.elapsed() >= NETWORK_TRY_EVERY;
+        if !changed && !due {
+            return;
+        }
+        self.links.network_wait = None;
+        crate::logfile::info(if changed {
+            "The network changed: the waiting song is tried again"
+        } else {
+            "The waiting song is tried again"
+        });
+        self.state.lock().unwrap().error = None;
+        self.links.shown = None;
+        if let Err(error) = self.handle(Command::Toggle) {
+            crate::logfile::warn(format!("Trying the song again failed: {error:#}"));
         }
     }
 
@@ -583,5 +673,79 @@ mod tests {
         assert_eq!(row.format, "WAV");
         assert_eq!(crate::sources::chip_format("m4a"), "AAC");
         assert_eq!(crate::sources::chip_format("webm"), "OPUS");
+    }
+
+    /// The network is away (DESIGN part 18): a streamed song that cannot open stops there,
+    /// paused, with the plain words, and the queue does not run through its songs; when the
+    /// network is back (an app says it changed), it plays by itself.
+    #[test]
+    fn no_network_stops_at_the_song_and_goes_on_when_it_is_back() {
+        let source = "links-network-test";
+        crate::catalogue::describe_sources([crate::catalogue::ItemSource {
+            id: source.into(),
+            name: "Pretend Music".into(),
+            mark: None,
+            kind: crate::catalogue::SourceKind::Catalogue,
+        }]);
+        let (base, _) = serve(Serve::new(wav(), "audio/wav"));
+        let back = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let is_back = back.clone();
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = asked.clone();
+        let links = links_for(source, move |id, _| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if !is_back.load(std::sync::atomic::Ordering::SeqCst) {
+                bail!("The connection could not be made");
+            }
+            Ok(Link {
+                url: format!("{base}/{id}"),
+                format: Some("wav".into()),
+                ..Default::default()
+            })
+        });
+        let cache = tempfile::tempdir().unwrap();
+        let folder = cache.path().to_path_buf();
+        let mut rig = rig(
+            FakeOpener::with(&["Speakers"], Some("Speakers")),
+            Settings::default(),
+        );
+        let no_server = |_: &str, _: &str| -> Result<String> { bail!("not a server song") };
+        rig.worker.stream_opener = Some(Arc::new(move |track| {
+            crate::sources::open_with_links(track, &folder, &no_server, Some(&links))
+        }));
+        rig.worker.links.network_down = Some(true);
+        let mut s = Setup {
+            rig,
+            asked: Default::default(),
+            source,
+            _cache: cache,
+        };
+        let list = vec![s.song("n1"), s.song("n2"), s.song("n3")];
+        s.rig.run(Command::PlayAt(list, 0));
+        let shown = s.watch(|w| !w.playing && w.links.network_wait.is_some());
+        assert_eq!(shown, [NO_NETWORK]);
+        let state = s.rig.state();
+        assert_eq!(
+            state.current.unwrap().track.id,
+            "n1",
+            "stopped at that song"
+        );
+        assert_eq!(ids(state.queue.iter()), ["n2", "n3"], "the queue is kept");
+        assert!(state.waiting_for_network);
+        let tried = asked.load(std::sync::atomic::Ordering::SeqCst);
+        for _ in 0..50 {
+            s.rig.worker.tick().unwrap();
+        }
+        assert_eq!(
+            asked.load(std::sync::atomic::Ordering::SeqCst),
+            tried,
+            "no run through the queue"
+        );
+        // Back: the app says the network changed.
+        back.store(true, std::sync::atomic::Ordering::SeqCst);
+        s.rig.worker.links.network_down = Some(false);
+        crate::network::change_for_tests();
+        s.watch(|w| w.playing && w.queue.active.as_ref().is_some_and(|i| i.track.id == "n1"));
+        assert!(!s.rig.state().waiting_for_network);
     }
 }

@@ -194,6 +194,10 @@ pub struct PlaybackState {
     pub switch: SwitchState,
     /// The version a switch is getting ready or blending to.
     pub switch_other: Option<Track>,
+    /// The playing song waits for the network (DESIGN part 18): its stream asks again after a
+    /// dropped, stalled or refused connection, or it stopped until the network is back
+    /// (`error` then says so). The apps show it.
+    pub waiting_for_network: bool,
 }
 
 /// An outside player's song, as it plays.
@@ -1515,6 +1519,8 @@ impl Worker {
     /// A song has started (on the output, or in an outside player): the speed, the listen, the
     /// speaker's details, and the queue.
     fn song_started(&mut self, item: QueueItem) {
+        // A song plays: the network is there.
+        self.links.network_since = None;
         {
             // "Only for this song": the next song plays at the kept speed again.
             if self
@@ -2855,6 +2861,12 @@ impl Worker {
         items.extend(self.queue.tail());
         self.finish_listen();
         self.suspend(items, position);
+        // The network is away (DESIGN part 18): the song waits at its second, and goes on by
+        // itself when the network is back.
+        if self.network_away() {
+            self.wait_for_network();
+            return;
+        }
         // A catalogue source's song names its source, as the listener knows it.
         if catalogue {
             self.set_error(line, ErrorKind::Source);
@@ -2982,6 +2994,7 @@ impl Worker {
         }
         self.watch_output();
         self.pause_cut_short();
+        self.network_tick();
         self.settle_pending_seek();
         self.note_nothing_playing();
         let elapsed = elapsed.min(0.25);
@@ -3102,6 +3115,11 @@ impl Worker {
         state.loop_range = self.loop_range;
         state.exclusive = self.exclusive();
         state.network_output = self.network().is_some();
+        state.waiting_for_network = self.links.network_wait.is_some()
+            || state
+                .current
+                .as_ref()
+                .is_some_and(|c| c.track.is_streamed() && crate::sources::retrying(&c.track));
         state.stems = self.stems.as_ref().map(|(id, _)| id.clone());
         state.sleep = self.sleep.as_ref().map(|s| SleepState {
             kind: s.kind,
