@@ -1202,6 +1202,9 @@ fun HomeScreen(open: (Route) -> Unit) {
         }
         if (count == 0u) {
             item { HomeEmpty(scan.running, scan.scanned, open) }
+            // Nothing of its own yet, but a source's music (YouTube Music, Apple Music): its
+            // shelves still fill Home, as on the desktop (2026-11-25, the owner).
+            sourceShelves(sourceHome, open)
             return@LazyColumn
         }
         // Start fast: there whether music plays or not, so the page never moves with the player.

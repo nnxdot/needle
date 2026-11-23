@@ -376,6 +376,10 @@ fun VersionSwitch(cover: Color, modifier: Modifier = Modifier) {
     val state by remember { derivedStateOf { playbackState.value?.switchState ?: "none" } }
     val isVideo by remember { derivedStateOf { playbackState.value?.current?.isVideo == true } }
     if (!VideoClock.offered() || (other == null && state == "none")) return
+    // Test builds: when the switch first shows for the playing item (the time from the core's
+    // other_version to the screen).
+    val itemId = playbackState.value?.current?.id
+    LaunchedEffect(itemId) { fyi.nnx.needle.video.PictureEngine.note("switch shown for $itemId at ${android.os.SystemClock.elapsedRealtime()}") }
     val context = androidx.compose.ui.platform.LocalContext.current
     // The side pressed, until the core's switch is done (or turned round, or failed).
     var pressed by remember { mutableStateOf<Boolean?>(null) }
