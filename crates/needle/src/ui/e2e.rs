@@ -3543,64 +3543,39 @@ async fn replay_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::P
 /// look). Nothing plays.
 async fn list_pages_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::Path) {
     let shot = |name: &str| log(dir, format!("SHOT {name}"));
-    // Songs with many columns (some empty in every row), a narrower window, scrolled to
-    // the end.
+    // A short Songs list: the cover square, the count line, the shelf under it.
     let _ = view.update_in(cx, |v, window, cx| {
-        window.resize(gpui::size(gpui::px(1100.), gpui::px(760.)));
-        v.settings.columns = [
-            "album_artist",
-            "album",
-            "genre",
-            "year",
-            "quality",
-            "bitrate",
-            "sample_rate",
-            "bpm",
-            "plays",
-            "last_played",
-            "time",
-        ]
-        .iter()
-        .map(|k| needle_core::model::ColumnSetting {
-            key: k.to_string(),
-            width: super::columns::COLUMNS
-                .iter()
-                .find(|c| c.0 == *k)
-                .map_or(80., |c| c.3),
-        })
-        .collect();
+        window.resize(gpui::size(gpui::px(1280.), gpui::px(900.)));
         v.navigate(Page::Songs, window, cx);
     });
-    sleep(cx, 2.5).await;
+    sleep(cx, 2.).await;
     let _ = view.update_in(cx, |v, window, cx| {
-        v.search.update(cx, |s, cx| s.set_value("Mara", window, cx));
+        v.search.update(cx, |s, cx| s.set_value("Harbor", window, cx));
         v.refresh(cx);
     });
-    sleep(cx, 2.).await;
-    shot("39-songs-columns");
+    sleep(cx, 3.).await;
+    shot("45-songs-short-shelf");
     sleep(cx, 0.4).await;
-    let _ = view.update(cx, |v, cx| {
-        v.list_scroll
-            .0
-            .borrow()
-            .base_handle
-            .set_offset(gpui::point(gpui::px(0.), gpui::px(-5000.)));
-        cx.notify();
-    });
-    sleep(cx, 1.).await;
-    shot("39-songs-scrolled-end");
-    sleep(cx, 0.4).await;
+    // An album whose artist has another: "More by".
     let _ = view.update_in(cx, |v, window, cx| {
         v.search.update(cx, |s, cx| s.set_value("", window, cx));
         v.refresh(cx);
-        window.resize(gpui::size(gpui::px(1280.), gpui::px(820.)));
-        v.open_playlist_editor(None, vec![], None, window, cx);
-        if let Some(editor) = v.editor.as_mut() {
-            editor.set_smart(true);
-        }
-        v.editor_changed_now(cx);
+        v.navigate(Page::Albums, window, cx);
     });
-    sleep(cx, 2.).await;
-    shot("39-smart-playlist");
-    sleep(cx, 0.4).await;
+    sleep(cx, 2.5).await;
+    let album = view
+        .update(cx, |v, _| {
+            v.groups
+                .iter()
+                .find(|g| g.subtitle.contains("Juniper Hale"))
+                .map(|g| g.page.clone())
+        })
+        .ok()
+        .flatten();
+    if let Some(album) = album {
+        let _ = view.update_in(cx, |v, window, cx| v.navigate(album.clone(), window, cx));
+        sleep(cx, 3.).await;
+        shot("45-album-more-by");
+        sleep(cx, 0.4).await;
+    }
 }

@@ -13,7 +13,7 @@ use needle_core::model::Playlist;
 
 /// Covers per shelf.
 const SHELF: usize = 14;
-const TILE: f32 = 164.;
+pub(super) const TILE: f32 = 164.;
 
 /// The room a shelf keeps above and below its tiles, inside the part that scrolls.
 const SHELF_ROOM: f32 = 16.;

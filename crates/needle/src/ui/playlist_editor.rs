@@ -60,12 +60,6 @@ impl PlaylistEditor {
         self.name.update(cx, |s, cx| s.set_value(name, window, cx));
     }
 
-    /// For window pictures: a smart playlist (debug test runs).
-    #[cfg(debug_assertions)]
-    pub fn set_smart(&mut self, smart: bool) {
-        self.smart = smart;
-    }
-
     /// For window pictures: a smart playlist's editor with its first rule's field list open.
     pub fn show_field_list(&mut self, window: &mut Window, cx: &mut App) {
         self.smart = true;
@@ -347,12 +341,6 @@ impl AppView {
 
     /// Something changed: count the songs that match (or are picked) again, off the window's
     /// thread.
-    /// The count again, for debug test runs.
-    #[cfg(debug_assertions)]
-    pub(super) fn editor_changed_now(&mut self, cx: &mut Context<Self>) {
-        self.editor_changed(cx);
-    }
-
     fn editor_changed(&mut self, cx: &mut Context<Self>) {
         let query = self.editor_query(cx);
         let Some(editor) = self.editor.as_mut() else {
