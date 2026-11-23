@@ -80,7 +80,11 @@ struct HomeView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 if let home {
-                    if home.recent.isEmpty && home.added.isEmpty && home.mostPlayed.isEmpty {
+                    // "No music yet" only when Home has nothing at all to show. Before, a library
+                    // with no local shelves (only a plugin's songs, say) got this card, and it
+                    // also hid Start fast, Favorites, On this day and the artists; the desktop
+                    // shows each shelf that has something (ios-fixes-1126).
+                    if nothing(home) {
                         empty
                     } else {
                         // There whether music plays or not: the player bar shows the song.
@@ -157,6 +161,14 @@ struct HomeView: View {
         }
         .task(id: "\(store.libraryVersion)|\(store.streaming.sources.map(\.id))|\(store.streaming.apple.signedIn)") { await store.streaming.loadHome() }
         .refreshable { store.rescan() }
+    }
+
+    /// Nothing on Home: no shelf of the library's, no quick start, and no source's shelf (nor
+    /// one still on its way).
+    private func nothing(_ home: Home) -> Bool {
+        home.recent.isEmpty && home.added.isEmpty && home.mostPlayed.isEmpty && starts.isEmpty
+            && favorites.isEmpty && days.isEmpty && artists.isEmpty && reviewYear == nil
+            && store.streaming.home.isEmpty && !store.streaming.homeLoading
     }
 
     private var greeting: String {

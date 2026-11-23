@@ -22,6 +22,8 @@ final class Streaming {
     private(set) var index = SourceIndex()
     /// Home's shelves from the sources, at its end.
     private(set) var home: [HomeShelf] = []
+    /// A source's Home is being asked (Home keeps "No music yet" away until it answers).
+    private(set) var homeLoading = false
     @ObservationIgnored private var homeAsked: Date?
     @ObservationIgnored private var homeFor = ""
     @ObservationIgnored private var songsByID: [String: CatalogueSong] = [:]
@@ -291,6 +293,8 @@ final class Streaming {
         homeAsked = Date()
         homeFor = key
         guard !asked.isEmpty else { if !home.isEmpty { home = [] }; return }
+        homeLoading = true
+        defer { homeLoading = false }
         var shelves: [HomeShelf] = []
         for source in asked {
             let id = source.id
