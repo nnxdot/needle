@@ -40,6 +40,8 @@ pub(crate) struct Serve {
     pub open_speed: Option<u64>,
     /// Answer 403 to this request (with its number, from 0).
     pub refuse: Refuse,
+    /// Hang up on this request with no answer (a line that drops).
+    pub hang_up: Refuse,
     /// Wait this long before each answer, in ms (from the first to the second, by turns), and
     /// pace the sending smoothly: a real server far away (`None`: at once).
     pub latency: Option<(u64, u64)>,
@@ -54,6 +56,7 @@ impl Serve {
             speed: None,
             open_speed: None,
             refuse: Arc::new(|_, _| false),
+            hang_up: Arc::new(|_, _| false),
             latency: None,
         }
     }
@@ -111,6 +114,9 @@ pub(crate) fn serve(how: Serve) -> (String, Arc<Mutex<Vec<Served>>>) {
                     let spread = high.saturating_sub(low);
                     let wait = low + (n as u64 * 7919) % (spread + 1);
                     std::thread::sleep(Duration::from_millis(wait));
+                }
+                if (how.hang_up)(&served, n) {
+                    return;
                 }
                 if (how.refuse)(&served, n) {
                     let _ = stream.write_all(
@@ -678,5 +684,117 @@ fn a_fragmented_mp4_survives_a_dying_link() {
     assert!(
         data.len() as u64 > 2 * CHUNK,
         "the test file is in several parts"
+    );
+}
+
+/// Wi-Fi -> mobile data -> Wi-Fi in one song (DESIGN part 18): after each change the old link
+/// is refused; each refusal gets a fresh link (not two within `FRESH_GAP`), and the song goes on
+/// from the same byte, whole.
+#[test]
+fn a_song_goes_on_after_two_network_changes() {
+    let data = bytes(6 * CHUNK as usize);
+    // The network's number: a link from another network is refused.
+    let network = Arc::new(AtomicUsize::new(0));
+    let mut how = Serve::new(data.clone(), "audio/mp4");
+    let now = network.clone();
+    how.refuse = Arc::new(move |served, n| {
+        // The network changes before the third and the sixth request.
+        if n == 2 || n == 5 {
+            now.fetch_add(1, Ordering::SeqCst);
+        }
+        !served
+            .path
+            .ends_with(&format!("net{}", now.load(Ordering::SeqCst)))
+    });
+    let (base, _) = serve(how);
+    // Why each link was asked for, and when.
+    type Asked = Vec<(Option<u16>, Instant)>;
+    let asked: Arc<Mutex<Asked>> = Arc::default();
+    let told = asked.clone();
+    let links = links_for("changes-test", move |_, failed| {
+        told.lock().unwrap().push((failed, Instant::now()));
+        Ok(Link {
+            url: format!("{base}/song?net{}", network.load(Ordering::SeqCst)),
+            ..Default::default()
+        })
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let track = catalogue_track("changes-test", "a", "m4a");
+    let target = cache_path_in(dir.path(), &track).unwrap();
+    let job = download_with(&track, &target, dir.path(), &no_server, Some(&links)).unwrap();
+    job.finish(Duration::from_secs(30)).unwrap();
+    job.release();
+    assert_eq!(
+        std::fs::read(&target).unwrap(),
+        data,
+        "whole, without a gap"
+    );
+    let asked = asked.lock().unwrap().clone();
+    let why: Vec<Option<u16>> = asked.iter().map(|a| a.0).collect();
+    assert_eq!(
+        why,
+        [None, Some(403), Some(403)],
+        "one fresh link per change"
+    );
+    assert!(
+        asked[2].1 - asked[1].1 >= FRESH_GAP,
+        "not faster than the gap"
+    );
+}
+
+/// A line that drops (the server hangs up): the song waits, asks again with growing waits, and
+/// at once when an app says the network changed; it goes on from the same byte, whole.
+#[test]
+fn a_dropped_line_waits_and_goes_on_when_the_network_is_back() {
+    let data = bytes(4 * CHUNK as usize);
+    let down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut how = Serve::new(data.clone(), "audio/mp4");
+    let away = down.clone();
+    how.hang_up = Arc::new(move |_, n| {
+        // The network goes away after the second request.
+        if n == 2 {
+            away.store(true, Ordering::SeqCst);
+        }
+        away.load(Ordering::SeqCst)
+    });
+    let (base, _) = serve(how);
+    let links = links_for("dropped-test", move |_, _| {
+        Ok(Link {
+            url: format!("{base}/song"),
+            ..Default::default()
+        })
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let track = catalogue_track("dropped-test", "a", "m4a");
+    let target = cache_path_in(dir.path(), &track).unwrap();
+    let job = download_with(&track, &target, dir.path(), &no_server, Some(&links)).unwrap();
+    job.lock().want_all = true;
+    job.changed.notify_all();
+    // Away long enough to be in the growing waits (1, 2, 4 s ...).
+    let began = Instant::now();
+    while !job.lock().retrying {
+        assert!(began.elapsed() < Duration::from_secs(10), "it waits");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(3500));
+    assert!(
+        job.lock().error.is_none() && !job.lock().done,
+        "still waiting"
+    );
+    // Back, and the app says so: it goes on at once, not after the rest of its wait.
+    down.store(false, Ordering::SeqCst);
+    let back = Instant::now();
+    crate::network::change_for_tests();
+    job.finish(Duration::from_secs(30)).unwrap();
+    job.release();
+    assert!(
+        back.elapsed() < Duration::from_millis(1500),
+        "at once: {:?}",
+        back.elapsed()
+    );
+    assert_eq!(
+        std::fs::read(&target).unwrap(),
+        data,
+        "whole, without a gap"
     );
 }
