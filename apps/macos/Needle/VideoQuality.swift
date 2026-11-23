@@ -83,8 +83,8 @@ struct VideoQualityRow: View {
     }
 }
 
-/// Settings › Playback: "Low data mode", a plain row of its own at the page's end (the page has
-/// no group about streaming or the network; a row is not a new group, SETTINGS-STYLE.md).
+/// Settings › Playback: "Low data mode", the page's first row, a plain row of its own above the
+/// first group (the owner; a row is not a new group, SETTINGS-STYLE.md).
 struct LowDataRow: View {
     var body: some View {
         let model = VideoQualityModel.shared

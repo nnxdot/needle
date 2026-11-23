@@ -206,6 +206,11 @@ struct PlaybackSettingsView: View {
 
     var body: some View {
         let s = store.settings
+        // Music videos: smaller pictures. The page's first row (the owner's choice), a plain row
+        // with no heading, a group's space under it (a Section of its own).
+        Section {
+            LowDataRow()
+        }
         Section {
             OpenRow(title: "Output device", detail: "Where the music plays.", icon: "hifispeaker",
                     value: s.outputDevice == nil ? "System default" : s.outputDevice!.hasPrefix("speaker") ? "A network speaker" : s.outputDevice!) {
@@ -349,11 +354,6 @@ struct PlaybackSettingsView: View {
             }
         } header: {
             GroupHeader(title: "Menu bar and remote")
-        }
-        // Music videos: smaller pictures. A plain row at the page's end, with no heading: the page
-        // has no group about streaming or the network.
-        Section {
-            LowDataRow()
         }
         .task {
             autoplay = store.settings.autoplayQuery
