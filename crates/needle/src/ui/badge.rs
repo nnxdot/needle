@@ -71,9 +71,13 @@ pub fn quality_badge(
 ) -> Option<Stateful<Div>> {
     let level = level(track)?;
     let exact: SharedString = quality(track).into();
-    Some(content(&level, size, color).id(id).tooltip(move |window, cx| {
-        gpui_component::tooltip::Tooltip::new(exact.clone()).build(window, cx)
-    }))
+    Some(
+        content(&level, size, color)
+            .id(id)
+            .tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(exact.clone()).build(window, cx)
+            }),
+    )
 }
 
 #[cfg(test)]
@@ -94,7 +98,10 @@ mod tests {
         assert_eq!(level(&song("FLAC", 96_000)), Some(Badge::HiRes));
         assert_eq!(level(&song("ALAC", 48_000)), Some(Badge::Lossless));
         assert_eq!(level(&song("flac", 44_100)), Some(Badge::Lossless));
-        assert_eq!(level(&song("AAC", 96_000)), Some(Badge::Lossy("AAC".into())));
+        assert_eq!(
+            level(&song("AAC", 96_000)),
+            Some(Badge::Lossy("AAC".into()))
+        );
         assert_eq!(level(&song("", 44_100)), None);
     }
 }
