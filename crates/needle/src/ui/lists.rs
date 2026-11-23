@@ -40,8 +40,9 @@ pub struct Measure {
     pub empty: RefCell<Option<EmptyColumns>>,
 }
 
-/// The columns with no value, and the list they were worked out for.
-pub type EmptyColumns = ((usize, usize, usize), std::collections::HashSet<String>);
+/// For each column that has a value in some row of the page, the room its longest value
+/// needs; and the list that was worked out for. A column not in it has no value anywhere.
+pub type EmptyColumns = ((usize, usize, usize), HashMap<String, f32>);
 
 /// Where each part of each capsule was last drawn.
 type Spots = Rc<RefCell<HashMap<(&'static str, usize), Bounds<Pixels>>>>;
