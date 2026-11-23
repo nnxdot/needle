@@ -259,6 +259,10 @@ fn heard() -> f64 {
     clock.at(video::host_now_ns()) - clock.output_latency
 }
 
+/// What the player says while the song or the picture waits for the network (DESIGN part 18;
+/// the core's words).
+pub(super) const NO_NETWORK: &str = "No connection. Needle tries again when it is back.";
+
 /// A playing video's state in the window.
 #[derive(Default)]
 pub struct VideoState {
@@ -852,10 +856,12 @@ impl AppView {
                 .filter(|(id, _)| *id == t.id)
                 .map(|(_, line)| line.clone())
                 // No network for long (DESIGN part 18, point 5): the frame stays, these words
-                // under it, and the picture comes back by itself.
+                // under it, and the picture comes back by itself (once: when the sound waits
+                // too, the line is under the song's name).
                 .or_else(|| {
-                    (self.video.offline.as_deref() == Some(t.id.as_str()))
-                        .then(|| "No connection. Needle tries again when it is back.".to_string())
+                    (self.video.offline.as_deref() == Some(t.id.as_str())
+                        && !self.playback.waiting_for_network)
+                        .then(|| NO_NETWORK.to_string())
                 })
         });
         // The fade into the video begins with its first frame of the core's place (until then

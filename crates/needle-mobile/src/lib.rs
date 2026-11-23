@@ -490,6 +490,13 @@ pub struct Playback {
     /// first frame (and say `picture_state(true)`) before the blend.
     #[uniffi(default = None)]
     pub switch_picture: Option<video::PictureLink>,
+    /// The playing song or video waits for the network (DESIGN part 18): show it (a small
+    /// "Waiting for the network" by the time, not an error). The sound goes on by itself when
+    /// the network is back; `error` says "No connection. Needle tries again when it is back."
+    /// once it has stopped to wait. Say each network change with `set_metered` (it also tells
+    /// the core that the network changed, so it tries again at once).
+    #[uniffi(default = false)]
+    pub waiting_for_network: bool,
 }
 
 #[derive(Clone, Default, uniffi::Record)]
@@ -1253,6 +1260,7 @@ impl Needle {
                 .as_ref()
                 .and_then(needle_core::video::picture_for)
                 .map(Into::into),
+            waiting_for_network: state.waiting_for_network,
         }
     }
 

@@ -209,8 +209,25 @@ pub fn shows_picture(track: &Track) -> bool {
 struct Kept {
     picture: Option<PictureLink>,
     muxed: Option<PictureLink>,
-    /// The app was given a fresh link after it said one was refused: a second refusal is the end.
-    refused_once: bool,
+    /// When the app was last given a fresh link, and the network's change count then.
+    fresh_at: Option<std::time::Instant>,
+    fresh_epoch: u64,
+    /// When the source was last asked for one (also when it could not be reached): the gap.
+    asked_at: Option<std::time::Instant>,
+    /// Fresh links refused at once (see [`REFUSED_AT_ONCE`]), in a row: two is the end.
+    refused_at_once: u32,
+}
+
+/// A fresh picture link refused this soon after it was given, on the same network, did not
+/// work at all; one refused later did work for a while (a new refusal: the network changed).
+const REFUSED_AT_ONCE: std::time::Duration = std::time::Duration::from_secs(30);
+/// The least time between two fresh picture links for one video (DESIGN part 18), in ms.
+static PICTURE_GAP_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(10_000);
+
+/// Tests: a shorter least time between two fresh picture links.
+#[doc(hidden)]
+pub fn set_picture_gap_for_tests(gap: std::time::Duration) {
+    PICTURE_GAP_MS.store(gap.as_millis() as u64, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// The newest picture links, by source and video id.
@@ -248,8 +265,12 @@ pub fn picture_for(track: &Track) -> Option<PictureLink> {
 }
 
 /// A fresh picture link: when the old one expired, or the app says the server refused it
-/// (`refused`). After a refusal one fresh link is asked for; a second refusal is the end, in
-/// plain words (the sound plays on).
+/// (`refused`). Each refusal gets a fresh link (a changed network refuses the old one, and that
+/// may happen more than once for one video: Wi-Fi -> mobile data -> Wi-Fi), never two within
+/// 10 s (it waits). A fresh link refused at once (within 30 s, on the same network) two times in
+/// a row is the end, in plain words (the sound plays on). A request that could not reach the
+/// source (the network is not back yet) is a failed request, not a refusal: nothing is counted,
+/// and the app asks again later. Call it off the main thread.
 pub fn fresh_picture(
     source: &dyn crate::catalogue::Catalogue,
     track: &Track,
@@ -258,15 +279,43 @@ pub fn fresh_picture(
     let Some(key) = video_of(track) else {
         bail!("This is not a music video");
     };
-    if refused {
+    let (wait, at_once) = {
         let mut all = PICTURES.lock().unwrap_or_else(|e| e.into_inner());
         let kept = all.entry(key.clone()).or_default();
-        if kept.refused_once {
+        let epoch = crate::network::epoch();
+        // The link refused was a fresh one given moments ago on this network: it did not work
+        // at all. Else it worked for a while, or the network changed since: a new refusal.
+        let at_once = refused
+            && kept
+                .fresh_at
+                .is_some_and(|at| at.elapsed() < REFUSED_AT_ONCE && kept.fresh_epoch == epoch);
+        if at_once && kept.refused_at_once + 1 >= 2 {
             bail!("The video's picture cannot be shown now; its sound plays on.");
         }
-        kept.refused_once = true;
+        let gap = std::time::Duration::from_millis(
+            PICTURE_GAP_MS.load(std::sync::atomic::Ordering::SeqCst),
+        );
+        let wait = kept
+            .asked_at
+            .map(|at| gap.saturating_sub(at.elapsed()))
+            .unwrap_or_default();
+        kept.asked_at = Some(std::time::Instant::now() + wait);
+        (wait, at_once)
+    };
+    if !wait.is_zero() {
+        std::thread::sleep(wait);
     }
+    // Counted only when the source answered: a request that could not reach it changes nothing.
     let links = source.video(&key.1)?;
+    {
+        let mut all = PICTURES.lock().unwrap_or_else(|e| e.into_inner());
+        let kept = all.entry(key.clone()).or_default();
+        kept.fresh_at = Some(std::time::Instant::now());
+        kept.fresh_epoch = crate::network::epoch();
+        if refused {
+            kept.refused_at_once = if at_once { kept.refused_at_once + 1 } else { 0 };
+        }
+    }
     keep(&key.0, &key.1, &links);
     // The height that plays (DESIGN part 19), else the source's one picture.
     crate::video_quality::picked(&key)

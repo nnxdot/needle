@@ -468,6 +468,8 @@ fn songs_carry_their_cover_link() {
 /// A source whose video gives a new picture link each time it is asked.
 struct Pictures {
     asked: std::sync::atomic::AtomicUsize,
+    /// The network is away: the source cannot be reached.
+    down: std::sync::atomic::AtomicBool,
 }
 
 impl Catalogue for Pictures {
@@ -507,6 +509,9 @@ impl Catalogue for Pictures {
         anyhow::bail!("no")
     }
     fn video(&self, id: &str) -> anyhow::Result<needle_core::video::VideoLinks> {
+        if self.down.load(std::sync::atomic::Ordering::SeqCst) {
+            anyhow::bail!("The connection could not be made");
+        }
         let n = self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         Ok(needle_core::video::VideoLinks {
             id: id.into(),
@@ -567,10 +572,14 @@ fn a_switchs_video_picture_can_be_renewed() {
     // Renewed for the video getting ready (what the bridge's call does with it).
     let source = Pictures {
         asked: Default::default(),
+        down: Default::default(),
     };
     let getting_ready = crate::video::picture_item(&state(&song, Some(&video))).unwrap();
+    needle_core::video::set_picture_gap_for_tests(Duration::from_millis(50));
     let fresh = needle_core::video::fresh_picture(&source, &getting_ready, true).unwrap();
     assert_eq!(fresh.url, "http://127.0.0.1:9/picture-1.mp4");
+    // Fresh links refused at once two times in a row: the end.
+    assert!(needle_core::video::fresh_picture(&source, &getting_ready, true).is_ok());
     assert!(needle_core::video::fresh_picture(&source, &getting_ready, true).is_err());
 }
 
@@ -912,4 +921,41 @@ fn the_video_quality_is_kept_for_the_device() {
     assert_eq!((again.choice, again.low_data), (720, true));
     self::needle(&here).set_video_quality(0).unwrap();
     self::needle(&here).set_low_data_mode(false).unwrap();
+}
+
+/// A video's picture after network changes (DESIGN part 18): a request that cannot reach the
+/// source (the network is not back yet) counts nothing; each refusal after a change gets a
+/// fresh link, more than once for one video; two fresh links refused at once in a row, on the
+/// same network, are the end.
+#[test]
+fn a_picture_comes_back_after_each_network_change() {
+    needle_core::video::set_picture_gap_for_tests(Duration::from_millis(50));
+    let source = Pictures {
+        asked: Default::default(),
+        down: std::sync::atomic::AtomicBool::new(true),
+    };
+    let video = core::video_track(&CatalogueVideo {
+        source: tag("bridge-picture-test"),
+        id: "changes".into(),
+        title: "Video".into(),
+        ..Default::default()
+    });
+    let fresh = |refused| needle_core::video::fresh_picture(&source, &video, refused);
+    // Wi-Fi -> 5G, not back yet: failed requests, not refusals.
+    for _ in 0..3 {
+        assert!(fresh(true).is_err());
+    }
+    source
+        .down
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(fresh(true).unwrap().url, "http://127.0.0.1:9/picture-1.mp4");
+    // 5G -> Wi-Fi -> 5G: the app says each change; each refusal gets a fresh link.
+    needle_core::network::set_metered(false);
+    assert_eq!(fresh(true).unwrap().url, "http://127.0.0.1:9/picture-2.mp4");
+    needle_core::network::set_metered(false);
+    assert_eq!(fresh(true).unwrap().url, "http://127.0.0.1:9/picture-3.mp4");
+    // Refused at once, two times in a row on the same network: the end, in plain words.
+    assert!(fresh(true).is_ok());
+    let end = fresh(true).unwrap_err();
+    assert!(end.to_string().contains("sound plays on"), "{end}");
 }

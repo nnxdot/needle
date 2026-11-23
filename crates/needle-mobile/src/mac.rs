@@ -167,6 +167,10 @@ pub struct MacPlayback {
     /// `Song::artists`); empty: show `artist` as today.
     #[uniffi(default = [])]
     pub artists: Vec<crate::SongArtist>,
+    /// The playing song or video waits for the network (see the phones'
+    /// `Playback::waiting_for_network`).
+    #[uniffi(default = false)]
+    pub waiting_for_network: bool,
 }
 
 /// One song up next.
@@ -944,6 +948,7 @@ impl Needle {
                 .or(track)
                 .map(crate::song_artists)
                 .unwrap_or_default(),
+            waiting_for_network: s.waiting_for_network,
         }
     }
 

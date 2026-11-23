@@ -27,6 +27,12 @@ const STALL: Duration = Duration::from_secs(30);
 /// How long a dropped stream is asked for again, from where it stopped, before playback gives
 /// up: a locked phone's Wi-Fi can sleep for a while, and a train goes through tunnels.
 const GIVE_UP: Duration = Duration::from_secs(5 * 60);
+/// The least time between two fresh links for one song (DESIGN part 18: a changed network
+/// refuses the old link; one fresh link for each refusal, never faster than this).
+#[cfg(not(test))]
+const FRESH_GAP: Duration = Duration::from_secs(10);
+#[cfg(test)]
+const FRESH_GAP: Duration = Duration::from_millis(400);
 
 /// A network error in plain words, without the link: a source's links carry sign-in tokens,
 /// which must not end up on screen or in the log.
@@ -842,18 +848,29 @@ pub fn cache_path(track: &Track) -> Result<PathBuf> {
     cache_path_in(&cache_dir()?, track)
 }
 
+/// The file name of a source song's stream: its id's hash, and the song's file type. A
+/// catalogue source's song (and a music video's sound) is always `.audio`: its type comes with
+/// its link, and the player then writes that type on the song for the chip (`note_format`), so
+/// a name made from it would change while the song downloads, and the stream would no longer
+/// be found (its shape, the whole file, the next play).
 fn file_name(track: &Track) -> Result<(String, String)> {
     let (plugin, id) = track.source().context("Not a streamed song")?;
-    let extension = Some(track.format.to_lowercase())
+    let extension = if crate::catalogue::is_catalogue_track(track) {
+        "audio".to_string()
+    } else {
+        named_type(track).unwrap_or_else(|| "audio".into())
+    };
+    Ok((plugin.to_string(), format!("{}.{extension}", hash_of(&id))))
+}
+
+fn hash_of(id: &str) -> String {
+    blake3::hash(id.as_bytes()).to_hex()[..32].to_string()
+}
+
+/// The song's own file type, as a file name's end.
+fn named_type(track: &Track) -> Option<String> {
+    Some(track.format.to_lowercase())
         .filter(|f| !f.is_empty() && f.chars().all(|c| c.is_ascii_alphanumeric()))
-        .unwrap_or_else(|| "audio".into());
-    Ok((
-        plugin.to_string(),
-        format!(
-            "{}.{extension}",
-            &blake3::hash(id.as_bytes()).to_hex()[..32]
-        ),
-    ))
 }
 
 pub(crate) fn cache_path_in(cache: &Path, track: &Track) -> Result<PathBuf> {
@@ -863,7 +880,21 @@ pub(crate) fn cache_path_in(cache: &Path, track: &Track) -> Result<PathBuf> {
 
 fn kept_path_in(cache: &Path, track: &Track) -> Result<PathBuf> {
     let (plugin, name) = file_name(track)?;
-    Ok(kept_dir(cache).join(plugin).join(name))
+    let path = kept_dir(cache).join(&plugin).join(name);
+    // Kept before catalogue songs were always `.audio`: under its type's name.
+    if !path.is_file()
+        && crate::catalogue::is_catalogue_track(track)
+        && let Some(extension) = named_type(track)
+        && let Some((_, id)) = track.source()
+    {
+        let old = kept_dir(cache)
+            .join(&plugin)
+            .join(format!("{}.{extension}", hash_of(&id)));
+        if old.is_file() {
+            return Ok(old);
+        }
+    }
+    Ok(path)
 }
 
 /// Whether the song's stream holds its player still: a reader waits for a part that has not
@@ -871,6 +902,26 @@ fn kept_path_in(cache: &Path, track: &Track) -> Result<PathBuf> {
 /// not move then, but it is not stuck.
 pub fn waiting(track: &Track) -> bool {
     track.source().is_some() && cache_dir().is_ok_and(|cache| waiting_in(&cache, track))
+}
+
+/// Whether the song's stream is asking again for a part that did not come (a dropped or
+/// stalled connection, a refused link waiting for a fresh one) while someone listens: the
+/// player waits for the network.
+pub fn retrying(track: &Track) -> bool {
+    let Some(target) = cache_dir()
+        .ok()
+        .and_then(|cache| cache_path_in(&cache, track).ok())
+    else {
+        return false;
+    };
+    ACTIVE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&target)
+        .is_some_and(|job| {
+            let progress = job.lock();
+            progress.retrying && progress.readers > 0
+        })
 }
 
 /// Whether the song's stream gave up part way (the server stopped answering for `GIVE_UP`,
@@ -1145,9 +1196,10 @@ impl Download {
                 last = progress.received;
                 quiet = Instant::now();
             }
-            // A download that is asking again after a dropped connection is waited for (it
-            // gives up by itself after `GIVE_UP`).
-            if (quiet.elapsed() > STALL && !progress.retrying) || started.elapsed() > limit {
+            // The download asks again by itself after a dropped or stalled connection, and
+            // gives up after `GIVE_UP` (DESIGN part 18: the player waits at its second): it is
+            // waited for, with a margin in case it never says.
+            if quiet.elapsed() > GIVE_UP + STALL || started.elapsed() > limit {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     "The server stopped sending the song",
@@ -1360,13 +1412,91 @@ fn may_retry(job: &Download, tries: &mut u32, quiet: Instant) -> bool {
     let pause = Duration::from_secs(1 << (*tries).min(4)).min(Duration::from_secs(15));
     *tries += 1;
     let until = Instant::now() + pause;
+    let seen = crate::network::epoch();
     while Instant::now() < until {
         if job.lock().readers == 0 {
             return false;
         }
-        std::thread::sleep(Duration::from_millis(200));
+        // The network came back or changed: ask again at once.
+        if crate::network::epoch() != seen {
+            *tries = 0;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
     true
+}
+
+/// Whether a source that could not give a fresh link is waited for: the network is away (its
+/// request could not connect), and the source did not say its own "no" or "rest".
+fn waits_for_network(error: &anyhow::Error) -> bool {
+    crate::network::seems_down() && source_error(error).is_none()
+}
+
+/// Fresh links for a catalogue source's song (DESIGN part 18): one for each refusal (a changed
+/// network refuses the old link, and that may happen more than once for one song), never two
+/// within [`FRESH_GAP`]; a fresh link refused before any of it came, two times in a row, is the
+/// end.
+struct Fresh {
+    ask: Option<AskAgain>,
+    /// When the last fresh link was asked for.
+    at: Option<Instant>,
+    /// The link in use is fresh, and nothing has come from it yet.
+    unproven: bool,
+    /// Fresh links refused before any of them came, in a row.
+    refused_at_once: u32,
+}
+
+/// Why no fresh link came.
+enum NoFresh {
+    /// The end: say it (two fresh links refused at once, nobody listens).
+    End(anyhow::Error),
+    /// The source could not be asked now (the network may be away, or it rests).
+    NotNow(anyhow::Error),
+}
+
+impl Fresh {
+    /// Ask for a fresh link in place of `link` (`status`: why, when it was refused).
+    fn get(&mut self, job: &Download, status: Option<u16>, link: &mut Link) -> Result<(), NoFresh> {
+        let Some(ask) = &self.ask else {
+            return Err(NoFresh::End(anyhow::anyhow!(
+                "No new link can be asked for"
+            )));
+        };
+        if status.is_some() && self.unproven {
+            self.refused_at_once += 1;
+            if self.refused_at_once >= 2 {
+                return Err(NoFresh::End(anyhow::anyhow!(
+                    "The song's link stopped working, and two new links were refused at once too (the server answered {})",
+                    status.unwrap_or(403)
+                )));
+            }
+        }
+        if let Some(at) = self.at {
+            job.lock().retrying = true;
+            job.changed.notify_all();
+            while at.elapsed() < FRESH_GAP {
+                if job.lock().readers == 0 {
+                    return Err(NoFresh::End(anyhow::anyhow!(
+                        "Nobody is listening any more"
+                    )));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        self.at = Some(Instant::now());
+        let fresh = ask(status).map_err(NoFresh::NotNow)?;
+        web_link(&fresh).map_err(NoFresh::End)?;
+        crate::logfile::info("A stream's link stopped working; the source gave a new one");
+        *link = fresh;
+        self.unproven = true;
+        Ok(())
+    }
+    /// Some of the song came from the link in use.
+    fn came(&mut self) {
+        self.unproven = false;
+        self.refused_at_once = 0;
+    }
 }
 
 /// Download the song into its `.part` file, jumping to where a reader waits when the server
@@ -1380,24 +1510,20 @@ fn may_retry(job: &Download, tries: &mut u32, quiet: Instant) -> bool {
 /// (200) is read whole, as a music server's song is. A music server's link, or one whose source
 /// asked for `open_ended`, is one open request as before.
 fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> {
-    // A catalogue source's link may stop working (it expires, or answers 403): the source is
-    // asked for a new one once, and the song goes on from where it was.
+    // A catalogue source's link may stop working (it expires, or answers 403 after the network
+    // changed): the source is asked for a new one (see `Fresh`), and the song goes on from
+    // where it was.
     let could_ask = again.is_some();
     let mut chunked = could_ask && !link.open_ended;
     // This request's part: two parts' worth when it goes to a reader that jumped (a seek, a
     // switch into the other version, the place looked for by sound: they read on from there, and
     // one request saves a whole wait for the next answer), else one.
     let mut part = chunk();
-    let mut again = again;
-    let mut ask_again = |status: Option<u16>, link: &mut Link| -> Result<bool> {
-        let Some(ask) = again.take() else {
-            return Ok(false);
-        };
-        let fresh = ask(status)?;
-        web_link(&fresh)?;
-        crate::logfile::info("A stream's link stopped working; the source gave a new one");
-        *link = fresh;
-        Ok(true)
+    let mut fresh = Fresh {
+        ask: again,
+        at: None,
+        unproven: false,
+        refused_at_once: 0,
     };
     let expired = |link: &Link| {
         link.expires_at
@@ -1433,7 +1559,18 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
     };
     loop {
         if expired(&link) {
-            ask_again(None, &mut link)?;
+            match fresh.get(job, None, &mut link) {
+                Ok(()) => {}
+                Err(NoFresh::End(error)) => return Err(error),
+                // The network is away: wait and try again (it ends after `GIVE_UP`). A
+                // source's own "no" or "rest" stays its own.
+                Err(NoFresh::NotNow(error)) => {
+                    if waits_for_network(&error) && may_retry(job, &mut tries, quiet) {
+                        continue;
+                    }
+                    return Err(error);
+                }
+            }
         }
         let mut request = client.get(&link.url);
         for (key, value) in &link.headers {
@@ -1460,12 +1597,14 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
         crate::switch::mark(format!("ask {} {range}", test_name(&link.url)));
         let mut response = match request.send() {
             Ok(response) => {
+                crate::network::note_worked();
                 #[cfg(test)]
                 crate::switch::mark(format!("answer {} {range}", test_name(&link.url)));
                 response
             }
             Err(error) => {
                 crate::request_cap::answered(number, "sound", &link.url, &range, None, 0, asked_at);
+                crate::network::note_failed(&error);
                 if may_retry(job, &mut tries, quiet) {
                     crate::logfile::info(format!(
                         "A stream's connection failed ({}); asking again",
@@ -1481,15 +1620,31 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
         if status == reqwest::StatusCode::FORBIDDEN {
             job.lock().forbidden += 1;
         }
-        if status == reqwest::StatusCode::FORBIDDEN && ask_again(Some(403), &mut link)? {
-            continue;
+        if status == reqwest::StatusCode::FORBIDDEN && could_ask {
+            crate::request_cap::answered(
+                number,
+                "sound",
+                &link.url,
+                &range,
+                Some(403),
+                0,
+                asked_at,
+            );
+            match fresh.get(job, Some(403), &mut link) {
+                Ok(()) => continue,
+                Err(NoFresh::End(error)) => return Err(error),
+                // The source could not be asked now because the network is away: wait, and
+                // the next refusal asks again (it ends after `GIVE_UP`). A source's own "no"
+                // or "rest" stays its own.
+                Err(NoFresh::NotNow(error)) => {
+                    if waits_for_network(&error) && may_retry(job, &mut tries, quiet) {
+                        continue;
+                    }
+                    return Err(error);
+                }
+            }
         }
         if !status.is_success() {
-            if could_ask && again.is_none() {
-                bail!(
-                    "The song's link stopped working, and a new one did not work either (the server answered {status})"
-                );
-            }
             bail!("The server answered {status}");
         }
         // Every answer, not just the first: a login or error page must never be kept as
@@ -1549,6 +1704,7 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
                 break;
             }
             (quiet, tries) = (Instant::now(), 0);
+            fresh.came();
             file.write_all(&buffer[..n])?;
             file.flush()?;
             let mut progress = job.lock();
@@ -2115,8 +2271,11 @@ pub fn open_with_links(
         .clone()
         .unwrap_or_else(|| track.format.to_lowercase());
     if streams_as_it_comes(&format) {
-        job.wait(|p| p.total.is_some() || !p.ranges.is_empty(), STALL)
-            .map_err(|e| stream_error(&job, track, e))?;
+        job.wait(
+            |p| p.total.is_some() || !p.ranges.is_empty(),
+            GIVE_UP + STALL,
+        )
+        .map_err(|e| stream_error(&job, track, e))?;
         let total = job.lock().total;
         // A fragmented MP4 starts with its first fragments, not after the whole file, and
         // knows its length, so a seek goes where it should.

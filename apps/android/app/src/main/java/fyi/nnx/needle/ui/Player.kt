@@ -26,6 +26,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import kotlinx.coroutines.launch
 import dev.chrisbanes.haze.hazeSource
@@ -742,6 +743,9 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
             .fillMaxSize()
             .onSizeChanged { tall = it.height.toFloat().coerceAtLeast(1f) }
             .graphicsLayer { translationY = if (dragging) pulled(pull) else shown.value }
+            // Nothing of the player is drawn outside its own room (a fold held as a book: the
+            // backdrop and the glow stopped at the hinge, never over the library).
+            .clipToBounds()
             .clickable(enabled = false) {}
             .pointerInput(Unit) {
                 detectFlick(

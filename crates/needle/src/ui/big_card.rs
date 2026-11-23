@@ -541,7 +541,21 @@ impl AppView {
                                 this.big = false;
                                 cx.notify();
                             })),
-                    ),
+                    )
+                    // The song waits for the network: one quiet line under its name (DESIGN
+                    // part 18), gone when it plays again.
+                    .when(self.playback.waiting_for_network, |el| {
+                        el.child(
+                            div()
+                                .id("big-network-line")
+                                .mt_1()
+                                .min_w_0()
+                                .text_size(px(13.))
+                                .text_color(p.ink_2)
+                                .truncate()
+                                .child(super::video_ui::NO_NETWORK),
+                        )
+                    }),
             )
             .child(
                 div()
