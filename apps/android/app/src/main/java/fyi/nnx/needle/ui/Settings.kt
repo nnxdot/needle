@@ -91,7 +91,6 @@ import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MotionPhotosOff
-import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.LooksTwo
 import androidx.compose.material.icons.rounded.LooksOne
 import androidx.compose.material.icons.rounded.Looks3
@@ -1234,7 +1233,7 @@ private fun AppearanceSettings(open: (Route) -> Unit) {
         SwitchRow("Vibration", "A light tap on play, pause, and long presses", app.haptics, icon = Icons.Rounded.Vibration) { on -> update { it.copy(haptics = on) } }
     }
     Group("Lyrics") {
-        SwitchRow("Live lyrics", "The line playing is lit and in view", app.liveLyrics, icon = Icons.Rounded.Lyrics) { on -> update { it.copy(liveLyrics = on) } }
+        SwitchRow("Live lyrics", "The line playing is lit and in view", app.liveLyrics, icon = LyricsIcon) { on -> update { it.copy(liveLyrics = on) } }
         Divider()
         SwitchRow("Keep the screen on", "While the lyrics show", app.keepScreenOnLyrics, icon = Icons.Rounded.LightMode) { on -> update { it.copy(keepScreenOnLyrics = on) } }
         Divider()

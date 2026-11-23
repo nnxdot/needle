@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -18,6 +20,7 @@ import fyi.nnx.needle.NeedleApp
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.Modifier
@@ -41,16 +44,21 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * The player's immersive cover (Settings › Appearance › Immersive cover), on a phone: behind
- * all, the player's backdrop (the cover far out of focus under a veil of its colour); over it,
- * the cover itself, sharp, across the top, edge to edge, solid down to half its height and then
- * going out into the backdrop below, with no hard edge. A moving cover beside the songs
- * (cover.mp4, or an animated cover.webp or cover.gif) plays in its place, fading the same way.
+ * The player's immersive cover (Settings › Appearance › Immersive cover): behind all, the
+ * player's backdrop (the cover far out of focus under a veil of its colour); over it, the cover
+ * itself, WHOLE and sharp (PORT-1123 A5): the whole square, never cut and never drawn above
+ * 1.25 times its own pixels, as large as its room lets it be, at the top (centred; at the left
+ * when `sideways`), solid down to half its height and then going out into the backdrop, and,
+ * when it is narrower than its room, going out at its sides too. What runs to the edges beside
+ * it is the soft backdrop, never a stretched cover. The darker strip at the top (the status bar
+ * and the round buttons read on it) runs the room's whole width. A moving cover beside the
+ * songs (cover.mp4, or an animated cover.webp or cover.gif) plays in its place, fading the
+ * same way.
  *
- * On a wide screen the player gives its size: `width` (the player's area left of its pane) and
- * `height` (down to the song's name); `sideways`, the cover fills the left of the player from
- * top to foot instead, solid to half its width and going out into the backdrop at its right.
- * `fadeEnd`: across the top, its last part going out from left to right too (under the pane).
+ * On a wide screen the player gives its room: `width` (the player's area left of its pane) and
+ * `height` (down to the song's name); `sideways`, the room is the left of the player from top to
+ * foot, the cover going out into the backdrop at its right. `fadeEnd`: across the top, a cover as
+ * wide as its room goes out from left to right in its last part too (under the pane).
  */
 @Composable
 fun ImmersiveCover(
@@ -63,73 +71,143 @@ fun ImmersiveCover(
     fadeEnd: Dp = 0.dp,
 ) {
     val video = movingCover(song, animated)
+    val path = song.shownCover
+    // The largest cover there is: the kept artwork file, or a source's link asked at 1200 px.
+    val large = path?.let(::largeCoverLink)
+    var loaded by remember(path) { mutableStateOf<Int?>(null) }
+    val pixels = coverPixels(path) ?: loaded
+    val density = androidx.compose.ui.platform.LocalDensity.current
     BoxWithConstraints(Modifier.fillMaxSize()) {
         PlayerBackdrop(song)
-        // About the top 56 % of the screen, never less than its width: on a tall phone the
-        // picture reaches down behind the title, where it has gone out already.
+        // The room: about the top 56 % of the screen, never less than its width (a phone).
         val tall = when {
             sideways -> maxHeight
             height.isSpecified -> height.coerceIn(0.dp, maxHeight)
             else -> maxOf(maxWidth, maxHeight * 0.56f).coerceAtMost(maxHeight)
         }
         val across = if (width.isSpecified) width.coerceIn(0.dp, maxWidth) else maxWidth
+        // Never above 1.25 times its own pixels (unknown: as large as the room).
+        val sharpest = pixels?.let { with(density) { (it * 1.25f).toDp() } } ?: Dp.Infinity
+        val side by androidx.compose.animation.core.animateDpAsState(minOf(across, tall, sharpest), label = "immersive cover side")
+        // The free area it is centred in: under a pane (fadeEnd) only a cover that fills the area
+        // runs on under it.
+        val free = if (fadeEnd > 0.dp && side < across - fadeEnd) across - fadeEnd else across
+        val narrower = side < free - 1.dp
         val swiped = swipe
-        Box(
-            Modifier
-                .width(across)
-                .height(tall)
-                .then(if (swiped == null) Modifier else Modifier.onSizeChanged { swiped.width = it.width.toFloat().coerceAtLeast(1f) })
-                // Its own layer, so the fade below takes the picture away (DstIn) rather than
-                // painting a colour over it. Swiped sideways over its room in the player, the
-                // picture goes with the finger.
-                .graphicsLayer {
-                    compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
-                    if (swiped != null) {
-                        val shift = swiped.shift
-                        translationX = shift
-                        alpha = 1f - (kotlin.math.abs(shift) / swiped.width).coerceIn(0f, 1f) * 0.9f
+        Box(Modifier.width(across).height(tall)) {
+            Box(
+                Modifier
+                    .offset(x = if (sideways) 0.dp else ((free - side) / 2).coerceAtLeast(0.dp))
+                    .size(side)
+                    .then(if (swiped == null) Modifier else Modifier.onSizeChanged { swiped.width = it.width.toFloat().coerceAtLeast(1f) })
+                    // Its own layer, so the fades below take the picture away (DstIn) rather
+                    // than painting a colour over it. Swiped sideways over its room in the
+                    // player, the picture goes with the finger.
+                    .graphicsLayer {
+                        compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+                        if (swiped != null) {
+                            val shift = swiped.shift
+                            translationX = shift
+                            alpha = 1f - (kotlin.math.abs(shift) / swiped.width).coerceIn(0f, 1f) * 0.9f
+                        }
                     }
-                }
-                .drawWithContent {
-                    drawContent()
-                    drawRect(
-                        if (sideways) Brush.horizontalGradient(0.5f to Color.Black, 1f to Color.Transparent)
-                        else Brush.verticalGradient(0.5f to Color.Black, 1f to Color.Transparent),
-                        blendMode = androidx.compose.ui.graphics.BlendMode.DstIn,
+                    .drawWithContent {
+                        drawContent()
+                        val fadeOut = androidx.compose.ui.graphics.BlendMode.DstIn
+                        drawRect(Brush.verticalGradient(0.5f to Color.Black, 1f to Color.Transparent), blendMode = fadeOut)
+                        when {
+                            sideways -> drawRect(Brush.horizontalGradient(0.5f to Color.Black, 1f to Color.Transparent), blendMode = fadeOut)
+                            // Narrower than its room: its sides go out into the backdrop too.
+                            narrower -> drawRect(Brush.horizontalGradient(0f to Color.Transparent, 0.2f to Color.Black, 0.8f to Color.Black, 1f to Color.Transparent), blendMode = fadeOut)
+                            fadeEnd > 0.dp && size.width > 0f -> {
+                                val from = (1f - fadeEnd.toPx() / size.width).coerceIn(0f, 1f)
+                                drawRect(Brush.horizontalGradient(from to Color.Black, 1f to Color.Transparent), blendMode = fadeOut)
+                            }
+                        }
+                    }
+                    .clipToBounds(),
+            ) {
+                if (path != null) {
+                    AsyncImage(
+                        model = coverRequest(fileUri(path)),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        onSuccess = { if (large == null) loaded = maxOf(it.result.image.width, it.result.image.height) },
+                        modifier = Modifier.fillMaxSize(),
                     )
-                    if (fadeEnd > 0.dp && size.width > 0f) {
-                        val from = (1f - fadeEnd.toPx() / size.width).coerceIn(0f, 1f)
-                        drawRect(
-                            Brush.horizontalGradient(from to Color.Black, 1f to Color.Transparent),
-                            blendMode = androidx.compose.ui.graphics.BlendMode.DstIn,
-                        )
+                    // The large copy over the small one, once it is here (the small one meanwhile).
+                    if (large != null) {
+                        AsyncImage(model = coverRequest(fileUri(large)), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                     }
+                } else {
+                    MadeUpCover(song.album + song.artist)
                 }
-                .clipToBounds(),
-        ) {
-            if (song.shownCover != null) {
-                AsyncImage(
-                    model = coverRequest(fileUri(song.shownCover)),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else {
-                MadeUpCover(song.album + song.artist)
+                // A video fades in its own layer (see Shade.mask).
+                video?.let {
+                    val end = if (!narrower && across > 0.dp) (fadeEnd / side).coerceIn(0f, 1f) else 0f
+                    val shade = when {
+                        sideways -> Shade(Color.Transparent, right = 0f, foot = 0f, mask = 0.5f, maskRight = 0.5f)
+                        narrower -> Shade(Color.Transparent, right = 0f, foot = 0f, mask = 0.5f, maskRight = 0.2f, maskLeft = 0.2f)
+                        else -> Shade(Color.Transparent, right = 0f, foot = 0f, mask = 0.5f, maskRight = end)
+                    }
+                    MovingCover(it, shade, Modifier.fillMaxSize())
+                }
             }
-            // A video fades in its own layer (see Shade.mask).
-            video?.let {
-                val end = if (across > 0.dp) (fadeEnd / across).coerceIn(0f, 1f) else 0f
-                val shade = if (sideways) Shade(Color.Transparent, right = 0f, foot = 0f, maskRight = 0.5f) else Shade(Color.Transparent, right = 0f, foot = 0f, mask = 0.5f, maskRight = end)
-                MovingCover(it, shade, Modifier.fillMaxSize())
-            }
-            // The status bar and the two round buttons read over a bright cover.
+            // The status bar and the two round buttons read over a bright cover: the whole width.
             Box(
                 Modifier.fillMaxWidth().height(if (sideways) 160.dp else tall * 0.24f)
                     .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.32f), Color.Transparent))),
             )
         }
     }
+}
+
+/**
+ * A source's cover link asked at 1200 px when it names a smaller size (YouTube Music's
+ * `…=w544-h544…`), for the large cover; null for a file or a link with no size in it.
+ */
+fun largeCoverLink(link: String): String? = coverLinkAt(link, 1200)
+
+/**
+ * A source's picture link asked at `px` (its longest side) when it names a smaller size
+ * (`=wN-hN`); null when it names none, or one as large already.
+ */
+fun coverLinkAt(link: String, px: Int): String? {
+    if (!link.startsWith("http") || px <= 0) return null
+    val sized = Regex("""=w(\d+)-h(\d+)""").find(link) ?: return null
+    val w = sized.groupValues[1].toIntOrNull() ?: return null
+    val h = sized.groupValues[2].toIntOrNull() ?: return null
+    if (w >= px && h >= px) return null
+    return link.replaceRange(sized.range, "=w$px-h$px")
+}
+
+/** Longest sides of covers already read (a file's header, or the size a link was asked at). */
+private val coverSides = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+/**
+ * A cover's own pixels (its longest side), read once: a file's header (off the main thread),
+ * or the size its large link asks (1200); null while not known, or for a link with no size in
+ * it (then the loaded picture tells).
+ */
+@Composable
+private fun coverPixels(path: String?): Int? {
+    path ?: return null
+    coverSides[path]?.let { return it }
+    val read by produceState<Int?>(null, path) {
+        value = withContext(Dispatchers.IO) {
+            val side = when {
+                largeCoverLink(path) != null -> 1200
+                path.startsWith("http") -> null
+                else -> runCatching {
+                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    android.graphics.BitmapFactory.decodeFile(path, bounds)
+                    maxOf(bounds.outWidth, bounds.outHeight).takeIf { it > 0 }
+                }.getOrNull()
+            }
+            side?.also { coverSides[path] = it }
+        }
+    }
+    return read
 }
 
 /**
@@ -184,7 +262,7 @@ fun MovingCover(path: String, shade: Shade?, modifier: Modifier = Modifier) {
  * see-through instead (the immersive cover going into the backdrop under it); `maskRight`, the
  * same across its right side (the wide player's cover, at the left).
  */
-data class Shade(val tone: Color, val right: Float, val foot: Float, val mask: Float = 0f, val maskRight: Float = 0f)
+data class Shade(val tone: Color, val right: Float, val foot: Float, val mask: Float = 0f, val maskRight: Float = 0f, val maskLeft: Float = 0f)
 
 @Composable
 fun LoopingVideo(path: String, shade: Shade, modifier: Modifier = Modifier, darkTop: Boolean = true) {
@@ -233,7 +311,7 @@ fun LoopingVideo(path: String, shade: Shade, modifier: Modifier = Modifier, dark
             }
             android.widget.FrameLayout(context).apply {
                 // A layer of its own, so the mask (Fades) takes the video away below it.
-                if (shade.mask > 0f || shade.maskRight > 0f) setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
+                if (shade.mask > 0f || shade.maskRight > 0f || shade.maskLeft > 0f) setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
                 addView(video)
                 addView(Fades(context))
             }
@@ -284,6 +362,12 @@ private class Fades(context: android.content.Context) : android.view.View(contex
             val from = h * (1f - shade.mask)
             paint.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN)
             fill(android.graphics.LinearGradient(0f, from, 0f, h, 0xFF000000.toInt(), 0, android.graphics.Shader.TileMode.CLAMP), 0f, from, w, h)
+            paint.xfermode = null
+        }
+        if (shade.maskLeft > 0f) {
+            val to = w * shade.maskLeft
+            paint.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN)
+            fill(android.graphics.LinearGradient(0f, 0f, to, 0f, 0, 0xFF000000.toInt(), android.graphics.Shader.TileMode.CLAMP), 0f, 0f, to, h)
             paint.xfermode = null
         }
         if (shade.maskRight > 0f) {

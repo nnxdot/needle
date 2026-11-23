@@ -27,7 +27,6 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Extension
-import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.RemoveCircleOutline
 import androidx.compose.material.icons.rounded.Star
@@ -408,7 +407,7 @@ fun songsAndLength(songs: List<Song>): String {
  * large, cropped first letter, different for every album (`seed`) and the same every time.
  */
 @Composable
-fun Cover(path: String?, modifier: Modifier = Modifier, shape: Shape = CoverShape, seed: String? = null) {
+fun Cover(path: String?, modifier: Modifier = Modifier, shape: Shape = CoverShape, seed: String? = null, alignment: Alignment = Alignment.Center) {
     Box(
         modifier
             .clip(shape)
@@ -420,6 +419,7 @@ fun Cover(path: String?, modifier: Modifier = Modifier, shape: Shape = CoverShap
                 model = coverRequest(fileUri(path)),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                alignment = alignment,
                 modifier = Modifier.fillMaxSize(),
             )
             !seed.isNullOrBlank() -> MadeUpCover(seed)

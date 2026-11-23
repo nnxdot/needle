@@ -57,6 +57,8 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.heading
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.text.withLink
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.unit.coerceAtMost
 import androidx.compose.foundation.layout.height
@@ -71,7 +73,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -168,6 +169,8 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -302,7 +305,7 @@ private fun MiniPlayerBody(playing: Boolean, song: Song, onOpen: () -> Unit, col
                     val on = pane == kind
                     IconButton(onClick = { Ui.pane.value = if (on) null else kind }, modifier = Modifier.semantics { selected = on }) {
                         Icon(
-                            if (kind == SideKind.Lyrics) Icons.Rounded.Lyrics else Icons.AutoMirrored.Rounded.QueueMusic,
+                            if (kind == SideKind.Lyrics) LyricsIcon else Icons.AutoMirrored.Rounded.QueueMusic,
                             contentDescription = if (kind == SideKind.Lyrics) "Lyrics" else "Up next",
                             tint = if (on) MaterialTheme.colorScheme.primary else LocalContentColor.current,
                         )
@@ -765,6 +768,8 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
         // A press answers at once (part 17): to the video, the still in the picture's room; to
         // the song, its cover, before the core's switch is done.
         val pressed by VideoUi.pressedToVideo
+        // The playing (or coming) video's shape, for its room (A2).
+        val aspect = videoAspect()
         val stageOn = when (pressed) {
             true -> true
             false -> false
@@ -858,7 +863,8 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                     // On under the pane (its glass blurs it) and fading out there, with no hard edge.
                     Behind.AreaTop -> ImmersiveCover(song, animated = moving, swipe = coverSwipe, width = areaWidth + 20.dp + 96.dp, height = pictureTall, fadeEnd = 116.dp)
                     Behind.Left -> ImmersiveCover(song, animated = moving, swipe = coverSwipe, width = pictureWidth, sideways = true)
-                    Behind.Backdrop -> PlayerBackdrop(song, reading = panel != Panel.Cover)
+                    // Under a video, the darker backdrop: the title and the seek bar read on any video.
+                    Behind.Backdrop -> PlayerBackdrop(song, reading = panel != Panel.Cover || stageOn)
                 }
             }
         }
@@ -894,7 +900,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                 }
             }
             // The cover, or in its place the record, the lyrics, or the light: one fades into the other.
-            val stage: @Composable (Alignment) -> Unit = { align ->
+            val stage: @Composable (Alignment, StageShape) -> Unit = { align, videoShape ->
                 AnimatedContent(
                     panel,
                     Modifier.fillMaxSize(),
@@ -909,7 +915,9 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                         // cover lies): the cover and the picture change places with one fade, both ways.
                         Panel.Cover -> androidx.compose.animation.Crossfade(stageOn, animationSpec = tween(VideoUi.fadeMs(still)), label = "video") { video ->
                             when {
-                                video -> VideoStage(song, edge = immersive || pictureOn, modifier = if (immersive) Modifier.bleed(24.dp) else Modifier)
+                                // The whole frame, never cut (A2): a card, or edge to edge from the
+                                // top where it fills the free area's width (tallParts decides).
+                                video -> VideoStage(videoShape, align = if (videoShape == StageShape.Card) align else Alignment.TopStart)
                                 immersive || pictureOn -> SwipeSpace(look.swipeCover, coverSwipe)
                                 bigLook == "record" -> PlayerCover(song, playing, haptics, record = true)
                                 bigLook == "lyrics" -> BigLyrics(song, position, { open(Route.Timing(song.id)) }, { bigHas = it }) { PlayerCover(song, playing, haptics) }
@@ -934,9 +942,9 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                 // Song | Video, under the picture, for an item that has both.
                 Column(Modifier.fillMaxWidth()) {
                     if (hasOther && fyi.nnx.needle.video.VideoClock.offered()) {
-                        Box(Modifier.fillMaxWidth().padding(bottom = 12.dp), contentAlignment = if (size == TitleSize.Wide) Alignment.CenterStart else Alignment.Center) { VersionSwitch() }
+                        Box(Modifier.fillMaxWidth().padding(bottom = 12.dp), contentAlignment = if (size == TitleSize.Wide) Alignment.CenterStart else Alignment.Center) { VersionSwitch(glassTint) }
                     }
-                    SongTitle(song, favorite.takeIf { !song.onComputer() && !notInLibrary }, toggleFavorite, size) { openArtistOf(song, open) }
+                    SongTitle(song, favorite.takeIf { !song.onComputer() && !notInLibrary }, toggleFavorite, size, { openArtistOf(song, open) }) { a -> openSongArtist(song, a, open) }
                 }
             }
             val head: @Composable () -> Unit = {
@@ -947,13 +955,13 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
             }
             val seek: @Composable () -> Unit = {
                 val shape = rememberShape(song)
-                // The format between the times (Settings › Appearance › Player › Song format).
-                val format = if (look.formatChip) song.quality.ifEmpty { song.format } else ""
+                // The quality badge between the times (Settings › Appearance › Player › Song format).
+                val badge = if (look.formatChip) song.qualityBadge() else null
                 // The line of a stop or a failed switch floats in the empty band above the bar
                 // (the bar's own room): it takes no room, so nothing moves when it comes or goes.
                 // A lyric line stays where it is, above it.
                 Box(Modifier.fillMaxWidth()) {
-                    AtPosition { at -> SeekBar(position = at, duration = song.duration, playing = playing, heights = shape, format = format, source = song.source) }
+                    AtPosition { at -> SeekBar(position = at, duration = song.duration, playing = playing, heights = shape, badge = badge, source = song.source) }
                     androidx.compose.animation.AnimatedVisibility(
                         stopped != null,
                         Modifier.align(Alignment.TopCenter).offset(y = (-4).dp),
@@ -999,26 +1007,82 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
             // fits above the song, and under it the song and its controls, no wider than 560 dp
             // and centred (a tablet standing up, an unfolded phone beside its pane). `measure`:
             // where the room above the song ends, for the immersive cover over a wide area.
-            val tallParts: @Composable (Modifier, Boolean) -> Unit = { modifier, measure ->
-                Column(modifier.padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    androidx.compose.animation.AnimatedVisibility(showsHead, Modifier.widthIn(max = 560.dp), enter = comes, exit = goes) { head() }
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .then(if (measure) Modifier.onGloballyPositioned { roomFoot = it.positionInParent().y + it.size.height } else Modifier)
-                            .padding(top = 6.dp, bottom = 14.dp),
-                    ) { stage(Alignment.TopCenter) }
-                    // Where the song and its controls are taller than the room (the largest
-                    // text in a small window), they scroll: the pill of tools is never cut off.
-                    val partsScroll = rememberScrollState()
-                    Column(Modifier.widthIn(max = 560.dp).fillMaxWidth().verticalScroll(partsScroll, enabled = partsScroll.maxValue > 0)) {
-                        androidx.compose.animation.AnimatedVisibility(!showsHead, enter = comes, exit = goes) { title(TitleSize.Phone) }
-                        androidx.compose.animation.AnimatedVisibility(showsLine, enter = comes, exit = goes) { line(false, Modifier.padding(top = 10.dp)) }
-                        Spacer(Modifier.height(6.dp))
-                        seek()
-                        buttons(76.dp)
-                        pill(Modifier.padding(top = 14.dp, bottom = 14.dp))
+            // `slotTop`: how far the cover's room starts under the player's top (the status bar
+            // and the round buttons); `areaW`: the free area's width (the player's, less a pane).
+            //
+            // A video (PORT-1123 A2): the whole frame, never cut. With Immersive cover on, where the
+            // frame at the area's whole width fits above the parts, it goes edge to edge from the
+            // top (under the round buttons) with a short melt at its foot, and the parts follow it
+            // directly (they slide up; the room left is at the foot). Else a card right above the
+            // parts, under the round buttons, centred: no empty band between it and the parts.
+            val tallParts: @Composable (Modifier, Boolean, Dp, Dp) -> Unit = { modifier, measure, slotTop, areaW ->
+                val partsScroll = rememberScrollState()
+                var partsH by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+                var headH by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+                val videoHere = stageOn && panel == Panel.Cover
+                BoxWithConstraints(modifier.padding(horizontal = 24.dp)) {
+                    val room = maxHeight - with(density) { (partsH + headH).toDp() }
+                    // The frame across the whole area, and the part of it under the round buttons.
+                    val edgeTall = areaW / aspect
+                    val under = edgeTall - slotTop
+                    val edgeFits = look.immersiveCover && partsH > 0 && under >= 60.dp && under <= room
+                    val edgeNow = videoHere && edgeFits
+                    // Back to the song: the frame stays where it was while it fades out.
+                    var edgeHeld by remember { mutableStateOf(false) }
+                    LaunchedEffect(edgeNow) {
+                        if (edgeNow) edgeHeld = true
+                        else {
+                            kotlinx.coroutines.delay(VideoUi.fadeMs(still) + 60L)
+                            edgeHeld = false
+                        }
+                    }
+                    val edge = edgeNow || (edgeHeld && edgeFits)
+                    val lift by animateDpAsState(
+                        if (edge) (room - under).coerceAtLeast(0.dp) else 0.dp,
+                        if (still) snap() else spring(dampingRatio = 1f, stiffness = 400f),
+                        label = "parts follow the video",
+                    )
+                    androidx.compose.ui.layout.Layout(
+                        content = {
+                            // Always one child here (an AnimatedVisibility that is gone has none).
+                            Box(Modifier.widthIn(max = 560.dp).onSizeChanged { headH = it.height }) {
+                                androidx.compose.animation.AnimatedVisibility(showsHead && !videoHere, enter = comes, exit = goes) { head() }
+                            }
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .then(if (measure) Modifier.onGloballyPositioned { roomFoot = it.positionInParent().y + it.size.height } else Modifier)
+                                    .then(
+                                        if (edge) Modifier.layout { m, c ->
+                                            // Edge to edge: from the player's top, across the area.
+                                            val p = m.measure(androidx.compose.ui.unit.Constraints.fixed(areaW.roundToPx(), edgeTall.roundToPx()))
+                                            this.layout(c.maxWidth, c.maxHeight) { p.place(-24.dp.roundToPx(), -slotTop.roundToPx()) }
+                                        } else Modifier.padding(top = 6.dp, bottom = 14.dp),
+                                    ),
+                            ) { stage(if (videoHere) Alignment.BottomCenter else Alignment.TopCenter, if (edge) StageShape.Edge else StageShape.Card) }
+                            // Where the song and its controls are taller than the room (the largest
+                            // text in a small window), they scroll: the pill of tools is never cut off.
+                            Column(Modifier.widthIn(max = 560.dp).fillMaxWidth().onSizeChanged { partsH = it.height }.verticalScroll(partsScroll, enabled = partsScroll.maxValue > 0)) {
+                                androidx.compose.animation.AnimatedVisibility(!showsHead || videoHere, enter = comes, exit = goes) { title(TitleSize.Phone) }
+                                androidx.compose.animation.AnimatedVisibility(showsLine, enter = comes, exit = goes) { line(false, Modifier.padding(top = 10.dp)) }
+                                Spacer(Modifier.height(6.dp))
+                                seek()
+                                buttons(76.dp)
+                                pill(Modifier.padding(top = 14.dp, bottom = 14.dp))
+                            }
+                        },
+                    ) { parts, c ->
+                        val loose = c.copy(minWidth = 0, minHeight = 0)
+                        val headP = parts[0].measure(loose)
+                        val partsP = parts[2].measure(loose.copy(maxHeight = (c.maxHeight - headP.height).coerceAtLeast(0)))
+                        val slotH = (c.maxHeight - headP.height - partsP.height).coerceAtLeast(0)
+                        val slotP = parts[1].measure(androidx.compose.ui.unit.Constraints.fixed(c.maxWidth, slotH))
+                        this.layout(c.maxWidth, c.maxHeight) {
+                            headP.place((c.maxWidth - headP.width) / 2, 0)
+                            slotP.place(0, headP.height)
+                            // Read here only: the slide moves the parts, nothing is composed again.
+                            partsP.place((c.maxWidth - partsP.width) / 2, headP.height + slotH - lift.roundToPx())
+                        }
                     }
                 }
             }
@@ -1026,8 +1090,9 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
             Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.displayCutout.only(androidx.compose.foundation.layout.WindowInsetsSides.Horizontal))) {
                 when (layout) {
                     PlayerLayout.Tall -> Column(Modifier.fillMaxSize()) {
-                        topBar {}
-                        tallParts(Modifier.weight(1f).fillMaxWidth(), false)
+                        // Over an edge-to-edge video under them.
+                        Box(Modifier.zIndex(1f)) { topBar {} }
+                        tallParts(Modifier.weight(1f).fillMaxWidth(), false, statusTop + 52.dp, wideWidth)
                     }
                     PlayerLayout.Short -> Column(Modifier.fillMaxSize()) {
                         topBar {}
@@ -1038,7 +1103,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                                 Modifier.weight(1f).align(Alignment.CenterHorizontally).widthIn(max = 640.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
                                 verticalArrangement = Arrangement.Center,
                             ) {
-                                if (panel != Panel.Cover) Box(Modifier.fillMaxWidth().height(240.dp)) { stage(Alignment.Center) }
+                                if (panel != Panel.Cover) Box(Modifier.fillMaxWidth().height(240.dp)) { stage(Alignment.Center, StageShape.Card) }
                                 title(TitleSize.Compact)
                                 if (showsLine) line(false, Modifier.padding(top = 6.dp))
                                 seek()
@@ -1052,7 +1117,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                         // A phone on its side: the cover (or what takes its place) at the left,
                         // the song and its controls at the right, scrolled if they do not fit.
                         Row(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(36.dp)) {
-                            Box(Modifier.weight(1f).fillMaxHeight().padding(bottom = 12.dp), contentAlignment = Alignment.Center) { stage(Alignment.Center) }
+                            Box(Modifier.weight(1f).fillMaxHeight().padding(bottom = 12.dp), contentAlignment = Alignment.Center) { stage(Alignment.Center, StageShape.Card) }
                             Box(Modifier.width((wideWidth * 0.48f).coerceAtMost(520.dp)).fillMaxHeight(), contentAlignment = Alignment.Center) {
                                 CompositionLocalProvider(LocalCompactPlayer provides true) {
                                     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
@@ -1081,7 +1146,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                             Box(
                                 Modifier.fillMaxWidth().height((crease.top - top - 12.dp).coerceAtLeast(80.dp)),
                                 contentAlignment = Alignment.Center,
-                            ) { stage(Alignment.Center) }
+                            ) { stage(Alignment.Center, StageShape.Card) }
                             Spacer(Modifier.height(crease.bottom - crease.top + 24.dp))
                             CompositionLocalProvider(LocalCompactPlayer provides true) {
                                 Column(
@@ -1113,7 +1178,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                                 if (!tallArea) {
                                     val lyricsOn = paneShown && paneTab == SideKind.Lyrics
                                     val queueOn = paneShown && paneTab == SideKind.Queue
-                                    GlassRound(Icons.Rounded.Lyrics, "Lyrics", glassTint, on = lyricsOn, state = if (lyricsOn) "Showing" else "Hidden") { showPane(SideKind.Lyrics) }
+                                    GlassRound(LyricsIcon, "Lyrics", glassTint, on = lyricsOn, state = if (lyricsOn) "Showing" else "Hidden") { showPane(SideKind.Lyrics) }
                                     GlassRound(Icons.AutoMirrored.Rounded.QueueMusic, "Up next", glassTint, on = queueOn, state = if (queueOn) "Showing" else "Hidden") { showPane(SideKind.Queue) }
                                 }
                             }
@@ -1128,7 +1193,9 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                             ) { tallNow ->
                                 if (tallNow) {
                                     // Taller than wide: the phone's layout at the area's width.
-                                    tallParts(Modifier.fillMaxSize(), pictureOn)
+                                    // An edge-to-edge video only with the pane closed: beside the
+                                    // pane it is a card (it would end in a hard edge there).
+                                    tallParts(Modifier.fillMaxSize(), pictureOn, statusTop + WideTop, if (paneShown) 0.dp else wideWidth)
                                 } else {
                                     // Side by side. The card: as large as 62 % of the player's height
                                     // and 46 % of its area allow, centred from top to foot; it grows
@@ -1141,9 +1208,9 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                                     )
                                     val left = if (pictureOn) (pictureWidth - leftInset).coerceAtLeast(0.dp) else cardSide + 48.dp
                                     Row(Modifier.fillMaxSize()) {
-                                        Box(Modifier.width(left).fillMaxHeight().padding(start = if (pictureOn) 0.dp else 48.dp), contentAlignment = Alignment.Center) {
-                                            if (pictureOn) stage(Alignment.Center)
-                                            else Box(Modifier.width(cardSide).fillMaxHeight()) { stage(Alignment.Center) }
+                                        Box(Modifier.width(left).fillMaxHeight().padding(start = if (pictureOn && !stageOn) 0.dp else 48.dp), contentAlignment = Alignment.Center) {
+                                            if (pictureOn) stage(Alignment.Center, StageShape.Card)
+                                            else Box(Modifier.width(cardSide).fillMaxHeight()) { stage(Alignment.Center, StageShape.Card) }
                                         }
                                         // The song and its controls, one group centred in the rest, no
                                         // wider than 560 dp; clear of the speaker's pill at the foot.
@@ -1302,7 +1369,7 @@ private enum class TitleSize { Phone, Compact, Wide, Centered }
  * reads it whole).
  */
 @Composable
-private fun SongTitle(song: Song, favorite: Boolean?, toggleFavorite: () -> Unit, size: TitleSize, onArtist: () -> Unit) {
+private fun SongTitle(song: Song, favorite: Boolean?, toggleFavorite: () -> Unit, size: TitleSize, onArtist: () -> Unit, onArtistNamed: (fyi.nnx.needle.core.SongArtist) -> Unit = {}) {
     val centered = size == TitleSize.Centered
     val titleStyle = when (size) {
         TitleSize.Phone -> MaterialTheme.typography.headlineMedium.copy(fontSize = 30.sp, lineHeight = 36.sp)
@@ -1339,7 +1406,26 @@ private fun SongTitle(song: Song, favorite: Boolean?, toggleFavorite: () -> Unit
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.semantics { heading() },
             )
-            Text(
+            // Several artists on one song are separate artists (the core's list, A10): each name
+            // its own link, on the one line.
+            val several = song.artists.size >= 2 && !song.onComputer()
+            if (several) {
+                val names = song.artists
+                Text(
+                    androidx.compose.ui.text.buildAnnotatedString {
+                        names.forEachIndexed { i, a ->
+                            if (i > 0) append(", ")
+                            withLink(androidx.compose.ui.text.LinkAnnotation.Clickable("artist-$i") { onArtistNamed(a) }) { append(a.name) }
+                        }
+                    },
+                    style = artistStyle,
+                    color = Color.White.copy(alpha = 0.72f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = if (centered) androidx.compose.ui.text.style.TextAlign.Center else null,
+                    modifier = Modifier.heightIn(min = if (LocalCompactPlayer.current) 36.dp else 40.dp).wrapContentHeight(Alignment.CenterVertically),
+                )
+            } else Text(
                 song.artist,
                 style = artistStyle,
                 color = Color.White.copy(alpha = 0.72f),
@@ -1694,7 +1780,7 @@ private fun ToolsPill(
             .glass(shape, cover = cover, shadow = 14.dp, solid = PlayerGlassSolid, fill = PlayerGlassFill),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        PillCell(Icons.Rounded.Lyrics, "Lyrics", lyrics, if (lyrics) "Showing" else "Hidden", onLyrics)
+        PillCell(LyricsIcon, "Lyrics", lyrics, if (lyrics) "Showing" else "Hidden", onLyrics)
         PillCell(Icons.AutoMirrored.Rounded.QueueMusic, "Up next", upNext, null, onUpNext)
         PillCell(Icons.Rounded.Cast, "Play on", playOn, null, onPlayOn)
         PillCell(if (sleep) Icons.Rounded.Bedtime else Icons.Outlined.Bedtime, "Sleep timer", sleep, if (sleep) "On" else "Off", onSleep)
@@ -1773,39 +1859,76 @@ private fun PlayerPane(
 }
 
 /**
- * A row of choices as one pill, the chosen one filled in the accent (the pane's tabs, More's
- * looks, Song | Video). `after`: a small mark after a choice's name (the switch's breathing dot).
+ * A row of choices as one pill (the pane's tabs, More's looks, Song | Video): the chosen one is
+ * a filled pill in the accent that SLIDES to the next choice (0.2 s; none with Reduce motion,
+ * none when it first shows), one family with the Windows switch. `icons`: a small icon before
+ * each name. `holder`: the pill's own surface (Song | Video: Needle's glass on the backdrop);
+ * by default a quiet dark well, for a row that already sits on glass (no glass on glass).
+ * `after`: a small mark after a choice's name (the switch's breathing dot).
  */
 @Composable
-internal fun Segments(options: List<String>, selected: Int, height: Dp, modifier: Modifier = Modifier, after: @Composable (Int) -> Unit = {}, onSelect: (Int) -> Unit) {
+internal fun Segments(
+    options: List<String>,
+    selected: Int,
+    height: Dp,
+    modifier: Modifier = Modifier,
+    icons: List<ImageVector>? = null,
+    holder: Modifier? = null,
+    after: @Composable (Int) -> Unit = {},
+    onSelect: (Int) -> Unit,
+) {
+    val count = options.size.coerceAtLeast(1)
+    val reduce = reduceMotion()
+    val accent = MaterialTheme.colorScheme.primary
+    // Where the pill stands, in choices (0 = the first); read only where it is drawn.
+    val at by animateFloatAsState(
+        selected.coerceIn(0, count - 1).toFloat(),
+        if (reduce) snap() else tween(200, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        label = "segment pill",
+    )
     Row(
         modifier
             .fillMaxWidth()
-            .clip(CircleShape)
-            .background(Color.Black.copy(alpha = 0.2f))
+            .then(holder ?: Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.2f)))
             .padding(3.dp)
+            .drawBehind {
+                if (selected in options.indices) {
+                    val part = size.width / count
+                    drawRoundRect(
+                        accent,
+                        topLeft = androidx.compose.ui.geometry.Offset(part * at, 0f),
+                        size = androidx.compose.ui.geometry.Size(part, size.height),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.height / 2f),
+                    )
+                }
+            }
             .selectableGroup(),
     ) {
         options.forEachIndexed { i, label ->
             val on = i == selected
-            val fill by animateColorAsState(if (on) MaterialTheme.colorScheme.primary else Color.Transparent, label = "segment")
+            val ink by animateColorAsState(
+                if (on) MaterialTheme.colorScheme.onPrimary else Color.White.copy(alpha = 0.7f),
+                if (reduce) snap() else tween(200),
+                label = "segment ink",
+            )
             Box(
                 Modifier
                     .weight(1f)
                     .heightIn(min = height)
                     .clip(CircleShape)
-                    .background(fill)
                     .selectable(selected = on, role = androidx.compose.ui.semantics.Role.Tab) { onSelect(i) },
                 contentAlignment = Alignment.Center,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    icons?.getOrNull(i)?.let { Icon(it, contentDescription = null, tint = ink, modifier = Modifier.padding(start = 2.dp).size(16.dp)) }
                     Text(
                         label,
                         style = MaterialTheme.typography.labelLarge,
-                        color = if (on) MaterialTheme.colorScheme.onPrimary else Color.White.copy(alpha = 0.7f),
+                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
+                        color = ink,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(start = 6.dp, end = 2.dp),
+                        modifier = Modifier.padding(start = if (icons == null) 6.dp else 0.dp, end = 2.dp),
                     )
                     after(i)
                 }
@@ -1962,7 +2085,13 @@ private fun PlayerMoreSheet(
                     val album = song.album.ifBlank { "Unknown album" }
                     val artist = song.artist.ifBlank { "Unknown artist" }
                     MorePill(Icons.Rounded.Album, album, "Go to the album, $album", Modifier.weight(1f)) { act { openAlbumOf(song, open) } }
-                    MorePill(Icons.Rounded.Person, artist, "Go to the artist, $artist", Modifier.weight(1f)) { act { openArtistOf(song, open) } }
+                    if (song.artists.size < 2) MorePill(Icons.Rounded.Person, artist, "Go to the artist, $artist", Modifier.weight(1f)) { act { openArtistOf(song, open) } }
+                }
+                // Several artists: each its own way to its page (A10).
+                if (song.artists.size >= 2) {
+                    Row(Modifier.fillMaxWidth().padding(top = 8.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        song.artists.forEach { a -> MorePill(Icons.Rounded.Person, a.name, "Go to the artist, ${a.name}", Modifier.widthIn(max = 220.dp)) { act { openSongArtist(song, a, open) } } }
+                    }
                 }
             }
         }
@@ -1971,7 +2100,9 @@ private fun PlayerMoreSheet(
         if (mine) {
             Box(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 4.dp).height(1.dp).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.13f)))
             SongFileRows(song, { then, work -> act(then, work) }) { icon, label, click -> MoreRow({ Icon(icon, contentDescription = null) }, label, onClick = click) }
-            if (!outside) MoreRow({ Icon(Icons.Rounded.Lyrics, contentDescription = null) }, "Time the lyrics", rest = restNote(Tool.TimingEditor)) { act { open(Route.Timing(song.id)) } }
+            // Every song (a server's, a source's, Apple Music's, in the library or not: A8): the
+            // core saves to whose lyrics show (`Lyrics.belongs_to`).
+            MoreRow({ Icon(LyricsIcon, contentDescription = null) }, "Time the lyrics", rest = restNote(Tool.TimingEditor)) { act { open(Route.Timing(song.id)) } }
             // A video's own page on its source.
             if (video) song.source?.let { s -> openIn(s.name, song.webUrl) }?.let { (label, url) ->
                 MoreRow({ Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null) }, label) { act { openInBrowser(url) } }
@@ -2493,7 +2624,7 @@ private fun OnComputerChip(modifier: Modifier = Modifier) {
  * the song moves only when it lets go.
  */
 @Composable
-private fun SeekBar(position: Double, duration: Double, playing: Boolean, heights: List<Float> = emptyList(), format: String = "", source: fyi.nnx.needle.core.SongSource? = null) {
+private fun SeekBar(position: Double, duration: Double, playing: Boolean, heights: List<Float> = emptyList(), badge: QualityBadge? = null, source: fyi.nnx.needle.core.SongSource? = null) {
     var held by remember { mutableStateOf<Float?>(null) }
     val length = duration.coerceAtLeast(1.0).toFloat()
     // A length not known (a source that does not say, until its player does): no time and no
@@ -2558,7 +2689,8 @@ private fun SeekBar(position: Double, duration: Double, playing: Boolean, height
             // What has played is in the accent.
             val accent = MaterialTheme.colorScheme.primary
             val style = seekStyle()
-            if (held == null && !focused || heights.isNotEmpty()) {
+            // The Shape style keeps its bars while held too (its waiting form while not known: A9).
+            if (held == null && !focused || style == SeekStyle.Shape) {
                 ProgressLine(shown, playing, accent, Color.White.copy(alpha = 0.24f), heights = heights)
                 // A line (thin or thick) has a small white handle where the song is.
                 if (!unknown && (style == SeekStyle.Line || style == SeekStyle.Thick)) {
@@ -2573,7 +2705,7 @@ private fun SeekBar(position: Double, duration: Double, playing: Boolean, height
                 Box(Modifier.fillMaxWidth(shown).height(thickness).clip(CircleShape).background(accent))
             }
         }
-        // The two times, and between them the song's format ("FLAC 24/48") in the same faint
+        // The two times, and between them the quality badge ("Lossless") in the same faint
         // letters. Close under the bar, which they belong to.
         Row(
             Modifier.fillMaxWidth().offset(y = (-6).dp),
@@ -2584,12 +2716,12 @@ private fun SeekBar(position: Double, duration: Double, playing: Boolean, height
             Spacer(Modifier.weight(1f))
             // Where the song is from (its mark, beside the format), and the format.
             val mark = source?.takeIf { marksOn() }
-            if (format.isNotBlank() || mark != null) {
+            if (badge != null || mark != null) {
                 // Its own width (at most a third of the line), centred by the two spacers, so
                 // the times stay at the two ends.
                 Row(Modifier.padding(horizontal = 8.dp).widthIn(max = 220.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     if (mark != null) SourceMark(mark, 13.dp, tint = faint)
-                    if (format.isNotBlank()) Text(format, style = MaterialTheme.typography.labelMedium, color = faint, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    if (badge != null) QualityBadgeText(badge, faint, Modifier.weight(1f, fill = false))
                 }
                 Spacer(Modifier.weight(1f))
             }

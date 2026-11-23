@@ -309,7 +309,7 @@ private fun RecentCover(r: RecentSearch, size: Dp) {
             Modifier.size(size).clip(SmallCoverShape).background(MaterialTheme.colorScheme.surfaceContainerHigh),
             contentAlignment = Alignment.Center,
         ) { Icon(Icons.Rounded.History, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(size * 0.5f)) }
-        artist != null -> Cover(photo ?: artist.artwork, Modifier.size(size), artistShape(), seed = artist.name)
+        artist != null -> Cover(photo ?: artist.artwork, Modifier.size(size), artistShape(), seed = artist.name, alignment = ArtistFace)
         r.album != null -> Cover(r.album!!.artwork, Modifier.size(size), SmallCoverShape, seed = r.album!!.title + r.album!!.artist)
         else -> Cover(r.song?.artwork, Modifier.size(size), SmallCoverShape, seed = r.song?.album + r.song?.artist)
     }

@@ -49,9 +49,21 @@ object VideoShow {
     private var playback: Playback? = null
     /** The picture whose failure is shown (it is not started again for that link). */
     private var failedUrl: String? = null
-    /** The last frame, kept while the picture is away (the background), by its link. */
-    var kept: Pair<String, Bitmap>? = null
+    /** A frame kept: its link, the picture, and the clock's place it shows (as heard). */
+    class Kept(val url: String, val bitmap: Bitmap, val at: Double)
+
+    /**
+     * The last frame, kept while the picture is away (the background, the player closed, the
+     * engine resting or freed, the way back to the song), by its link and place: paused, the
+     * screen shows that exact frame until the video plays again (PORT-1123 A3).
+     */
+    var kept: Kept? = null
         private set
+
+    private fun keep(e: PictureEngine) {
+        val url = e.urls.firstOrNull() ?: return
+        e.lastFrame()?.let { kept = Kept(url, it, VideoClock.heard()) }
+    }
     /** The item whose picture the core was told is ready (or will not show). */
     private var told: String? = null
     /** Since when a picture was wanted that no screen holds a place for. */
@@ -81,7 +93,7 @@ object VideoShow {
         if (engine != null) _shown.value = _shown.value.copy(drawn = false)
         // The last view goes (the player closed, after its motion): its last frame is kept, to
         // stand in the picture's place when the player opens again, until a live frame is drawn.
-        if (views.isEmpty()) engine?.let { e -> e.lastFrame()?.let { b -> e.urls.firstOrNull()?.let { kept = it to b } } }
+        if (views.isEmpty()) engine?.let(::keep)
         engine?.attach(views.lastOrNull())
         decide()
     }
@@ -127,6 +139,7 @@ object VideoShow {
     private val parkEnd = Runnable {
         val e = engine ?: return@Runnable
         if (e.parked) {
+            // The frame it rested on stays (kept when the player closed): nothing new to copy.
             e.release()
             engine = null
             _shown.value = Shown()
@@ -160,7 +173,7 @@ object VideoShow {
                 leaving = Runnable {
                     leaving = null
                     if (engine === running) {
-                        running.lastFrame()?.let { bitmap -> running.urls.firstOrNull()?.let { kept = it to bitmap } }
+                        keep(running)
                         views.forEach { it.alpha = 0f; it.visibility = android.view.View.INVISIBLE }
                         running.release()
                         engine = null
@@ -186,7 +199,7 @@ object VideoShow {
         } else if (running != null && (!held || link == null || !same)) {
             main.removeCallbacks(parkEnd)
             val t0 = System.nanoTime()
-            running.lastFrame()?.let { bitmap -> running.urls.firstOrNull()?.let { kept = it to bitmap } }
+            keep(running)
             val t1 = System.nanoTime()
             PictureEngine.note("main thread: last frame copy ${(t1 - t0) / 1_000_000} ms")
             // Hidden at once, before the next frame is drawn: a view whose player let go shows

@@ -144,7 +144,7 @@ fun ArtistRow(artist: Artist, place: Place, open: (Route) -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(rows.gap),
     ) {
-        Cover(photo ?: artist.artwork, Modifier.size(rows.cover), artistShape(), seed = artist.name)
+        Cover(photo ?: artist.artwork, Modifier.size(rows.cover), artistShape(), seed = artist.name, alignment = ArtistFace)
         Column(Modifier.weight(1f).padding(vertical = if (rows.height < 56.dp) 4.dp else 8.dp)) {
             Text(artist.name.ifBlank { "Unknown artist" }, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
