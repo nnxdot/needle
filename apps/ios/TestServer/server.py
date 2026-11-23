@@ -166,8 +166,8 @@ def picture_link(vid):
 
 
 # The offer view's long texts (an old Android report: texts broken before Add).
-PLUGIN2_TOML = PLUGIN_TOML.replace('id = "harbour-tunes"', 'id = "offer-test"').replace('name = "Harbour Tunes"', 'name = "YouTube Music (unofficial)"')     .replace('author = "Needle tests"', 'author = "Independent (not YouTube or Google)"').replace('permissions = ["network"]', 'permissions = ["files", "network"]')
-LIST2 = dict(LIST, id="offer-test", name="YouTube Music (unofficial)", author="Independent (not YouTube or Google)", permissions=["files", "network"],
+PLUGIN2_TOML = PLUGIN_TOML.replace('id = "harbour-tunes"', 'id = "offer-test"').replace('name = "Harbour Tunes"', 'name = "YouTube Music"')     .replace('author = "Needle tests"', 'author = "Independent (not YouTube or Google)"').replace('permissions = ["network"]', 'permissions = ["files", "network"]')
+LIST2 = dict(LIST, id="offer-test", name="YouTube Music", author="Independent (not YouTube or Google)", permissions=["files", "network"],
              heavy=True, files=[{"path": "plugin.toml", "sha256": sha(PLUGIN2_TOML)}, {"path": "main.js", "sha256": sha(PLUGIN_JS)}])
 
 

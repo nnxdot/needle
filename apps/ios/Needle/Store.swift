@@ -308,11 +308,10 @@ final class Store {
             #endif
         }
         network.pathUpdateHandler = { [weak self] path in
-            // DESIGN part 18: the picture reader hears it here. When the core names its call for
-            // "the network is back / has changed" (core-network-1127), it is one line here:
-            // `if change == .back || change == .changed { <the core's call> }`.
-            let change = NetworkWatch.shared.seen(path)
-            _ = change
+            // DESIGN part 18: the picture reader hears a change here. `set_metered` below is said
+            // at every path change, also when a path comes back: it is the core's "the network
+            // changed" too, and the core tries the sound again at once.
+            NetworkWatch.shared.seen(path)
             let costly = path.isExpensive || path.usesInterfaceType(.cellular)
             // Low Data Mode counts too, for the core's own background lookups.
             let metered = costly || path.isConstrained
