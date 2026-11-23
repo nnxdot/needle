@@ -566,7 +566,7 @@ struct VideoLayer: NSViewRepresentable {
 // MARK: - Video glow
 
 extension VideoShow {
-    /// Settings › Appearance › Video glow (the app's own setting, off at the start).
+    /// Settings › Appearance › Video glow (the app's own setting, on at the start).
     nonisolated static let glowKey = "video-glow"
 
     /// A small, soft copy of the frame shown now (nil with no live picture).
@@ -582,7 +582,7 @@ extension VideoShow {
 /// bands, no rays. With Reduce motion it stays still on one frame.
 struct VideoGlow: View {
     private var store: Store { .shared }
-    @AppStorage(VideoShow.glowKey) private var on = false
+    @AppStorage(VideoShow.glowKey) private var on = true
     @State private var frames: [GlowFrame] = []
     @State private var count = 0
 
