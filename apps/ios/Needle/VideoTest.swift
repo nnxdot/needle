@@ -158,6 +158,7 @@ final class VideoTest {
         case "lists": await lists()
         case "port": await port()
         case "faults": await faults()
+        case "network": await network()
         default: await phone()
         }
         phase = "video: done"
@@ -465,6 +466,61 @@ final class VideoTest {
         await wait(6)
         _ = await ask("scroll-to-videos", until: { false }, limit: 8)
         await shot("video-artist-page-videos")
+    }
+
+    // MARK: The network goes away or changes (DESIGN part 18): the picture side
+
+    /// The test server's faults, picture only (the sound plays on from the same server): the
+    /// line cut, a stall, no network for 30 s, a changed network twice (old links refused).
+    /// After each: the same item and the same engine, the live frame back at the clock.
+    private func network() async {
+        guard let store else { return }
+        await openPlayer(false)
+        await playVideo("hv3")
+        await openPlayer(true)
+        for _ in 0..<160 where !VideoShow.shared.live(store.playback) { await wait(0.25) }
+        await wait(3)
+        let item = store.playback?.current?.id
+        let engine = VideoShow.shared.engineID
+        VideoTimes.shared.note("network: start, live \(VideoShow.shared.live(store.playback)), engine \(engine != nil)")
+        func back(_ name: String) async {
+            let began = CACurrentMediaTime()
+            var near = false
+            for _ in 0..<120 {
+                if VideoShow.shared.live(store.playback), let d = VideoShow.shared.engineDrift, abs(d) < 0.1 { near = true; break }
+                await wait(0.25)
+            }
+            VideoTimes.shared.note(String(format: "%@: back %@ in %.1f s, same item %@, same engine %@, playing %@, line \"%@\", drift %ld ms",
+                                          name, "\(near)", CACurrentMediaTime() - began, "\(store.playback?.current?.id == item)",
+                                          "\(VideoShow.shared.engineID == engine)", "\(store.playback?.playing == true)",
+                                          VideoShow.shared.line ?? "none", Int((VideoShow.shared.engineDrift ?? 9) * 1000)))
+        }
+        func fault(_ name: String, _ on: String, _ off: String, seconds: Double) async {
+            let asked = await pictureRequests()
+            step("network: " + name)
+            await mode(on)
+            await wait(seconds)
+            let during = await pictureRequests() - asked
+            await mode(off)
+            VideoTimes.shared.note("\(name): \(during) picture requests in \(Int(seconds)) s, line then \"\(VideoShow.shared.line ?? "none")\"")
+            await back(name)
+            await wait(4)
+        }
+        await fault("line cut", "drop=1", "drop=0", seconds: 10)
+        await fault("stall", "stall=1", "stall=0", seconds: 15)
+        await fault("no network 30 s", "down=1", "down=0", seconds: 30)
+        // Wi-Fi -> mobile data -> Wi-Fi: every link given so far is refused, twice, 20 s apart.
+        let fresh = PictureCount.now.fresh
+        step("network: moved")
+        await mode("moved=1")
+        await wait(12)
+        await back("changed network")
+        await wait(8)
+        await mode("moved=1")
+        await wait(12)
+        await back("changed network again")
+        VideoTimes.shared.note("changed network twice: fresh links \(PictureCount.now.fresh - fresh), refusals \(PictureCount.now.refusals)")
+        await openPlayer(false)
     }
 
     // MARK: Faults: refused links, a broken server
