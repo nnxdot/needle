@@ -94,6 +94,8 @@ final class VideoShow {
         self.core = core
         VideoLog.core = core
         offered = true
+        // "Video glow" is on at the start; a listener who turned it off keeps that.
+        UserDefaults.standard.register(defaults: [Self.glowKey: true])
         checkFactsAllowed()
         Task.detached {
             core.setVideoShape(shape: "apart")
@@ -257,7 +259,7 @@ final class VideoShow {
         store?.message = "Video facts copied"
     }
 
-    /// "Video glow" (Settings › Appearance › The player): a soft, slow, blurred copy of the
+    /// "Video glow" (Settings › Appearance › The player; on at the start): a soft, slow, blurred copy of the
     /// playing video behind the player, from small frames made away from the main thread.
     static let glowKey = "videoGlow"
     private(set) var glow: UIImage?

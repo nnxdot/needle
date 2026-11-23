@@ -180,7 +180,7 @@ struct AppearanceView: View {
         }
     }
 
-    @AppStorage(VideoShow.glowKey) private var videoGlow = false
+    @AppStorage(VideoShow.glowKey) private var videoGlow = true
 
     private func toggle(_ title: String, _ detail: String, _ icon: String, _ tint: Color, _ key: WritableKeyPath<AppSettings, Bool>) -> some View {
         Toggle(isOn: Binding(get: { store.app[keyPath: key] }, set: { v in store.updateApp { $0[keyPath: key] = v } })) {

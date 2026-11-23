@@ -807,7 +807,7 @@ struct PlayerBackdrop: View {
 
     /// The cover's colour only, no cover (the Video look).
     var plain = false
-    @AppStorage(VideoShow.glowKey) private var glowOn = false
+    @AppStorage(VideoShow.glowKey) private var glowOn = true
 
     init(song: Song?, seed: String, plain: Bool = false) {
         self.song = song
