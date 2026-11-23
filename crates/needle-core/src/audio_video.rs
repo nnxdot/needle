@@ -52,7 +52,7 @@ pub(super) struct ClockState {
     #[cfg(test)]
     pub(super) song_finder: Option<Arc<crate::catalogue::SongFinder>>,
     /// A video's sound held at its start for its picture: its item and since when.
-    hold: Option<(String, Instant)>,
+    pub(super) hold: Option<(String, Instant)>,
     /// Tests wait less than `video::HOLD_MAX`.
     #[cfg(test)]
     pub(super) hold_max: Option<Duration>,
@@ -438,10 +438,13 @@ impl Worker {
         let Some((id, since)) = self.clock.hold.clone() else {
             return;
         };
+        // The held item: loading, playing, or (a stream already here, opened at once) first on
+        // the output and not started yet, since the output waits for it.
         let playing_it = self
             .loading
             .as_ref()
             .or(self.queue.active.as_ref())
+            .or(self.queue.staged.front())
             .is_some_and(|i| i.track.id == id);
         if !self.playing || !playing_it {
             self.clock.hold = None;
