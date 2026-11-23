@@ -243,11 +243,14 @@ static PICTURES: LazyLock<Mutex<HashMap<(String, String), Kept>>> = LazyLock::ne
 
 /// Keep a video's picture links (each time its source gives them, also with a fresh sound link).
 pub fn keep(source: &str, id: &str, links: &VideoLinks) {
+    let key = (source.to_string(), id.to_string());
     let mut all = PICTURES.lock().unwrap_or_else(|e| e.into_inner());
     if all.len() > 200 {
-        all.clear();
+        // Old ones go, never the one shown.
+        let shown = crate::video_quality::shown_key();
+        all.retain(|k, _| *k == key || Some(k) == shown.as_ref());
     }
-    let kept = all.entry((source.to_string(), id.to_string())).or_default();
+    let kept = all.entry(key).or_default();
     kept.picture = links.picture.clone();
     kept.muxed = links.muxed.clone();
     drop(all);
@@ -271,6 +274,8 @@ pub fn picture_for(track: &Track) -> Option<PictureLink> {
     });
     if link.is_some() {
         crate::plugin_calls::switch_step("a picture link given to the app");
+        // A picture shows: what it offers is known (asked once when it is not).
+        crate::video_quality::know_offers(&key);
     }
     link
 }
