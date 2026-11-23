@@ -891,10 +891,11 @@ mod video_tests;
 #[path = "catalogue_artist_tests.rs"]
 mod artist_tests;
 
-/// A call made first in line (a playing song's music video) goes before the calls that wait:
-/// it waits only for the one under way, not for every slow call before it.
+/// The listener's call (a search typed, a song pressed) goes before background calls that wait
+/// (pair lookups, links ahead): it waits only for the one under way, not for every slow call
+/// before it; and the facts say so.
 #[test]
-fn a_first_in_line_call_does_not_wait_behind_slow_ones() {
+fn a_listeners_call_does_not_wait_behind_background_ones() {
     const TOML: &str = r#"id = "test-lane"
 name = "Test lane"
 version = "1.0.0"
@@ -938,17 +939,26 @@ function song(id) {
         .map(|_| {
             let host = host.clone();
             std::thread::spawn(move || {
-                host.catalogue_call("test-lane", "find", vec!["x".into(), json!([]), 0.into()])
+                crate::plugin_calls::as_why(crate::plugin_calls::Why::Pair, || {
+                    host.catalogue_call("test-lane", "find", vec!["x".into(), json!([]), 0.into()])
+                })
             })
         })
         .collect();
     std::thread::sleep(Duration::from_millis(100));
     let began = Instant::now();
-    let answer = crate::plugins::first_in_line(|| {
-        host.catalogue_call("test-lane", "song", vec!["s1".into()])
-    })
-    .unwrap();
+    let answer = host
+        .catalogue_call("test-lane", "song", vec!["s1".into()])
+        .unwrap();
     let waited = began.elapsed();
+    // The facts, read at once (other tests' calls fill the last 40 too).
+    let facts = crate::plugin_calls::facts_text();
+    let song = facts
+        .lines()
+        .rev()
+        .find(|l| l.contains(" song ") && l.contains("listener"))
+        .unwrap_or_else(|| panic!("{facts}"));
+    assert!(song.contains(" ok"), "{song}");
     assert_eq!(answer["video_id"], "v1");
     assert!(waited < Duration::from_millis(1200), "waited {waited:?}");
     for call in slow {

@@ -42,6 +42,7 @@ mod opus;
 pub mod outside;
 pub mod platform_output;
 pub mod plugin_api;
+pub mod plugin_calls;
 pub mod plugin_link;
 pub mod plugin_net;
 pub mod plugins;

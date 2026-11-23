@@ -1505,6 +1505,7 @@ pub fn resolve(
 /// them together, is an outside stream for the video player (not built).
 pub fn resolve_video(catalogue: &dyn Catalogue, source: &str, id: &str) -> Result<Resolved> {
     let links = catalogue.video(id)?;
+    crate::plugin_calls::switch_step("video(id) answered");
     crate::video::keep(source, id, &links);
     match links.sound {
         Some(sound) if crate::video::shape() != crate::video::Shape::Together => {

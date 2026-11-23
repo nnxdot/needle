@@ -378,7 +378,10 @@ impl HostApi {
                 self.name
             ));
         }
-        crate::js::run_heavy(&self.name, code, input)
+        let began = std::time::Instant::now();
+        let out = crate::js::run_heavy(&self.name, code, input);
+        crate::plugin_calls::note_heavy(began.elapsed().as_millis() as u64);
+        out
     }
 
     /// Call a host function by name with JSON arguments (for JavaScript).

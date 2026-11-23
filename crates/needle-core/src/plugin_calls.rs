@@ -1,0 +1,283 @@
+//! Facts about plugin calls, for the apps' test builds (to measure on a real phone): the last
+//! [`KEPT`] calls, each with why it was made, how long it waited in the plugin's line and ran,
+//! its requests and heavy work, and how it ended; and the steps of the last Song | Video switch
+//! from the press. No links, no ids of songs, no keys or cookies are kept.
+//!
+//! Why a call is made also decides its place in the plugin's line (see `PluginHost`): what the
+//! listener pressed, typed or opened goes first; work ahead and pair lookups go after it.
+use std::{
+    cell::Cell,
+    collections::VecDeque,
+    fmt::Write as _,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+/// How many calls are kept.
+pub const KEPT: usize = 40;
+
+/// Why a plugin call is made.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Why {
+    /// The listener pressed, typed or opened it, and waits for it now.
+    #[default]
+    Listener,
+    /// Got ready ahead (the next song's link, the other version's link).
+    Ahead,
+    /// A song's music video looked for (the playing and the next song's pair).
+    Pair,
+}
+
+impl Why {
+    pub fn name(self) -> &'static str {
+        match self {
+            Why::Listener => "listener",
+            Why::Ahead => "ahead",
+            Why::Pair => "pair",
+        }
+    }
+    /// Whether the call waits behind the listener's.
+    pub fn background(self) -> bool {
+        self != Why::Listener
+    }
+}
+
+thread_local! {
+    static WHY: Cell<Why> = const { Cell::new(Why::Listener) };
+    /// The call running on this (the plugin's) thread: requests, their time in the network
+    /// (ms), their bytes, and heavy work (ms).
+    static NOW: Cell<(u32, u64, u64, u64)> = const { Cell::new((0, 0, 0, 0)) };
+}
+
+/// Run `f` with its plugin calls made for `why` (a call from a thread not marked is the
+/// listener's).
+pub fn as_why<T>(why: Why, f: impl FnOnce() -> T) -> T {
+    let before = WHY.replace(why);
+    let out = f();
+    WHY.set(before);
+    out
+}
+
+/// Mark this thread's calls from now on (a helper thread made for one job).
+pub fn set_why(why: Why) {
+    WHY.set(why);
+}
+
+/// Why this thread's calls are made.
+pub fn why_now() -> Why {
+    WHY.get()
+}
+
+/// A request of the call under way came back (`ms` in the network, `bytes` of answer).
+pub(crate) fn note_request(ms: u64, bytes: u64) {
+    NOW.with(|now| {
+        let (n, total, b, heavy) = now.get();
+        now.set((n + 1, total + ms, b + bytes, heavy));
+    });
+}
+
+/// Heavy work of the call under way took `ms`.
+pub(crate) fn note_heavy(ms: u64) {
+    NOW.with(|now| {
+        let (n, total, b, heavy) = now.get();
+        now.set((n, total, b, heavy + ms));
+    });
+}
+
+/// One call.
+#[derive(Clone, Debug)]
+struct Fact {
+    at: Instant,
+    function: String,
+    why: Why,
+    waited: Duration,
+    ran: Duration,
+    requests: u32,
+    network_ms: u64,
+    bytes: u64,
+    heavy_ms: u64,
+    end: String,
+}
+
+static CALLS: Mutex<VecDeque<Fact>> = Mutex::new(VecDeque::new());
+
+/// A call starts on the plugin's thread.
+pub(crate) fn begin() -> Instant {
+    NOW.with(|now| now.set((0, 0, 0, 0)));
+    Instant::now()
+}
+
+/// A call ended: keep its facts.
+pub(crate) fn end(
+    function: &str,
+    why: Why,
+    asked_at: Instant,
+    started: Instant,
+    answer: &Result<serde_json::Value, String>,
+) {
+    let (requests, network_ms, bytes, heavy_ms) = NOW.with(|now| now.get());
+    let end = match answer {
+        Ok(value) => match value["error"].as_str() {
+            Some(_) => match value["retry_after"].as_f64() {
+                Some(seconds) => format!("rest {seconds:.0} s"),
+                None => "its own no".into(),
+            },
+            None => "ok".into(),
+        },
+        Err(error) => format!("error: {}", short(error)),
+    };
+    let fact = Fact {
+        at: started,
+        function: function.to_string(),
+        why,
+        waited: started.saturating_duration_since(asked_at),
+        ran: started.elapsed(),
+        requests,
+        network_ms,
+        bytes,
+        heavy_ms,
+        end,
+    };
+    let mut calls = CALLS.lock().unwrap_or_else(|e| e.into_inner());
+    if calls.len() >= KEPT {
+        calls.pop_front();
+    }
+    calls.push_back(fact);
+}
+
+/// An error's first words, with no link in it.
+fn short(error: &str) -> String {
+    let words: String = error
+        .split_whitespace()
+        .take_while(|w| !w.contains("://"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    words.chars().take(80).collect()
+}
+
+// ---- The last switch -------------------------------------------------------------------------
+
+/// The last switch: when it was pressed, and each step since (once each), in ms from the press.
+/// A switch: when it was pressed, and its steps (each with its ms from the press).
+type Steps = (Instant, Vec<(&'static str, u64)>);
+static SWITCH: Mutex<Option<Steps>> = Mutex::new(None);
+/// Steps are kept for this long after a press.
+const SWITCH_STEPS_FOR: Duration = Duration::from_secs(60);
+
+/// The listener pressed the Song | Video switch.
+pub(crate) fn switch_pressed() {
+    *SWITCH.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), vec![]));
+}
+
+/// A step of the switch under way, the first time it happens since the press.
+pub(crate) fn switch_step(step: &'static str) {
+    let mut switch = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((pressed, steps)) = switch.as_mut()
+        && pressed.elapsed() < SWITCH_STEPS_FOR
+        && !steps.iter().any(|(s, _)| *s == step)
+    {
+        steps.push((step, pressed.elapsed().as_millis() as u64));
+    }
+}
+
+/// The facts as plain text (the newest call last): for the apps' test builds.
+pub fn facts_text() -> String {
+    let mut text = String::new();
+    let calls = CALLS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let _ = writeln!(
+        text,
+        "Plugin calls (the last {}, newest last):",
+        calls.len()
+    );
+    for fact in &calls {
+        let _ = writeln!(
+            text,
+            "{:>6.1} s ago  {:<12} {:<8} waited {:>5} ms  ran {:>5} ms  {} requests ({} ms in the network, {} KB)  heavy {} ms  {}",
+            fact.at.elapsed().as_secs_f64(),
+            fact.function,
+            fact.why.name(),
+            fact.waited.as_millis(),
+            fact.ran.as_millis(),
+            fact.requests,
+            fact.network_ms,
+            fact.bytes / 1024,
+            fact.heavy_ms,
+            fact.end
+        );
+    }
+    match SWITCH.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        Some((pressed, steps)) => {
+            let _ = writeln!(
+                text,
+                "The last switch ({:.1} s ago), ms from the press:",
+                pressed.elapsed().as_secs_f64()
+            );
+            for (step, ms) in steps {
+                let _ = writeln!(text, "{ms:>7} ms  {step}");
+            }
+        }
+        None => text.push_str("No switch yet.\n"),
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The facts keep what a call did and nothing of its links; the last 40 only.
+    #[test]
+    fn the_facts_keep_no_links_and_the_last_forty() {
+        let asked = Instant::now();
+        std::thread::sleep(Duration::from_millis(20));
+        let started = begin();
+        note_request(120, 4096);
+        note_request(80, 2048);
+        note_heavy(300);
+        end(
+            "search-facts-test",
+            Why::Listener,
+            asked,
+            started,
+            &Err("The server https://music.example/abc?token=x did not answer".into()),
+        );
+        let text = facts_text();
+        let line = text
+            .lines()
+            .find(|l| l.contains("search-facts-test"))
+            .unwrap();
+        assert!(line.contains("listener"), "{line}");
+        assert!(
+            line.contains("2 requests (200 ms in the network, 6 KB)"),
+            "{line}"
+        );
+        assert!(line.contains("heavy 300 ms"), "{line}");
+        assert!(!text.contains("://") && !text.contains("token"), "{text}");
+        let waited: u64 = line
+            .split("waited")
+            .nth(1)
+            .and_then(|r| r.split_whitespace().next())
+            .and_then(|n| n.parse().ok())
+            .unwrap();
+        assert!(waited >= 20, "{line}");
+        for _ in 0..KEPT + 5 {
+            let started = begin();
+            end(
+                "home",
+                Why::Ahead,
+                started,
+                started,
+                &Ok(serde_json::json!({})),
+            );
+        }
+        assert_eq!(CALLS.lock().unwrap().len(), KEPT);
+        // A switch's steps, once each, from the press.
+        switch_pressed();
+        switch_step("video(id) answered");
+        switch_step("video(id) answered");
+        switch_step("the sound's link");
+        let text = facts_text();
+        assert_eq!(text.matches("video(id) answered").count(), 1);
+        assert!(text.contains("the sound's link"));
+    }
+}

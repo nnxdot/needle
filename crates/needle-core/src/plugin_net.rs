@@ -251,6 +251,7 @@ pub fn send(request: &Request) -> Result<Response, String> {
         bytes.len() as u64,
         asked_at,
     );
+    crate::plugin_calls::note_request(asked_at.elapsed().as_millis() as u64, bytes.len() as u64);
     if bytes.len() > MAX_REPLY {
         return Err(format!(
             "The answer from {host} is over {} MB, too big for a plugin",

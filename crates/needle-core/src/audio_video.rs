@@ -354,8 +354,12 @@ impl Worker {
         let finder = crate::catalogue::song_finder();
         if let Some(finder) = finder {
             let (details, wanted) = (self.clock.details.clone(), other.clone());
+            // The song's own data (its names) after a switch: behind the switch's links.
             std::thread::spawn(move || {
-                if let Some(song) = finder(&source, &id) {
+                let found = crate::plugin_calls::as_why(crate::plugin_calls::Why::Pair, || {
+                    finder(&source, &id)
+                });
+                if let Some(song) = found {
                     let track = with_pair(crate::catalogue::song_track(&song), &wanted);
                     details
                         .lock()

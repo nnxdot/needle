@@ -254,14 +254,17 @@ pub fn picture_for(track: &Track) -> Option<PictureLink> {
     }
     let key = video_of(track)?;
     // The picked one of every picture the source offers (DESIGN part 19), else its one.
-    if let Some(picked) = crate::video_quality::picked(&key) {
-        return Some(picked);
+    let link = crate::video_quality::picked(&key).or_else(|| {
+        PICTURES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .and_then(|k| k.picture.clone())
+    });
+    if link.is_some() {
+        crate::plugin_calls::switch_step("a picture link given to the app");
     }
-    PICTURES
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&key)
-        .and_then(|k| k.picture.clone())
+    link
 }
 
 /// A fresh picture link: when the old one expired, or the app says the server refused it

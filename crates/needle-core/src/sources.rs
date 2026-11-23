@@ -1307,6 +1307,7 @@ fn download_with(
     // opens meanwhile (the next song, the other version of a switch) must not wait for it.
     let (link, again) = link_for(plugin, &id, resolver, links)?;
     crate::switch::mark("link in hand");
+    crate::plugin_calls::switch_step("a sound link in hand");
     let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
     // Someone else started it meanwhile: theirs.
     if let Some(running) = active.get(target) {
@@ -1705,6 +1706,7 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
             }
             (quiet, tries) = (Instant::now(), 0);
             fresh.came();
+            crate::plugin_calls::switch_step("a sound's first bytes");
             file.write_all(&buffer[..n])?;
             file.flush()?;
             let mut progress = job.lock();
@@ -2441,6 +2443,8 @@ fn prefetch_with(track: &Track, cache: &Path, resolver: Arc<Resolver>) {
     }
     let (track, cache) = (track.clone(), cache.to_path_buf());
     std::thread::spawn(move || {
+        // Ahead of its turn: after what the listener asks for.
+        crate::plugin_calls::set_why(crate::plugin_calls::Why::Ahead);
         if let Ok(job) = download_with(
             &track,
             &target,
