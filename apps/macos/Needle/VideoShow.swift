@@ -64,6 +64,10 @@ final class VideoShow {
     @ObservationIgnored private var playbackSummary = ""
     /// The newest read when nothing the screens show changed (playing, loading, the place).
     @ObservationIgnored private var playbackQuiet: Playback?
+    /// What the core is told for Auto (Video quality): the drawn lines, full screen, the speed.
+    @ObservationIgnored private var viewLines: UInt32 = 0
+    @ObservationIgnored private var viewFull = false
+    @ObservationIgnored private var bytesPerSecond: UInt64 = 0
 
     /// The big player's opening and closing motion.
     static let motion: Double = 0.3
@@ -371,6 +375,16 @@ final class VideoShow {
                 told = nil
                 letGo(after: 0.5)
                 return
+            } else if let want, !want.holding, let key = key(p?.current), key == engineKey, let core {
+                // The same video, another picture (Video quality, DESIGN part 19): the same
+                // player, its item read anew at the sound's second; the last frame stands in.
+                if let frame = running.lastFrame() {
+                    Task { [weak self] in if let image = await frame.value { self?.kept = (key, image) } }
+                }
+                running.switchLink(want.link, core: core, screen: screenPixels)
+                running.holding = !held
+                shown.url = want.link.url
+                return
             } else {
                 stop()
                 told = nil
@@ -422,6 +436,12 @@ final class VideoShow {
         events.placed = { [weak self] at in
             guard let self, self.shown.placed != at else { return }
             self.shown.placed = at
+        }
+        events.stalled = { [weak self] in self?.core?.pictureStalled() }
+        events.speed = { [weak self] bytes in
+            guard let self else { return }
+            self.bytesPerSecond = bytes
+            self.tellView()
         }
         events.longWait = {
             // DESIGN part 18 point 5: the plain words; the picture still tries.
@@ -692,5 +712,30 @@ enum NetworkWatch {
         // sound at once. (`Store` tells it at every path change too; here also at wake.)
         let on = metered
         Task.detached { core.setMetered(on: on) }
+    }
+}
+
+// MARK: - Video quality (DESIGN part 19)
+
+extension VideoShow {
+    /// The screen's size in pixels, for the picture's largest useful size.
+    var screenPixels: CGSize {
+        NSScreen.main.map { CGSize(width: $0.frame.width * $0.backingScaleFactor, height: $0.frame.height * $0.backingScaleFactor) }
+            ?? CGSize(width: 1920, height: 1080)
+    }
+
+    /// The picture as it is drawn (its shorter side in points, and the screen's scale), and
+    /// whether the player is full screen: the core is told in pixels, when one of them changes.
+    func view(points: CGFloat, scale: CGFloat, full: Bool) {
+        let lines = UInt32(max(0, (points * scale).rounded()))
+        guard lines != viewLines || full != viewFull else { return }
+        viewLines = lines
+        viewFull = full
+        tellView()
+    }
+
+    func tellView() {
+        guard viewLines > 0 else { return }
+        core?.pictureView(lines: viewLines, fullScreen: viewFull, bytesPerSecond: bytesPerSecond)
     }
 }

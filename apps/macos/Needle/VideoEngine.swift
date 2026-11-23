@@ -105,6 +105,11 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
     /// Told once on the main thread when the picture has waited for the network past the long
     /// limit (2 minutes; DESIGN part 18 point 5). It still tries.
     var onLongWait: (@MainActor @Sendable () -> Void)?
+    /// Told on the main thread when the measured speed changes by a fifth or more.
+    var onSpeed: (@MainActor @Sendable (UInt64) -> Void)?
+    private var started: [Int: (Date, Int64)] = [:]
+    private var speed: Double = 0
+    private var toldSpeed: Double = 0
 
     // DESIGN part 18: the network went away or changed.
     /// Parts waiting for their next try (a failed or stalled read).
@@ -207,6 +212,7 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
         load.dropping = false
         load.task = task
         loads[task.taskIdentifier] = load
+        started[task.taskIdentifier] = (Date(), load.from)
         PictureCount.request()
         VideoLog.note("request \(PictureCount.now.requests) bytes \(load.from)-\(end) (of \(load.to))")
         task.resume()
@@ -267,6 +273,21 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
         }
     }
 
+    /// One part read: its speed (bytes a second, smoothed), told when it moves by a fifth or
+    /// more (for Auto, DESIGN part 19). Small parts (under 64 KB) are not measured.
+    private func measure(_ task: Int, to end: Int64) {
+        guard let (at, from) = started.removeValue(forKey: task) else { return }
+        let bytes = end - from
+        let seconds = Date().timeIntervalSince(at)
+        guard bytes >= 65_536, seconds > 0.01 else { return }
+        let now = Double(bytes) / seconds
+        speed = speed == 0 ? now : speed * 0.7 + now * 0.3
+        guard toldSpeed == 0 || abs(speed - toldSpeed) / toldSpeed >= 0.2 else { return }
+        toldSpeed = speed
+        let told = UInt64(speed)
+        if let onSpeed { DispatchQueue.main.async { MainActor.assumeIsolated { onSpeed(told) } } }
+    }
+
     private func retry(_ load: Load) {
         guard let i = waiting.firstIndex(where: { $0 === load }) else { return }
         waiting.remove(at: i)
@@ -323,13 +344,16 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let begun = started.removeValue(forKey: task.taskIdentifier)
         guard let load = loads.removeValue(forKey: task.taskIdentifier), !load.dropping else { return }
+        if let begun { started[task.taskIdentifier] = begun }
         if let error {
             if (error as NSError).code == NSURLErrorCancelled { return }
             VideoLog.note("read failed: \((error as NSError).code)")
             again(load, network: true)
             return
         }
+        measure(task.taskIdentifier, to: load.from)
         // One part read: the next part of the same piece, until AVFoundation has what it asked.
         if load.from <= load.to, failed == nil, !load.request.isCancelled, !load.request.isFinished {
             load.tries = 0
@@ -395,15 +419,19 @@ final class PictureEngine: NSObject {
         var placed: (Bool) -> Void = { _ in }
         /// The picture has waited for the network past the long limit (it still tries).
         var longWait: () -> Void = {}
+        /// The picture had to wait for data while the sound went on.
+        var stalled: () -> Void = {}
+        /// The reader's measured speed (bytes a second), when it changes.
+        var speed: (UInt64) -> Void = { _ in }
     }
 
     let player: AVPlayer
-    private let item: AVPlayerItem
-    private let loader: PictureLoader
+    private var item: AVPlayerItem
+    private var loader: PictureLoader
     /// Every link this engine has read (a fresh one is still this picture).
     private(set) var urls: Set<String>
     /// Kept for the last frame and the test runs' measures.
-    let output: AVPlayerItemVideoOutput
+    private(set) var output: AVPlayerItemVideoOutput
     private let events: Events
     private var observations: [NSKeyValueObservation] = []
     private var ready = false
@@ -468,14 +496,52 @@ final class PictureEngine: NSObject {
         loader = parts.loader
         output = parts.output
         super.init()
+        listen(loader)
+    }
+
+    private func listen(_ loader: PictureLoader) {
         loader.onFailure = { [weak self] line, network in self?.fail(line, noDecoder: false, network: network) }
         loader.onFresh = { [weak self] url in self?.urls.insert(url) }
         loader.onLongWait = { [weak self] in self?.events.longWait() }
+        loader.onSpeed = { [weak self] bytes in self?.events.speed(bytes) }
     }
 
-    /// Starts reading, to show the frame of `at` (where the sound is heard, or a switch's place).
-    func start(at: Double) {
-        startAt = at
+    /// Another picture of the same video (Video quality: another height, DESIGN part 19): the
+    /// same AVPlayer and the same place on screen; only its item is new, read through a new
+    /// reader from the byte AVFoundation asks for the sound's second (the file is another one,
+    /// so its bytes are not the old file's). The last frame stands in until the new picture is
+    /// at the clock's place: no new player, no black frame, nothing moves, the sound goes on.
+    func switchLink(_ link: PictureLink, core: Needle, screen: CGSize) {
+        guard !released else { return }
+        let next = Self.parts(link: link, core: core, screen: screen)
+        let old = loader
+        observations.removeAll()
+        if let stall { NotificationCenter.default.removeObserver(stall) }
+        item = next.item
+        loader = next.loader
+        output = next.output
+        urls.insert(link.url)
+        listen(next.loader)
+        ready = false
+        events.placed(false)
+        startAt = VideoClock.shared.heard()
+        observe()
+        player.replaceCurrentItem(with: next.item)
+        old.close()
+        VideoLog.note("picture link changed (quality): \(link.height) lines, same player")
+    }
+
+    /// The picture waited for data while the sound went on (one call for one stall).
+    private var stall: NSObjectProtocol?
+
+    private func observe() {
+        stall = NotificationCenter.default.addObserver(forName: AVPlayerItem.playbackStalledNotification, object: item, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.released, !self.holding else { return }
+                let c = VideoClock.shared.clock
+                if c.playing, !c.waiting { self.events.stalled() }
+            }
+        }
         observations.append(item.observe(\.status, options: [.new]) { [weak self] item, _ in
             let status = item.status
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.status(status) } }
@@ -486,6 +552,12 @@ final class PictureEngine: NSObject {
                 if size.width > 0, size.height > 0 { self?.events.size(Int(size.width), Int(size.height)) }
             } }
         })
+    }
+
+    /// Starts reading, to show the frame of `at` (where the sound is heard, or a switch's place).
+    func start(at: Double) {
+        startAt = at
+        observe()
         player.replaceCurrentItem(with: item)
         let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.correct() } }
         timer.tolerance = 0.05
@@ -515,6 +587,7 @@ final class PictureEngine: NSObject {
         released = true
         timer?.invalidate()
         observations.removeAll()
+        if let stall { NotificationCenter.default.removeObserver(stall); self.stall = nil }
         loader.close()
         player.pause()
         player.replaceCurrentItem(with: nil)
