@@ -653,6 +653,7 @@ mod tests {
     }
 
     /// What the source says of its looking (`video_checked`): "looked, no video" is kept;
+    /// (Song numbers of its own: other tests put theirs in the list of songs seen lately.)
     /// "could not look" is a failed request, tried again until it looks; not said is as before
     /// (kept).
     #[test]
@@ -682,7 +683,7 @@ mod tests {
         // Looked, no video: kept, not asked again.
         let mut s = setup();
         let asked = counting(&mut s, answer(Some(true)));
-        let looked = unpaired("70");
+        let looked = unpaired("170");
         s.rig.worker.library.upsert(&looked).unwrap();
         play(&mut s, looked.clone());
         let id = looked.id.clone();
@@ -698,17 +699,17 @@ mod tests {
         drop(s);
         let mut s = setup();
         let asked = counting(&mut s, answer(Some(false)));
-        let unsure = unpaired("71");
+        let unsure = unpaired("171");
         s.rig.worker.library.upsert(&unsure).unwrap();
         play(&mut s, unsure.clone());
         s.rig.until("the pair after it could look", has_pair);
         assert_eq!(asked.load(Ordering::SeqCst), 3);
-        assert_eq!(row_of(&s, &unsure.id).catalogue.unwrap().video_id, "v71");
+        assert_eq!(row_of(&s, &unsure.id).catalogue.unwrap().video_id, "v171");
         // Not said (an older plugin, another source): as before, kept.
         drop(s);
         let mut s = setup();
         let asked = counting(&mut s, answer(None));
-        let older = unpaired("72");
+        let older = unpaired("172");
         s.rig.worker.library.upsert(&older).unwrap();
         play(&mut s, older.clone());
         let id = older.id.clone();
