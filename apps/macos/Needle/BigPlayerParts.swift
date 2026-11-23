@@ -314,6 +314,7 @@ struct ToolsPill: View {
                 .dropTarget(Circle(), outset: 4) { ids in store.enqueue(ids); return true }
             tool("airplayaudio", "Play on", help: speaker ? "Playing on another speaker" : "Play on another speaker", on: speaker || speakers) { speakers.toggle() }
                 .popover(isPresented: $speakers, arrowEdge: .top) { SpeakersPicker().environment(store).themedPane().closesOnEsc { speakers = false } }
+                .rests(Resting.now?.needleSpeakers == false)
             tool(running == nil ? "moon" : "moon.fill", "Sleep timer",
                  help: running.map { "Sleep timer · \(sleepClock($0.remaining)) left" } ?? "Sleep timer", on: running != nil || sleep) { sleep.toggle() }
                 .accessibilityValue(running.map { "\(sleepClock($0.remaining)) left" } ?? "Off")
@@ -323,6 +324,7 @@ struct ToolsPill: View {
             }
             Rectangle().fill(.white.opacity(0.2)).frame(width: 1, height: 20).padding(.horizontal, 10)
             VolumeControl(width: 96, light: true)
+                .rests(Resting.now?.needleVolume == false)
                 .padding(.trailing, 6)
         }
         .foregroundStyle(.white)
@@ -521,9 +523,11 @@ struct BigMore: View {
             }()
             row(nil, text: "A-B", "A-B loop", detail: detail,
                 help: looping ? "Clear the A-B loop" : store.loopStart != nil ? "Set point B" : "Set point A here") { store.loopButton() }
+                .rests(Resting.now?.abLoop == false)
             let tempo = store.tempo
             row("gauge.with.dots.needle.67percent", "Speed and pitch", detail: speedName(tempo.speed), help: "Speed and pitch") { speed.toggle() }
                 .popover(isPresented: $speed, arrowEdge: .leading) { SpeedPane().themedPane().closesOnEsc { speed = false } }
+                .rests(Resting.now?.speed == false)
         }
         row(store.immersive ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
             store.immersive ? "Leave full screen" : "Full screen", detail: "⌃⌘F", help: store.immersive ? "Leave full screen · Esc" : "Full screen · ⌃⌘F") {
@@ -540,14 +544,15 @@ struct BigMore: View {
     /// The rare rows, each only where it applies.
     @ViewBuilder
     private func rare(_ c: Track) -> some View {
-        if c.streamed || Self.pretendServer {
+        if (c.streamed && Streaming.shared.mayKeep(c)) || Self.pretendServer {
             let kept = store.core.keptState(id: c.id).first == true
             row("arrow.down.circle", kept ? "Stop keeping on this computer" : "Keep on this computer") { close(); SongMenu.keep([c.id], !kept) }
             row("square.and.arrow.down", "Save to my music") { close(); SongMenu.save([c.id]) }
-        } else {
+        } else if !c.streamed {
             row("tag", "Edit tags") { close(); store.tagging = [c.id] }
         }
         row("text.badge.checkmark", "Time the lyrics") { leave { store.navigate(.timing) } }
+            .rests(Resting.now?.lyricsTimingEditor == false)
         let commands = store.plugins.filter(\.enabled).flatMap { p in p.commands.filter(\.forSongs).map { (p.id, $0) } }
         ForEach(Array(commands.enumerated()), id: \.offset) { _, pair in
             row("puzzlepiece.extension", pair.1.title) {

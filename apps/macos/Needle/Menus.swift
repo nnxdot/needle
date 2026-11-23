@@ -12,6 +12,16 @@ struct SongMenu: View {
     var playing = false
 
     var body: some View {
+        // A source's songs not in the library: the source's menu (Add to Library, Open in …).
+        if let first = tracks.first, Streaming.shared.isSourceOnly(first) {
+            SourceSongMenu(tracks: tracks, route: route, playing: playing)
+        } else {
+            libraryMenu
+        }
+    }
+
+    @ViewBuilder
+    private var libraryMenu: some View {
         let many = tracks.count > 1
         let ids = tracks.map(\.id)
         if let first = tracks.first {
@@ -34,7 +44,7 @@ struct SongMenu: View {
                     playlist.trackIds = ids
                     store.editor = playlist
                 }
-                let lists = store.playlists.filter { !$0.smart && !$0.readOnly }
+                let lists = store.playlists.filter { !$0.smart && !$0.readOnly && $0.canAddSongs }
                 if !lists.isEmpty { Divider() }
                 ForEach(lists, id: \.id) { list in
                     Button(list.name) { store.addToPlaylist(list, ids) }
@@ -58,7 +68,8 @@ struct SongMenu: View {
                     }
                 }
             }
-            let streamed = tracks.filter(\.streamed)
+            // Never for a stream-only source's songs (Apple Music, a plugin that says so).
+            let streamed = tracks.filter { $0.streamed && Streaming.shared.mayKeep($0) }
             if !streamed.isEmpty {
                 Divider()
                 let kept = streamed.allSatisfy { store.core.keptState(id: $0.id).first == true }
@@ -70,6 +81,7 @@ struct SongMenu: View {
                 Button("Go to Album") { store.navigate(first.albumRoute) }
                 Button("Go to Artist") { store.navigate(.artist(first.artist)) }
                 Button("Start Radio") { store.startRadio(first) }
+                OpenInSourceButton(track: first)
                 if !first.streamed {
                     Button("Edit Tags…") { store.tagging = ids }
                     Button("Split into Stems") {
@@ -124,6 +136,16 @@ struct GroupMenu: View {
     let title: String
 
     var body: some View {
+        // A source's album, artist or playlist: the source's menu.
+        if route.sourceRef != nil {
+            SourceGroupMenu(route: route)
+        } else {
+            libraryMenu
+        }
+    }
+
+    @ViewBuilder
+    private var libraryMenu: some View {
         Button("Play") { play(shuffle: false) }
         Button("Shuffle") { play(shuffle: true) }
         Button("Play Next") { queue(next: true) }

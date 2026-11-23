@@ -362,7 +362,7 @@ struct MainWindow: View {
     /// Pages with a picture across the top, which runs on under the side panel.
     static func runsUnder(_ route: Route) -> Bool {
         switch route {
-        case .album, .artist: true
+        case .album, .artist, .sourceAlbum, .sourceArtist: true
         default: false
         }
     }
@@ -474,7 +474,7 @@ struct MainWindow: View {
         // An album's, artist's, or playlist's own big title shows on the page until it folds
         // away on scroll; then the title bar takes it.
         let folds: Bool = switch store.route {
-        case .album, .artist, .playlist: true
+        case .album, .artist, .playlist, .sourceAlbum, .sourceArtist, .sourcePlaylist: true
         default: false
         }
         if folds && !store.headerFolded { return "" }
@@ -716,6 +716,7 @@ struct PageView: View {
             case .albums: library { AlbumsPage() }
             case .artists: library { ArtistsPage() }
             case .artist(let name): ArtistPage(name: name)
+            case .sourceArtist(let ref, let name): ArtistPage(name: name, source: ref)
             case .folders: FoldersPage()
             case .history: HistoryPage()
             case .search: library { SearchPage() }

@@ -1,0 +1,85 @@
+#if DEBUG
+import AppKit
+
+/// Test builds only: `--test-plugin-link <url>` adds the made-up catalogue plugin from a local
+/// fake server (apps/ios/TestServer/server.py, 127.0.0.1 only), turns it on, adds one of its
+/// songs to the library (so the library's pages show), then `--test-tour "search:harbour|album:nf
+/// |artist:vlc|play"` shows each step for 8 s and writes the main window's number to
+/// `--test-shots <folder>/step-N.txt`, for a picture of that window alone. No click, no key.
+@MainActor
+enum StreamingTest {
+    static func startIfAsked() {
+        let args = CommandLine.arguments
+        func value(_ key: String) -> String? {
+            args.firstIndex(of: key).flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
+        }
+        guard let link = value("--test-plugin-link") else { return }
+        let tour = (value("--test-tour") ?? "").split(separator: "|").map(String.init)
+        let shots = value("--test-shots")
+        let store = Store.shared
+        Task {
+            let core = store.core
+            if !store.plugins.contains(where: { $0.id == plugin }) {
+                if let offer = await store.load({ try $0.lookAtPluginLink(link: link) }) {
+                    _ = await store.load { try $0.installPluginOffer(token: offer.token) }
+                }
+            }
+            core.setPluginEnabled(id: plugin, on: true)
+            try? await Task.sleep(for: .seconds(2))
+            store.reloadPlugins()
+            Streaming.shared.refresh()
+            try? await Task.sleep(for: .seconds(1))
+            if let group = await Streaming.shared.searchOne("fog", source: plugin), let first = group.songs.first {
+                _ = await store.load { try $0.catalogueAddToLibrary(songs: [first]) }
+                store.libraryChanged()
+            }
+            try? await Task.sleep(for: .seconds(2))
+            for (i, step) in tour.enumerated() {
+                await run(step)
+                try? await Task.sleep(for: .seconds(8))
+                if let shots, let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }) {
+                    try? "\(window.windowNumber)".write(toFile: "\(shots)/step-\(i + 1).txt", atomically: true, encoding: .utf8)
+                }
+                core.logInfo(message: "Streaming test: \(step) shown")
+                try? await Task.sleep(for: .seconds(3))
+            }
+            // The check of PHONES.md point 5: signed out, Apple Music is asked nothing.
+            let apple = Streaming.shared.apple
+            let check = "signed in \(apple.signedIn); token service asked \(apple.pass.asks) times; Search asks \(Streaming.shared.searching.map(\.id)); Home asks \(Streaming.shared.home.map(\.source.id))"
+            core.logInfo(message: "Streaming test: " + check)
+            if let shots {
+                try? check.write(toFile: "\(shots)/check.txt", atomically: true, encoding: .utf8)
+                try? "done".write(toFile: "\(shots)/done.txt", atomically: true, encoding: .utf8)
+            }
+        }
+    }
+
+    nonisolated private static let plugin = "harbour-tunes"
+
+    private static func run(_ step: String) async {
+        let parts = step.split(separator: ":", maxSplits: 1).map(String.init)
+        let store = Store.shared
+        let source = SongSource(id: plugin, name: "Harbour Tunes", mark: nil, kind: "catalogue")
+        let arg = parts.count > 1 ? parts[1] : ""
+        switch parts.first ?? "" {
+        case "search":
+            store.showBig(false)
+            store.navigate(.search)
+            store.search = arg
+        case "album":
+            store.showBig(false)
+            store.navigate(.sourceAlbum(SourceRef(source, id: arg), title: "Night Ferry", artist: ""))
+        case "artist":
+            store.showBig(false)
+            store.navigate(.sourceArtist(SourceRef(source, id: arg), name: "Vale Lantern Choir"))
+        case "play":
+            let page = await store.load { try $0.catalogueAlbum(source: plugin, id: "nf") }
+            if let songs = page?.songs, !songs.isEmpty { Streaming.shared.play(songs, from: 0) }
+            try? await Task.sleep(for: .seconds(2))
+            store.showBig(true)
+        default:
+            break
+        }
+    }
+}
+#endif
