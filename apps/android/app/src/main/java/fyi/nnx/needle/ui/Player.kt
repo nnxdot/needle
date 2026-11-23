@@ -876,6 +876,16 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
             pictureOn -> Behind.Left
             else -> Behind.Backdrop
         }
+        // P7: a phone upright, Immersive cover on, the video lit and its frame shown, filled (not
+        // the whole video): the picture covers the whole player. Once its motion is over (and
+        // back at once), what it hides is not drawn.
+        val shownNow = fyi.nnx.needle.video.VideoShow.shown.collectAsState()
+        val framed by remember { derivedStateOf { shownNow.value.let { it.frame && it.placed && it.drawn } } }
+        val coversAll = immersive && stageOn && wideWidth < 600.dp && framed && !VideoUi.wholeVideo.value
+        var coveredAll by remember { mutableStateOf(false) }
+        LaunchedEffect(coversAll) {
+            if (coversAll) { kotlinx.coroutines.delay(320); coveredAll = true } else coveredAll = false
+        }
         // The immersive cover follows a sideways swipe over its room, as the cover does.
         val coverSwipe = rememberSkipSwipe(haptics)
         LaunchedEffect(song.id) { coverSwipe.arrived() }
@@ -889,7 +899,8 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                     Behind.AreaTop -> ImmersiveCover(song, animated = moving, swipe = coverSwipe, width = areaWidth + 20.dp + 96.dp, height = pictureTall, fadeEnd = 116.dp)
                     Behind.Left -> ImmersiveCover(song, animated = moving, swipe = coverSwipe, width = pictureWidth, sideways = true)
                     // Under a video, the darker backdrop: the title and the seek bar read on any video.
-                    Behind.Backdrop -> Box(Modifier.fillMaxSize()) {
+                    // P7: not while the picture covers the whole player (nothing it hides is drawn).
+                    Behind.Backdrop -> if (!coveredAll) Box(Modifier.fillMaxSize()) {
                         PlayerBackdrop(song, reading = panel != Panel.Cover || stageOn)
                         // Settings › Appearance › Player › Video glow (P4): only while the picture shows.
                         if (glowOn && stageOn && panel == Panel.Cover) VideoGlow()
@@ -1071,10 +1082,11 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                         }
                     }
                     val edge = edgeNow || (edgeHeld && edgeFits)
-                    // P6: the immersive cover's room on a phone upright (Immersive.kt: as wide as
-                    // the player, as tall as wide), the parts where they are (P1).
+                    // P7 (a phone upright): the picture's view is the whole player, from the top of
+                    // the screen to its foot, filled or (a tap) the whole video in the immersive
+                    // cover's room at its top; the parts where they are (P1), over it.
                     val filled = fill && edge
-                    val roomTall = if (filled) areaW else edgeTall
+                    val roomTall = if (filled) wideHeight else edgeTall
                     androidx.compose.ui.layout.Layout(
                         content = {
                             // Always one child here (an AnimatedVisibility that is gone has none).

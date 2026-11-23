@@ -53,6 +53,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.asImageBitmap
@@ -140,9 +141,9 @@ fun Playback?.intoVideo(): Boolean {
 /**
  * How the video's picture stands (PORT-1123 A2, P6): a `Card` (rounded, the cover card's soft
  * shadow, centred in its room), `Edge` (the whole width, from the top, with a short soft melt at
- * its foot), `Fill` (P6: a phone upright with Immersive cover on: the immersive cover's own room,
- * filled, its sides cut, melting at its foot like the cover; a tap shows the whole video in that
- * room), or `Full` (full screen: as large as the screen lets it, on black).
+ * its foot), `Fill` (P6 and P7: a phone upright with Immersive cover on: the picture covers the whole
+ * player, from the top of the screen to its foot, its sides cut, under dark fades for the parts; a
+ * tap shows the whole video in the immersive cover's room, a second fills again), or `Full` (full screen: as large as the screen lets it, on black).
  */
 enum class StageShape { Card, Edge, Fill, Full }
 
@@ -163,33 +164,35 @@ const val VideoMelt = 0.2f
 const val CoverMelt = 0.5f
 
 /**
- * Where the picture's content stands in its view, as a share of the view (`sx`, `sy`, centred),
- * and where its melt goes (`from`, `to`, shares of the view's height), for `whole` 0 (filled, cut
- * at its sides) to 1 (the whole video): one surface, only its scale changes (P6).
+ * Where the picture's content stands in its view, as shares of the view: its size (`sx`, `sy`)
+ * and its top left corner (`tx`, `ty`); and where its melt goes (`from`, `to`, shares of the
+ * view's height), for `whole` 0 (filled, cut at its sides) to 1 (the whole video): one surface,
+ * only its transform changes (P6, P7).
  */
-private class Placing(val sx: Float, val sy: Float, val from: Float, val to: Float)
+private class Placing(val sx: Float, val sy: Float, val tx: Float, val ty: Float, val from: Float, val to: Float)
 
-private fun placing(shape: StageShape, roomAspect: Float, aspect: Float, whole: Float): Placing {
-    if (shape != StageShape.Fill) return Placing(1f, 1f, 1f - VideoMelt, 1f)
-    // Filled: the picture's height or width covers the room; whole: it fits inside it.
+private fun placing(shape: StageShape, viewAspect: Float, aspect: Float, whole: Float): Placing {
+    if (shape != StageShape.Fill) return Placing(1f, 1f, 0f, 0f, 1f - VideoMelt, 1f)
+    // P7, filled: the picture covers the whole view (the whole player), centred, cut where it
+    // does not fit; no melt (the dark fades let the parts read).
     val fillX: Float
     val fillY: Float
+    if (aspect > viewAspect) { fillX = aspect / viewAspect; fillY = 1f } else { fillX = 1f; fillY = viewAspect / aspect }
+    val fillTx = (1f - fillX) / 2f
+    val fillTy = (1f - fillY) / 2f
+    // Whole: the whole video in the immersive cover's room (as wide as the player, as tall as
+    // wide, at its top), centred there, with a short melt at its foot (P6's whole state).
     val fitX: Float
     val fitY: Float
-    if (aspect > roomAspect) {
-        fillX = aspect / roomAspect; fillY = 1f
-        fitX = 1f; fitY = roomAspect / aspect
-    } else {
-        fillX = 1f; fillY = roomAspect / aspect
-        fitX = aspect / roomAspect; fitY = 1f
-    }
-    val sx = fillX + (fitX - fillX) * whole
-    val sy = fillY + (fitY - fillY) * whole
-    // Filled: the cover's melt; whole: a short melt at the foot of the band it stands in.
-    val foot = (0.5f + fitY / 2f).coerceAtMost(1f)
-    val from = CoverMelt + ((foot - VideoMelt * fitY) - CoverMelt) * whole
-    val to = 1f + (foot - 1f) * whole
-    return Placing(sx, sy, from, to)
+    if (aspect >= 1f) { fitX = 1f; fitY = viewAspect / aspect } else { fitX = aspect; fitY = viewAspect }
+    val fitTx = (1f - fitX) / 2f
+    val fitTy = (viewAspect - fitY) / 2f
+    val foot = fitTy + fitY
+    fun mix(a: Float, b: Float) = a + (b - a) * whole
+    return Placing(
+        sx = mix(fillX, fitX), sy = mix(fillY, fitY), tx = mix(fillTx, fitTx), ty = mix(fillTy, fitTy),
+        from = mix(1f, foot - VideoMelt * fitY), to = mix(1f, foot),
+    )
 }
 
 /**
@@ -255,7 +258,11 @@ fun VideoStage(shape: StageShape, modifier: Modifier = Modifier, align: Alignmen
         val pictures = Modifier
             .fillMaxSize()
             .then(if (melts) Modifier.footMelt(place.from, place.to) else Modifier)
-            .graphicsLayer { scaleX = place.sx; scaleY = place.sy }
+            .graphicsLayer {
+                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
+                scaleX = place.sx; scaleY = place.sy
+                translationX = place.tx * size.width; translationY = place.ty * size.height
+            }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Box(
                 Modifier
@@ -302,7 +309,7 @@ fun VideoStage(shape: StageShape, modifier: Modifier = Modifier, align: Alignmen
                         // The picture's scale in its view (P6: fill or whole; else as it comes).
                         val vw = texture.width.toFloat()
                         val vh = texture.height.toFloat()
-                        texture.setTransform(android.graphics.Matrix().apply { if (vw > 0f && vh > 0f) setScale(place.sx, place.sy, vw / 2f, vh / 2f) })
+                        texture.setTransform(android.graphics.Matrix().apply { if (vw > 0f && vh > 0f) { setScale(place.sx, place.sy); postTranslate(place.tx * vw, place.ty * vh) } })
                         val layer = if (melts) android.view.View.LAYER_TYPE_HARDWARE else android.view.View.LAYER_TYPE_NONE
                         if (holder.layerType != layer) holder.setLayerType(layer, null)
                         (holder.getChildAt(1) as FootMask).apply {
@@ -313,6 +320,18 @@ fun VideoStage(shape: StageShape, modifier: Modifier = Modifier, align: Alignmen
                     modifier = Modifier.fillMaxSize(),
                 )
                 keptHere?.let { Image(it.bitmap.asImageBitmap(), null, pictures, contentScale = ContentScale.FillBounds) }
+                // P7: the parts read over the picture: a dark fade at the foot (strong there, gone
+                // at about the middle) and a light one at the top, under the top row. None over
+                // the middle. They go with the whole video, in the same time.
+                if (shape == StageShape.Fill && whole < 1f) Box(
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = 1f - whole }
+                        .drawBehind {
+                            drawRect(Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.42f), 0.16f to Color.Transparent))
+                            drawRect(Brush.verticalGradient(0.48f to Color.Transparent, 0.7f to Color.Black.copy(alpha = 0.45f), 1f to Color.Black.copy(alpha = 0.82f)))
+                        },
+                )
             }
             shown.failure?.let { line ->
                 Text(
