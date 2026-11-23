@@ -108,7 +108,7 @@ fun TimingScreen(songId: String) {
         val title = s?.title ?: tags?.title
         if (title != null) {
             Row(Modifier.fillMaxWidth().padding(horizontal = Edge, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Cover(s?.artwork, Modifier.size(44.dp), SmallCoverShape, seed = (s?.album ?: tags?.album.orEmpty()) + (s?.artist ?: tags?.artist.orEmpty()))
+                Cover(s?.shownCover, Modifier.size(44.dp), SmallCoverShape, seed = (s?.album ?: tags?.album.orEmpty()) + (s?.artist ?: tags?.artist.orEmpty()))
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                     Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(s?.artist ?: tags?.artist.orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)

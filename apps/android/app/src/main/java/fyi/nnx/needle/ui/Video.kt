@@ -30,6 +30,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.outlined.SmartDisplay
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -46,6 +48,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.asImageBitmap
@@ -92,6 +97,8 @@ object VideoUi {
     val pressedToVideo = mutableStateOf<Boolean?>(null)
     /** The playing song's video's still (its wide picture), known before the press and loaded ahead. */
     val videoStill = mutableStateOf<String?>(null)
+    /** The still shows: from a press into the video until its first live frame (part 17; A3). */
+    val stillOn = mutableStateOf(false)
 
     /** Debug builds: a longer fade, for a picture in the middle of it (the file `fade-ms`). */
     private val debugFade: Int? by lazy {
@@ -116,68 +123,142 @@ fun Playback?.intoVideo(): Boolean {
 }
 
 /**
- * The picture where the cover sits (DESIGN part 12). One way for every layout, so nothing moves
- * when a square cover and a wide picture change places: the picture keeps the cover's room and
- * stands in its middle, as wide as the room lets it (`edge`: the immersive cover's room, from
- * edge to edge; else the cover's square, with its round corners). Under it, the cover (the
- * song's: DESIGN part 13) gives way to the first frame with one fade of 0.25 s (0.15 s with
- * Reduce motion), and back; never a black flash. Before the first frame: the last frame kept, or
- * the cover. When the picture cannot show: its line under it, and the sound plays on.
+ * How the video's picture stands (PORT-1123 A2, the owner's final rules): a `Card` (rounded,
+ * the cover card's soft shadow, centred in its room), `Edge` (the whole width, from the top,
+ * with a short soft melt at its foot: only when the whole frame is as wide as the free area), or
+ * `Full` (full screen: as large as the screen lets it, on black).
+ */
+enum class StageShape { Card, Edge, Full }
+
+/** The playing (or coming) video's shape, width over height: its frames', else its link's, else 16:9. */
+@Composable
+fun videoAspect(): Float {
+    val shown by VideoShow.shown.collectAsState()
+    return (shown.width.toFloat() / shown.height.coerceAtLeast(1)).takeIf { it > 0f } ?: (16f / 9f)
+}
+
+/** The share of an edge-to-edge frame's height that melts into the backdrop at its foot. */
+const val VideoMelt = 0.2f
+
+/**
+ * The video's picture (DESIGN parts 12 and 17; PORT-1123 A2 to A4). The whole frame always
+ * shows, in its own shape, as large as the room lets it be: never cut, never stretched. The
+ * Video look never draws the song's cover behind, under or beside it: before the first live
+ * frame, after a press, the video's still (part 17), else the last frame kept, else the dark
+ * backdrop. A paused video keeps its exact frame: the frame kept at the pause stands over the
+ * new engine's until it plays again (A3). When the picture cannot show: its line under it, and
+ * the sound plays on.
  */
 @Composable
-fun VideoStage(song: Song, edge: Boolean, modifier: Modifier = Modifier, coverUnder: Boolean = !edge) {
+fun VideoStage(shape: StageShape, modifier: Modifier = Modifier, align: Alignment = Alignment.Center) {
     val shown by VideoShow.shown.collectAsState()
     val playbackState = NeedleApp.instance.playback.collectAsState()
     val isVideo by remember { derivedStateOf { playbackState.value?.current?.isVideo == true } }
+    val paused by remember { derivedStateOf { playbackState.value?.playing != true } }
     val reduce = reduceMotion()
     // Shown only at the core's place: never the first frame of an old place (DESIGN part 12).
     val frame = isVideo && shown.frame && shown.placed && shown.drawn
+    LaunchedEffect(frame) { if (frame) VideoUi.stillOn.value = false }
     val t by animateFloatAsState(if (frame) 1f else 0f, tween(VideoUi.fadeMs(reduce)), label = "picture")
-    // The last frame kept: while this picture comes back (the background), and while it fades
-    // out (the way back to the song: no engine then).
-    val kept = VideoShow.kept?.takeIf { shown.url == null || it.first == shown.url }?.second
+    // The last frame kept (the player closed, the engine rested or went, the background), of
+    // this picture only.
+    val kept = VideoShow.kept?.takeIf { (shown.url == null || it.url == shown.url) && shown.failure == null && isVideo }
+    // Paused where it was kept: that exact frame, over whatever the engine draws (A3).
+    val keptHere = kept?.takeIf { paused && kotlin.math.abs(it.at - VideoClock.heard()) < 0.06 }
     val live = shown.url != null
-    // Into the video, until its first live frame: the video's still (part 17), at once.
-    val still = VideoUi.videoStill.value
+    // From the press until the first live frame: the video's still (part 17).
+    val still = VideoUi.videoStill.value?.takeIf { VideoUi.stillOn.value && !frame }
     val waiting = (isVideo || VideoUi.pressedToVideo.value == true) && !frame
-    BoxWithConstraints(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    BoxWithConstraints(modifier.fillMaxSize(), contentAlignment = align) {
         val aspect = (shown.width.toFloat() / shown.height.coerceAtLeast(1)).takeIf { it > 0f } ?: (16f / 9f)
-        val roomW = if (edge) maxWidth else minOf(maxWidth, maxHeight)
-        val roomH = if (edge) maxHeight else minOf(maxWidth, maxHeight)
+        val roomH = if (shown.failure != null && shape != StageShape.Full) (maxHeight - 40.dp).coerceAtLeast(0.dp) else maxHeight
         val w: Dp
         val h: Dp
-        if (roomW / roomH > aspect) { h = roomH; w = roomH * aspect } else { w = roomW; h = roomW / aspect }
-        val shape = if (edge) RectangleShape else RoundedCornerShape(12.dp)
-        if (coverUnder) {
-            Cover(song.shownCover, Modifier.size(roomW, roomH).graphicsLayer { alpha = 1f - t }, RoundedCornerShape(12.dp), seed = song.album + song.artist)
-        }
-        Box(Modifier.size(w, h).clip(shape).semantics { contentDescription = "The video's picture" }) {
-            // The video plays but its frame is not here yet (back from the background, a slow
-            // link) or cannot show: the last frame kept, else the cover, in the picture's place.
-            if (waiting) {
-                when {
-                    kept != null && shown.failure == null && isVideo -> Image(kept.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                    still != null -> coil3.compose.AsyncImage(model = coverRequest(fileUri(still)), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                    edge -> Cover(song.shownCover, Modifier.fillMaxSize(), RectangleShape, seed = song.album + song.artist)
+        if (maxWidth / roomH.coerceAtLeast(1.dp) > aspect) { h = roomH; w = roomH * aspect } else { w = maxWidth; h = maxWidth / aspect }
+        val corner = if (shape == StageShape.Card) RoundedCornerShape(12.dp) else RectangleShape
+        // The melt of an edge-to-edge frame, on the pictures Compose draws (the texture has its own).
+        val melt = if (shape == StageShape.Edge) Modifier.footMelt() else Modifier
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(
+                Modifier
+                    .size(w, h)
+                    // The cover card's soft shadow (a card only; an even shadow, never a box).
+                    .then(if (shape == StageShape.Card) Modifier.shadow(22.dp, corner, ambientColor = Color.Black.copy(alpha = 0.45f), spotColor = Color.Black.copy(alpha = 0.45f)) else Modifier)
+                    .clip(corner)
+                    .semantics { contentDescription = "The video's picture" },
+            ) {
+                // The frame is not here yet (a press, back from the background, a slow link):
+                // the still, else the last frame kept, in the picture's place, whole.
+                if (waiting && keptHere == null) {
+                    when {
+                        still != null -> coil3.compose.AsyncImage(model = coverRequest(fileUri(still)), contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().then(melt))
+                        kept != null -> Image(kept.bitmap.asImageBitmap(), null, Modifier.fillMaxSize().then(melt), contentScale = ContentScale.FillBounds)
+                    }
                 }
+                AndroidView(
+                    factory = { context ->
+                        val texture = TextureView(context).also { VideoShow.attach(it) }
+                        android.widget.FrameLayout(context).apply {
+                            addView(texture)
+                            // The melt, in the view's own layer (a texture ignores Compose's
+                            // mask): shown only for an edge-to-edge frame (see update).
+                            addView(FootMask(context))
+                        }
+                    },
+                    onRelease = { (it.getChildAt(0) as? TextureView)?.let(VideoShow::detach) },
+                    // The view's own alpha (a texture fades itself); no engine: nothing shows
+                    // (never its empty white).
+                    update = { holder ->
+                        val texture = holder.getChildAt(0) as TextureView
+                        texture.alpha = if (live) t else 0f
+                        texture.visibility = if (live) android.view.View.VISIBLE else android.view.View.INVISIBLE
+                        val edge = shape == StageShape.Edge
+                        val layer = if (edge) android.view.View.LAYER_TYPE_HARDWARE else android.view.View.LAYER_TYPE_NONE
+                        if (holder.layerType != layer) holder.setLayerType(layer, null)
+                        holder.getChildAt(1).visibility = if (edge) android.view.View.VISIBLE else android.view.View.GONE
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+                keptHere?.let { Image(it.bitmap.asImageBitmap(), null, Modifier.fillMaxSize().then(melt), contentScale = ContentScale.FillBounds) }
             }
-            AndroidView(
-                factory = { context -> TextureView(context).also { VideoShow.attach(it) } },
-                onRelease = { VideoShow.detach(it) },
-                // The view's own alpha (a TextureView fades itself); no engine: nothing shows
-                // (never its empty white).
-                update = { it.alpha = if (live) t else 0f; it.visibility = if (live) android.view.View.VISIBLE else android.view.View.INVISIBLE },
-                modifier = Modifier.fillMaxSize(),
-            )
+            shown.failure?.let { line ->
+                Text(
+                    line,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White.copy(alpha = 0.85f),
+                    maxLines = 2,
+                    modifier = Modifier.padding(top = 10.dp, start = 8.dp, end = 8.dp),
+                )
+            }
         }
-        shown.failure?.let { line ->
-            Text(
-                line,
-                style = MaterialTheme.typography.bodyMedium,
-                color = Color.White.copy(alpha = 0.85f),
-                modifier = Modifier.align(Alignment.BottomCenter).padding(8.dp).background(Color.Black.copy(alpha = 0.35f), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
-            )
-        }
+    }
+}
+
+/** An edge-to-edge frame's foot melts into what is under it (Compose drawing, in its own layer). */
+private fun Modifier.footMelt(): Modifier = this
+    .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+    .drawWithContent {
+        drawContent()
+        drawRect(
+            Brush.verticalGradient(*meltStops().map { (at, a) -> (1f - VideoMelt + VideoMelt * at) to Color.Black.copy(alpha = a) }.toTypedArray()),
+            blendMode = androidx.compose.ui.graphics.BlendMode.DstIn,
+        )
+    }
+
+/** The melt's stops (place in the melt, 0 to 1; how much shows): a smooth step, with no line where it begins. */
+private fun meltStops(): List<Pair<Float, Float>> = listOf(0f, 0.25f, 0.5f, 0.75f, 1f).map { s -> s to (1f - s * s * (3f - 2f * s)) }
+
+/** The same melt over the video's texture, in its view's own hardware layer (DST_IN). */
+private class FootMask(context: android.content.Context) : android.view.View(context) {
+    private val paint = android.graphics.Paint().apply { xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN) }
+
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        val h = height.toFloat()
+        val from = h * (1f - VideoMelt)
+        val stops = meltStops()
+        val alphas = stops.map { (_, a) -> (a * 255).toInt().coerceIn(0, 255) shl 24 }.toIntArray()
+        paint.shader = android.graphics.LinearGradient(0f, from, 0f, h, alphas, stops.map { it.first }.toFloatArray(), android.graphics.Shader.TileMode.CLAMP)
+        canvas.drawRect(0f, from, width.toFloat(), h, paint)
     }
 }
 
@@ -189,7 +270,7 @@ fun VideoStage(song: Song, edge: Boolean, modifier: Modifier = Modifier, coverUn
  * The place after it is the core's.
  */
 @Composable
-fun VersionSwitch(modifier: Modifier = Modifier) {
+fun VersionSwitch(cover: Color, modifier: Modifier = Modifier) {
     val playbackState = NeedleApp.instance.playback.collectAsState()
     val other by remember { derivedStateOf { playbackState.value?.otherVersion } }
     val state by remember { derivedStateOf { playbackState.value?.switchState ?: "none" } }
@@ -210,8 +291,16 @@ fun VersionSwitch(modifier: Modifier = Modifier) {
         }
     }
     val lit = pressed ?: isVideo
-    // The picture's room follows the press at once (cleared when the press ends).
-    LaunchedEffect(pressed) { VideoUi.pressedToVideo.value = pressed }
+    // The picture's room follows the press at once (cleared when the press ends); the still
+    // shows from a press into the video until the first live frame.
+    LaunchedEffect(pressed) {
+        VideoUi.pressedToVideo.value = pressed
+        when (pressed) {
+            true -> VideoUi.stillOn.value = true
+            false -> VideoUi.stillOn.value = false
+            null -> {}
+        }
+    }
     val busy = pressed != null && state != "blending"
     val press: (Boolean) -> Unit = { toVideo ->
         fyi.nnx.needle.video.PictureEngine.note("switch pressed: to ${if (toVideo) "video" else "song"} (state $state)")
@@ -227,12 +316,15 @@ fun VersionSwitch(modifier: Modifier = Modifier) {
             core.switchVersion()
         }
     }
-    // The app's own row of choices (More's Look row): the same holder, fill and motion.
+    // The app's own row of choices (More's Look row: the same sliding pill), on one small
+    // capsule of Needle's glass; each part its small icon and word (A1 of PORT-1123).
     Segments(
         listOf("Song", "Video"),
         if (lit) 1 else 0,
-        34.dp,
-        modifier.width(196.dp),
+        30.dp,
+        modifier.width(188.dp),
+        icons = listOf(Icons.Rounded.MusicNote, Icons.Outlined.SmartDisplay),
+        holder = Modifier.glass(CircleShape, cover = cover, shadow = 10.dp, solid = Color.White.copy(alpha = 0.13f), fill = Color.White.copy(alpha = 0.09f)),
         after = { i -> if ((i == 1) == lit && busy) Breathing(MaterialTheme.colorScheme.onPrimary) },
     ) { i -> press(i == 1) }
 }
@@ -295,7 +387,7 @@ fun FullVideo(onClose: () -> Unit) {
         Modifier.fillMaxSize().background(Color.Black)
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { chrome = !chrome },
     ) {
-        if (playbackState.value.showsVideo()) VideoStage(song, edge = true, coverUnder = false)
+        if (playbackState.value.showsVideo()) VideoStage(StageShape.Full)
         else Cover(song.shownCover, Modifier.align(Alignment.Center).size(240.dp), RoundedCornerShape(12.dp), seed = song.album + song.artist)
         if (chrome) {
             Column(Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(24.dp)) {

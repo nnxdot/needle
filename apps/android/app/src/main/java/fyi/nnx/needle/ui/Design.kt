@@ -32,7 +32,6 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Extension
-import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.QueuePlayNext
 import androidx.compose.material.icons.rounded.Radio
@@ -100,6 +99,13 @@ val LocalAlbumHere = androidx.compose.runtime.compositionLocalOf<fyi.nnx.needle.
 /** The shape for artists: a circle, on every screen (DESIGN.md). */
 @Composable
 fun artistShape(): androidx.compose.ui.graphics.Shape = androidx.compose.foundation.shape.CircleShape
+
+/**
+ * Where a round artist picture is cut (A11): a wide picture to a square round its upper middle,
+ * where a face is. The picture is always the artist's largest kept one, decoded at the tile's
+ * own pixel size (Coil sizes it to the tile), never a small copy scaled up.
+ */
+val ArtistFace: Alignment = androidx.compose.ui.BiasAlignment(0f, -0.4f)
 
 /**
  * Where a row sits in its list (see [segment]): its place, how many rows there are, and the id of
@@ -280,7 +286,7 @@ fun ColumnScope.SongMenuRows(song: Song, open: ((Route) -> Unit)?, remove: (() -
         MenuGroup {
             if (LocalAlbumHere.current?.title != song.album) MenuRow(Icons.Rounded.Album, "Go to album") { act { open(Route.AlbumOf(song.album, song.id)) } }
             MenuRow(Icons.Rounded.Person, "Go to artist") { act { open(Route.Artist(song.artist)) } }
-            MenuRow(Icons.Rounded.Lyrics, "Time the lyrics") { act { open(Route.Timing(song.id)) } }
+            MenuRow(LyricsIcon, "Time the lyrics") { act { open(Route.Timing(song.id)) } }
         }
     }
     // The song playing: how it plays, and when the music stops.

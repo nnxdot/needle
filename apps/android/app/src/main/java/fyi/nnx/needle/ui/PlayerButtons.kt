@@ -18,7 +18,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Shuffle
@@ -74,7 +73,7 @@ fun playerButton(name: String): Pair<ImageVector, String> = when (name) {
     "next" -> Icons.Rounded.SkipNext to "Next"
     "repeat" -> Icons.Rounded.Repeat to "Repeat"
     "favorite" -> Icons.Rounded.Favorite to "Favorite"
-    "lyrics" -> Icons.Rounded.Lyrics to "Lyrics"
+    "lyrics" -> LyricsIcon to "Lyrics"
     "queue" -> Icons.AutoMirrored.Rounded.QueueMusic to "Queue"
     else -> Icons.Rounded.Cast to "Speakers"
 }

@@ -91,19 +91,18 @@ fun ProgressLine(
 
 /**
  * The song's shape as the seek bar: thin rounded bars, loud parts tall and quiet ones short,
- * the part played in `color`. Until the shape is known, a fine line.
+ * the part played in `color`. Where the shape is not known yet (a stream still loading, a song
+ * not measured, an outside player's song), the style's own quiet waiting form: low even bars,
+ * never another style (PORT-1123 A9).
  */
 @Composable
 fun Shape(progress: Float, heights: List<Float>, color: Color, track: Color, modifier: Modifier = Modifier) {
-    if (heights.isEmpty()) {
-        Bar(progress, 4.dp, color, track, modifier)
-        return
-    }
+    val bars = heights.ifEmpty { QuietShape }
     androidx.compose.foundation.Canvas(modifier.fillMaxWidth().height(36.dp)) {
-        val step = size.width / heights.size
+        val step = size.width / bars.size
         val bar = (step * 0.62f).coerceAtLeast(1f)
         val played = progress.coerceIn(0f, 1f) * size.width
-        heights.forEachIndexed { i, h ->
+        bars.forEachIndexed { i, h ->
             val x = i * step + step / 2
             val tall = (0.12f + h.coerceIn(0f, 1f) * 0.88f) * size.height
             drawLine(
@@ -117,11 +116,15 @@ fun Shape(progress: Float, heights: List<Float>, color: Color, track: Color, mod
     }
 }
 
+/** The Shape style's waiting form: low even bars. */
+private val QuietShape = List(90) { 0f }
+
 /**
- * The shape of `song` for the seek bar, `count` parts: measured by the core the first time (a
- * moment, off the main thread) and kept. A server song is measured once its whole file is on
- * the phone: until then the core answers with none, the plain line shows, and it is asked
- * again every 10 seconds. None for songs on the computer.
+ * The shape of `song` for the seek bar, `count` parts, for EVERY item (a library song, a
+ * source's song, a video, a server's song; the core's `waveform_shape`): a stream's shape fills
+ * in as it loads (asked again every 3 s while "partial" or "waiting"); the part not known yet,
+ * and a song with no shape ("none": an outside player plays it), are the waiting form's low
+ * even bars. None for songs on the computer.
  */
 @Composable
 fun rememberShape(song: fyi.nnx.needle.core.Song, count: Int = 90): List<Float> {
@@ -129,11 +132,22 @@ fun rememberShape(song: fyi.nnx.needle.core.Song, count: Int = 90): List<Float> 
     val shape by androidx.compose.runtime.produceState(emptyList<Float>(), song.id, wanted) {
         value = emptyList()
         while (wanted) {
-            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                runCatching { NeedleApp.instance.core.waveform(song.id, count.toUInt()) }.getOrDefault(emptyList())
+            val answer = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { NeedleApp.instance.core.waveformShape(song.id, count.toUInt()) }.getOrNull()
             }
-            if (value.isNotEmpty() || !song.fromServer()) break
-            kotlinx.coroutines.delay(10_000)
+            val state = answer?.state ?: "waiting"
+            val heights = answer?.heights.orEmpty()
+            value = when {
+                state == "known" && heights.isNotEmpty() -> heights
+                state == "partial" && heights.isNotEmpty() -> {
+                    // Up to what is known; the rest waits as low bars.
+                    val known = (answer!!.knownUntil.coerceIn(0.0, 1.0) * count).toInt()
+                    List(count) { i -> if (i < known) heights.getOrElse(i) { 0f } else 0f }
+                }
+                else -> emptyList()
+            }
+            if (state == "known" || state == "none") break
+            kotlinx.coroutines.delay(3_000)
         }
     }
     return shape

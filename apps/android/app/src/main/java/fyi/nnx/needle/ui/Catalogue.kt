@@ -594,7 +594,12 @@ fun SourceArtistTile(artist: CatalogueArtist, modifier: Modifier, open: (Route) 
         modifier.pressScale(interaction).clickable(interactionSource = interaction, indication = null) { open(artist.route()) },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Cover(artist.cover.ifEmpty { null }, Modifier.fillMaxWidth().aspectRatio(1f), artistShape(), seed = artist.name)
+        // At the tile's real pixel size (A11): a source's small copy is asked again larger.
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(1f)) {
+            val px = with(androidx.compose.ui.platform.LocalDensity.current) { maxWidth.roundToPx() }
+            val link = artist.cover.ifEmpty { null }?.let { coverLinkAt(it, px) ?: it }
+            Cover(link, Modifier.fillMaxSize(), artistShape(), seed = artist.name, alignment = ArtistFace)
+        }
         Text(
             litText(artist.name.ifBlank { "Unknown artist" }, lit, MaterialTheme.colorScheme.primary),
             style = MaterialTheme.typography.bodyMedium,
@@ -855,6 +860,11 @@ fun ColumnScope.SourceSongMenuRows(song: CatalogueSong, open: ((Route) -> Unit)?
             if (song.artistId.isNotEmpty()) MenuRow(Icons.Rounded.Person, "Go to artist") { act(false) { open(Route.SourceArtist(song.source.id, song.artistId, song.artist)) } }
         }
     }
+    // The song playing now: its lyrics can be written and timed too (A8; the editor follows it).
+    val playing = NeedleApp.instance.playback.collectAsState().value?.current?.takeIf { it.source?.id == song.source.id && it.sourceItemId == song.id }
+    if (playing != null && open != null) {
+        MenuGroup { MenuRow(LyricsIcon, "Time the lyrics") { act(false) { open(Route.Timing(playing.id)) } } }
+    }
     openIn(song.source.name, song.webUrl)?.let { (label, url) ->
         MenuGroup { MenuRow(Icons.AutoMirrored.Rounded.OpenInNew, label) { act(false) { openInBrowser(url) } } }
     }
@@ -943,6 +953,15 @@ fun openArtistOf(song: Song, open: (Route) -> Unit) = openFromSong(song, open, {
     val id = song.sourceArtistId.ifEmpty { askedIds(source, song)?.first.orEmpty() }
     id.takeIf { it.isNotEmpty() }?.let { Route.SourceArtist(source.id, it, song.artist) }
 }
+
+/**
+ * One of a song's several artists (`Song.artists`, A10): its page on the song's source when the
+ * source gave its id and the song is not a library row, else the library's artist by name.
+ */
+fun openSongArtist(song: Song, artist: fyi.nnx.needle.core.SongArtist, open: (Route) -> Unit) =
+    openFromSong(song, open, { Route.Artist(artist.name) }) { source ->
+        artist.id.takeIf { it.isNotEmpty() }?.let { Route.SourceArtist(source.id, it, artist.name) }
+    }
 
 /** The same for a song's album (a video has none). */
 fun openAlbumOf(song: Song, open: (Route) -> Unit) = openFromSong(song, open, { Route.AlbumOf(song.album, song.id) }) { source ->

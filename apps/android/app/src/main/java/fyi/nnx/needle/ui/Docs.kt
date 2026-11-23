@@ -41,7 +41,6 @@ import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.PictureInPicture
 import androidx.compose.material.icons.rounded.ViewAgenda
@@ -104,7 +103,7 @@ private fun noteIcon(name: String): ImageVector = when (name) {
     "chevron-left" -> Icons.AutoMirrored.Rounded.ArrowBack
     "mini" -> Icons.Rounded.PictureInPicture
     "fullscreen" -> Icons.Rounded.Fullscreen
-    "lyrics" -> Icons.Rounded.Lyrics
+    "lyrics" -> LyricsIcon
     "playlist" -> Icons.AutoMirrored.Rounded.QueueMusic
     "plugin" -> Icons.Rounded.Extension
     "palette" -> Icons.Rounded.Palette

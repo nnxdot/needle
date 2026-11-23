@@ -23,6 +23,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Restore
@@ -237,6 +240,9 @@ private fun AlphabetBar(letters: List<String>, modifier: Modifier, onLetter: (St
     }
 }
 
+/** A name that joins several artists (the core decides; this only says when to offer the choice). */
+private val JoinedName = Regex(""",|&|\+|/| x | and | feat\.? | ft\. | with | vs\.? """, RegexOption.IGNORE_CASE)
+
 /** An artist's three pictures, as their page's menu names them. */
 private val PictureKinds = listOf("photo" to "Photo", "banner" to "Wide picture", "logo" to "Logo")
 
@@ -258,7 +264,34 @@ fun ArtistPictures(name: String, shown: Boolean, onShown: (Boolean) -> Unit, onC
         val kind = choosing ?: return@rememberLauncherForActivityResult
         pickedFile(context, uri, { core.setArtistPicture(name, kind, it) }) { onChanged(); showMessage("Picture kept for $name") }
     }
+    // A joined artist name ("Simon & Garfunkel", "A, B & C"): the listener's choice (A10).
+    val creditLoad = rememberLoaded(name, shown, cache = false) {
+        val choice = runCatching { artistCreditChoice(name) }.getOrDefault("")
+        val parts = runCatching { artistNames(name) }.getOrDefault(emptyList())
+        choice to (parts.size >= 2 || choice.isNotEmpty() || JoinedName.containsMatchIn(name))
+    }
+    val credit by creditLoad
     if (shown) ActionSheet(null, name, "Pictures", { onShown(false) }) { act ->
+        credit?.takeIf { it.second }?.let { (choice, _) ->
+            Text("Artists", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 16.dp, top = 8.dp))
+            MenuGroup {
+                val chosen = MaterialTheme.colorScheme.primary
+                val plain = MaterialTheme.colorScheme.onSurface
+                fun choose(next: String, said: String) = act {
+                    NeedleApp.instance.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        val done = runCatching { core.setArtistCreditChoice(name, next) }
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            // The artist list is read again after it.
+                            NeedleApp.instance.libraryChanged()
+                            showMessage(done.fold({ said }, { it.message ?: "Could not change it" }))
+                        }
+                    }
+                }
+                MenuRow(Icons.AutoMirrored.Rounded.CallSplit, "Split into separate artists", if (choice == "separate") chosen else plain) { choose("separate", "Split into separate artists") }
+                MenuRow(Icons.Rounded.Person, "This is one artist: $name", if (choice == "one") chosen else plain) { choose("one", "Kept as one artist") }
+                MenuRow(Icons.Rounded.AutoAwesome, "Let Needle decide", if (choice.isEmpty()) chosen else plain) { choose("", "Needle decides") }
+            }
+        }
         PictureKinds.forEach { (kind, label) ->
             Text(label, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 16.dp, top = 8.dp))
             MenuGroup {
