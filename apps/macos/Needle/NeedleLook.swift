@@ -247,3 +247,114 @@ struct BarDivider: View {
         Rectangle().fill(Store.shared.colors.ink.opacity(0.14)).frame(width: 1, height: height).accessibilityHidden(true)
     }
 }
+
+/// Needle's own pill button on a page: the main action an accent pill (its words in the accent's
+/// ink), any other a flat pill (the text colour at 10%, no edge, no glass).
+struct NeedlePill: View {
+    private var store: Store { .shared }
+    let title: String
+    var systemImage: String? = nil
+    var prominent = false
+    /// Its key (Return for the main action, Esc for Cancel).
+    var shortcut: KeyboardShortcut? = nil
+    let action: () -> Void
+    @State private var hover = false
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        let colors = store.colors
+        Button(action: action) {
+            HStack(spacing: 6) {
+                if let systemImage { Image(systemName: systemImage).font(.system(size: 12, weight: .semibold)) }
+                Text(title).font(.needle(.callout).weight(.semibold)).lineLimit(1)
+            }
+            .foregroundStyle(prominent ? colors.accentInk : colors.ink)
+            .padding(.horizontal, 16)
+            .frame(height: 32)
+            .background {
+                Capsule().fill(prominent ? colors.accent : colors.ink.opacity(hover ? 0.16 : 0.1))
+                    .brightness(prominent && hover ? 0.05 : 0)
+            }
+            .contentShape(Capsule())
+            .opacity(enabled ? 1 : 0.45)
+        }
+        .buttonStyle(PlayerPress())
+        .keyboardShortcut(shortcut)
+        .contentShape(.focusEffect, Capsule())
+        .onHover { hover = $0 }
+        .fixedSize()
+    }
+}
+
+/// A round button of Needle's glass on a page (an arrow, a small tool).
+struct RoundPageButton: View {
+    private var store: Store { .shared }
+    let symbol: String
+    let label: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(store.colors.ink)
+                .frame(width: 34, height: 34)
+                .contentShape(Circle())
+        }
+        .buttonStyle(PlayerPress())
+        .pane(Circle(), interactive: true)
+        .contentShape(.focusEffect, Circle())
+        .help(label)
+        .accessibilityLabel(label)
+    }
+}
+
+extension View {
+    /// Needle's own text field: plain, on a faint flat fill with a thin quiet edge, rounded.
+    @MainActor
+    func needleField() -> some View {
+        let colors = Store.shared.colors
+        return textFieldStyle(.plain)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(colors.ink.opacity(0.06), in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Radius.small, style: .continuous).strokeBorder(colors.ink.opacity(0.12), lineWidth: 1))
+    }
+}
+
+/// Needle's own menu: a flat pill showing the choice (and a small arrow); a click opens the
+/// choices. For a choice among a few (all / any, an order, a limit, a rule's field).
+struct NeedleMenu<Value: Hashable>: View {
+    private var store: Store { .shared }
+    let choices: [(Value, String)]
+    @Binding var selection: Value
+    var width: CGFloat? = nil
+
+    var body: some View {
+        let colors = store.colors
+        let current = choices.first { $0.0 == selection }?.1 ?? ""
+        Menu {
+            ForEach(Array(choices.enumerated()), id: \.offset) { _, choice in
+                Button { selection = choice.0 } label: {
+                    if choice.0 == selection { Label(choice.1, systemImage: "checkmark") } else { Text(choice.1) }
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Text(current).lineLimit(1)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(colors.ink2)
+            }
+            .font(.needle(.callout))
+            .foregroundStyle(colors.ink)
+            .padding(.horizontal, 12)
+            .frame(width: width, height: 28)
+            .background(colors.ink.opacity(0.1), in: Capsule())
+            .contentShape(Capsule())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize(horizontal: width == nil, vertical: true)
+    }
+}

@@ -634,17 +634,19 @@ struct ChoiceRow<ID: Hashable>: View {
     let chosen: ID?
     /// Each choice takes an equal share of the width (else each is as wide as its name).
     var fill = false
+    /// On a page or in a dialog (the look's own text colour), not over the dark player.
+    var onPage = false
     let choose: (ID) -> Void
     @Namespace private var lit
 
     var body: some View {
         HStack(spacing: 2) {
             ForEach(choices, id: \.0) { choice in
-                ChoiceButton(name: choice.1, help: choice.2, on: chosen == choice.0, fill: fill, lit: lit) { choose(choice.0) }
+                ChoiceButton(name: choice.1, help: choice.2, on: chosen == choice.0, fill: fill, onPage: onPage, lit: lit) { choose(choice.0) }
             }
         }
         .padding(3)
-        .background(.white.opacity(0.1), in: Capsule())
+        .background((onPage ? store.colors.ink : .white).opacity(0.1), in: Capsule())
         .animation(store.motion ? .easeOut(duration: 0.2) : nil, value: chosen)
         .accessibilityElement(children: .contain)
     }
@@ -656,6 +658,7 @@ private struct ChoiceButton: View {
     let help: String
     let on: Bool
     let fill: Bool
+    var onPage = false
     let lit: Namespace.ID
     let action: () -> Void
     @State private var hover = false
@@ -665,7 +668,7 @@ private struct ChoiceButton: View {
             Text(name)
                 .font(.needle(.callout).weight(.medium))
                 .lineLimit(1).minimumScaleFactor(0.8)
-                .foregroundStyle(on ? store.colors.accentInk : .white.opacity(hover ? 0.95 : 0.75))
+                .foregroundStyle(on ? store.colors.accentInk : (onPage ? store.colors.ink : .white).opacity(hover ? 0.95 : 0.75))
                 .padding(.horizontal, 12)
                 .frame(maxWidth: fill ? .infinity : nil)
                 .frame(height: 28)
@@ -673,7 +676,7 @@ private struct ChoiceButton: View {
                     if on {
                         Capsule().fill(store.colors.accent).matchedGeometryEffect(id: "lit", in: lit)
                     } else if hover {
-                        Capsule().fill(.white.opacity(0.08))
+                        Capsule().fill((onPage ? store.colors.ink : .white).opacity(0.08))
                     }
                 }
                 .contentShape(Capsule())

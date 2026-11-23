@@ -38,21 +38,21 @@ struct PlaylistEditor: View {
                     }
                     .frame(width: 120, height: 120)
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    Button("Choose picture…") { choosePicture() }.controlSize(.small)
+                    NeedlePill(title: "Choose picture…") { choosePicture() }
                     if picture != nil || (playlist.cover != nil && !clearPicture) {
                         Button("Use song covers") { picture = nil; clearPicture = true }.controlSize(.small).buttonStyle(.link)
                     }
                 }
                 VStack(alignment: .leading, spacing: 8) {
-                    TextField("Name your playlist", text: $name).textFieldStyle(.roundedBorder).font(.needle(.title3))
+                    TextField("Name your playlist", text: $name).font(.needle(.title3)).needleField()
                     TextField("Add a description (optional)", text: $description, axis: .vertical)
-                        .textFieldStyle(.roundedBorder).lineLimit(2...3)
-                    Picker("", selection: $smart) {
-                        Text("Songs I pick").tag(false)
-                        Text("Songs that match").tag(true)
-                    }
-                    .pickerStyle(.segmented).labelsHidden()
-                    .disabled(!playlist.id.isEmpty)
+                        .lineLimit(2...3).needleField()
+                    // Needle's own sliding choice (not the system's segmented control).
+                    ChoiceRow(choices: [(false, "Songs I pick", "Songs you pick, in your order"),
+                                        (true, "Songs that match", "Songs that match rules, kept up to date")],
+                              chosen: smart, fill: true, onPage: true) { smart = $0 }
+                        .accessibilityLabel("Kind of playlist")
+                        .disabled(!playlist.id.isEmpty)
                 }
             }
             if playlist.readOnly {
@@ -69,10 +69,10 @@ struct PlaylistEditor: View {
             HStack {
                 if let problem { Text(problem).font(.needle(.caption)).foregroundStyle(store.colors.danger).lineLimit(2) }
                 Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(playlist.id.isEmpty ? "Make playlist" : playlist.readOnly ? "Save as a copy" : "Save") { save() }
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
+                // A flat pill for Cancel, an accent pill for the main button.
+                NeedlePill(title: "Cancel", shortcut: .cancelAction) { dismiss() }
+                NeedlePill(title: playlist.id.isEmpty ? "Make playlist" : playlist.readOnly ? "Save as a copy" : "Save",
+                           prominent: true, shortcut: .defaultAction) { save() }
                     .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || saving)
             }
         }
@@ -97,17 +97,13 @@ struct PlaylistEditor: View {
         VStack(alignment: .leading, spacing: 10) {
             if typed {
                 Text("A rule typed by hand, in the same language as the search box.").font(.needle(.callout)).foregroundStyle(.secondary)
-                TextField("Type a rule, such as  rating >= 4", text: $rule).textFieldStyle(.roundedBorder).font(.needle(.body).monospaced())
+                TextField("Type a rule, such as  rating >= 4", text: $rule).font(.needle(.body).monospaced()).needleField()
                 Button("Build it with menus instead") { typed = false; if builder.rules.isEmpty { builder.rules = [Rule(field: "Artist", op: "contains", value: "")] } }
                     .buttonStyle(.link)
             } else if let kinds {
                 HStack {
                     Text("Songs that match")
-                    Picker("", selection: $builder.any) {
-                        Text("all of these").tag(false)
-                        Text("any of these").tag(true)
-                    }
-                    .labelsHidden().fixedSize()
+                    NeedleMenu(choices: [(false, "all of these"), (true, "any of these")], selection: $builder.any)
                 }
                 ScrollView {
                     VStack(spacing: 6) {
@@ -117,17 +113,13 @@ struct PlaylistEditor: View {
                     }
                 }
                 .frame(maxHeight: 200)
-                Button { builder.rules.append(Rule(field: "Artist", op: "contains", value: "")) } label: { Label("Add a rule", systemImage: "plus") }
+                NeedlePill(title: "Add a rule", systemImage: "plus") { builder.rules.append(Rule(field: "Artist", op: "contains", value: "")) }
                 HStack {
-                    Picker("Order", selection: $builder.order) {
-                        ForEach(kinds.orders, id: \.self) { Text($0).tag($0) }
-                    }
-                    .fixedSize()
-                    Picker("At most", selection: Binding(get: { builder.limit.map(Int.init) ?? 0 }, set: { builder.limit = $0 == 0 ? nil : UInt32($0) })) {
-                        Text("No limit").tag(0)
-                        ForEach([10, 25, 50, 100, 250, 500], id: \.self) { Text("\($0) songs").tag($0) }
-                    }
-                    .fixedSize()
+                    Text("Order").foregroundStyle(.secondary)
+                    NeedleMenu(choices: kinds.orders.map { ($0, $0) }, selection: $builder.order)
+                    Text("At most").foregroundStyle(.secondary).padding(.leading, 8)
+                    NeedleMenu(choices: [(0, "No limit")] + [10, 25, 50, 100, 250, 500].map { ($0, "\($0) songs") },
+                               selection: Binding(get: { builder.limit.map(Int.init) ?? 0 }, set: { builder.limit = $0 == 0 ? nil : UInt32($0) }))
                 }
                 Button("Type the rule instead") {
                     rule = (try? store.core.rulesQuery(json: rulesJSON)) ?? ""
@@ -226,19 +218,13 @@ private struct RuleRow: View {
     var body: some View {
         let kind = kinds.first { $0.label == rule.field } ?? kinds.first
         HStack {
-            Picker("", selection: Binding(get: { rule.field }, set: { field in
+            NeedleMenu(choices: kinds.map { ($0.label, $0.label) }, selection: Binding(get: { rule.field }, set: { field in
                 rule.field = field
                 if let k = kinds.first(where: { $0.label == field }), !k.ops.contains(rule.op) { rule.op = k.ops.first ?? "" }
-            })) {
-                ForEach(kinds, id: \.label) { Text($0.label).tag($0.label) }
-            }
-            .labelsHidden().frame(width: 150)
-            Picker("", selection: $rule.op) {
-                ForEach(kind?.ops ?? [], id: \.self) { Text($0).tag($0) }
-            }
-            .labelsHidden().frame(width: 140)
+            }), width: 150)
+            NeedleMenu(choices: (kind?.ops ?? []).map { ($0, $0) }, selection: $rule.op, width: 140)
             if kind?.value != "none" {
-                TextField(kind?.placeholder ?? "", text: $rule.value).textFieldStyle(.roundedBorder)
+                TextField(kind?.placeholder ?? "", text: $rule.value).needleField()
             } else {
                 Spacer()
             }

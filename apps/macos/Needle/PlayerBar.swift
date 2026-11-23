@@ -650,19 +650,36 @@ struct SeekBar: View {
         }
         .font(.needle(.caption))
         .foregroundStyle(light ? .white.opacity(0.8) : store.colors.ink3)
-        .task(id: small ? nil : store.current?.id) {
+        .task(id: small ? nil : store.current?.id ?? store.playback?.current) {
             shape = []
-            guard !small, let track = store.current else { return }
-            while !Task.isCancelled {
+            guard !small, let id = store.current?.id ?? store.playback?.current else { return }
+            // A song with a file of its own: its shape, measured once.
+            if let track = store.current, track.id == id, !track.streamed {
                 let found = await Waveforms.heights(track.id, store: store)
-                if !found.isEmpty {
-                    if !Task.isCancelled { shape = found }
+                if !Task.isCancelled { shape = found }
+                return
+            }
+            // A stream (a server's, a source's): its shape fills in as it loads (the core's
+            // `waveform_shape`): the known part drawn, the rest in the waiting form; "waiting"
+            // the waiting form; "none" (an outside player, Apple Music) the quiet form, kept.
+            let core = store.core
+            while !Task.isCancelled {
+                let got = await Task.detached { try? core.waveformShape(id: id, count: 140) }.value
+                guard let got, !Task.isCancelled else { return }
+                switch got.state {
+                case "known":
+                    shape = got.heights
                     return
+                case "partial":
+                    let n = Double(max(1, got.heights.count))
+                    shape = got.heights.enumerated().map { i, h in (Double(i) + 0.5) / n <= got.knownUntil ? max(h, 0.06) : 0.14 }
+                case "none":
+                    shape = []
+                    return
+                default:
+                    shape = []
                 }
-                // A server song's shape is measured once its whole file is here: the plain
-                // slider until then, asked again every 10 s.
-                guard track.streamed else { return }
-                try? await Task.sleep(for: .seconds(10))
+                try? await Task.sleep(for: .seconds(2))
             }
         }
     }
