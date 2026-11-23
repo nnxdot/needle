@@ -63,6 +63,20 @@ object VideoTest {
                     Log.i(TAG, "video test: playing \"${video.title}\" (${group.videos.size} videos found)")
                     main.post { core.playCatalogueVideos(listOf(video), 0u) }
                 }
+                // The search's videos, and one more of them played when the file `video-next`
+                // names a word of its title (no new search: a second picture for a test).
+                Log.i(TAG, "video test: videos found: " + group.videos.mapIndexed { i, v -> "$i ${v.title}" }.joinToString(" | "))
+                thread(name = "needle-video-next", isDaemon = true) {
+                    val next = File(app.filesDir, "video-next")
+                    repeat(600) {
+                        Thread.sleep(500)
+                        val w = next.takeIf { it.isFile }?.readText()?.trim()?.ifEmpty { null } ?: return@repeat
+                        next.delete()
+                        val v = group.videos.firstOrNull { it.title.contains(w, ignoreCase = true) }
+                        Log.i(TAG, "video test: next video for \"$w\": ${v?.title ?: "none"}")
+                        if (v != null) main.post { core.playCatalogueVideos(listOf(v), 0u) }
+                    }
+                }
                 // Each second: the seek bar's shape as the core knows it, and when the other
                 // version (the Song | Video pair) is first there.
                 thread(name = "needle-shape-watch") {

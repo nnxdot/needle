@@ -329,7 +329,9 @@ fun VideoStage(shape: StageShape, modifier: Modifier = Modifier, align: Alignmen
                         .graphicsLayer { alpha = 1f - whole }
                         .drawBehind {
                             drawRect(Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.42f), 0.16f to Color.Transparent))
-                            drawRect(Brush.verticalGradient(0.48f to Color.Transparent, 0.7f to Color.Black.copy(alpha = 0.45f), 1f to Color.Black.copy(alpha = 0.82f)))
+                            // From Song | Video down (about 56 % of a phone) the fade is already
+                            // strong: on a white or pink video the name and the times must read.
+                            drawRect(Brush.verticalGradient(0.4f to Color.Transparent, 0.54f to Color.Black.copy(alpha = 0.42f), 0.68f to Color.Black.copy(alpha = 0.62f), 1f to Color.Black.copy(alpha = 0.86f)))
                         },
                 )
             }
