@@ -41,8 +41,10 @@ struct BigPlayer: View {
     var body: some View {
         let p = store.playback
         let look = look
+        // A music video's picture: the Video look, by itself (the look setting stays as it is).
+        let video = VideoShow.shared.stageOn
         // The immersive cover is the Cover look's; the others stand on the cover's colours.
-        let immersive = store.settings.immersiveCover && look == "cover" && p?.hasSong == true
+        let immersive = store.settings.immersiveCover && look == "cover" && p?.hasSong == true && !video
         GeometryReader { geo in
             let size = geo.size
             // The column's size: 1 in a roomy window, down to 0.8 in the smallest.
@@ -55,9 +57,12 @@ struct BigPlayer: View {
             let middle = lights.map { $0.midY } ?? Self.barMiddle
             ZStack(alignment: .topLeading) {
                 backdrop(p, immersive: immersive, width: size.width)
+                if video, p?.hasSong == true, !(store.bigPane != nil && !beside) {
+                    VideoStage(area: area, top: middle + 30, foot: nameTop)
+                }
                 if let p, p.hasSong {
                     HStack(spacing: 0) {
-                        column(p, look: look, immersive: immersive, scale: scale, inPlace: store.bigPane != nil && !beside,
+                        column(p, look: video ? "video" : look, immersive: immersive, scale: scale, inPlace: store.bigPane != nil && !beside,
                                top: middle + 30)
                             .frame(width: area)
                         if beside {
@@ -140,7 +145,11 @@ struct BigPlayer: View {
     private func backdrop(_ p: MacPlayback?, immersive: Bool, width: CGFloat) -> some View {
         ZStack(alignment: .top) {
             Color.black
-            if let p, p.hasSong {
+            if let p, p.hasSong, VideoShow.shared.stageOn {
+                // The Video look: never the song's cover behind the frame (A4); a soft, even
+                // light of the song's colour on the dark.
+                store.colors.glow.opacity(0.16)
+            } else if let p, p.hasSong {
                 CoverBackdrop(path: p.artwork, seed: p.album + p.artist, moving: store.motion && store.isPlaying)
                 RadialGradient(stops: [.init(color: .clear, location: 0.35), .init(color: .black.opacity(0.4), location: 1)],
                                center: UnitPoint(x: 0.5, y: 0.38), startRadius: 0, endRadius: max(width, 700) * 0.75)
@@ -218,6 +227,9 @@ struct BigPlayer: View {
                         // The visualizer in the cover's place, in the cover's colours.
                         Visualizer(path: p.artwork, seed: p.album + p.artist)
                             .frame(width: min(geo.size.width, side * 1.3))
+                    case "video":
+                        // The Video look's frame is drawn behind the column (`VideoStage`).
+                        Color.clear
                     case "lyrics":
                         // Only the words, large, lit as they are sung.
                         LyricsView(kind: .big, light: true)
@@ -322,6 +334,14 @@ struct BigPlayer: View {
             .padding(.trailing, 16)
             .frame(height: 36)
             .offset(y: middle - 18)
+            // Song | Video, in the middle of the top row, for an item that has both (the Lyrics
+            // look has the song's name there).
+            if look != "lyrics" {
+                VideoSwitch()
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 36)
+                    .offset(y: middle - 18)
+            }
         }
     }
 

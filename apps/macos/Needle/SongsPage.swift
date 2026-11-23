@@ -23,6 +23,8 @@ final class SongsModel {
     func load(_ store: Store, _ route: Route) async {
         generation += 1
         let mine = generation
+        // A source's album or playlist: its songs from the source, in this same list.
+        if route.sourceRef != nil { await Streaming.shared.load(self, route); return }
         if case .playlist(let id) = route {
             playlist = store.playlistModel(id)
             playlistID = playlist?.smart == false ? id : nil
@@ -117,7 +119,10 @@ struct SongsPage: View {
 
     @ViewBuilder
     private var content: some View {
-        if let error = model.error, model.tracks.isEmpty {
+        if route.sourceRef != nil, model.tracks.isEmpty, !model.loading {
+            // A source's page that gave no songs, or failed: its own words, never the library's.
+            SourcePageEmpty(route: route, model: model)
+        } else if let error = model.error, model.tracks.isEmpty {
             Problem(title: "That rule needs a fix", detail: error, steps: [.clearSearch])
         } else if model.loading && model.tracks.isEmpty {
             Skeleton()
@@ -173,7 +178,7 @@ struct SongsHeader: View {
     @State private var blendWith: [String]?
 
     var body: some View {
-        if case .album = route {
+        if route.isAlbumPage {
             // Its room kept while the songs load, so the page does not jump.
             if let album = albumTrack { albumHeader(album) } else if model.loading { Color.clear.frame(height: 284) } else { plainHeader }
         } else {
@@ -200,7 +205,7 @@ struct SongsHeader: View {
                     Text("Album").font(.needle(.callout).weight(.semibold)).foregroundStyle(colors.ink2)
                 }
                 Text(title).font(store.display(store.headerFolded ? 22 : 44)).tracking(store.displayTracking(store.headerFolded ? 22 : 44)).lineLimit(store.headerFolded ? 1 : 2).foregroundStyle(colors.ink)
-                Button(album.displayAlbumArtist) { store.navigate(.artist(album.displayAlbumArtist)) }
+                Button(album.displayAlbumArtist) { store.navigate(Streaming.shared.albumArtistRoute(album)) }
                     .buttonStyle(.plain)
                     .font(.needle(.title2).weight(.medium))
                     .foregroundStyle(colors.ink2)
@@ -246,7 +251,7 @@ struct SongsHeader: View {
                     .lineLimit(2)
                     .foregroundStyle(colors.ink)
                 if let album {
-                    Button(album.displayAlbumArtist) { store.navigate(.artist(album.displayAlbumArtist)) }
+                    Button(album.displayAlbumArtist) { store.navigate(Streaming.shared.albumArtistRoute(album)) }
                         .buttonStyle(.link)
                         .font(.needle(.title3).weight(.medium))
                 }
@@ -298,7 +303,7 @@ struct SongsHeader: View {
 
     /// An album page shows its first song's cover and details.
     private var albumTrack: Track? {
-        if case .album = route { return model.tracks.first }
+        if route.isAlbumPage { return model.tracks.first }
         return nil
     }
 
@@ -328,7 +333,8 @@ struct SongsHeader: View {
             Button { store.playPage(rule: model.rule, playlist: model.playlistID, shuffle: true) } label: { Label("Shuffle", systemImage: "shuffle") }
                 .glassButton()
                 .disabled(!canPlay)
-            if case .album = route, !model.tracks.isEmpty, model.tracks.allSatisfy(\.streamed) {
+            SourcePageButtons(route: route, model: model)
+            if case .album = route, !model.tracks.isEmpty, model.tracks.allSatisfy(\.streamed), model.tracks.allSatisfy(Streaming.shared.mayKeep) {
                 let ids = model.tracks.map(\.id)
                 let kept = model.tracks.allSatisfy { store.core.keptState(id: $0.id).first == true }
                 Button { keep(ids, !kept) } label: { Image(systemName: kept ? "pin.fill" : "pin") }
@@ -341,12 +347,12 @@ struct SongsHeader: View {
                 if !playlist.smart && !playlist.readOnly {
                     Button { store.addingTo = playlist } label: { Label("Add songs", systemImage: "plus") }.glassButton()
                 }
-                if !playlist.readOnly {
+                if !playlist.fixed {
                     Button { store.editor = playlist } label: { Label("Edit", systemImage: "pencil") }.glassButton()
                 }
                 Menu {
                     Button("Export as M3U8…") { exportPlaylist(playlist) }
-                    if !playlist.readOnly {
+                    if !playlist.fixed {
                         Divider()
                         Button("Delete Playlist…", role: .destructive) { confirmDelete = true }
                     }
@@ -354,7 +360,7 @@ struct SongsHeader: View {
                     .menuIndicator(.hidden)
                     .fixedSize()
                     .glassButton()
-            } else {
+            } else if route.sourceRef == nil {
                 Button { saveAsPlaylist() } label: { Image(systemName: "text.badge.plus") }
                     .glassButton()
                     .help("Save as a playlist")

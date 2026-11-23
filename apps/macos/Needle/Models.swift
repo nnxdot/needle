@@ -57,6 +57,8 @@ struct Track: Codable, Identifiable, Hashable {
     var lastPlayed: Int?
     var missing: Bool
     var cue: Cue?
+    /// A catalogue source's own ids for the song (its artist, album, video, page), when it is one.
+    var catalogue: CatalogueIDs? = nil
 
     struct Cue: Codable, Hashable {
         var audio: String
@@ -115,9 +117,14 @@ struct AlbumSummary: Codable, Identifiable, Hashable {
     var formats: String
     var addedAt: Int
     var playCount: Int
+    /// A music source's album or playlist shown as this tile (Search, Home, a source's pages).
+    var source: SourceRef? = nil
     var id: String { key }
     var title: String { album.isEmpty ? "Unknown album" : album }
-    var route: Route { .album(album: album, artist: artist, query: query) }
+    var route: Route {
+        if let source { return source.playlist ? .sourcePlaylist(source, title: album) : .sourceAlbum(source, title: album, artist: artist) }
+        return .album(album: album, artist: artist, query: query)
+    }
 }
 
 struct ArtistSummary: Codable, Identifiable, Hashable {
@@ -127,7 +134,9 @@ struct ArtistSummary: Codable, Identifiable, Hashable {
     var artwork: String?
     /// The letter the artist files under in the A–Z bar ("A"–"Z", "#", or another script's).
     var letter: String
-    var id: String { name }
+    /// A music source's artist shown as this tile (Search, Home, a source's pages).
+    var source: SourceRef? = nil
+    var id: String { source.map { "source:" + $0.key } ?? name }
     var title: String { name.isEmpty ? "Unknown artist" : name }
 }
 
@@ -157,6 +166,9 @@ struct PlaylistModel: Codable, Identifiable, Hashable {
     /// On a music server that lets this person only read it (another person's playlist, a
     /// smart one there): its name and songs cannot change here, and it cannot be deleted.
     var readOnly: Bool { server?.readOnly == true }
+    /// Its name, order and songs stay as the service has them: read-only, or it takes only new
+    /// songs (an Apple Music playlist).
+    var fixed: Bool { readOnly || server?.appendOnly == true }
 
     static func new() -> PlaylistModel {
         PlaylistModel(id: "", name: "", query: nil, trackIds: [], updatedAt: 0, description: "", cover: nil, rules: nil)
@@ -172,6 +184,8 @@ struct ServerLink: Codable, Hashable {
     var comment: String
     /// The server lets this person only read it.
     var readOnly: Bool? = nil
+    /// The service lets Needle only add songs to it (an Apple Music playlist).
+    var appendOnly: Bool? = nil
 }
 
 struct RuleSet: Codable, Hashable {

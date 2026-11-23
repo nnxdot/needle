@@ -35,6 +35,11 @@ enum Route: Hashable {
     case source(plugin: String, name: String)
     case album(album: String, artist: String, query: String)
     case artist(String)
+    /// A music source's album, artist, or playlist (Apple Music, a plugin): the app's own album,
+    /// artist, and playlist pages, filled with the source's data (see `Streaming`).
+    case sourceAlbum(SourceRef, title: String, artist: String)
+    case sourceArtist(SourceRef, name: String)
+    case sourcePlaylist(SourceRef, title: String)
 
     var title: String {
         switch self {
@@ -61,6 +66,9 @@ enum Route: Hashable {
         case .source(_, let name): name
         case .album(let album, _, _): album.isEmpty ? "Unknown album" : album
         case .artist(let name): name.isEmpty ? "Unknown artist" : name
+        case .sourceAlbum(_, let title, _): title.isEmpty ? "Unknown album" : title
+        case .sourceArtist(_, let name): name.isEmpty ? "Unknown artist" : name
+        case .sourcePlaylist(_, let title): title
         }
     }
 
@@ -97,8 +105,8 @@ enum Route: Hashable {
     /// Why songs played from here are playing.
     func reason(search: String, playlistName: String?) -> String {
         switch self {
-        case .album(let album, _, _): "From the album \(album)"
-        case .artist(let name): "From \(name)"
+        case .album(let album, _, _), .sourceAlbum(_, let album, _): "From the album \(album)"
+        case .artist(let name), .sourceArtist(_, let name): "From \(name)"
         case .playlist: playlistName.map { "From your playlist \($0)" } ?? "From a playlist"
         default: search.isEmpty ? "From \(title.lowercased())" : "Matches “\(search)”"
         }
@@ -108,15 +116,15 @@ enum Route: Hashable {
     /// An album's or artist's page: the window takes its picture's colours.
     var isPaged: Bool {
         switch self {
-        case .album, .artist: true
+        case .album, .artist, .sourceAlbum, .sourceArtist: true
         default: false
         }
     }
 
     var sidebarRoute: Route {
         switch self {
-        case .album: .albums
-        case .artist: .artists
+        case .album, .sourceAlbum: .albums
+        case .artist, .sourceArtist: .artists
         case .folder: .folders
         default: self
         }
