@@ -258,6 +258,10 @@ pub struct Style {
     /// `Styled::under_glass`). Needle patch.
     pub under_glass: bool,
 
+    /// What is painted under this element is blurred within its rounded bounds, by about this
+    /// much, before its shadow and background (see `Styled::backdrop_blur`). Needle patch.
+    pub backdrop_blur: Option<Pixels>,
+
     /// A 1 px light along the top edge, drawn over the element's content and following its
     /// round corners, where it thins out (see `Styled::edge_light`). Needle patch.
     pub edge_light: Option<Hsla>,
@@ -659,6 +663,12 @@ impl Style {
             .to_pixels(rem_size)
             .clamp_radii_for_quad_size(bounds.size);
 
+        // Needle patch: what is under the element blurred first, so its shadow and fill are
+        // drawn over the blur (the DirectX renderer; elsewhere nothing).
+        if let Some(radius) = self.backdrop_blur {
+            window.paint_backdrop_blur(bounds, corner_radii, radius);
+        }
+
         window.paint_shadows(bounds, corner_radii, &self.box_shadow);
 
         // Needle patch: clear what is below, so the window's glass shows through.
@@ -831,6 +841,7 @@ impl Default for Style {
             box_shadow: Default::default(),
             glass: false,
             under_glass: false,
+            backdrop_blur: None,
             edge_light: None,
             text: TextStyleRefinement::default(),
             mouse_cursor: None,

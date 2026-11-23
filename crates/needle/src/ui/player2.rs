@@ -19,6 +19,8 @@ use needle_core::{audio::Command, audio::Repeat, model::format_duration};
 
 /// The bar's height and its widest.
 pub(super) const HEIGHT: f32 = 64.;
+/// The bar's time row: the seek line, the times and the quality badge.
+const SEEK_ROW: f32 = 14.;
 /// The bar narrower than this: no volume line and no quality badge; narrower than `TINY`: no
 /// times beside the seek line either.
 const NARROW: f32 = 640.;
@@ -70,20 +72,6 @@ pub(super) fn frosted<E: Styled>(el: E, radius: f32, cx: &App) -> E {
         }])
 }
 
-/// The glass TRIAL (branch win-glass-trial, not for a merge): `NEEDLE_GLASS_TRIAL=1` at the
-/// start blurs the page under the floating bar (GPUI's backdrop blur, DirectX only) and makes
-/// the bar's fill more see-through. Off, or elsewhere: today's look exactly.
-pub(super) fn glass_trial() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        cfg!(windows) && std::env::var("NEEDLE_GLASS_TRIAL").is_ok_and(|v| v.trim() == "1")
-    })
-}
-
-/// The trial's blur under the bar (its spread in pixels) and its fill (dark, light).
-const TRIAL_BLUR: f32 = 18.;
-const TRIAL_ALPHA: (f32, f32) = (0.5, 0.55);
-
 impl AppView {
     /// The floating player, `width` wide at most.
     pub(super) fn floating_player(&self, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -118,27 +106,7 @@ impl AppView {
             .w(px(width))
             .h(px(HEIGHT))
             .flex_shrink_0()
-            .when(!glass_trial(), |el| self.bar_glass(el, cx))
-            // The trial: the page under the bar blurred first, then the thinner fill over it
-            // (on a layer of its own, so the blur takes only the page), then the bar's parts.
-            .when(glass_trial(), |el| {
-                el.relative()
-                    .child(
-                        canvas(
-                            |_, _, _| {},
-                            |bounds, _, window, _| {
-                                window.paint_backdrop_blur(
-                                    bounds,
-                                    Corners::all(px(HEIGHT / 2.)),
-                                    px(TRIAL_BLUR),
-                                )
-                            },
-                        )
-                        .absolute()
-                        .inset_0(),
-                    )
-                    .child(self.bar_glass_alpha(div().absolute().inset_0(), Some(TRIAL_ALPHA), cx))
-            })
+            .map(|el| self.bar_glass(el, cx))
             .flex()
             .items_center()
             .gap(px(if narrow { 4. } else { 6. }))
@@ -185,20 +153,18 @@ impl AppView {
     /// on the page behind it do not shine through and its words read on any page. No shine,
     /// a thin edge (macOS keeps its own frosted bar).
     fn bar_glass<E: Styled>(&self, el: E, cx: &App) -> E {
-        self.bar_glass_alpha(el, None, cx)
-    }
-
-    /// The bar's glass at today's fill, or (the glass trial) at `alpha` (dark, light).
-    fn bar_glass_alpha<E: Styled>(&self, el: E, alpha: Option<(f32, f32)>, cx: &App) -> E {
         if cfg!(target_os = "macos") {
             return frosted(el, HEIGHT / 2., cx);
         }
         let p = pal(cx);
         let base = if p.dark {
-            hsla(228. / 360., 0.12, 0.11, alpha.map_or(0.9, |a| a.0))
+            hsla(228. / 360., 0.12, 0.11, 0.9)
         } else {
-            hsla(0., 0., 0.97, alpha.map_or(0.92, |a| a.1))
+            hsla(0., 0., 0.97, 0.92)
         };
+        // True glass: the page under the bar blurred, the fill more see-through (a few
+        // buttons and two lines).
+        let (el, base) = super::glass::true_fill(el, base, super::glass::Holds::Few, &p);
         let fill = match self.known_now_look() {
             Some(look) => {
                 let tint = look.vivid.opacity(1.);
@@ -310,6 +276,17 @@ impl AppView {
         id: &'static str,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
+        self.quality_pill_high(id, 18., cx)
+    }
+
+    /// `quality_pill`, `high` tall (the bar's: its time row's height, so it sits on one line
+    /// with the times and keeps their clear space under it).
+    fn quality_pill_high(
+        &self,
+        id: &'static str,
+        high: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
         let p = pal(cx);
         let current = self.playback.current.as_ref().map(|i| i.track.clone());
         let (path, path_detail, exclusive) = self.signal_path(cx);
@@ -323,9 +300,9 @@ impl AppView {
             div()
                 .id(id)
                 .flex_shrink_0()
-                .h(px(18.))
+                .h(px(high))
                 .px(px(7.))
-                .rounded(px(9.))
+                .rounded(px(high / 2.))
                 .border_1()
                 .border_color(if exclusive {
                     p.accent
@@ -359,7 +336,7 @@ impl AppView {
         let p = pal(cx);
         let current = self.playback.current.as_ref().map(|i| i.track.clone());
         let badge = (!narrow)
-            .then(|| self.quality_pill("signal-path", cx))
+            .then(|| self.quality_pill_high("signal-path", SEEK_ROW, cx))
             .flatten();
         let position = if current.is_some() {
             self.playback.position
@@ -538,7 +515,7 @@ impl AppView {
                     .child(
                         div()
                             .mt(px(3.))
-                            .h(px(14.))
+                            .h(px(SEEK_ROW))
                             .flex()
                             .items_center()
                             .gap(px(8.))

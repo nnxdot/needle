@@ -153,6 +153,7 @@ impl DirectXRenderer {
         let blur = backdrop_blur::BlurPass::new(&devices.device)
             .context("Creating the blur")
             .log_err();
+        crate::BACKDROP_BLUR_READY.store(blur.is_some(), std::sync::atomic::Ordering::Relaxed);
 
         let direct_composition = if disable_direct_composition {
             None
@@ -269,6 +270,7 @@ impl DirectXRenderer {
         let globals = DirectXGlobalElements::new(&devices.device)?;
         let pipelines = DirectXRenderPipelines::new(&devices.device)?;
         let blur = backdrop_blur::BlurPass::new(&devices.device).log_err();
+        crate::BACKDROP_BLUR_READY.store(blur.is_some(), std::sync::atomic::Ordering::Relaxed);
 
         let direct_composition = if disable_direct_composition {
             None

@@ -5386,6 +5386,17 @@ pub fn frame_log_note(line: impl FnOnce() -> String) {
     frame_log::note(line);
 }
 
+/// Needle patch: whether a window's renderer can draw a backdrop blur (`Styled::backdrop_blur`):
+/// the DirectX renderer, once its blur shaders are ready. False elsewhere, and before the first
+/// window opens.
+pub fn backdrop_blur_available() -> bool {
+    BACKDROP_BLUR_READY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) static BACKDROP_BLUR_READY: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// Needle patch (glass trial): whether the `NEEDLE_FRAME_LOG` file is on (the renderer then
 /// times its frames on the graphics chip).
 #[cfg_attr(not(windows), allow(dead_code))]

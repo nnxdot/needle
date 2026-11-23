@@ -1094,6 +1094,7 @@ pub fn run(library: Library, files: Vec<std::path::PathBuf>) -> Result<()> {
             theme::set_display_font(&settings.display_font);
             theme::set_text_font(&settings.text_font, cx);
             motion::refresh_system();
+            glass::refresh_transparency();
             motion::set_reduce(settings.reduce_motion);
             timing::bind_keys(cx);
             // macOS: an app menu with Quit (Cmd+Q), and Control-Command-F for full screen.
@@ -1751,6 +1752,7 @@ impl AppView {
         cx.observe_window_activation(window, |_, window, cx| {
             if window.is_window_active() {
                 motion::refresh_system();
+                glass::refresh_transparency();
                 cx.notify();
             }
         })
