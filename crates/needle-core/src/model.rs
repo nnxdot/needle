@@ -128,10 +128,16 @@ pub struct CatalogueIds {
     /// video's own title often says "Official MV").
     #[serde(skip_serializing_if = "String::is_empty")]
     pub song_title: String,
-    /// The source was asked once for this song's own data (its music video) and answered: it
-    /// is not asked again.
+    /// The source was asked for this song's own data (its music video) and answered: it is not
+    /// asked again while the answer is fresh (see `looked_up_at`, `looked_up_by`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub looked_up: bool,
+    /// When the source answered (Unix seconds; 0: before this was kept).
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub looked_up_at: i64,
+    /// The version of the plugin that answered ("" when not known).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub looked_up_by: String,
     /// The other version's place is this one's plus this many seconds (found by sound when the
     /// two lengths differ, DESIGN part 16), and the two real lengths it was found for (this
     /// one's, the other's): used again only while both are still so (±0.5 s).
@@ -172,6 +178,10 @@ impl CatalogueIds {
             self.other_length = newer.other_length;
         }
         self.looked_up |= newer.looked_up;
+        if newer.looked_up && newer.looked_up_at > 0 {
+            self.looked_up_at = newer.looked_up_at;
+            self.looked_up_by.clone_from(&newer.looked_up_by);
+        }
         if newer.other_shift.is_some() {
             self.other_shift = newer.other_shift;
             self.shift_lengths = newer.shift_lengths;
@@ -189,6 +199,10 @@ impl CatalogueIds {
             (old, new) => old.or(new).cloned(),
         }
     }
+}
+
+fn is_zero_i64(n: &i64) -> bool {
+    *n == 0
 }
 
 fn is_zero(n: &f64) -> bool {

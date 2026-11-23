@@ -680,3 +680,61 @@ fn a_fragmented_mp4_survives_a_dying_link() {
         "the test file is in several parts"
     );
 }
+
+/// A fragmented MP4 that streams (a source's song, a music video's sound) gets its shape as it
+/// comes: part of it while it downloads, all of it when it is whole. Both brands sources use.
+#[test]
+fn a_fragmented_stream_is_shaped_as_it_comes() {
+    for brand in [*b"M4A ", *b"dash"] {
+        let mut data = fragmented();
+        data[8..12].copy_from_slice(&brand);
+        let mut how = Serve::new(data, "audio/mp4");
+        how.speed = Some(6 * 1024);
+        let (base, _) = serve(how);
+        let source = if brand == *b"dash" {
+            "fmp4-shape-dash"
+        } else {
+            "fmp4-shape-m4a"
+        };
+        let links = links_for(source, move |_, _| {
+            Ok(Link {
+                url: format!("{base}/song"),
+                format: Some("m4a".into()),
+                ..Default::default()
+            })
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let library = crate::database::Library::open(dir.path().join("data")).unwrap();
+        let cache = dir.path().join("stream-cache");
+        // As a source's song: no format of its own.
+        let mut track = catalogue_track(source, "a", "");
+        track.duration = 8.;
+        let (t, c) = (track.clone(), cache.clone());
+        let player = std::thread::spawn(move || {
+            open_with_links(&t, &c, &no_server, Some(&links))
+                .unwrap()
+                .count()
+        });
+        let mut part_seen = 0.;
+        while !player.is_finished() {
+            let shape = library.part_shape(&track, partial_copy_in(&cache, &track));
+            if shape.known == Some(crate::waveform::ShapeKnown::Partly) {
+                assert!(shape.waveform.loudness.iter().any(|&v| v > 0));
+                part_seen = shape.until;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        player.join().unwrap();
+        assert!(
+            part_seen > 0.2 && part_seen < 1.,
+            "{brand:?}: part of it while it came ({part_seen})"
+        );
+        let file = cache_path_in(&cache, &track).unwrap();
+        let whole = library.streamed_waveform(&track, Some(file)).unwrap();
+        assert!(
+            whole.loudness.iter().filter(|&&v| v > 0).count() > 200,
+            "{brand:?}: whole"
+        );
+        assert_eq!(library.waveform(&track.id).unwrap(), Some(whole), "kept");
+    }
+}

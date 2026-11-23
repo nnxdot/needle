@@ -890,3 +890,68 @@ mod video_tests;
 
 #[path = "catalogue_artist_tests.rs"]
 mod artist_tests;
+
+/// A call made first in line (a playing song's music video) goes before the calls that wait:
+/// it waits only for the one under way, not for every slow call before it.
+#[test]
+fn a_first_in_line_call_does_not_wait_behind_slow_ones() {
+    const TOML: &str = r#"id = "test-lane"
+name = "Test lane"
+version = "1.0.0"
+entry = "main.js"
+permissions = ["network"]
+"#;
+    const JS: &str = r#"
+function catalogue() {
+  return { name: "Test lane", capabilities: ["search", "song"], stream_only: true, sign_in: "none" };
+}
+function find(query, kinds, page) {
+  const until = Date.now() + 400;
+  while (Date.now() < until) {}
+  return { songs: [] };
+}
+function song(id) {
+  return { id: id, title: "Song", artist: "Band", video_id: "v1" };
+}
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path()).unwrap();
+    install_plugin(&library, "test-lane", TOML, "main.js", JS);
+    let (host, _) = start(&library);
+    wait(|| {
+        host.plugins()
+            .iter()
+            .any(|p| p.manifest.id == "test-lane")
+            .then_some(())
+    });
+    host.send(PluginEvent::Enable("test-lane".into(), true));
+    wait(|| {
+        let info = host
+            .plugins()
+            .into_iter()
+            .find(|p| p.manifest.id == "test-lane")?;
+        assert!(info.error.is_none(), "{:?}", info.error);
+        (!host.catalogues().is_empty()).then_some(())
+    });
+    // Five slow calls: two seconds of work in the plugin's line.
+    let slow: Vec<_> = (0..5)
+        .map(|_| {
+            let host = host.clone();
+            std::thread::spawn(move || {
+                host.catalogue_call("test-lane", "find", vec!["x".into(), json!([]), 0.into()])
+            })
+        })
+        .collect();
+    std::thread::sleep(Duration::from_millis(100));
+    let began = Instant::now();
+    let answer = crate::plugins::first_in_line(|| {
+        host.catalogue_call("test-lane", "song", vec!["s1".into()])
+    })
+    .unwrap();
+    let waited = began.elapsed();
+    assert_eq!(answer["video_id"], "v1");
+    assert!(waited < Duration::from_millis(1200), "waited {waited:?}");
+    for call in slow {
+        call.join().unwrap().unwrap();
+    }
+}
