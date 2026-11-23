@@ -48,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
@@ -460,7 +461,9 @@ fun VideoGlow(modifier: Modifier = Modifier) {
         }
     }
     androidx.compose.animation.Crossfade(frame, modifier.fillMaxSize(), animationSpec = tween(if (reduce) 0 else 1000), label = "video glow") { shown ->
-        if (shown != null) Box(Modifier.fillMaxSize()) {
+        // Clipped to the player (the fold held as a book: the zoomed glow ran over the hinge and
+        // the library beside it).
+        if (shown != null) Box(Modifier.fillMaxSize().clipToBounds()) {
             Image(
                 shown,
                 contentDescription = null,
