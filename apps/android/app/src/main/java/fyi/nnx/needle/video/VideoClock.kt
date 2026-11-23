@@ -33,6 +33,8 @@ object VideoClock : ClockListener {
      * plays alone, and nothing about videos is offered).
      */
     fun start(core: Needle, tv: Boolean) {
+        // The network's changes (DESIGN part 18): reads wait for it, the player says it.
+        NetworkWatch.start(fyi.nnx.needle.NeedleApp.instance)
         shape = if (!tv && hasAvcDecoder()) "apart" else "none"
         runCatching { core.setVideoShape(shape) }
         // A video's sound waits at its start for the first frame (1.5 s at most).
