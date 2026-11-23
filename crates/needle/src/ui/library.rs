@@ -407,19 +407,27 @@ impl AppView {
                 let (artist, blend) = (name.clone(), name.clone());
                 acts.push(
                     self.round_pill("artist-radio", "radio", "Radio", false, cx)
-                        .on_click(cx.listener(move |this, _, _, _| {
-                            this.start_artist_radio(artist.clone())
-                        }))
+                        .on_click(
+                            cx.listener(move |this, _, _, _| {
+                                this.start_artist_radio(artist.clone())
+                            }),
+                        )
                         .into_any_element(),
                 );
                 acts.push(
-                    self.round_pill("artist-blend", "blend", "Blend with another artist", false, cx)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            // Below the button, clear of its tooltip.
-                            let position = window.mouse_position() + point(px(0.), px(22.));
-                            this.open_blend_menu(blend.clone(), position, cx)
-                        }))
-                        .into_any_element(),
+                    self.round_pill(
+                        "artist-blend",
+                        "blend",
+                        "Blend with another artist",
+                        false,
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        // Below the button, clear of its tooltip.
+                        let position = window.mouse_position() + point(px(0.), px(22.));
+                        this.open_blend_menu(blend.clone(), position, cx)
+                    }))
+                    .into_any_element(),
                 );
             }
             if let Some(list) = playlist
@@ -453,14 +461,23 @@ impl AppView {
                 let button = if tight {
                     self.round_pill("album-rest", "plus", tip, false, cx)
                 } else {
-                    self.pill("album-rest", "plus", "Add the rest to library", false, true, cx)
-                        .tooltip(move |window, cx| {
-                            gpui_component::tooltip::Tooltip::new(tip).build(window, cx)
-                        })
+                    self.pill(
+                        "album-rest",
+                        "plus",
+                        "Add the rest to library",
+                        false,
+                        true,
+                        cx,
+                    )
+                    .tooltip(move |window, cx| {
+                        gpui_component::tooltip::Tooltip::new(tip).build(window, cx)
+                    })
                 };
                 acts.push(
                     button
-                        .on_click(cx.listener(move |this, _, _, _| this.add_catalogue(rest.clone())))
+                        .on_click(
+                            cx.listener(move |this, _, _, _| this.add_catalogue(rest.clone())),
+                        )
                         .into_any_element(),
                 );
             }
@@ -496,9 +513,9 @@ impl AppView {
                 acts.push(
                     button
                         .when(ready, |el| {
-                            el.on_click(cx.listener(move |this, _, _, _| {
-                                this.add_catalogue(songs.clone())
-                            }))
+                            el.on_click(
+                                cx.listener(move |this, _, _, _| this.add_catalogue(songs.clone())),
+                            )
                         })
                         .into_any_element(),
                 );
@@ -506,9 +523,11 @@ impl AppView {
             if playlist.is_none() && source_page.is_none() {
                 acts.push(
                     self.round_pill("save-view", "plus", "Save as a playlist", false, cx)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.save_view_as_playlist(window, cx)
-                        }))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.save_view_as_playlist(window, cx)
+                            }),
+                        )
                         .into_any_element(),
                 );
             }
@@ -600,7 +619,9 @@ impl AppView {
             .pb_4()
             .flex()
             .flex_col()
-            .when(big, |el| el.pt(px(30. - 18. * fold)).pb(px(22. - 10. * fold)))
+            .when(big, |el| {
+                el.pt(px(30. - 18. * fold)).pb(px(22. - 10. * fold))
+            })
             .when_some(wash, |el, color| {
                 el.bg(linear_gradient(
                     180.,
@@ -753,10 +774,7 @@ impl AppView {
                                         .items_center()
                                         .gap_2()
                                         .child(
-                                            meta(line, cx)
-                                                .text_size(px(12.5))
-                                                .min_w_0()
-                                                .truncate(),
+                                            meta(line, cx).text_size(px(12.5)).min_w_0().truncate(),
                                         )
                                         .children(badge),
                                 )
@@ -1500,12 +1518,7 @@ impl AppView {
                 el.child(if compact {
                     super::widgets::artwork_rounded(Some(track), 26., 6., cx)
                 } else {
-                    super::widgets::artwork_rounded(
-                        Some(track),
-                        super::lists::ROW_COVER,
-                        8.,
-                        cx,
-                    )
+                    super::widgets::artwork_rounded(Some(track), super::lists::ROW_COVER, 8., cx)
                 })
             })
             .child(

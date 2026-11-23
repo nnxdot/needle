@@ -268,14 +268,26 @@ pub fn cover(path: Option<&str>, seed: &str, size: f32, cx: &App) -> AnyElement 
 }
 
 /// A cover with corners of `radius` (the list pages' rounder covers).
-pub fn cover_rounded(path: Option<&str>, seed: &str, size: f32, radius: f32, cx: &App) -> AnyElement {
+pub fn cover_rounded(
+    path: Option<&str>,
+    seed: &str,
+    size: f32,
+    radius: f32,
+    cx: &App,
+) -> AnyElement {
     cover_with(path, seed, size, false, Some(radius), cx)
 }
 
 /// A track's cover with corners of `radius`.
 pub fn artwork_rounded(track: Option<&Track>, size: f32, radius: f32, cx: &App) -> AnyElement {
     let seed = track.map(track_seed).unwrap_or_default();
-    cover_rounded(track.and_then(|t| t.artwork.as_deref()), &seed, size, radius, cx)
+    cover_rounded(
+        track.and_then(|t| t.artwork.as_deref()),
+        &seed,
+        size,
+        radius,
+        cx,
+    )
 }
 
 /// A cover that fades in on its own plain tile once its picture is there (Search's arrivals),
@@ -572,3 +584,61 @@ pub trait SidewaysOnly: Styled + Sized {
 }
 
 impl<T: Styled> SidewaysOnly for T {}
+
+/// Needle's volume line: a rounded track, the part up to `value` (0 to 1) in the accent, a
+/// small knob; `slider` (the stock one) lies over it unseen and takes the pointer.
+pub fn volume_line(value: f32, slider: impl IntoElement, disabled: bool, cx: &App) -> Div {
+    let p = pal(cx);
+    let value = value.clamp(0., 1.);
+    let (fill, rest, knob) = if disabled {
+        (p.ink.opacity(0.3), p.ink.opacity(0.12), p.ink.opacity(0.4))
+    } else {
+        (p.accent, p.ink.opacity(0.22), p.ink)
+    };
+    div()
+        .relative()
+        .h(px(18.))
+        .flex()
+        .items_center()
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |b, _, window, _| {
+                    let thick = px(4.);
+                    let middle = b.top() + b.size.height / 2.;
+                    let track = Bounds::new(
+                        point(b.left(), middle - thick / 2.),
+                        size(b.size.width, thick),
+                    );
+                    window.paint_quad(gpui::fill(track, rest).corner_radii(thick / 2.));
+                    let split = b.left() + b.size.width * value;
+                    if split > b.left() {
+                        window.paint_quad(
+                            gpui::fill(
+                                Bounds::new(track.origin, size(split - b.left(), thick)),
+                                fill,
+                            )
+                            .corner_radii(thick / 2.),
+                        );
+                    }
+                    let k = px(10.);
+                    let x = (split - k / 2.).max(b.left()).min(b.right() - k);
+                    window.paint_quad(
+                        gpui::fill(Bounds::new(point(x, middle - k / 2.), size(k, k)), knob)
+                            .corner_radii(k / 2.),
+                    );
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .opacity(0.)
+                .child(slider),
+        )
+}

@@ -2067,6 +2067,284 @@ fn frame_report(
     )
 }
 
+/// Point 5 of 2026-11-23, live (the owner's data, copied): the owner's library rows LEMONADE
+/// and CRAZY, then the first song with a video from the search; for each, three switches from
+/// 0:40, with the place, the length and the item before and after each.
+async fn live5_run(
+    view: &View,
+    cx: &mut AsyncWindowContext,
+    dir: &std::path::Path,
+    songs: &[CatalogueSong],
+) {
+    let state = |v: &AppView| {
+        let c = v.playback.current.as_ref();
+        format!(
+            "{} {} \"{}\" at {:.1} of {:.1} (switch {:?}){}",
+            c.map_or("none", |c| if needle_core::video::is_video(&c.track) {
+                "video"
+            } else {
+                "song"
+            }),
+            c.map_or(String::new(), |c| c.track.id.clone()),
+            c.map_or(String::new(), |c| c.track.title.clone()),
+            v.playback.position,
+            c.map_or(0., |c| c.track.duration),
+            v.playback.switch,
+            c.and_then(|c| c.track.catalogue.as_ref())
+                .map_or(String::new(), |ids| format!(
+                    " other_length {:.1} shift {:?} lengths {:?}",
+                    ids.other_length, ids.other_shift, ids.shift_lengths
+                )),
+        )
+    };
+    let _ = view.update(cx, |v, cx| {
+        v.big = true;
+        cx.notify();
+    });
+    let mut cases: Vec<(
+        String,
+        Option<needle_core::model::Track>,
+        Option<CatalogueSong>,
+    )> = vec![];
+    for (title, artist) in [("LEMONADE", "aespa"), ("CRAZY", "LE SSERAFIM")] {
+        let row = view
+            .update(cx, |v, _| {
+                v.library.find(title, 20).ok().and_then(|f| {
+                    f.songs
+                        .into_iter()
+                        .find(|t| t.title == title && t.artist == artist)
+                })
+            })
+            .ok()
+            .flatten();
+        cases.push((format!("{artist} - {title} (the owner's row)"), row, None));
+    }
+    let fresh = songs.iter().find(|s| !s.video_id.is_empty()).cloned();
+    if std::env::var_os("NEEDLE_E2E_LIVE5_FRESH").is_some() {
+        cases.push((
+            format!(
+                "{} (fresh from the search)",
+                fresh
+                    .as_ref()
+                    .map_or("none".into(), |s| format!("{} - {}", s.artist, s.title))
+            ),
+            None,
+            fresh,
+        ));
+    }
+    for (name, row, fresh) in cases {
+        log(dir, format!("== {name}"));
+        let started = view
+            .update(cx, |v, _| match (&row, &fresh) {
+                (Some(t), _) => {
+                    v.play_tracks(vec![t.clone()], "From the test");
+                    true
+                }
+                (None, Some(s)) => {
+                    v.play_catalogue(std::slice::from_ref(s), 0, "From the test");
+                    true
+                }
+                _ => false,
+            })
+            .unwrap_or(false);
+        if !started {
+            log(dir, "  not found");
+            continue;
+        }
+        let _ = wait(view, cx, Duration::from_secs(25), |v, _| {
+            (v.playback.playing && v.playback.position > 1.).then_some(())
+        })
+        .await;
+        let _ = view.update(cx, |v, _| v.player.send(Command::Seek(40.)));
+        sleep(cx, 3.).await;
+        for round in 0..3 {
+            let to_video = round % 2 == 0;
+            let before = view.update(cx, |v, _| state(v)).unwrap_or_default();
+            log(dir, format!("  before switch {}: {before}", round + 1));
+            press(view, cx, dir, to_video).await;
+            let done = wait(view, cx, Duration::from_secs(20), |v, _| {
+                (v.playback.switch == needle_core::audio::SwitchState::None
+                    && v.playback
+                        .current
+                        .as_ref()
+                        .is_some_and(|c| needle_core::video::is_video(&c.track) == to_video))
+                .then_some(())
+            })
+            .await;
+            for wait_s in [0.3, 2.5] {
+                sleep(cx, wait_s).await;
+                let after = view.update(cx, |v, _| state(v)).unwrap_or_default();
+                log(
+                    dir,
+                    format!(
+                        "  after switch {} (+{wait_s} s, {}): {after}",
+                        round + 1,
+                        if done.is_some() {
+                            "done"
+                        } else {
+                            "NOT DONE in 20 s"
+                        }
+                    ),
+                );
+            }
+        }
+    }
+    let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
+}
+
+/// One pass through the pages for a glance (the run's script pictures the windows on a clock,
+/// "STEP" lines say what shows): Songs, an album page, Artists, the big player on a streamed
+/// song, its lyrics editor.
+async fn glance_run(
+    view: &View,
+    cx: &mut AsyncWindowContext,
+    dir: &std::path::Path,
+    songs: &[CatalogueSong],
+) {
+    let step = |name: &str| format!("STEP {name}");
+    let _ = view.update(cx, |v, cx| {
+        v.big = false;
+        cx.notify();
+    });
+    for (name, page) in [("songs", Page::Songs), ("artists", Page::Artists)] {
+        let _ = view.update_in(cx, |v, window, cx| v.navigate(page, window, cx));
+        log(dir, step(name));
+        sleep(cx, 2.5).await;
+    }
+    let album = view
+        .update(cx, |v, _| {
+            v.library
+                .find("", 50)
+                .ok()
+                .and_then(|f| f.songs.into_iter().find(|t| !t.album.is_empty()))
+        })
+        .ok()
+        .flatten();
+    if let Some(t) = album {
+        let page = Page::Album {
+            album: t.album.clone(),
+            artist: t.artist.clone(),
+            query: format!("album = \"{}\"", t.album.replace('"', "")),
+        };
+        let _ = view.update_in(cx, |v, window, cx| v.navigate(page, window, cx));
+        log(dir, step(&format!("album {}", t.album)));
+        sleep(cx, 2.5).await;
+    }
+    if let Some(song) = songs.first().cloned() {
+        let _ = view.update(cx, |v, cx| {
+            v.play_catalogue(std::slice::from_ref(&song), 0, "From the test");
+            v.big = true;
+            cx.notify();
+        });
+        sleep(cx, 3.).await;
+        log(dir, step("big player"));
+        sleep(cx, 2.5).await;
+        let _ = view.update_in(cx, |v, window, cx| v.open_timing(window, cx));
+        log(dir, step("lyrics editor"));
+        sleep(cx, 2.5).await;
+    }
+    log(dir, step("done"));
+    let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
+}
+
+/// The owner's points of 2026-11-23 for the big player: a picture of each, and a hit test of
+/// the top strip ("HIT" lines: the run's script asks Windows what is under each spot).
+async fn batch_a_run(
+    view: &View,
+    cx: &mut AsyncWindowContext,
+    dir: &std::path::Path,
+    songs: &[CatalogueSong],
+) {
+    let Some(song) = songs.iter().find(|s| s.video_id == "v9").cloned() else {
+        log(dir, "no song with v9");
+        return;
+    };
+    let shot = |name: &str| format!("SHOT {name}");
+    let _ = view.update(cx, |v, cx| {
+        v.big = true;
+        v.big_side = super::now_playing::Side::None;
+        v.settings.immersive_cover = false;
+        v.settings.seek_style = "shape".into();
+        if std::env::var_os("NEEDLE_E2E_GLOW").is_some() {
+            v.set_video_glow(true);
+        }
+        v.play_catalogue(std::slice::from_ref(&song), 0, "From the test");
+        cx.notify();
+    });
+    // The seek bar before the stream's shape is known.
+    let _ = wait(view, cx, Duration::from_secs(20), |v, _| {
+        (v.playback.playing && v.playback.position > 0.3).then_some(())
+    })
+    .await;
+    let known = view
+        .update(cx, |v, _| v.waveform.is_some())
+        .unwrap_or(false);
+    log(
+        dir,
+        format!("the shape known at the first picture: {known}"),
+    );
+    log(dir, shot("13-seek-shape-waiting"));
+    sleep(cx, 2.5).await;
+    log(dir, "HIT 02-04-top-strip");
+    sleep(cx, 1.).await;
+    log(dir, shot("08-top-buttons-09-switch-song"));
+    sleep(cx, 0.6).await;
+    press(view, cx, dir, true).await;
+    sleep(cx, 0.12).await;
+    log(dir, shot("09-switch-sliding"));
+    let _ = wait(view, cx, Duration::from_secs(15), |v, _| {
+        (v.video.frames_shown > 5).then_some(())
+    })
+    .await;
+    sleep(cx, 0.8).await;
+    log(dir, shot("09-switch-video-10-card"));
+    sleep(cx, 0.6).await;
+    let _ = view.update(cx, |v, cx| {
+        v.settings.immersive_cover = true;
+        cx.notify();
+    });
+    sleep(cx, 0.8).await;
+    log(dir, shot("10-video-immersive"));
+    sleep(cx, 0.6).await;
+    press(view, cx, dir, false).await;
+    let _ = wait(view, cx, Duration::from_secs(15), |v, _| {
+        v.playback
+            .current
+            .as_ref()
+            .is_some_and(|c| !needle_core::video::is_video(&c.track))
+            .then_some(())
+    })
+    .await;
+    sleep(cx, 1.).await;
+    let _ = view.update(cx, |v, cx| {
+        v.big_side = super::now_playing::Side::Lyrics;
+        cx.notify();
+    });
+    sleep(cx, 1.).await;
+    log(dir, shot("03-cover-under-pane"));
+    sleep(cx, 0.6).await;
+    let _ = view.update(cx, |v, cx| {
+        v.big_side = super::now_playing::Side::None;
+        v.toggle_big_more(true);
+        cx.notify();
+    });
+    sleep(cx, 0.8).await;
+    log(dir, shot("15-more-look-row"));
+    sleep(cx, 0.6).await;
+    // Full screen from the top strip's new button, for a song.
+    let _ = view.update_in(cx, |v, window, cx| {
+        v.close_big_more();
+        v.set_immersive(true, window, cx);
+    });
+    sleep(cx, 1.).await;
+    let full = view.update(cx, |v, _| v.immersive).unwrap_or(false);
+    log(dir, format!("full screen for a song: {full}"));
+    log(dir, shot("01-full-screen-song"));
+    sleep(cx, 0.6).await;
+    let _ = view.update_in(cx, |v, window, cx| v.set_immersive(false, window, cx));
+    let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
+}
+
 /// The Song | Video switch (DESIGN part 17), both ways, in the big player: from the press, the
 /// first change on the screen (the fade begins), the first live frame, and the other version
 /// heard (the switch done); GPUI's frame log has a phase for each.
@@ -2563,7 +2841,7 @@ async fn switch_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::P
         "colours" => "o".into(),
         p if p.starts_with("glow") => "o".into(),
         "time-text" => "low lantern".into(),
-        "switch-fast" => "harbour lights again".into(),
+        "switch-fast" | "batch-a" | "glance" => "harbour lights again".into(),
         _ => "field choir".into(),
     });
     let (tx, rx) = std::sync::mpsc::channel();
@@ -2602,6 +2880,10 @@ async fn switch_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::P
         v.big = true;
         cx.notify();
     });
+    if std::env::var_os("NEEDLE_E2E_LIVE5").is_some() {
+        live5_run(view, cx, dir, &songs).await;
+        return;
+    }
     if real.is_some() {
         // One song that has a video: to Video and back, once each.
         let Some(song) = songs.iter().find(|s| !s.video_id.is_empty()).cloned() else {
@@ -2661,6 +2943,14 @@ async fn switch_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::P
     }
     if plan == "time-text" {
         time_text_run(view, cx, dir, &songs).await;
+        return;
+    }
+    if plan == "batch-a" {
+        batch_a_run(view, cx, dir, &songs).await;
+        return;
+    }
+    if plan == "glance" {
+        glance_run(view, cx, dir, &songs).await;
         return;
     }
     if plan == "switch-fast" {

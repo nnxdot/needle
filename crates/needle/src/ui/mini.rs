@@ -614,7 +614,17 @@ impl MiniView {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .hover(|s| s.bg(super::glass::hover_fill(&p)))
+                    // Close turns red under the mouse (one hover style for each button).
+                    .map(|el| {
+                        if id == "mini-close" {
+                            el.hover(|s| {
+                                s.bg(hsla(356. / 360., 0.86, 0.5, 1.))
+                                    .text_color(gpui::white())
+                            })
+                        } else {
+                            el.hover(|s| s.bg(super::glass::hover_fill(&p)))
+                        }
+                    })
                     .active(|s| s.bg(super::glass::active_fill(&p)))
                     .child(
                         glyph(icon)
@@ -716,10 +726,6 @@ impl MiniView {
                     .child(
                         window_button("mini-close", "close", "Close the mini player", false)
                             .rounded_r(px(H / 2.))
-                            .hover(|s| {
-                                s.bg(hsla(356. / 360., 0.86, 0.5, 1.))
-                                    .text_color(gpui::white())
-                            })
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.back_to_main(window, cx)),
                             ),
@@ -964,7 +970,15 @@ impl MiniView {
                         .size(px(15.))
                         .text_color(p.ink_2),
                     )
-                    .child(Slider::new(&self.volume).flex_1()),
+                    .child(
+                        super::widgets::volume_line(
+                            now.volume,
+                            Slider::new(&self.volume).w_full(),
+                            false,
+                            cx,
+                        )
+                        .flex_1(),
+                    ),
             )
             .child(div().flex_1().flex().justify_center().child(transport))
             .child(div().w(px(96.)).flex().justify_end().children(badge))

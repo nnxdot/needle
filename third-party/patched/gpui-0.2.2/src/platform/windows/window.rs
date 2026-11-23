@@ -819,6 +819,11 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn minimize(&self) {
+        // Needle patch, test builds: a quiet window is never minimized (a minimized window with
+        // no taskbar button is laid as a small bar on a display).
+        if quiet_test() {
+            return;
+        }
         unsafe { ShowWindowAsync(self.0.hwnd, SW_MINIMIZE).ok().log_err() };
     }
 

@@ -9,7 +9,7 @@ use super::{
     now_playing::Side,
     pal,
     player_tools::Tool,
-    widgets::{artwork, cover, faint, glyph, quality},
+    widgets::{artwork, cover, faint, glyph},
 };
 use gpui::{prelude::*, *};
 use gpui_component::Sizable;
@@ -206,6 +206,9 @@ impl AppView {
             .items_center()
             .justify_center()
             .cursor_pointer()
+            // In the title bar: the button takes the click, not the window's drag area under it
+            // (a left click otherwise moved the window and the button did nothing).
+            .occlude()
             .hover(|s| s.opacity(0.86))
             .active(|s| super::glass::press_round(s, ROUND))
             .child(
@@ -376,13 +379,41 @@ impl AppView {
                         )
                     }),
             )
+            // More is in the tools pill; here, the floating player and full screen.
             .child(
-                self.glass_round("big-more", "more", "More", self.big_opts.more.is_some(), cx)
-                    .child(probe(self.big_opts.more_top.clone()))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_big_more(false);
+                self.glass_round("big-mini", "mini", "Mini player · Ctrl+M", false, cx)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_big_more();
+                        if this.immersive {
+                            this.set_immersive(false, window, cx);
+                        }
+                        this.big = false;
+                        this.open_mini(window, cx);
                         cx.notify();
                     })),
+            )
+            .child(
+                self.glass_round(
+                    "big-full",
+                    if self.immersive {
+                        "fullscreen-exit"
+                    } else {
+                        "fullscreen"
+                    },
+                    if self.immersive {
+                        "Leave full screen · F11"
+                    } else {
+                        "Full screen · F11"
+                    },
+                    false,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.close_big_more();
+                    let on = !this.immersive;
+                    this.set_immersive(on, window, cx);
+                    cx.notify();
+                })),
             )
     }
 
@@ -600,9 +631,10 @@ impl AppView {
         } else {
             String::new()
         };
+        // The quality badge (its level from the core; the exact format on hover).
         let format = current
-            .map(|c| quality(&c.track))
-            .filter(|q| self.big_opts.format_chip && !q.trim().is_empty());
+            .filter(|_| self.big_opts.format_chip)
+            .and_then(|c| super::badge::quality_badge("big-format", &c.track, 10.5, p.ink_2));
         div()
             .w(px(width))
             .flex()
@@ -624,18 +656,13 @@ impl AppView {
                     .justify_between()
                     .child(faint(format_duration(position), cx).text_size(px(11.5)))
                     .child(faint(left, cx).text_size(px(11.5)))
-                    .children(format.map(|f| {
-                        div().absolute().inset_0().flex().justify_center().child(
-                            div()
-                                .px(px(7.))
-                                .rounded_full()
-                                .border_1()
-                                .border_color(p.ink_3)
-                                .text_size(px(10.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.ink_2)
-                                .child(f),
-                        )
+                    .children(format.map(|badge| {
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .justify_center()
+                            .child(badge)
                     })),
             )
             .into_any_element()
@@ -1329,10 +1356,17 @@ impl AppView {
                 } else {
                     look == id || (id == "cover" && look.is_empty())
                 };
+                // Equal cells that never change size: nothing moves under the pointer.
                 div()
                     .id(SharedString::from(format!("big-look-{id}")))
                     .flex_1()
-                    .py(px(5.))
+                    .min_w_0()
+                    .h(px(26.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
                     .rounded_full()
                     .text_center()
                     .text_size(px(12.5))
