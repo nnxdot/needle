@@ -1423,14 +1423,7 @@ impl AppView {
             .flex_1()
             .pb(px(room_under)),
             &self.list_scroll,
-        )
-        // Sideways, a bar along the card's foot shows there is more (and drags it).
-        .when(wide.is_some(), |el| {
-            el.child(
-                gpui_component::scroll::Scrollbar::horizontal(&self.list_scroll)
-                    .scrollbar_show(gpui_component::scroll::ScrollbarShow::Always),
-            )
-        });
+        );
         // Draw again once the list's size on screen is known or changed.
         let list_size = self.list_measure_probe();
         div()
@@ -1459,6 +1452,16 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .child(div().w_full().flex_shrink_0().overflow_hidden().child(head))
+                    // Sideways: a bar under the header shows there is more and drags it
+                    // (the card's foot lies under the floating player).
+                    .when(wide.is_some(), |el| {
+                        el.child(
+                            div().relative().h(px(10.)).flex_shrink_0().child(
+                                gpui_component::scroll::Scrollbar::horizontal(&self.list_scroll)
+                                    .scrollbar_show(gpui_component::scroll::ScrollbarShow::Always),
+                            ),
+                        )
+                    })
                     .child(
                         div()
                             .relative()

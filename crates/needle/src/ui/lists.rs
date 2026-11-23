@@ -162,7 +162,9 @@ impl AppView {
             .font_weight(FontWeight::SEMIBOLD)
             .whitespace_nowrap()
             .text_color(ink)
-            .child(glyph(icon).size(px(13.)).text_color(ink))
+            .when(!icon.is_empty(), |el| {
+                el.child(glyph(icon).size(px(13.)).text_color(ink))
+            })
             .child(label.into());
         let base = if accent {
             base.rounded_full().bg(p.accent)
@@ -453,5 +455,182 @@ impl AppView {
                     .any(|n| n.eq_ignore_ascii_case(name))
             })
         })
+    }
+}
+
+/// The fill and line of Needle's own fields and menu fields (flat, for use on glass).
+fn field_colors(p: &super::theme::Palette) -> (Hsla, Hsla) {
+    if p.dark {
+        (gpui::hsla(0., 0., 1., 0.06), gpui::hsla(0., 0., 1., 0.09))
+    } else {
+        (gpui::hsla(0., 0., 0., 0.04), gpui::hsla(0., 0., 0., 0.09))
+    }
+}
+
+/// A text field in Needle's look: a soft rounded fill with a faint line, the accent's line
+/// while it is typed in.
+pub fn text_field(
+    state: &Entity<gpui_component::input::InputState>,
+    height: f32,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    let p = pal(cx);
+    let (fill, line) = field_colors(&p);
+    let focused = state.read(cx).focus_handle(cx).is_focused(window);
+    div()
+        .h(px(height))
+        .px(px(12.))
+        .rounded(px(10.))
+        .bg(fill)
+        .border_1()
+        .border_color(if focused { p.accent.opacity(0.6) } else { line })
+        .flex()
+        .items_center()
+        .child(gpui_component::input::Input::new(state).appearance(false))
+}
+
+/// A quiet pill: a flat soft fill (for use on glass), its icon and words.
+pub fn quiet_pill(id: impl Into<ElementId>, icon: &str, label: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
+    let p = pal(cx);
+    let (fill, _) = field_colors(&p);
+    div()
+        .id(id)
+        .h(px(30.))
+        .flex_shrink_0()
+        .px(px(12.))
+        .rounded_full()
+        .bg(fill)
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .text_size(px(12.5))
+        .font_weight(FontWeight::MEDIUM)
+        .whitespace_nowrap()
+        .text_color(p.ink_2)
+        .cursor_pointer()
+        .hover(|s| s.bg(super::glass::hover_fill(&p)).text_color(p.ink))
+        .active(|s| s.opacity(0.8))
+        .when(!icon.is_empty(), |el| {
+            el.child(glyph(icon).size(px(13.)).text_color(p.ink_2))
+        })
+        .child(label.into())
+}
+
+/// A menu field in Needle's look: the chosen value and a small chevron; a click opens
+/// Needle's own menu of the choices (`open_pick`).
+pub fn menu_field(id: impl Into<ElementId>, value: impl Into<SharedString>, height: f32, cx: &App) -> Stateful<Div> {
+    let p = pal(cx);
+    let (fill, line) = field_colors(&p);
+    div()
+        .id(id)
+        .h(px(height))
+        .w_full()
+        .px(px(12.))
+        .rounded(px(10.))
+        .bg(fill)
+        .border_1()
+        .border_color(line)
+        .flex()
+        .items_center()
+        .gap_2()
+        .text_size(px(13.))
+        .text_color(p.ink)
+        .cursor_pointer()
+        .hover(|s| s.bg(super::glass::hover_fill(&p)))
+        .child(div().flex_1().min_w_0().truncate().child(value.into()))
+        .child(glyph("chevron-down").size(px(13.)).text_color(p.ink_3))
+}
+
+/// Needle's menu of a menu field's choices.
+pub struct PickMenu {
+    pub position: Point<Pixels>,
+    pub serial: usize,
+    pub items: Vec<&'static str>,
+    pub chosen: usize,
+    pub then: PickThen,
+}
+
+/// What a menu field does with the choice made.
+pub type PickThen = Rc<dyn Fn(&mut AppView, usize, &mut Window, &mut Context<AppView>)>;
+
+impl AppView {
+    /// Open a menu field's choices under the pointer; `then` takes the one chosen.
+    pub(super) fn open_pick(
+        &mut self,
+        position: Point<Pixels>,
+        items: Vec<&'static str>,
+        chosen: usize,
+        then: impl Fn(&mut AppView, usize, &mut Window, &mut Context<AppView>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.menu_serial += 1;
+        self.pick_menu = Some(PickMenu {
+            position,
+            serial: self.menu_serial,
+            items,
+            chosen,
+            then: Rc::new(then),
+        });
+        cx.notify();
+    }
+
+    pub(super) fn pick_menu_view(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        use super::menus::Entry;
+        let menu = self.pick_menu.as_ref()?;
+        let entries: Vec<Entry> = menu
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, label)| {
+                let then = menu.then.clone();
+                Entry::item(
+                    if i == menu.chosen { "check" } else { "blank" },
+                    *label,
+                    None,
+                    move |this, window, cx| {
+                        this.pick_menu = None;
+                        then(this, i, window, cx);
+                        cx.notify();
+                    },
+                )
+            })
+            .collect();
+        let rows = Self::menu_rows(&entries, None, cx);
+        let body = div()
+            .id("pick-menu")
+            .occlude()
+            .min_w(px(200.))
+            .max_h(px(360.))
+            .overflow_y_scroll()
+            .p_1()
+            .map(|el| {
+                use gpui_component::ActiveTheme as _;
+                let fill = cx.theme().popover;
+                super::glass::pane(el, 9., 14., fill, cx)
+            })
+            .flex()
+            .flex_col()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.pick_menu = None;
+                cx.notify();
+            }))
+            .children(rows);
+        let body = motion::fade(
+            body,
+            ("pick-menu-in", menu.serial),
+            140,
+            cx,
+            |el, f, m| el.opacity(f).mt(px(6. * (1. - m))),
+        );
+        Some(
+            deferred(
+                anchored()
+                    .position(menu.position)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(body),
+            )
+            .with_priority(3),
+        )
     }
 }
