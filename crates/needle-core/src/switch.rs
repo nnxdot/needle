@@ -429,9 +429,18 @@ pub fn prepare_listening(
             if real.is_some_and(|l| crate::video::same_length(l, heard_length)) {
                 return (true, at.max(0.), 0.);
             }
+            // Not sure where (DESIGN part 16, changed 2026-11-23): the same second, held inside
+            // the other version; its beginning only when it has no such second.
+            let same_second = || {
+                if real.is_none_or(|l| at < l - 0.5) {
+                    (true, at.max(0.), 0.)
+                } else {
+                    (false, 0., 0.)
+                }
+            };
             // The lengths differ: the place by sound, when what was heard is given.
             let Some(ring) = &heard else {
-                return (false, 0., 0.);
+                return same_second();
             };
             let looked = std::time::Instant::now();
             let verdict = search(ring, source, rate, &helper);
@@ -445,11 +454,10 @@ pub fn prepare_listening(
                 Some((crate::sound_place::Verdict::Found { shift, .. }, end)) => {
                     (true, (end + shift).max(0.), shift)
                 }
-                // Neither its listed length nor its stream says one (old kept data, a source that
-                // gives none): no reason to think the two differ, so the same second, never the
-                // beginning. Two real lengths that differ and no clear place: its beginning.
-                _ if real.is_none() => (true, at.max(0.), 0.),
-                _ => (false, 0., 0.),
+                // No clear place (too little heard, no clear match, wrong kept lengths): the same
+                // second, never the beginning because the core is not sure. A later switch on the
+                // pair searches again; a found shift is kept.
+                _ => same_second(),
             }
         };
         let (same_place, start, shift) = match start {
@@ -1267,12 +1275,12 @@ mod tests {
         take(&mut switch, 1000);
         assert!(control.completed(7));
         assert!(control.offset().abs() < 1e-9, "the same place");
-        // 60 s against 20 s: its beginning.
+        // 60 s against 20 s at 25 s: the 20 s version has no such second: its beginning.
         let control = SwitchControl::new(1, RATE);
         let mut switch = Switch::new(ramp(1., 20), control.clone());
         take(&mut switch, 2000);
         let decide = Start::Decide {
-            at: 2.,
+            at: 25.,
             length: 60.,
             guess: 60.,
         };
