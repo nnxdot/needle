@@ -264,6 +264,54 @@ impl AppView {
         };
         Some(element)
     }
+    /// The quality badge of the song playing, with the source's mark in it: the exact format
+    /// and the signal path on hover, Settings on a press. `None` with nothing to show.
+    pub(super) fn quality_pill(
+        &self,
+        id: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let p = pal(cx);
+        let current = self.playback.current.as_ref().map(|i| i.track.clone());
+        let (path, path_detail, exclusive) = self.signal_path(cx);
+        let source_mark = self.playing_mark(cx);
+        let level = current.as_ref().and_then(super::badge::level);
+        if level.is_none() && (source_mark.is_none() || path.is_empty()) {
+            return None;
+        }
+        let color = if exclusive { p.accent } else { p.ink_2 };
+        Some(
+            div()
+                .id(id)
+                .flex_shrink_0()
+                .h(px(18.))
+                .px(px(7.))
+                .rounded(px(9.))
+                .border_1()
+                .border_color(if exclusive {
+                    p.accent
+                } else {
+                    p.ink.opacity(0.2)
+                })
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .cursor_pointer()
+                .children(source_mark)
+                .children(
+                    level
+                        .as_ref()
+                        .map(|level| super::badge::content(level, 10., color)),
+                )
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(path_detail.clone()).build(window, cx)
+                })
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.navigate(Page::Settings, window, cx)),
+                ),
+        )
+    }
+
     /// The song, straight on the bar's glass: the cover (it opens the big player), the name
     /// (the "Video" sign after it), "artist — album" (they open the album and the artist), and
     /// the seek line in the listener's style with the time played and the time left, and the
@@ -271,43 +319,9 @@ impl AppView {
     fn player_screen(&self, narrow: bool, tiny: bool, cx: &mut Context<Self>) -> Div {
         let p = pal(cx);
         let current = self.playback.current.as_ref().map(|i| i.track.clone());
-        let (path, path_detail, exclusive) = self.signal_path(cx);
-        let source_mark = self.playing_mark(cx);
-        let level = current.as_ref().and_then(super::badge::level);
-        let badge = (!narrow && (level.is_some() || (source_mark.is_some() && !path.is_empty())))
-            .then(|| {
-                let color = if exclusive { p.accent } else { p.ink_2 };
-                div()
-                    .id("signal-path")
-                    .flex_shrink_0()
-                    .h(px(18.))
-                    .px(px(7.))
-                    .rounded(px(9.))
-                    .border_1()
-                    .border_color(if exclusive {
-                        p.accent
-                    } else {
-                        p.ink.opacity(0.2)
-                    })
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .cursor_pointer()
-                    .children(source_mark)
-                    .children(
-                        level
-                            .as_ref()
-                            .map(|level| super::badge::content(level, 10., color)),
-                    )
-                    .tooltip(move |window, cx| {
-                        gpui_component::tooltip::Tooltip::new(path_detail.clone()).build(window, cx)
-                    })
-                    .on_click(
-                        cx.listener(|this, _, window, cx| {
-                            this.navigate(Page::Settings, window, cx)
-                        }),
-                    )
-            });
+        let badge = (!narrow)
+            .then(|| self.quality_pill("signal-path", cx))
+            .flatten();
         let position = if current.is_some() {
             self.playback.position
         } else {
