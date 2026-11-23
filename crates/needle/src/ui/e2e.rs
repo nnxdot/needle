@@ -2207,6 +2207,9 @@ async fn batch_a_run(
         v.big_side = super::now_playing::Side::None;
         v.settings.immersive_cover = false;
         v.settings.seek_style = "shape".into();
+        if std::env::var_os("NEEDLE_E2E_GLOW").is_some() {
+            v.set_video_glow(true);
+        }
         v.play_catalogue(std::slice::from_ref(&song), 0, "From the test");
         cx.notify();
     });

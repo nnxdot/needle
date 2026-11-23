@@ -1076,10 +1076,7 @@ impl AppView {
                                         // The quality badge, then where the sound goes
                                         // (the hover keeps the exact format and the path).
                                         .child(
-                                            match current
-                                                .as_ref()
-                                                .and_then(super::badge::level)
-                                            {
+                                            match current.as_ref().and_then(super::badge::level) {
                                                 Some(level) => div()
                                                     .flex()
                                                     .items_center()

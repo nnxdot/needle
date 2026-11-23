@@ -9,7 +9,7 @@ use super::{
     now_playing::Side,
     pal,
     player_tools::Tool,
-    widgets::{artwork, cover, faint, glyph, quality},
+    widgets::{artwork, cover, faint, glyph},
 };
 use gpui::{prelude::*, *};
 use gpui_component::Sizable;
@@ -631,9 +631,10 @@ impl AppView {
         } else {
             String::new()
         };
+        // The quality badge (its level from the core; the exact format on hover).
         let format = current
-            .map(|c| quality(&c.track))
-            .filter(|q| self.big_opts.format_chip && !q.trim().is_empty());
+            .filter(|_| self.big_opts.format_chip)
+            .and_then(|c| super::badge::quality_badge("big-format", &c.track, 10.5, p.ink_2));
         div()
             .w(px(width))
             .flex()
@@ -655,18 +656,13 @@ impl AppView {
                     .justify_between()
                     .child(faint(format_duration(position), cx).text_size(px(11.5)))
                     .child(faint(left, cx).text_size(px(11.5)))
-                    .children(format.map(|f| {
-                        div().absolute().inset_0().flex().justify_center().child(
-                            div()
-                                .px(px(7.))
-                                .rounded_full()
-                                .border_1()
-                                .border_color(p.ink_3)
-                                .text_size(px(10.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.ink_2)
-                                .child(f),
-                        )
+                    .children(format.map(|badge| {
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .justify_center()
+                            .child(badge)
                     })),
             )
             .into_any_element()

@@ -395,19 +395,15 @@ impl AppView {
                         .text_color(if exclusive { p.accent } else { p.ink_3 })
                         .cursor_pointer()
                         // The quality badge (the hover keeps the exact format and the path).
-                        .child(
-                            match current.as_ref().and_then(super::badge::level) {
-                                Some(level) => {
-                                    super::badge::content(
-                                        &level,
-                                        10.5,
-                                        if exclusive { p.accent } else { p.ink_3 },
-                                    )
-                                    .into_any_element()
-                                }
-                                _ => short_path(&path).into_any_element(),
-                            },
-                        )
+                        .child(match current.as_ref().and_then(super::badge::level) {
+                            Some(level) => super::badge::content(
+                                &level,
+                                10.5,
+                                if exclusive { p.accent } else { p.ink_3 },
+                            )
+                            .into_any_element(),
+                            _ => short_path(&path).into_any_element(),
+                        })
                         .tooltip(move |window, cx| {
                             gpui_component::tooltip::Tooltip::new(path_detail.clone())
                                 .build(window, cx)
