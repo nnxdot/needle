@@ -278,6 +278,12 @@ pub struct VideoState {
     size: Option<(u32, u32)>,
     /// Why this video's picture cannot show (its track id, the line).
     failure: Option<(String, String)>,
+    /// The video whose picture has had no network for the long limit (its track id): it holds
+    /// its frame, says so under it, and goes on trying (DESIGN part 18).
+    offline: Option<String>,
+    /// Whether it played at the last poll (Play while there is no network tries again at once).
+    #[cfg(windows)]
+    was_playing: bool,
     /// The test dump (debug builds, `NEEDLE_VIDEO_DUMP`).
     #[cfg(all(debug_assertions, windows))]
     dump: Option<Dump>,
@@ -612,6 +618,7 @@ impl AppView {
                 }
                 let engine = Engine::start(link, refresh, at, seek, track.id.clone());
                 self.video.frames_shown = 0;
+                self.video.offline = None;
                 *SEEKER.lock().unwrap_or_else(|e| e.into_inner()) = Some(engine.seeker());
                 self.video.engine = Some((track.id.clone(), engine));
                 #[cfg(debug_assertions)]
@@ -622,6 +629,12 @@ impl AppView {
             return;
         };
         let id = id.clone();
+        // Play (or pause) while the picture has no network: it tries again at once.
+        let playing = self.playback.playing;
+        if playing != self.video.was_playing && self.video.offline.is_some() {
+            super::video_engine::network_back();
+        }
+        self.video.was_playing = playing;
         let notes: Vec<Note> = engine.notes.try_iter().collect();
         let mut failed = None;
         for note in notes {
@@ -642,6 +655,11 @@ impl AppView {
                         first_frame.as_millis()
                     ));
                     let _ = (hardware, first_frame);
+                }
+                Note::Offline(waiting) => {
+                    #[cfg(debug_assertions)]
+                    self.dump_line(format!("offline {waiting}"));
+                    self.video.offline = waiting.then(|| id.clone());
                 }
                 Note::Failed(failure) => {
                     failed = Some(match failure {
@@ -666,6 +684,7 @@ impl AppView {
             video::set_picture_state(&id, true);
             self.video.told_ready = Some(id.clone());
             self.video.failure = Some((id, line));
+            self.video.offline = None;
             self.video.engine = None;
             *SEEKER.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
@@ -832,6 +851,12 @@ impl AppView {
                 .as_ref()
                 .filter(|(id, _)| *id == t.id)
                 .map(|(_, line)| line.clone())
+                // No network for long (DESIGN part 18, point 5): the frame stays, these words
+                // under it, and the picture comes back by itself.
+                .or_else(|| {
+                    (self.video.offline.as_deref() == Some(t.id.as_str()))
+                        .then(|| "No connection. Needle tries again when it is back.".to_string())
+                })
         });
         // The fade into the video begins with its first frame of the core's place (until then
         // the cover stays, for at most 2 s). From a still it began at the press; the first
