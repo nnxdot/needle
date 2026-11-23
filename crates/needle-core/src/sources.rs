@@ -55,6 +55,8 @@ pub struct Song {
     pub id: String,
     pub title: String,
     pub artist: String,
+    /// The artists one by one, in credit order, when the source gives them.
+    pub artists: Vec<crate::model::ArtistCredit>,
     pub album: String,
     pub album_artist: String,
     pub genre: String,
@@ -183,6 +185,7 @@ pub fn to_track(plugin: &str, song: &Song, now: i64) -> Track {
         path: path_for(plugin, &song.id),
         title: song.title.clone(),
         artist: song.artist.clone(),
+        artists: song.artists.clone(),
         album: song.album.clone(),
         album_artist: song.album_artist.clone(),
         genre: song.genre.clone(),

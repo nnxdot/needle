@@ -431,6 +431,10 @@ pub struct CatalogueSong {
     /// pair: shown at once at a Song | Video switch (DESIGN part 17).
     #[serde(default)]
     pub video_cover: String,
+    /// The artists one by one, in credit order, when the source gives them (`artist` and
+    /// `artist_id` are the first).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artists: Vec<crate::model::ArtistCredit>,
 }
 
 fn plays() -> bool {
@@ -460,6 +464,7 @@ impl Default for CatalogueSong {
             playable: true,
             sound_of_video: false,
             video_cover: String::new(),
+            artists: vec![],
         }
     }
 }
@@ -472,6 +477,10 @@ pub struct CatalogueVideo {
     pub id: String,
     pub title: String,
     pub artist: String,
+    /// The artists one by one, in credit order, when the source gives them (`artist` and
+    /// `artist_id` are the first).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artists: Vec<crate::model::ArtistCredit>,
     pub artist_id: String,
     /// Seconds.
     pub duration: f64,
@@ -496,6 +505,10 @@ pub struct CatalogueAlbum {
     pub id: String,
     pub title: String,
     pub artist: String,
+    /// The artists one by one, in credit order, when the source gives them (`artist` and
+    /// `artist_id` are the first).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artists: Vec<crate::model::ArtistCredit>,
     pub artist_id: String,
     pub cover: String,
     pub year: i64,
@@ -815,6 +828,7 @@ fn video_from(source: &ItemSource, value: &Value) -> Option<CatalogueVideo> {
         kind: text(value, "type").unwrap_or_default().to_lowercase(),
         explicit: value["explicit"].as_bool().unwrap_or(false),
         web_url: page(value),
+        artists: crate::model::artist_credits(&value["artists"]),
     };
     (!video.id.is_empty() && !video.title.is_empty()).then_some(video)
 }
@@ -970,6 +984,7 @@ fn song_from(source: &ItemSource, value: &Value) -> Option<CatalogueSong> {
         playable: value["playable"].as_bool().unwrap_or(true),
         sound_of_video: value["sound_of_video"].as_bool().unwrap_or(false),
         video_cover: text(value, "video_cover").unwrap_or_default(),
+        artists: crate::model::artist_credits(&value["artists"]),
     };
     // A video's sound in a song's place has no pair.
     let song = if song.sound_of_video {
@@ -997,6 +1012,7 @@ fn album_from(source: &ItemSource, value: &Value) -> Option<CatalogueAlbum> {
         count: number(value, "count") as i64,
         web_url: page(value),
         release: release_of(value),
+        artists: crate::model::artist_credits(&value["artists"]),
     };
     (!album.id.is_empty() && !album.title.is_empty()).then_some(album)
 }
@@ -1552,6 +1568,7 @@ fn song_track_plain(song: &CatalogueSong) -> Track {
             id: song.id.clone(),
             title: song.title.clone(),
             artist: song.artist.clone(),
+            artists: song.artists.clone(),
             album: song.album.clone(),
             album_artist: String::new(),
             year: song.year,
