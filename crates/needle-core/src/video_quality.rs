@@ -45,6 +45,12 @@ static FULL_SCREEN: AtomicBool = AtomicBool::new(false);
 static SPEED: AtomicU64 = AtomicU64::new(0);
 /// Counts full-screen changes: Auto picks again at each.
 static FULL_SCREEN_STATE: AtomicU64 = AtomicU64::new(0);
+/// Counts what the app said of the picture (`set_view`): a first say soon after a video's
+/// first pick may correct it once (see [`EARLY`]).
+static VIEWS: AtomicU64 = AtomicU64::new(0);
+/// A video's first pick is made before the app has drawn it (from the view kept from the last
+/// video, or none): what the app says within this time after it may correct it, once.
+const EARLY: Duration = Duration::from_secs(3);
 
 /// What decided a video's pick: Auto picks again when it changes.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -67,6 +73,11 @@ struct Offer {
     /// data").
     low_data_limits: bool,
     stalls: Vec<Instant>,
+    /// When the first picture of this video was given, the app's view count it was picked
+    /// with, and whether the one early correction was made.
+    first_at: Option<Instant>,
+    view_seen: u64,
+    corrected: bool,
 }
 
 static OFFERS: LazyLock<Mutex<HashMap<(String, String), Offer>>> = LazyLock::new(Default::default);
@@ -87,11 +98,27 @@ pub fn choice() -> u32 {
 }
 
 /// Set the choice ([`AUTO`] or a height) for every video on this device, kept in the library.
-/// The playing video changes at once.
+/// The playing video changes at once: the next `picture_for` gives the kept link of that
+/// height (no request). The library is written beside it, so a busy library never holds the
+/// change back.
 pub fn set_choice(library: &Library, height: u32) -> Result<()> {
-    library.set_json(CHOICE_KEY, &height)?;
     CHOICE.store(height, Ordering::SeqCst);
+    keep_beside(library, CHOICE_KEY, height);
     Ok(())
+}
+
+/// Write a setting to the library on a helper thread (it may wait for another writer).
+fn keep_beside<T: serde::Serialize + Send + 'static>(
+    library: &Library,
+    key: &'static str,
+    value: T,
+) {
+    let library = library.clone();
+    std::thread::spawn(move || {
+        if let Err(error) = library.set_json(key, &value) {
+            crate::logfile::warn(format!("The video quality setting was not kept: {error:#}"));
+        }
+    });
 }
 
 /// "Low data mode": Auto picks at most [`LOW_DATA_LINES`].
@@ -101,8 +128,8 @@ pub fn low_data() -> bool {
 
 /// Turn "Low data mode" on or off, kept in the library. The playing video changes at once.
 pub fn set_low_data(library: &Library, on: bool) -> Result<()> {
-    library.set_json(LOW_DATA_KEY, &on)?;
     LOW_DATA.store(on, Ordering::SeqCst);
+    keep_beside(library, LOW_DATA_KEY, on);
     Ok(())
 }
 
@@ -110,11 +137,17 @@ pub fn set_low_data(library: &Library, on: bool) -> Result<()> {
 /// picture's shorter side) it is drawn with, whether the player is full screen, and the measured speed in bytes a second (0: not
 /// measured yet). Wait-free; say it when one of them changes.
 pub fn set_view(lines: u32, full_screen: bool, bytes_per_second: u64) {
-    LINES.store(lines, Ordering::SeqCst);
-    SPEED.store(bytes_per_second, Ordering::SeqCst);
+    // 0 is "not known": the last view stays (it is the next video's first guess).
+    if lines > 0 {
+        LINES.store(lines, Ordering::SeqCst);
+    }
+    if bytes_per_second > 0 {
+        SPEED.store(bytes_per_second, Ordering::SeqCst);
+    }
     if FULL_SCREEN.swap(full_screen, Ordering::SeqCst) != full_screen {
         FULL_SCREEN_STATE.fetch_add(1, Ordering::SeqCst);
     }
+    VIEWS.fetch_add(1, Ordering::SeqCst);
 }
 
 /// The picture of the playing video stalled (it waited for its next part). Two stalls within
@@ -185,8 +218,18 @@ pub(crate) fn picked(key: &(String, String)) -> Option<PictureLink> {
         low_data: low_data(),
         full_screen_state: FULL_SCREEN_STATE.load(Ordering::SeqCst),
     };
+    let views = VIEWS.load(Ordering::SeqCst);
+    // The app's first say about this video's picture, soon after its first pick: one correction,
+    // up or down (the first pick was a guess). Later, part 19 holds as written.
+    let early_view = asked.choice == AUTO
+        && !offer.corrected
+        && views != offer.view_seen
+        && offer.first_at.is_some_and(|at| at.elapsed() < EARLY);
+    if early_view {
+        offer.corrected = true;
+    }
     let height = match offer.playing {
-        Some((height, then)) if then == asked => height,
+        Some((height, then)) if then == asked && !early_view => height,
         playing => {
             // A new full-screen state may step up again.
             if playing.is_some_and(|(_, then)| then.full_screen_state != asked.full_screen_state) {
@@ -208,6 +251,8 @@ pub(crate) fn picked(key: &(String, String)) -> Option<PictureLink> {
             height
         }
     };
+    offer.view_seen = views;
+    offer.first_at.get_or_insert_with(Instant::now);
     *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some(key.clone());
     offer
         .pictures
@@ -494,5 +539,170 @@ mod tests {
         CHOICE.store(AUTO, Ordering::SeqCst);
         LOW_DATA.store(false, Ordering::SeqCst);
         set_view(0, false, 0);
+    }
+
+    /// Auto's first pick for a video is a guess: the view kept from the last video, else none.
+    /// A small room told 1 s after the start corrects 720 to 480; the same told 10 s after does
+    /// not; with the view kept from the last video the first pick is right with no correction.
+    #[test]
+    fn an_early_view_corrects_the_first_pick_once() {
+        let _lock = test_lock();
+        CHOICE.store(AUTO, Ordering::SeqCst);
+        LOW_DATA.store(false, Ordering::SeqCst);
+        // Nothing known of the room; a speed for 720 (2 Mbit/s fits, 4 does not).
+        LINES.store(0, Ordering::SeqCst);
+        SPEED.store(600_000, Ordering::SeqCst);
+        let early = ("quality-early".to_string(), "e1".to_string());
+        offer(&early.0, &early.1, &four());
+        assert_eq!(picked(&early).unwrap().height, 720, "the first guess");
+        std::thread::sleep(Duration::from_millis(1000));
+        set_view(400, false, 600_000);
+        assert_eq!(picked(&early).unwrap().height, 480, "corrected once");
+        set_view(1080, false, 600_000);
+        assert_eq!(picked(&early).unwrap().height, 480, "only once");
+
+        // Told 10 s after: part 19 holds (no step up or down in the video).
+        LINES.store(0, Ordering::SeqCst);
+        let late = ("quality-early".to_string(), "e2".to_string());
+        offer(&late.0, &late.1, &four());
+        assert_eq!(picked(&late).unwrap().height, 720);
+        OFFERS.lock().unwrap().get_mut(&late).unwrap().first_at =
+            Some(Instant::now() - Duration::from_secs(10));
+        set_view(400, false, 600_000);
+        assert_eq!(picked(&late).unwrap().height, 720, "too late to correct");
+
+        // The next video: the view kept from the last one (an unknown size does not wipe it).
+        set_view(0, false, 0);
+        let next = ("quality-early".to_string(), "e3".to_string());
+        offer(&next.0, &next.1, &four());
+        assert_eq!(picked(&next).unwrap().height, 480, "right at once");
+        set_view(400, false, 600_000);
+        assert_eq!(picked(&next).unwrap().height, 480, "nothing to correct");
+        LINES.store(0, Ordering::SeqCst);
+        SPEED.store(0, Ordering::SeqCst);
+    }
+
+    /// A press on a height takes the kept link of that height at once: no request to the
+    /// source (whose `video` here takes 2 s), and no wait for a busy library.
+    #[test]
+    fn a_new_choice_takes_the_kept_link_at_once() {
+        let _lock = test_lock();
+        let _shape = crate::video::shape_lock();
+        crate::video::set_shape(crate::video::Shape::Apart);
+        CHOICE.store(AUTO, Ordering::SeqCst);
+        LOW_DATA.store(false, Ordering::SeqCst);
+        set_view(600, false, 10_000_000);
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path()).unwrap();
+        let source = Slow::default();
+        let track = crate::catalogue::video_track(&crate::catalogue::CatalogueVideo {
+            source: crate::catalogue::ItemSource::plain("quality-slow"),
+            id: "s1".into(),
+            title: "Video".into(),
+            ..Default::default()
+        });
+        // The video's links come once (the source takes 2 s): every height, kept.
+        let first = crate::video::fresh_picture(&source, &track, false).unwrap();
+        assert_eq!((first.height, source.asked()), (720, 1));
+        // Another writer holds the library for 2 s.
+        let path = library.directory.join("library.db");
+        let busy = std::thread::spawn(move || {
+            let db = rusqlite::Connection::open(path).unwrap();
+            db.execute_batch(
+                "BEGIN IMMEDIATE; INSERT OR REPLACE INTO settings VALUES ('busy', '1');",
+            )
+            .unwrap();
+            std::thread::sleep(Duration::from_secs(2));
+            db.execute_batch("COMMIT").unwrap();
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        let began = Instant::now();
+        set_choice(&library, 480).unwrap();
+        let now = crate::video::picture_for(&track).unwrap();
+        assert!(
+            began.elapsed() < Duration::from_millis(100),
+            "{:?}",
+            began.elapsed()
+        );
+        assert_eq!(now.height, 480);
+        assert_eq!(source.asked(), 1, "no request to the source");
+        busy.join().unwrap();
+        // Kept in the library once it is free.
+        let until = Instant::now() + Duration::from_secs(10);
+        while library.get_json::<u32>(CHOICE_KEY).unwrap() != Some(480) {
+            assert!(Instant::now() < until, "kept");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        CHOICE.store(AUTO, Ordering::SeqCst);
+        crate::video::set_shape(crate::video::Shape::None);
+        LINES.store(0, Ordering::SeqCst);
+        SPEED.store(0, Ordering::SeqCst);
+    }
+
+    /// A source whose `video` takes 2 s and gives four pictures.
+    #[derive(Default)]
+    struct Slow {
+        asked: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Slow {
+        fn asked(&self) -> usize {
+            self.asked.load(Ordering::SeqCst)
+        }
+    }
+
+    impl crate::catalogue::Catalogue for Slow {
+        fn info(&self) -> crate::catalogue::CatalogueInfo {
+            crate::catalogue::CatalogueInfo {
+                id: "quality-slow".into(),
+                name: "Slow".into(),
+                ..Default::default()
+            }
+        }
+        fn search(
+            &self,
+            _: &str,
+            _: &[crate::catalogue::Kind],
+            _: u32,
+        ) -> Result<crate::catalogue::SearchResults> {
+            anyhow::bail!("no")
+        }
+        fn album(&self, _: &str) -> Result<crate::catalogue::AlbumPage> {
+            anyhow::bail!("no")
+        }
+        fn artist(&self, _: &str) -> Result<crate::catalogue::ArtistPage> {
+            anyhow::bail!("no")
+        }
+        fn playlist(&self, _: &str, _: u32) -> Result<crate::catalogue::PlaylistPage> {
+            anyhow::bail!("no")
+        }
+        fn home(&self) -> Result<crate::catalogue::HomePage> {
+            anyhow::bail!("no")
+        }
+        fn radio(
+            &self,
+            _: &crate::catalogue::Seed,
+        ) -> Result<Vec<crate::catalogue::CatalogueSong>> {
+            anyhow::bail!("no")
+        }
+        fn song(&self, _: &str) -> Result<crate::catalogue::CatalogueSong> {
+            anyhow::bail!("no")
+        }
+        fn stream(&self, _: &str, _: Option<u16>) -> Result<crate::catalogue::Stream> {
+            anyhow::bail!("no")
+        }
+        fn library(&self, _: u32) -> Result<crate::catalogue::LibraryPage> {
+            anyhow::bail!("no")
+        }
+        fn video(&self, id: &str) -> Result<crate::video::VideoLinks> {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_secs(2));
+            Ok(crate::video::VideoLinks {
+                id: id.into(),
+                pictures: four(),
+                picture: four().into_iter().next(),
+                ..Default::default()
+            })
+        }
     }
 }
