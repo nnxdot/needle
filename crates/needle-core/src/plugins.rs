@@ -546,6 +546,8 @@ struct Loaded {
 #[derive(Clone)]
 pub struct PluginHost {
     tx: Sender<PluginEvent>,
+    /// Calls that go before the others waiting (see [`first_in_line`]).
+    first: Sender<PluginEvent>,
     infos: Arc<Mutex<Vec<PluginInfo>>>,
     folder: PathBuf,
 }
@@ -557,10 +559,12 @@ impl PluginHost {
         actions: impl Fn(HostAction) + Send + Sync + 'static,
     ) -> Self {
         let (tx, rx) = crossbeam_channel::unbounded();
+        let (first, first_rx) = crossbeam_channel::unbounded();
         let infos = Arc::new(Mutex::new(vec![]));
         let folder = library.directory.join("plugins");
         let host = Self {
             tx,
+            first,
             infos: infos.clone(),
             folder,
         };
@@ -626,7 +630,7 @@ impl PluginHost {
             .name("needle-plugins".into())
             // JavaScript checks its stack limit against this thread's stack (see `js`).
             .stack_size(crate::js::THREAD_STACK)
-            .spawn(move || run(library, rx, own, infos, effects, actions))
+            .spawn(move || run(library, (first_rx, rx), own, infos, effects, actions))
             .expect("start plugin thread");
         let _ = host.tx.send(PluginEvent::Reload);
         host
@@ -752,14 +756,20 @@ impl PluginHost {
         args: Vec<serde_json::Value>,
     ) -> Result<serde_json::Value> {
         let (reply, answer) = crossbeam_channel::bounded(1);
-        self.tx
-            .send(PluginEvent::Catalogue {
-                plugin: plugin.into(),
-                function: function.into(),
-                args,
-                reply,
-            })
-            .map_err(|_| anyhow::anyhow!("Plugins are not running"))?;
+        // A call made first in line goes before the others that wait (the one under way ends
+        // first: a plugin does one thing at a time).
+        let line = if FIRST_IN_LINE.get() {
+            &self.first
+        } else {
+            &self.tx
+        };
+        line.send(PluginEvent::Catalogue {
+            plugin: plugin.into(),
+            function: function.into(),
+            args,
+            reply,
+        })
+        .map_err(|_| anyhow::anyhow!("Plugins are not running"))?;
         match answer.recv_timeout(CATALOGUE_WAIT) {
             Ok(Ok(value)) => Ok(value),
             Ok(Err(error)) => bail!("{error}"),
@@ -780,7 +790,7 @@ impl PluginHost {
 
 fn run(
     library: Library,
-    rx: Receiver<PluginEvent>,
+    (first_rx, rx): (Receiver<PluginEvent>, Receiver<PluginEvent>),
     tx: Sender<PluginEvent>,
     infos: Arc<Mutex<Vec<PluginInfo>>>,
     effects: Arc<crate::effects::Registry>,
@@ -832,6 +842,11 @@ fn run(
         };
     let publish = |loaded: &Vec<Loaded>| {
         crate::catalogue::describe_sources(loaded.iter().filter_map(item_source));
+        crate::catalogue::set_source_versions(
+            loaded
+                .iter()
+                .map(|l| (l.info.manifest.id.clone(), l.info.manifest.version.clone())),
+        );
         *infos.lock().unwrap_or_else(|p| p.into_inner()) =
             loaded.iter().map(|l| l.info.clone()).collect();
     };
@@ -845,14 +860,24 @@ fn run(
         );
     };
     loop {
-        let event = match rx.recv_timeout(Duration::from_secs(60)) {
+        // Calls made first in line go before the others that wait.
+        let event = match first_rx.try_recv() {
             Ok(event) => event,
-            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
-                rest_contexts(&mut loaded);
-                check_links(&library, &tx, &actions);
-                continue;
-            }
-            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+            Err(_) => crossbeam_channel::select! {
+                recv(first_rx) -> event => match event {
+                    Ok(event) => event,
+                    Err(_) => break,
+                },
+                recv(rx) -> event => match event {
+                    Ok(event) => event,
+                    Err(_) => break,
+                },
+                default(Duration::from_secs(60)) => {
+                    rest_contexts(&mut loaded);
+                    check_links(&library, &tx, &actions);
+                    continue;
+                }
+            },
         };
         rest_contexts(&mut loaded);
         match event {
@@ -2997,6 +3022,21 @@ fn same_as_bundled(dir: &Path, id: &str) -> bool {
     !files.is_empty()
         && fingerprint_on_disk(dir, id)
             == fingerprint(files.iter().map(|(f, c)| (*f, c.as_bytes().to_vec())))
+}
+
+thread_local! {
+    /// This thread's catalogue calls go first in the plugin's line.
+    static FIRST_IN_LINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` with its catalogue calls first in the plugin's line: before calls that wait (lists,
+/// pictures, links for later songs), after the one under way. For small calls the listener
+/// waits on now (a playing song's music video).
+pub fn first_in_line<T>(f: impl FnOnce() -> T) -> T {
+    FIRST_IN_LINE.set(true);
+    let out = f();
+    FIRST_IN_LINE.set(false);
+    out
 }
 
 /// Whether the plugin in `dir` is one Needle ships: its id is a bundled plugin's, in the
