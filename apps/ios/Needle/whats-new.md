@@ -1,3 +1,20 @@
+# 2.1.0
+Apple Music, music services from plugins, and music videos.
+! **Apple Music.** Sign in under Settings. Your Apple Music library then sits with your own music, in Songs, Albums, Artists and Playlists, with a small mark, and Search finds the rest of Apple Music. It needs an Apple Music plan. Apple plays these songs itself, so a few tools (the equaliser, Needle's own volume) rest while one plays, and come back by themselves.
+- [globe] **Plugins that bring a music service.** A plugin can now search a service, open its albums, artists and playlists in Needle's own pages, and play them. Settings › Plugins › Add from a link… installs one from its link and keeps it up to date. A song you add sits in your library with the plugin's mark.
+- [player] **Music videos.** A song that has a video gets a Song | Video switch in the player. The switch keeps your place, and the sound blends from one to the other. Turn the iPhone on its side for the whole screen. Videos have their own row in Search and on an artist's page.
+- [artists] **Each artist counts.** A song by several artists shows under each of them, and each name is its own link. An artist's menu can split a joined name or keep it as one.
+- [lyrics] **Time the lyrics of any song.** Also for a song from a server, Apple Music, or a plugin. A song's lyrics show for its video too.
+- [signal] **Lossless at a glance.** The format is a small badge: Hi-Res Lossless, Lossless, or the format's name. Hold it for the exact format.
+- [history] **Last.fm shows what plays now.** Needle tells Last.fm and ListenBrainz when a song starts, not only when it ends.
+- The seek bar keeps your style for every song, and fills in its shape while a song loads.
+- The cover in the player is always whole and sharp, on an iPad too.
+- Round artist pictures are sharp.
+- A song from a service has "Open in …" in its menu.
+- Adding songs to Play next, or moving a song in Up Next, no longer makes the playing song stutter.
+- Lyrics of another song no longer show for a song with the same length.
+- The player opens faster.
+
 # 2.0.7
 A new player, a new Search, and a Home that starts fast.
 ! **A new player.** The cover fills the top of the screen and fades into its own colour, or sits as a plain card (Settings › Appearance › The player › Immersive cover). Under it are the song, the line being sung, the seek bar, and one glass pill with Lyrics, Up Next, Play On, the sleep timer, and More. On an iPad the player follows the shape of the window, and the pane with Lyrics and Up Next opens and closes.

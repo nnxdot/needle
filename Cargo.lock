@@ -5055,7 +5055,7 @@ dependencies = [
 
 [[package]]
 name = "needle"
-version = "2.0.7"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5093,7 +5093,7 @@ dependencies = [
 
 [[package]]
 name = "needle-am-web"
-version = "2.0.7"
+version = "2.1.0"
 dependencies = [
  "raw-window-handle",
  "serde",
@@ -5105,7 +5105,7 @@ dependencies = [
 
 [[package]]
 name = "needle-core"
-version = "2.0.7"
+version = "2.1.0"
 dependencies = [
  "aes",
  "anyhow",
@@ -5160,7 +5160,7 @@ dependencies = [
 
 [[package]]
 name = "needle-mobile"
-version = "2.0.7"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "chrono",

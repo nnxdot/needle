@@ -1,3 +1,67 @@
+# 2.1.0 [windows]
+Apple Music, music services from plugins, music videos, and a new player.
+- **Apple Music.** Sign in under Settings › Online services › Music servers. Your Apple Music library then sits with your own music, in Songs, Albums, Artists, Playlists and on Home, with a small mark, and Search finds the rest of Apple Music. It needs an Apple Music plan. Apple plays these songs itself, so a few tools (the equaliser, stems, speed) rest while one plays, and come back by themselves.
+- [plugin] **Plugins that bring a music service.** A plugin can now search a service, open its albums, artists and playlists in Needle's own pages, and play them. Settings › Plugins › Add from a link… installs one from its link and keeps it up to date. A song you add sits in your library with the plugin's mark.
+- [video] **Music videos.** A song that has a video gets a Song | Video switch in the player. The switch keeps your place, and the sound blends from one to the other. Videos have their own row in Search and on an artist's page. Settings › Appearance › Video glow puts a soft glow of the video behind the player.
+- **A new big player.** Made like the phone's: the cover on top, the song with its heart, the line being sung, the seek bar, and one glass pill with the tools and the volume. Settings › Appearance › While music plays has six looks for Play, four seek bars, Immersive cover, and Song format.
+- **Glass on the list pages.** Songs, albums, playlists, Favorites and Artists are in the glass look: the list on one glass card, your covers at the top of the page, and a shelf under a short list. A column with nothing to show hides itself.
+- **A calmer player bar.** The bar at the bottom, the player on top, and the small floating player follow the new player: Play in your style, a seek line with both times, and the tools in one pill.
+- [artists] **Each artist counts.** A song by several artists shows under each of them, and each name is its own link. Right-click an artist to split a joined name or to keep it as one.
+- [lyrics] **Write and time lyrics for any song.** Also for a song from a server, Apple Music, or a plugin. A song's lyrics show for its video too.
+- **Lossless at a glance.** The format is a small badge: Hi-Res Lossless, Lossless, or the format's name. Rest the pointer on it for the exact format.
+- A song from a service has "Open in …" in its menu.
+- The window's buttons sit in a glass pill.
+- The New playlist window is in the glass look.
+- Adding songs to Play next, or moving a song in Up next, no longer makes the playing song stutter.
+- Lyrics of another song no longer show for a song with the same length.
+- Artist pictures show at once after an update, and the round ones are sharp.
+- The lyrics strip under the title bar sits right in every theme.
+- A title that is cut shows its full name under the pointer.
+- Up next: drag a row to move it.
+- A page's colour from its cover fades out softly, with no line across the list.
+- Last.fm and ListenBrainz get "now playing" once for each play.
+- "Mark server songs" is now "Mark where songs are from".
+
+# 2.1.0 [linux]
+Music services from plugins, a new player, and glass on the list pages.
+- [plugin] **Plugins that bring a music service.** A plugin can now search a service, open its albums, artists and playlists in Needle's own pages, and play them. Settings › Plugins › Add from a link… installs one from its link and keeps it up to date. A song you add sits in your library with the plugin's mark.
+- **A new big player.** Made like the phone's: the cover on top, the song with its heart, the line being sung, the seek bar, and one glass pill with the tools and the volume. Settings › Appearance › While music plays has six looks for Play, four seek bars, Immersive cover, and Song format.
+- **Glass on the list pages.** Songs, albums, playlists, Favorites and Artists are in the glass look: the list on one glass card, your covers at the top of the page, and a shelf under a short list. A column with nothing to show hides itself.
+- **A calmer player bar.** The bar at the bottom, the player on top, and the small floating player follow the new player: Play in your style, a seek line with both times, and the tools in one pill.
+- [artists] **Each artist counts.** A song by several artists shows under each of them, and each name is its own link. Right-click an artist to split a joined name or to keep it as one.
+- [lyrics] **Write and time lyrics for any song.** Also for a song from a server or a plugin.
+- **Lossless at a glance.** The format is a small badge: Hi-Res Lossless, Lossless, or the format's name. Rest the pointer on it for the exact format.
+- A music video plays as its sound on Linux: the picture is not there yet. Apple Music is not on Linux.
+- A song from a service has "Open in …" in its menu.
+- The New playlist window is in the glass look.
+- Adding songs to Play next, or moving a song in Up next, no longer makes the playing song stutter.
+- Lyrics of another song no longer show for a song with the same length.
+- Artist pictures show at once after an update, and the round ones are sharp.
+- The lyrics strip under the title bar sits right in every theme.
+- A title that is cut shows its full name under the pointer.
+- Up next: drag a row to move it.
+- A page's colour from its cover fades out softly, with no line across the list.
+- Last.fm and ListenBrainz get "now playing" once for each play.
+- "Mark server songs" is now "Mark where songs are from".
+
+# 2.1.0 [macos]
+Apple Music, music services from plugins, music videos, and a new player.
+- **Apple Music.** Sign in under Settings. Your Apple Music library then sits with your own music, in Songs, Albums, Artists, Playlists and on Home, with a small mark, and Search finds the rest of Apple Music. It needs an Apple Music plan. Apple plays these songs itself, so a few tools (the equaliser, stems, speed) rest while one plays, and come back by themselves.
+- [plugin] **Plugins that bring a music service.** A plugin can now search a service, open its albums, artists and playlists in Needle's own pages, and play them. Settings › Plugins › Add from a link… installs one from its link and keeps it up to date. A song you add sits in your library with the plugin's mark.
+- [video] **Music videos.** A song that has a video gets a Song | Video switch in the player. The switch keeps your place, and the sound blends from one to the other. Videos have their own row in Search and on an artist's page.
+- **A new big player.** Made like the iPhone's: the cover on top, the song with its heart, the line being sung, the seek bar, and one glass pill with the tools and the volume. Settings › Appearance › While music plays has six looks for Play and Song format. Mini player and Full screen are at the top right.
+- **Glass on the list pages.** Songs, albums, Favorites and Recently added: the list on one glass card, your covers at the top of the page, and a shelf under a short list. A column with nothing to show hides itself.
+- **A calmer player bar.** The player bar and the mini player follow the new player: Play in your style, a seek line with both times, and the tools in one pill.
+- [artists] **Each artist counts.** A song by several artists shows under each of them, and each name is its own link. An artist's menu can split a joined name or keep it as one.
+- [lyrics] **Time the lyrics of any song.** Also for a song from a server, Apple Music, or a plugin. A song's lyrics show for its video too.
+- **Lossless at a glance.** The format is a small badge: Hi-Res Lossless, Lossless, or the format's name.
+- A song from a service has "Open in …" in its menu.
+- The Crate view fits its window, and the New Playlist window is in the new look.
+- Adding songs to Play next, or moving a song in Up Next, no longer makes the playing song stutter.
+- Lyrics of another song no longer show for a song with the same length.
+- A page's colour from its cover fades out softly, with no line across the list.
+- Last.fm and ListenBrainz get "now playing" once for each play.
+
 # 2.0.7 [windows, linux]
 A new Search, a Home that starts fast, and a calmer feel all over.
 - **A new Search.** Before you type, Search shows what you looked for last, your genres to browse, and the rules you can type. As you type, the best match is on top on a card in its cover's colour, each kind shows how many it found, and the letters you typed are lit.
