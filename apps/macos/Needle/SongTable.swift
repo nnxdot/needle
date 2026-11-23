@@ -191,7 +191,8 @@ struct SongTable: View {
         TableColumn("Album", value: \.album) { row in
             Text(row.track.displayAlbum).foregroundStyle(colors.ink2)
         }
-        .width(min: 80, ideal: 220)
+        // A most width, so the title gets its room first.
+        .width(min: 80, ideal: 200, max: 300)
         .customizationID("album")
         .defaultVisibility(albumView ? .hidden : .automatic)
         TableColumn("Album artist", value: \.albumArtist) { row in Text(row.albumArtist).foregroundStyle(colors.ink2) }

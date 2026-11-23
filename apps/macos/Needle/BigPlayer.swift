@@ -639,6 +639,13 @@ extension BigPlayer {
         if let from = value("--big-more") {
             Task { try? await Task.sleep(for: .seconds(6)); store.bigMore = from == "pill" ? .pill : .top }
         }
+        // `--mini-controls`: the mini player's controls shown with no pointer over it;
+        // `--top-player-at <seconds>`: the player moves into the title bar that long after the
+        // start (the main window's top, for one look in one start).
+        if arguments.contains("--mini-controls") { MiniPlayer.showControls = true }
+        if let at = value("--top-player-at").flatMap(Double.init) {
+            Task { try? await Task.sleep(for: .seconds(at)); store.setLayout(["player_on_top": true]) }
+        }
         // `--seek-pause <seconds>`: once a song plays, there, paused (the same lyric line lit in
         // each picture).
         if let at = value("--seek-pause").flatMap(Double.init) {
