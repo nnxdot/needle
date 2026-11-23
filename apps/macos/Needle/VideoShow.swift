@@ -282,6 +282,9 @@ final class VideoShow {
     /// The other version gets ready (the quiet breathing dot).
     var busy: Bool { pressed != nil && playback?.switchState != "blending" }
 
+    /// A switch between the song and its video runs (pressed, or the core on its way).
+    var switching: Bool { pressed != nil || (playback?.switchState ?? "none") != "none" }
+
     /// The playing item has both versions (or a switch runs).
     var hasPair: Bool {
         guard offered, let p = playback, p.current?.id == Store.shared.playback?.current else { return false }

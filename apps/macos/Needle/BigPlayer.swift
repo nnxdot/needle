@@ -182,13 +182,20 @@ struct BigPlayer: View {
             picture(p, look: look, immersive: immersive, inPlace: inPlace)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.top, top)
+                // Room that is always there for the "Video" chip (P8): the picture's place ends
+                // 38 above the title (4 + the chip's 26 + 8), for every item, so nothing moves
+                // when the chip comes or goes. Taken from the picture, never from the parts under
+                // the title (with the 22 above the title below, 38 in all at every scale).
+                .padding(.bottom, max(0, 38 - 22 * scale))
             VStack(spacing: 0) {
-                VStack(spacing: 12 * scale) {
-                    // Song | Video under the picture, in the middle, right above the title (as
-                    // on Windows and the phones), for an item that has both.
-                    VideoSwitch()
-                    titles(p, scale: scale)
-                }
+                titles(p, scale: scale)
+                    // The "Video" chip (P8), for an item that has both: at the left, its left
+                    // edge on the title's, 8 above it, in room that is there already (an overlay:
+                    // it moves no part).
+                    .overlay(alignment: .topLeading) {
+                        VideoChip()
+                            .alignmentGuide(.top) { $0[.bottom] + 8 }
+                    }
                 .padding(.top, 22 * scale)
                 // The picture (and a video) end where the switch and the song begin.
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("big")).minY } action: { nameTop = $0 }
