@@ -234,6 +234,16 @@ final class VideoShow {
     /// A change of the clock, at once (play, pause, seek, rate, a stall, a new item).
     func clockChanged(_ c: PlaybackClock) {
         engine?.follow(c)
+        // Paused (also after a seek while paused): the exact frame shown is kept, so it comes
+        // back sharp after the engine rests, after Song and back, after the player closes.
+        if !c.playing, engine != nil {
+            pausedKeep?.cancel()
+            pausedKeep = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(700))
+                guard let self, !Task.isCancelled, !VideoClock.shared.clock.playing else { return }
+                self.keepFrame()
+            }
+        }
         // A new item (the switch's end) shows at once, not at the next read.
         store?.tickSoon()
     }
@@ -517,17 +527,24 @@ final class VideoShow {
         }
     }
 
+    @ObservationIgnored private var pausedKeep: Task<Void, Never>?
+
+    /// The frame the engine shows now, kept (made into a picture away from the main thread).
+    private func keepFrame() {
+        guard let running = engine, let key = engineKey, let frame = running.lastFrame() else { return }
+        Task { [weak self] in
+            if let image = await frame.value { self?.kept = (key, image) }
+        }
+    }
+
     /// The engine stops now: its last frame is kept for when the picture comes back.
     private func stop(keepFailure: Bool = false) {
         leaving?.cancel()
         leaving = nil
+        pausedKeep?.cancel()
         guard let running = engine else { return }
-        let key = engineKey
-        if let frame = running.lastFrame(), let key {
-            Task { [weak self] in
-                if let image = await frame.value { self?.kept = (key, image) }
-            }
-        }
+        // Paused, the frame kept at the pause is that exact frame: it stays.
+        if VideoClock.shared.clock.playing || kept?.key != engineKey { keepFrame() }
         for view in views { view.show(nil) }
         running.release()
         engine = nil

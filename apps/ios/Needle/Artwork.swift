@@ -75,16 +75,24 @@ enum Covers {
         return weight > 0 && light / weight < 0.4
     }
 
-    /// A cover already read at this size, without touching the file (nil if it is not here).
-    static func cached(_ path: String, size: Int) -> UIImage? {
-        guard let stamp = knownStamp(path) else { return nil }
-        return cache.object(forKey: "\(size)@\(stamp)" as NSString)
+    /// The largest copy to ask for a cover shown large: a source's sized link (`…=w544-h544…`)
+    /// at 1200; anything else as it is (a kept file is already its full size).
+    nonisolated static func largest(_ path: String?) -> String? {
+        guard let path, path.hasPrefix("http") else { return path }
+        return path.replacingOccurrences(of: #"=w\d+-h\d+"#, with: "=w1200-h1200", options: .regularExpression)
     }
 
-    static func load(_ path: String, size: Int) async -> UIImage? {
-        if let hit = cached(path, size: size) { return hit }
+    /// A cover already read at this size, without touching the file (nil if it is not here).
+    static func cached(_ path: String, size: Int, square: Bool = false) -> UIImage? {
+        guard let stamp = knownStamp(path) else { return nil }
+        return cache.object(forKey: "\(square ? "s\(size)" : "\(size)")@\(stamp)" as NSString)
+    }
+
+    static func load(_ path: String, size: Int, square: Bool = false) async -> UIImage? {
+        let mark = square ? "s\(size)" : "\(size)"
+        if let hit = cached(path, size: size, square: square) { return hit }
         // The file's change time, read away from the screen; the picture may already be kept.
-        let key = await Task.detached(priority: .userInitiated) { "\(size)@\(stamp(path))" }.value
+        let key = await Task.detached(priority: .userInitiated) { "\(mark)@\(stamp(path))" }.value
         if let hit = cache.object(forKey: key as NSString) { return hit }
         // Covers of songs on the computer come over the home network.
         var data: Data?
@@ -100,13 +108,27 @@ enum Covers {
                 CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil)
             }
             guard let source else { return nil }
+            // A square (a round artist picture): the SHORT side reaches `size`, so the square cut
+            // from it is never scaled up; never above the picture's own pixels.
+            var most = size
+            if square, let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+               let w = props[kCGImagePropertyPixelWidth] as? Int, let h = props[kCGImagePropertyPixelHeight] as? Int, w > 0, h > 0 {
+                most = min(max(w, h), Int((Double(size) * Double(max(w, h)) / Double(min(w, h))).rounded(.up)))
+            }
             let options: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceShouldCacheImmediately: true,
-                kCGImageSourceThumbnailMaxPixelSize: size,
+                kCGImageSourceThumbnailMaxPixelSize: most,
             ]
-            guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+            guard var cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+            if square, cg.width != cg.height {
+                // Round the upper middle: centred across, a quarter of the spare height down.
+                let side = min(cg.width, cg.height)
+                let x = (cg.width - side) / 2
+                let y = (cg.height - side) / 4
+                if let cut = cg.cropping(to: CGRect(x: x, y: y, width: side, height: side)) { cg = cut }
+            }
             let image = UIImage(cgImage: cg)
             cache.setObject(image, forKey: key as NSString, cost: cg.bytesPerRow * cg.height)
             return image
@@ -126,11 +148,15 @@ struct Artwork: View {
     /// The picture could not be read, or there is none: the made-up one shows.
     @State private var missing: Bool
 
-    init(path: String?, seed: String, size: Int = 600) {
+    /// A square cut from the whole picture (a round artist picture).
+    var square = false
+
+    init(path: String?, seed: String, size: Int = 600, square: Bool = false) {
         self.path = path
         self.seed = seed
         self.size = size
-        let hit = path.flatMap { Covers.cached($0, size: size) }
+        self.square = square
+        let hit = path.flatMap { Covers.cached($0, size: size, square: square) }
         _image = State(initialValue: hit)
         _missing = State(initialValue: path == nil)
     }
@@ -158,11 +184,11 @@ struct Artwork: View {
                 if image != nil || !missing { withFade { image = nil; missing = true } }
                 return
             }
-            if let hit = Covers.cached(path, size: size) {
+            if let hit = Covers.cached(path, size: size, square: square) {
                 if hit !== image { withFade { image = hit; missing = false } }
                 return
             }
-            let found = await Covers.load(path, size: size)
+            let found = await Covers.load(path, size: size, square: square)
             // Moved on to another cover while this one loaded: not this one.
             guard !Task.isCancelled else { return }
             withFade { image = found; missing = found == nil }

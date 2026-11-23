@@ -390,6 +390,36 @@ final class Streaming {
         return .sourceArtist(source.id, id, song.artist)
     }
 
+    /// Where one of a song's several artists opens (PORT-1123 A10, the core's list): a source's
+    /// artist page by its id, else the library's artist page by its name.
+    func route(of artist: SongArtist, in song: Song) -> Route {
+        if !artist.id.isEmpty, let source = song.source, SourceMark.isCatalogue(source) {
+            return .sourceArtist(source.id, artist.id, artist.name)
+        }
+        return .artist(artist.name)
+    }
+
+    /// How a joined artist name counts: "one", "separate", or "" (Needle decides). The lists
+    /// are read again after it.
+    func setCredit(_ name: String, _ choice: String) {
+        let message = switch choice {
+        case "one": "\(name) counts as one artist."
+        case "separate": "\(name) counts as separate artists."
+        default: "Needle decides how \(name) counts."
+        }
+        Task {
+            guard await store.ask({ try $0.setArtistCreditChoice(name: name, choice: choice) }) != nil else { return }
+            store.message = message
+            store.libraryChanged()
+        }
+    }
+
+    /// Whether a name reads as several joined ("A, B & C"), only to offer "Split into separate
+    /// artists" (the split itself is the core's).
+    static func looksJoined(_ name: String) -> Bool {
+        [", ", " & ", " and ", " x ", " X ", " + "].contains { name.contains($0) }
+    }
+
     /// Where a press on a song's album goes.
     func albumRoute(_ song: Song) async -> Route {
         guard let source = await outsideSource(song) else { return .albumOf(song.id) }

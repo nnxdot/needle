@@ -578,8 +578,28 @@ struct SongMenu: View {
         }
         Divider()
         if !onAlbumPage { Button("Go to Album", systemImage: "square.stack") { go { await store.streaming.albumRoute(song) } } }
-        Button("Go to Artist", systemImage: "music.microphone") { go { await store.streaming.artistRoute(song) } }
-            .disabled(isPlaceholderArtist(song.artist))
+        artistRows
+    }
+
+    /// "Go to Artist", or one row for each of the song's artists (PORT-1123 A10), with how the
+    /// joined credit counts.
+    @ViewBuilder
+    private var artistRows: some View {
+        if song.artists.count > 1 {
+            Menu("Go to Artist", systemImage: "music.microphone") {
+                ForEach(Array(song.artists.enumerated()), id: \.offset) { _, artist in
+                    Button(artist.name) { let route = store.streaming.route(of: artist, in: song); go { route } }
+                }
+                Divider()
+                Button("This is one artist: \(song.artist)", systemImage: "person") { store.streaming.setCredit(song.artist, "one") }
+                if store.core.artistCreditChoice(name: song.artist) != "" {
+                    Button("Let Needle decide", systemImage: "arrow.uturn.backward") { store.streaming.setCredit(song.artist, "") }
+                }
+            }
+        } else {
+            Button("Go to Artist", systemImage: "music.microphone") { go { await store.streaming.artistRoute(song) } }
+                .disabled(isPlaceholderArtist(song.artist))
+        }
     }
 
     private func go(_ route: @escaping () async -> Route?) {
@@ -615,8 +635,7 @@ struct SongMenu: View {
             }
             Divider()
             if !onAlbumPage { Button("Go to Album", systemImage: "square.stack") { go { await store.streaming.albumRoute(song) } } }
-            Button("Go to Artist", systemImage: "music.microphone") { go { await store.streaming.artistRoute(song) } }
-                .disabled(isPlaceholderArtist(song.artist))
+            artistRows
             if let source = song.source, SourceMark.isCatalogue(source) {
                 OpenInButton(source: source.name, url: song.webUrl)
             }

@@ -414,11 +414,15 @@ struct ArtistBubble: View {
     /// A source's artist: its mark beside the name.
     var source: SongSource?
 
+    @Environment(\.displayScale) private var scale
+
     var body: some View {
         let side = Tiles.bubble(wide)
         NavigationLink(value: route ?? Route.artist(name)) {
             VStack(spacing: 7) {
-                Artwork(path: artwork, seed: name, size: 300)
+                // At the tile's real pixel size, cut to a square from the whole picture (never a
+                // small copy scaled up: PORT-1123 A11).
+                Artwork(path: artwork, seed: name, size: Int(side * max(2, scale)), square: true)
                     .frame(width: side, height: side)
                     .clipShape(.circle)
                     .shadow(color: .black.opacity(0.25), radius: 8, y: 4)
@@ -1222,6 +1226,18 @@ struct ArtistView: View {
             } else if !placeholder {
                 ToolbarItem(placement: .topBarTrailing) {
                     ArtistPicturesMenu(name: name) { pictures += 1 }
+                }
+                // A name that reads as several joined (PORT-1123 A10).
+                if Streaming.looksJoined(name) {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Menu {
+                            Button("Split into separate artists", systemImage: "person.2") { store.streaming.setCredit(name, "separate") }
+                            if store.core.artistCreditChoice(name: name) != "" {
+                                Button("Let Needle decide", systemImage: "arrow.uturn.backward") { store.streaming.setCredit(name, "") }
+                            }
+                        } label: { Image(systemName: "person.2") }
+                        .accessibilityLabel("How this artist counts")
+                    }
                 }
             }
         }

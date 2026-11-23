@@ -156,6 +156,7 @@ final class VideoTest {
         switch script {
         case "pad": await pad()
         case "lists": await lists()
+        case "port": await port()
         case "faults": await faults()
         default: await phone()
         }
@@ -521,6 +522,29 @@ final class VideoTest {
         await wait(10)
         VideoTimes.shared.note("10 s after a seek to 0:55 with repeat off: current \(store.playback?.current?.shown ?? "none"), video \(store.playback?.current?.isVideo == true), playing \(store.playback?.playing == true)")
         store.core.setRepeat(mode: .one)
+    }
+
+    // MARK: The port round (PORT-1123): one start, four pictures
+
+    private func port() async {
+        guard let store else { return }
+        await playSong("Harbour Lantern")
+        await openPlayer(true)
+        await waitForPair()
+        await wait(4)
+        await shot("port-song-switch-badge")
+        press(true)
+        await waitForSwitch()
+        await wait(5)
+        await shot("port-video-edge")
+        store.updateApp { $0.immersiveCover = false }
+        await wait(3)
+        store.toggle()
+        await wait(3)
+        await shot("port-video-card-paused")
+        NotificationCenter.default.post(name: .testShowMore, object: nil)
+        await wait(3)
+        await shot("port-more-look-row")
     }
 
     // MARK: Lists and the small players

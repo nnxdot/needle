@@ -302,6 +302,39 @@ struct BigButton: View {
     }
 }
 
+/// The quality badge in the seek bar's row (PORT-1123 A6): "Hi-Res Lossless" / "Lossless" (the
+/// core's `quality_level`), else the format's name, with Needle's own small record mark. A
+/// pointer's hover and a long press show the exact format.
+struct QualityBadge: View {
+    let song: Song
+
+    var body: some View {
+        let exact = song.quality.isEmpty ? song.format.uppercased() : song.quality
+        let word = switch song.qualityLevel {
+        case "hi-res-lossless": "Hi-Res Lossless"
+        case "lossless": "Lossless"
+        default: song.format.isEmpty ? exact : song.format.uppercased()
+        }
+        if !word.isEmpty {
+            HStack(spacing: 4) {
+                ZStack {
+                    Circle().strokeBorder(lineWidth: 1.2)
+                    Circle().frame(width: 3, height: 3)
+                }
+                .frame(width: 10, height: 10)
+                Text(word)
+            }
+            .font(.needle(.caption2).weight(.bold))
+            .padding(.horizontal, 7).padding(.vertical, 2)
+            .overlay(Capsule().stroke(.secondary, lineWidth: 1))
+            .contentShape(.capsule)
+            .help(exact)
+            .contextMenu { Text(exact) }
+            .accessibilityLabel(word == exact ? word : "\(word), \(exact)")
+        }
+    }
+}
+
 /// The seek bar: a strip of glass that grows while it is dragged, with the A-B loop marked.
 struct SeekBar: View {
     @Environment(Store.self) private var store
@@ -315,8 +348,10 @@ struct SeekBar: View {
     @State private var dragSideways: Bool?
     /// Lets go of `dragged` 1.5 s after a seek, if the core has not reported the place by then.
     @State private var settle: Task<Void, Never>?
-    /// The song's loud and quiet shape, once measured.
+    /// The song's loud and quiet shape as far as it is known (the Shape style), how much of the
+    /// bar it covers, and whether more is coming ("partial", "waiting").
     @State private var shape: [Float] = []
+    @State private var shapeUntil: Double = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotionSystem
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -333,28 +368,25 @@ struct SeekBar: View {
                                        moving: store.playback?.playing == true && dragged == nil && !(reduceMotionSystem || store.app.reduceMotion),
                                        lit: store.colors.accent.opacity(dragged == nil ? 0.95 : 1), dim: .white.opacity(0.22))
                     }
-                    if style == "shape", shape.isEmpty { Capsule().fill(.white.opacity(0.18)) }
                     if loop.count == 2, duration > 0 {
                         Capsule().fill(Color.accentColor.opacity(0.5))
                             .frame(width: max(4, geo.size.width * (loop[1] - loop[0]) / duration))
                             .offset(x: geo.size.width * loop[0] / duration)
-                            .frame(height: shape.isEmpty ? nil : 4)
+                            .frame(height: style == "shape" ? 4 : nil)
                     }
                     if style == "shape" {
-                        if shape.isEmpty {
-                            Capsule().fill(store.colors.accent.opacity(dragged == nil ? 0.9 : 1))
-                                .frame(width: max(0, geo.size.width * part))
-                        } else {
-                            WaveBars(heights: shape, part: part, held: dragged != nil, lit: store.colors.accent)
-                        }
+                        // The Shape style for every item (PORT-1123 A9): what is known of the
+                        // shape, and the style's own quiet form (low even bars) for the rest,
+                        // never another style.
+                        WaveBars(heights: Self.shown(shape, until: shapeUntil), part: part, held: dragged != nil, lit: store.colors.accent)
                     }
                 }
-                .frame(height: style != "shape" ? 24 : shape.isEmpty ? (dragged == nil ? 7 : 12) : (dragged == nil ? 24 : 30))
+                .frame(height: style != "shape" ? 24 : (dragged == nil ? 24 : 30))
                 .frame(maxHeight: .infinity)
                 .contentShape(.rect)
                 .gesture(seekDrag(width: geo.size.width).exclusively(before: seekTap(width: geo.size.width)))
             }
-            .frame(height: store.choices.seekStyle != "shape" ? 28 : shape.isEmpty ? 20 : 32)
+            .frame(height: store.choices.seekStyle != "shape" ? 28 : 32)
             // The core has reported the place the finger chose: the bar follows the song again.
             .onChange(of: store.position) { _, now in
                 if dragStart == nil, let dragged, settle != nil, abs(now - dragged) < 1 { letGo() }
@@ -380,11 +412,8 @@ struct SeekBar: View {
                     if store.app.serverMark, let source = store.playback?.current?.source {
                         SourceMark(source: source, size: 11)
                     }
-                    // The core's format text ("FLAC 24/48", "MP3 320"), or the bare format.
-                    if let song = store.playback?.current, case let format = song.quality.isEmpty ? song.format : song.quality, !format.isEmpty {
-                        Text(format).font(.needle(.caption2).weight(.bold)).padding(.horizontal, 6).padding(.vertical, 2)
-                            .overlay(Capsule().stroke(.secondary, lineWidth: 1))
-                    }
+                    // The quality badge (PORT-1123 A6).
+                    if let song = store.playback?.current { QualityBadge(song: song) }
                 }
                 Spacer()
                 Text(duration > 0 ? "-" + clock(max(0, duration - position)) : " ")
@@ -392,20 +421,20 @@ struct SeekBar: View {
             .font(.needle(.caption).weight(.semibold).monospacedDigit())
             .foregroundStyle(contrast.quiet)
         }
-        .task(id: store.playback?.current?.id) {
+        .task(id: "\(store.playback?.current?.id ?? "")|\(store.choices.seekStyle)") {
             shape = []
-            guard let song = store.playback?.current, !song.onComputer else { return }
+            shapeUntil = 0
+            guard store.choices.seekStyle == "shape", let song = store.playback?.current, !song.onComputer else { return }
             while !Task.isCancelled {
-                let found = await Waveforms.heights(song.id, store: store)
-                if !found.isEmpty {
-                    if !Task.isCancelled { withFade(.easeOut(duration: 0.3)) { shape = found } }
-                    return
+                let found = await Waveforms.shape(song.id, store: store)
+                guard !Task.isCancelled else { return }
+                if found.heights != shape || found.until != shapeUntil {
+                    withFade(.easeOut(duration: 0.3)) { shape = found.heights; shapeUntil = found.until }
                 }
-                // A server song's shape is measured once its whole file is here: the plain line
-                // until then, asked again every 10 s.
-                // An outside song (Apple Music) has no sound here to measure.
-                guard song.fromServer, !store.resting(.realVisualizer) else { return }
-                try? await Task.sleep(for: .seconds(10))
+                // Known, or nothing to measure (an outside player): done. A stream fills in
+                // as it loads: asked again every few seconds.
+                if found.state == "known" || found.state == "none" { return }
+                try? await Task.sleep(for: .seconds(3))
             }
         }
     }
@@ -465,6 +494,17 @@ extension SeekBar {
         settle?.cancel()
         settle = nil
         dragged = nil
+    }
+
+    /// The Shape style's bars: the known part of the shape, and low even bars for the rest (the
+    /// style's quiet waiting form).
+    static func shown(_ heights: [Float], until: Double) -> [Float] {
+        let count = 64
+        let quiet: Float = 0.12
+        guard !heights.isEmpty else { return Array(repeating: quiet, count: count) }
+        return heights.enumerated().map { i, h in
+            (Double(i) + 0.5) / Double(heights.count) <= until ? h : quiet
+        }
     }
 }
 
@@ -1313,7 +1353,7 @@ struct TimingView: View {
                     }))
                     .disabled(timer == nil)
                     Button("Forget My Timing", systemImage: "trash", role: .destructive) {
-                        store.core.deleteTimedLyrics(id: song.id)
+                        store.core.deleteTimedLyrics(id: belongsTo ?? song.id)
                         store.lyricsChanged()
                         store.message = "Timing taken off"
                         dismiss()
