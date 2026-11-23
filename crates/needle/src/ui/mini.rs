@@ -86,7 +86,24 @@ impl AppView {
         // Open after this update finishes: the new window's first frame reads this view.
         cx.defer(move |cx| {
             let bounds = Bounds::centered(None, window_size(COMPACT, None), cx);
+            // Debug builds, for test copies: NEEDLE_TEST_QUIET keeps the mini player off the
+            // screens too, with no focus and no taskbar button.
+            #[cfg(debug_assertions)]
+            let quiet = std::env::var_os("NEEDLE_TEST_QUIET").is_some();
+            #[cfg(not(debug_assertions))]
+            let quiet = false;
+            let bounds = if quiet {
+                Bounds::new(point(px(-6000.), px(-5000.)), bounds.size)
+            } else {
+                bounds
+            };
             let options = WindowOptions {
+                focus: !quiet,
+                kind: if quiet {
+                    WindowKind::PopUp
+                } else {
+                    WindowKind::Normal
+                },
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Needle mini player".into()),
@@ -153,6 +170,8 @@ impl AppView {
                         glass_applied: None,
                     }
                 });
+                #[cfg(debug_assertions)]
+                show_for_pictures(&view, window, cx);
                 cx.new(|cx| Root::new(view, window, cx))
             });
             match opened {
@@ -299,6 +318,33 @@ fn keep_on_screen(window: &Window, grow: f32) {
     }
     #[cfg(not(windows))]
     let _ = (window, grow);
+}
+
+/// Debug builds, for pictures: NEEDLE_SHOW_MINI=cycle shows the three sizes in turn, 3 s each
+/// (the small bar, with lyrics, the cover view), then stays on the small bar.
+#[cfg(debug_assertions)]
+fn show_for_pictures(view: &Entity<MiniView>, window: &mut Window, cx: &mut App) {
+    if std::env::var("NEEDLE_SHOW_MINI").ok().as_deref() != Some("cycle") {
+        return;
+    }
+    let view = view.downgrade();
+    window
+        .spawn(cx, async move |cx| {
+            for step in 0..3 {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(3))
+                    .await;
+                let _ = view.update_in(cx, |v, window, cx| {
+                    match step {
+                        0 => v.toggle(Tab::Lyrics, window),
+                        1 => v.set_art(true, window),
+                        _ => v.set_art(false, window),
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
 }
 
 impl MiniView {

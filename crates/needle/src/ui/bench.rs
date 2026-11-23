@@ -774,6 +774,14 @@ impl AppView {
             })
             .detach();
         }
+        // For screenshots: the mini player (NEEDLE_SHOW_MINI; see `mini::show_for_pictures`).
+        if std::env::var_os("NEEDLE_SHOW_MINI").is_some() {
+            cx.spawn_in(window, async move |view, cx| {
+                cx.background_executor().timer(Duration::from_secs(5)).await;
+                let _ = view.update_in(cx, |v, window, cx| v.open_mini(window, cx));
+            })
+            .detach();
+        }
         // For screenshots: the side panel's tab (NEEDLE_SHOW_PANEL: details, queue, lyrics).
         if let Ok(tab) = std::env::var("NEEDLE_SHOW_PANEL") {
             cx.spawn_in(window, async move |view, cx| {
