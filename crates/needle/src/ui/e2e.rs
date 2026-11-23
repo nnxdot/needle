@@ -2067,6 +2067,117 @@ fn frame_report(
     )
 }
 
+/// The owner's A1 (2026-11-23), live on a copy of the owner's data: "ICONIC BY MISTAKE" played
+/// to its end, then a switch back to the song from the video's outro and a press on Video,
+/// with the place, the length and the switch state each second.
+async fn live_a1_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::Path) {
+    let state = |v: &AppView| {
+        let c = v.playback.current.as_ref();
+        format!(
+            "{} \"{}\" at {:.2} of {:.2}, playing {} loading {} switch {:?} other {} lit {}",
+            c.map_or("none", |c| if needle_core::video::is_video(&c.track) {
+                "video"
+            } else {
+                "song"
+            }),
+            c.map_or(String::new(), |c| c.track.title.clone()),
+            v.playback.position,
+            c.map_or(0., |c| c.track.duration),
+            v.playback.playing,
+            v.playback.loading,
+            v.playback.switch,
+            c.and_then(|c| needle_core::video::other_version(&c.track))
+                .map_or("none".into(), |o| o.id),
+            v.switch_lit(),
+        )
+    };
+    let watch = |secs: u32| async move { secs };
+    let _ = watch;
+    let _ = view.update(cx, |v, cx| {
+        v.big = false;
+        cx.notify();
+    });
+    let row = view
+        .update(cx, |v, _| {
+            v.library.find("ICONIC BY MISTAKE", 10).ok().and_then(|f| {
+                f.songs
+                    .into_iter()
+                    .find(|t| t.title.starts_with("ICONIC BY MISTAKE"))
+            })
+        })
+        .ok()
+        .flatten();
+    let Some(row) = row else {
+        log(dir, "the row is not there");
+        return;
+    };
+    log(
+        dir,
+        format!(
+            "row: {} length {:.3} catalogue {:?}",
+            row.id, row.duration, row.catalogue
+        ),
+    );
+    // 1. The song to its end.
+    let _ = view.update(cx, |v, _| v.play_tracks(vec![row.clone()], "From the test"));
+    let _ = wait(view, cx, Duration::from_secs(25), |v, _| {
+        (v.playback.playing && v.playback.position > 1.).then_some(())
+    })
+    .await;
+    let _ = view.update(cx, |v, _| v.player.send(Command::Seek(171.)));
+    for i in 0..14 {
+        sleep(cx, 1.).await;
+        let line = view.update(cx, |v, _| state(v)).unwrap_or_default();
+        log(dir, format!("  to its end +{}s: {line}", i + 1));
+    }
+    // 2. From the video's outro back to the song, then Video again.
+    let _ = view.update(cx, |v, _| v.play_tracks(vec![row.clone()], "From the test"));
+    let _ = wait(view, cx, Duration::from_secs(25), |v, _| {
+        (v.playback.playing && v.playback.position > 1.).then_some(())
+    })
+    .await;
+    sleep(cx, 7.).await;
+    press(view, cx, dir, true).await;
+    let _ = wait(view, cx, Duration::from_secs(20), |v, _| {
+        (v.playback.switch == needle_core::audio::SwitchState::None
+            && v.playback
+                .current
+                .as_ref()
+                .is_some_and(|c| needle_core::video::is_video(&c.track)))
+        .then_some(())
+    })
+    .await;
+    log(
+        dir,
+        format!(
+            "  as the video: {}",
+            view.update(cx, |v, _| state(v)).unwrap_or_default()
+        ),
+    );
+    let _ = view.update(cx, |v, _| v.player.send(Command::Seek(194.)));
+    sleep(cx, 7.).await;
+    log(
+        dir,
+        format!(
+            "  video at its outro: {}",
+            view.update(cx, |v, _| state(v)).unwrap_or_default()
+        ),
+    );
+    press(view, cx, dir, false).await;
+    for i in 0..8 {
+        sleep(cx, 1.).await;
+        let line = view.update(cx, |v, _| state(v)).unwrap_or_default();
+        log(dir, format!("  after Song +{}s: {line}", i + 1));
+    }
+    press(view, cx, dir, true).await;
+    for i in 0..6 {
+        sleep(cx, 1.).await;
+        let line = view.update(cx, |v, _| state(v)).unwrap_or_default();
+        log(dir, format!("  after Video +{}s: {line}", i + 1));
+    }
+    let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
+}
+
 /// Point 5 of 2026-11-23, live (the owner's data, copied): the owner's library rows LEMONADE
 /// and CRAZY, then the first song with a video from the search; for each, three switches from
 /// 0:40, with the place, the length and the item before and after each.
@@ -2188,6 +2299,49 @@ async fn live5_run(
                 );
             }
         }
+    }
+    let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
+}
+
+/// The Video look in four window shapes (the owner's A3), Immersive cover on: a picture of each.
+async fn shapes_run(
+    view: &View,
+    cx: &mut AsyncWindowContext,
+    dir: &std::path::Path,
+    videos: &[catalogue::CatalogueVideo],
+) {
+    let Some(i) = videos.iter().position(|v| v.id == "v1") else {
+        log(dir, "no v1");
+        return;
+    };
+    let _ = view.update(cx, |v, cx| {
+        v.settings.immersive_cover = true;
+        v.play_videos(&videos[i..=i], 0, "From the test");
+        v.big = true;
+        cx.notify();
+    });
+    let _ = wait(view, cx, Duration::from_secs(15), |v, _| {
+        (v.video.frames_shown > 5).then_some(())
+    })
+    .await;
+    for (name, w, h, pane) in [
+        ("a3-very-wide-pane", 2000., 430., true),
+        ("a3-wide", 1600., 900., false),
+        ("a3-square-pane", 1300., 1200., true),
+        ("a3-tall", 800., 1100., false),
+    ] {
+        let _ = view.update_in(cx, |v, window, cx| {
+            window.resize(gpui::size(gpui::px(w), gpui::px(h)));
+            v.big_side = if pane {
+                super::now_playing::Side::Lyrics
+            } else {
+                super::now_playing::Side::None
+            };
+            cx.notify();
+        });
+        sleep(cx, 1.5).await;
+        log(dir, format!("SHOT {name}"));
+        sleep(cx, 0.6).await;
     }
     let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
 }
@@ -2880,6 +3034,10 @@ async fn switch_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::P
         v.big = true;
         cx.notify();
     });
+    if std::env::var_os("NEEDLE_E2E_LIVEA1").is_some() {
+        live_a1_run(view, cx, dir).await;
+        return;
+    }
     if std::env::var_os("NEEDLE_E2E_LIVE5").is_some() {
         live5_run(view, cx, dir, &songs).await;
         return;
@@ -2951,6 +3109,10 @@ async fn switch_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::P
     }
     if plan == "glance" {
         glance_run(view, cx, dir, &songs).await;
+        return;
+    }
+    if plan == "shapes" {
+        shapes_run(view, cx, dir, &videos).await;
         return;
     }
     if plan == "switch-fast" {
