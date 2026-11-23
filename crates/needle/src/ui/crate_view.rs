@@ -101,9 +101,13 @@ impl AppView {
                         })
                     }),
             );
+        // The room under the page's header, not the page's whole height: with the header
+        // above it, a full-height crate was pushed down under the floating player.
         div()
             .id("crate")
-            .size_full()
+            .w_full()
+            .flex_1()
+            .min_h_0()
             .flex()
             .flex_col()
             .items_center()

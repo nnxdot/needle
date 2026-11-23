@@ -122,9 +122,9 @@ pub struct ResizingColumn {
     pub max: f32,
 }
 
-/// Row parts that are not columns: the card's margins, its padding and outline, the row's
+/// Row parts that are not columns: the card's insets, its padding and outline, the row's
 /// padding, number, cover, gaps, heart, more button.
-const FIXED: f32 = 32.
+const FIXED: f32 = super::lists::CARD_INSET * 2.
     + super::lists::CARD_PAD * 2.
     + 2.
     + super::lists::ROW_PAD * 2.
@@ -136,9 +136,44 @@ const FIXED: f32 = 32.
 /// The title always keeps at least this much room.
 const TITLE_ROOM: f32 = 200.;
 
+/// The fixed parts of a row; an album's rows have no cover.
+fn fixed(album_view: bool) -> f32 {
+    if album_view {
+        FIXED - super::lists::ROW_COVER - 12.
+    } else {
+        FIXED
+    }
+}
+
 /// Room left beyond the title's minimum.
 pub fn spare(width: f32, columns: &[ColumnSetting]) -> f32 {
     (width - FIXED - columns.iter().map(|c| c.width + 12.).sum::<f32>() - TITLE_ROOM).max(0.)
+}
+
+/// The width a row needs inside the card for these columns (its title at its least).
+pub fn row_width(columns: &[ColumnSetting], album_view: bool) -> f32 {
+    fixed(album_view) - super::lists::CARD_INSET * 2. - super::lists::CARD_PAD * 2. - 2.
+        + columns.iter().map(|c| c.width + 12.).sum::<f32>()
+        + TITLE_ROOM
+}
+
+/// The room a column's name takes in the header (with its sort arrow).
+fn name_width(key: &str) -> f32 {
+    info(key).map_or(60., |c| c.1.chars().count() as f32 * 6.4 + 22.)
+}
+
+/// Whether a column was resized by hand (it then keeps its width).
+fn by_hand(column: &ColumnSetting) -> bool {
+    (column.width - width_of(&column.key)).abs() > 0.5
+}
+
+/// Whether the column shows something for this track.
+fn has_value(key: &str, track: &Track) -> bool {
+    match key {
+        "rating" => true,
+        "quality" => !track.format.is_empty(),
+        _ => !cell_text(key, track).is_empty(),
+    }
 }
 
 struct Ghost(SharedString);
@@ -170,8 +205,32 @@ pub struct HeaderMenu {
 }
 
 impl AppView {
-    /// The columns to draw at this width: the chosen ones, dropping from the end (Time last)
-    /// when the title would get too narrow. The album column hides on album pages.
+    /// The columns with no value in any row of the page (worked out once for each list).
+    fn empty_columns(&self) -> std::collections::HashSet<String> {
+        let key = (
+            self.generation as usize,
+            self.tracks.len(),
+            self.tracks.first().map_or(0, |t| t.track_number as usize),
+        );
+        if let Some((known, empty)) = self.list_measure.empty.borrow().as_ref()
+            && *known == key
+        {
+            return empty.clone();
+        }
+        let empty: std::collections::HashSet<String> = COLUMNS
+            .iter()
+            .filter(|(k, ..)| !self.tracks.iter().any(|t| has_value(k, t)))
+            .map(|(k, ..)| k.to_string())
+            .collect();
+        *self.list_measure.empty.borrow_mut() = Some((key, empty.clone()));
+        empty
+    }
+
+    /// The columns to draw at this width. A column no row has a value in takes only its
+    /// name's room (unless it was resized by hand); the title takes the room left. When the
+    /// title would get too narrow, the text columns squeeze first (to 100 px), then every
+    /// column not resized by hand (to its name's room); what still does not fit scrolls
+    /// sideways inside the card. The album column hides on album pages.
     pub(super) fn visible_columns(&self, width: f32, album_view: bool) -> Vec<ColumnSetting> {
         let mut columns: Vec<ColumnSetting> = self
             .settings
@@ -194,35 +253,39 @@ impl AppView {
                 },
             );
         }
+        let empty = self.empty_columns();
+        for c in columns.iter_mut() {
+            if empty.contains(&c.key) && !by_hand(c) {
+                c.width = name_width(&c.key);
+            }
+        }
+        let fixed = fixed(album_view);
         let room = |cols: &[ColumnSetting]| {
-            width - FIXED - cols.iter().map(|c| c.width + 12.).sum::<f32>()
+            width - fixed - cols.iter().map(|c| c.width + 12.).sum::<f32>()
         };
-        // First squeeze the text columns (down to 100 px each), then drop columns from the end.
-        let deficit = TITLE_ROOM - room(&columns);
-        if deficit > 0. {
-            let text = ["album", "album_artist", "genre"];
+        let squeeze = |columns: &mut Vec<ColumnSetting>, least: &dyn Fn(&ColumnSetting) -> Option<f32>| {
+            let deficit = TITLE_ROOM - room(columns);
+            if deficit <= 0. {
+                return;
+            }
             let spare: f32 = columns
                 .iter()
-                .filter(|c| text.contains(&c.key.as_str()))
-                .map(|c| (c.width - 100.).max(0.))
+                .filter_map(|c| least(c).map(|l| (c.width - l).max(0.)))
                 .sum();
             if spare > 0. {
                 let share = (deficit / spare).min(1.);
-                for c in columns
-                    .iter_mut()
-                    .filter(|c| text.contains(&c.key.as_str()))
-                {
-                    c.width -= (c.width - 100.).max(0.) * share;
+                for c in columns.iter_mut() {
+                    if let Some(l) = least(c) {
+                        c.width -= (c.width - l).max(0.) * share;
+                    }
                 }
             }
-        }
-        while room(&columns) < TITLE_ROOM && !columns.is_empty() {
-            let drop = columns
-                .iter()
-                .rposition(|c| c.key != "time")
-                .unwrap_or(columns.len() - 1);
-            columns.remove(drop);
-        }
+        };
+        let text = ["album", "album_artist", "genre"];
+        squeeze(&mut columns, &|c| {
+            (text.contains(&c.key.as_str()) && !by_hand(c)).then_some(100.)
+        });
+        squeeze(&mut columns, &|c| (!by_hand(c)).then(|| name_width(&c.key)));
         columns
     }
 

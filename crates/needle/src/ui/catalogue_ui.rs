@@ -106,7 +106,9 @@ pub enum Msg {
     /// what is not in the library).
     More(String, Vec<catalogue::ArtistPage>),
     /// The songs of a library album that are not in the library yet.
-    AlbumRest(Page, Vec<CatalogueSong>),
+    /// The album's songs not in the library, and the album's own places (track, disc) of
+    /// the library's rows (by their lower-case title).
+    AlbumRest(Page, Vec<CatalogueSong>, Vec<(String, i64, i64)>),
     /// The source index was read again.
     Sources(Box<super::marks::SourceIndex>),
     /// A tile's play button: its songs, and why they play.
@@ -412,6 +414,56 @@ pub fn cover_path(url: &str) -> Option<String> {
 }
 
 /// A library track for a source's song (not stored), with its cover when it is here.
+/// A partly added album's rows made even (one rule for every row): each library row takes
+/// the album's own track number and disc from the source's listing (`places`); a row with no
+/// year takes the album's year (the one most of its rows give); a source row with no format
+/// takes the format another row of the same source gives. Only the page's rows change, not
+/// the library.
+fn even_album_rows(tracks: &mut [Track], places: &[(String, i64, i64)]) {
+    for track in tracks.iter_mut() {
+        let title = track.title.trim().to_lowercase();
+        if let Some((_, number, disc)) = places.iter().find(|(t, _, _)| *t == title) {
+            track.track_number = *number;
+            if *disc > 0 {
+                track.disc = *disc;
+            }
+        }
+    }
+    let mut years: std::collections::HashMap<i64, usize> = Default::default();
+    for track in tracks.iter().filter(|t| t.year > 0) {
+        *years.entry(track.year).or_default() += 1;
+    }
+    let year = years.into_iter().max_by_key(|(y, n)| (*n, *y)).map(|(y, _)| y);
+    let formats: Vec<(String, Track)> = tracks
+        .iter()
+        .filter(|t| !t.format.is_empty())
+        .filter_map(|t| Some((t.source()?.0.to_string(), t.clone())))
+        .collect();
+    for track in tracks.iter_mut() {
+        if track.year <= 0
+            && let Some(year) = year
+        {
+            track.year = year;
+        }
+        if track.format.is_empty()
+            && let Some((_, from)) = track
+                .source()
+                .and_then(|(id, _)| formats.iter().find(|(s, _)| s == id))
+        {
+            track.format = from.format.clone();
+            if track.bitrate <= 0 {
+                track.bitrate = from.bitrate;
+            }
+            if track.sample_rate <= 0 {
+                track.sample_rate = from.sample_rate;
+            }
+            if track.bit_depth <= 0 {
+                track.bit_depth = from.bit_depth;
+            }
+        }
+    }
+}
+
 pub fn track_of(song: &CatalogueSong) -> Track {
     let mut track = catalogue::song_track(song);
     track.artwork = cover_path(&song.cover);
@@ -757,7 +809,7 @@ impl AppView {
                     self.cat.more = Some((name, pages));
                 }
             }
-            Msg::AlbumRest(page, rest) => {
+            Msg::AlbumRest(page, rest, places) => {
                 if self
                     .cat
                     .album_hold
@@ -769,6 +821,7 @@ impl AppView {
                 }
                 if page == self.page && !rest.is_empty() {
                     self.tracks.extend(rest.iter().map(track_of));
+                    even_album_rows(&mut self.tracks, &places);
                     // In their place in the track order.
                     self.tracks.sort_by_key(|t| (t.disc.max(1), t.track_number));
                     self.matched_total = self.tracks.len();
@@ -1290,6 +1343,7 @@ impl AppView {
         let (host, sender, page) = (self.plugins.clone(), self.sender.clone(), self.page.clone());
         std::thread::spawn(move || {
             // Always an answer (empty when the source has none, or failed): the hold ends.
+            let mut places = vec![];
             let rest = (|| -> Option<Vec<CatalogueSong>> {
                 let (source_id, _) = row.source()?;
                 let source = catalogue::source(&host, source_id).filter(|s| may_ask(&s.info()))?;
@@ -1299,6 +1353,17 @@ impl AppView {
                 let album_id =
                     album_id.or_else(|| find_by_name(&*source, CatKind::Album, &album))?;
                 let whole = source.album(&album_id).ok()?;
+                // The album's own place of each song the library has.
+                for (index, song) in whole.songs.iter().enumerate() {
+                    if own.has_song(song) {
+                        let track = if song.track > 0 {
+                            song.track
+                        } else {
+                            index as i64 + 1
+                        };
+                        places.push((song.title.trim().to_lowercase(), track, song.disc));
+                    }
+                }
                 Some(
                     whole
                         .songs
@@ -1308,7 +1373,7 @@ impl AppView {
                 )
             })()
             .unwrap_or_default();
-            let _ = sender.send(Event::Catalogue(Msg::AlbumRest(page, rest)));
+            let _ = sender.send(Event::Catalogue(Msg::AlbumRest(page, rest, places)));
         });
     }
 
