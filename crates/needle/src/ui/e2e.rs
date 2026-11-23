@@ -3409,51 +3409,43 @@ async fn list_pages_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::pat
         }
     };
     let shot = |name: &str| log(dir, format!("SHOT {name}"));
+    // Songs with a short list (a search that finds a few).
     let _ = view.update_in(cx, go(Page::Songs));
-    sleep(cx, 2.5).await;
-    let _ = view.update(cx, |v, cx| {
-        if v.tracks.len() > 2 {
-            v.select_single(1, cx);
-        }
-        cx.notify();
+    sleep(cx, 2.).await;
+    let _ = view.update_in(cx, |v, window, cx| {
+        v.search.update(cx, |s, cx| s.set_value("Harbor", window, cx));
+        v.refresh(cx);
     });
-    sleep(cx, 0.8).await;
-    shot("21-songs");
+    sleep(cx, 2.5).await;
+    shot("33-songs-short");
     sleep(cx, 0.6).await;
+    let _ = view.update_in(cx, |v, window, cx| {
+        v.search.update(cx, |s, cx| s.set_value("", window, cx));
+        v.refresh(cx);
+    });
     let _ = view.update_in(cx, go(Page::Albums));
     sleep(cx, 2.5).await;
-    shot("21-albums");
-    sleep(cx, 0.6).await;
     let album = view
-        .update(cx, |v, _| v.groups.first().map(|g| g.page.clone()))
+        .update(cx, |v, _| v.groups.get(2).map(|g| g.page.clone()))
         .ok()
         .flatten();
-    if let Some(album) = album.clone() {
+    if let Some(album) = album {
         let _ = view.update_in(cx, go(album));
         sleep(cx, 3.).await;
-        shot("21-album");
+        shot("33-album-wash");
         sleep(cx, 0.6).await;
     }
     let _ = view.update_in(cx, go(Page::Artists));
     sleep(cx, 3.5).await;
-    shot("21-artists");
+    shot("33-artists");
     sleep(cx, 0.6).await;
+    let _ = view.update_in(cx, go(Page::Search));
+    sleep(cx, 1.5).await;
     let _ = view.update_in(cx, |v, window, cx| {
-        v.settings.show_inspector = true;
-        window.resize(gpui::size(gpui::px(860.), gpui::px(700.)));
-        cx.notify();
+        v.search.update(cx, |s, cx| s.set_value("Harbor", window, cx));
+        v.run_find(cx);
     });
-    sleep(cx, 2.).await;
-    shot("21-artists-narrow");
-    sleep(cx, 0.6).await;
-    let _ = view.update_in(cx, |v, window, cx| {
-        window.resize(gpui::size(gpui::px(1280.), gpui::px(820.)));
-        v.choose_look("light", window, cx);
-    });
-    if let Some(album) = album {
-        let _ = view.update_in(cx, go(album));
-    }
     sleep(cx, 3.).await;
-    shot("21-album-light");
+    shot("33-search-top");
     sleep(cx, 0.6).await;
 }
