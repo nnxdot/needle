@@ -4,9 +4,7 @@
 use super::lists::{menu_field, quiet_pill, text_field};
 use super::{
     AppView, Page, pal,
-    widgets::{
-        artwork, cover, display, faint, glyph, icon_button, meta, track_seed,
-    },
+    widgets::{artwork, cover, display, faint, glyph, icon_button, meta, track_seed},
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -591,14 +589,15 @@ impl AppView {
                     )
                     .when(shown_cover.is_some(), |el| {
                         el.child(
-                            quiet_pill("editor-song-covers", "", "Use song covers", cx)
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            quiet_pill("editor-song-covers", "", "Use song covers", cx).on_click(
+                                cx.listener(|this, _, _, cx| {
                                     if let Some(editor) = this.editor.as_mut() {
                                         editor.picked_cover = None;
                                         editor.cover = None;
                                     }
                                     cx.notify();
-                                })),
+                                }),
+                            ),
                         )
                     }),
             )
@@ -752,58 +751,54 @@ impl AppView {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(
-                            div().w(px(150.)).child(
-                                menu_field(("editor-field", i), field.clone(), 32., cx).on_click(
-                                    cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                        let state = field_state.clone();
-                                        let at = window.mouse_position() + point(px(-12.), px(18.));
-                                        this.open_pick(
-                                            at,
-                                            fields.clone(),
-                                            field_at,
-                                            move |this, index, window, cx| {
-                                                state.update(cx, |s, cx| {
-                                                    s.set_selected_index(
-                                                        Some(IndexPath::new(index)),
-                                                        window,
-                                                        cx,
-                                                    )
-                                                });
-                                                this.field_changed(&state, window, cx);
-                                            },
-                                            cx,
-                                        );
-                                    }),
-                                ),
+                        .child(div().w(px(150.)).child(
+                            menu_field(("editor-field", i), field.clone(), 32., cx).on_click(
+                                cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    let state = field_state.clone();
+                                    let at = window.mouse_position() + point(px(-12.), px(18.));
+                                    this.open_pick(
+                                        at,
+                                        fields.clone(),
+                                        field_at,
+                                        move |this, index, window, cx| {
+                                            state.update(cx, |s, cx| {
+                                                s.set_selected_index(
+                                                    Some(IndexPath::new(index)),
+                                                    window,
+                                                    cx,
+                                                )
+                                            });
+                                            this.field_changed(&state, window, cx);
+                                        },
+                                        cx,
+                                    );
+                                }),
                             ),
-                        )
-                        .child(
-                            div().w(px(180.)).child(
-                                menu_field(("editor-op", i), op.clone(), 32., cx).on_click(
-                                    cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                        let state = op_state.clone();
-                                        let at = window.mouse_position() + point(px(-12.), px(18.));
-                                        this.open_pick(
-                                            at,
-                                            ways.clone(),
-                                            way_at,
-                                            move |this, index, window, cx| {
-                                                state.update(cx, |s, cx| {
-                                                    s.set_selected_index(
-                                                        Some(IndexPath::new(index)),
-                                                        window,
-                                                        cx,
-                                                    )
-                                                });
-                                                this.editor_changed(cx);
-                                            },
-                                            cx,
-                                        );
-                                    }),
-                                ),
+                        ))
+                        .child(div().w(px(180.)).child(
+                            menu_field(("editor-op", i), op.clone(), 32., cx).on_click(
+                                cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    let state = op_state.clone();
+                                    let at = window.mouse_position() + point(px(-12.), px(18.));
+                                    this.open_pick(
+                                        at,
+                                        ways.clone(),
+                                        way_at,
+                                        move |this, index, window, cx| {
+                                            state.update(cx, |s, cx| {
+                                                s.set_selected_index(
+                                                    Some(IndexPath::new(index)),
+                                                    window,
+                                                    cx,
+                                                )
+                                            });
+                                            this.editor_changed(cx);
+                                        },
+                                        cx,
+                                    );
+                                }),
                             ),
-                        )
+                        ))
                         .child(div().w(px(value_w)).when(takes_value, |el| {
                             el.child(text_field(&row.value, 32., window, cx))
                         }))
@@ -833,26 +828,25 @@ impl AppView {
                                 })),
                         )
                 }))
-                .child(
-                    div().flex().child(
-                        quiet_pill("editor-add-rule", "plus", "Add a rule", cx)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let row = this.rule_row(
-                                    &Rule {
-                                        field: "Genre".into(),
-                                        op: "is".into(),
-                                        value: String::new(),
-                                    },
-                                    window,
-                                    cx,
-                                );
-                                if let Some(editor) = this.editor.as_mut() {
-                                    editor.rows.push(row);
-                                }
-                                this.editor_changed(cx);
-                            })),
-                    ),
-                )
+                .child(div().flex().child(
+                    quiet_pill("editor-add-rule", "plus", "Add a rule", cx).on_click(cx.listener(
+                        |this, _, window, cx| {
+                            let row = this.rule_row(
+                                &Rule {
+                                    field: "Genre".into(),
+                                    op: "is".into(),
+                                    value: String::new(),
+                                },
+                                window,
+                                cx,
+                            );
+                            if let Some(editor) = this.editor.as_mut() {
+                                editor.rows.push(row);
+                            }
+                            this.editor_changed(cx);
+                        },
+                    )),
+                ))
                 .child(
                     div()
                         .pt_2()
@@ -891,7 +885,11 @@ impl AppView {
                         }))
                         .child(div().w_4())
                         .child(meta("At most", cx))
-                        .child(div().w(px(112.)).child(text_field(&editor.limit, 32., window, cx)))
+                        .child(
+                            div()
+                                .w(px(112.))
+                                .child(text_field(&editor.limit, 32., window, cx)),
+                        )
                         .child(meta("songs", cx)),
                 )
                 .into_any_element()
@@ -915,61 +913,62 @@ impl AppView {
                 .into_any_element(),
         };
 
-        let card =
-            div()
-                .id("playlist-editor")
-                .occlude()
-                .w(px(card_w))
-                .max_h(px(card_h))
-                .map(|el| super::big_card::big_glass(el, 24., cx))
-                .overflow_hidden()
-                .flex()
-                .flex_col()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    div()
-                        .id("playlist-editor-body")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .p(px(PAD))
-                        .flex()
-                        .flex_col()
-                        .gap(px(26.))
-                        .child(top)
-                        .child(songs),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .px(px(PAD))
-                        .pt_2()
-                        .pb(px(PAD - 8.))
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(status)
-                        .child(div().flex_1())
-                        // On the glass sheet, Cancel is a flat pill (no glass on glass).
-                        .child(quiet_pill("editor-cancel", "", "Cancel", cx).h(px(34.)).on_click(
-                            cx.listener(|this, _, _, cx| {
+        let card = div()
+            .id("playlist-editor")
+            .occlude()
+            .w(px(card_w))
+            .max_h(px(card_h))
+            .map(|el| super::big_card::big_glass(el, 24., cx))
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .id("playlist-editor-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p(px(PAD))
+                    .flex()
+                    .flex_col()
+                    .gap(px(26.))
+                    .child(top)
+                    .child(songs),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px(px(PAD))
+                    .pt_2()
+                    .pb(px(PAD - 8.))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(status)
+                    .child(div().flex_1())
+                    // On the glass sheet, Cancel is a flat pill (no glass on glass).
+                    .child(
+                        quiet_pill("editor-cancel", "", "Cancel", cx)
+                            .h(px(34.))
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.editor = None;
                                 cx.notify();
-                            }),
-                        ))
-                        .child(
-                            self.pill(
-                                "editor-save",
-                                "",
-                                if new { "Make playlist" } else { "Save" },
-                                true,
-                                true,
-                                cx,
-                            )
-                            .px(px(20.))
-                            .on_click(cx.listener(|this, _, _, cx| this.save_editor(cx))),
-                        ),
-                );
+                            })),
+                    )
+                    .child(
+                        self.pill(
+                            "editor-save",
+                            "",
+                            if new { "Make playlist" } else { "Save" },
+                            true,
+                            true,
+                            cx,
+                        )
+                        .px(px(20.))
+                        .on_click(cx.listener(|this, _, _, cx| this.save_editor(cx))),
+                    ),
+            );
         Some(
             deferred(
                 div()

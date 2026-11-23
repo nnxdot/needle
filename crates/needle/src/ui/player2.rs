@@ -380,12 +380,21 @@ impl AppView {
                             .into_any_element(),
                         Some(track) => {
                             let album = self.album_target(track);
-                            let artist = self.artist_target(track);
                             let second = if track.album.is_empty() {
                                 track.display_artist().to_string()
                             } else {
                                 format!("{} — {}", track.display_artist(), track.album)
                             };
+                            // Each artist of the credit opens its own page; " — album" plain.
+                            let artists = self.artist_links(
+                                "now-artist",
+                                track,
+                                track.display_artist().to_string(),
+                                p.ink_2,
+                                cx,
+                            );
+                            let album_name =
+                                (!track.album.is_empty()).then(|| format!(" — {}", track.album));
                             // Lyrics under the player: the line being sung takes the second
                             // row while it is sung (between lines, the artist again).
                             let sung = self.sung_line().flatten();
@@ -445,17 +454,17 @@ impl AppView {
                                     )
                                     .into_any_element(),
                                     None => div()
-                                        .id("now-artist")
+                                        .id("now-artist-line")
                                         .max_w_full()
+                                        .min_w_0()
+                                        .flex()
+                                        .overflow_hidden()
                                         .text_size(px(11.5))
                                         .text_color(p.ink_2)
-                                        .truncate()
                                         .map(|el| super::chrome::full_text(el, second.clone()))
-                                        .cursor_pointer()
-                                        .hover(|s| s.underline().text_color(p.ink))
-                                        .child(second)
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.navigate(artist.clone(), window, cx)
+                                        .child(artists.flex_shrink())
+                                        .children(album_name.map(|a| {
+                                            div().flex_shrink_0().whitespace_nowrap().child(a)
                                         }))
                                         .into_any_element(),
                                 })

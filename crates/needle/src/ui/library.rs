@@ -1286,7 +1286,9 @@ impl AppView {
             let state = self.list_scroll.0.borrow();
             (
                 f32::from(state.base_handle.offset().x),
-                state.last_item_size.map_or(0., |s| f32::from(s.contents.width)),
+                state
+                    .last_item_size
+                    .map_or(0., |s| f32::from(s.contents.width)),
             )
         };
         let wide = (drawn_w > 0. && laid > drawn_w + 0.5).then_some(laid);

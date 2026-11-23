@@ -3541,8 +3541,17 @@ async fn list_pages_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::pat
     let _ = view.update_in(cx, |v, window, cx| {
         window.resize(gpui::size(gpui::px(1100.), gpui::px(760.)));
         v.settings.columns = [
-            "album_artist", "album", "genre", "year", "quality", "bitrate", "sample_rate",
-            "bpm", "plays", "last_played", "time",
+            "album_artist",
+            "album",
+            "genre",
+            "year",
+            "quality",
+            "bitrate",
+            "sample_rate",
+            "bpm",
+            "plays",
+            "last_played",
+            "time",
         ]
         .iter()
         .map(|k| needle_core::model::ColumnSetting {

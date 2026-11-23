@@ -497,7 +497,6 @@ impl AppView {
                 .into_any_element();
         };
         let track = item.track.clone();
-        let artist = self.artist_target(&track);
         let favorite = self
             .tracks
             .iter()
@@ -525,19 +524,22 @@ impl AppView {
                         ),
                         title,
                     ))
+                    // Each artist of the credit opens its own page (the player closes for it).
                     .child(
                         div()
                             .id("big-artist")
                             .min_w_0()
-                            .truncate()
                             .text_size(px(size * 0.53))
-                            .text_color(p.ink_2)
-                            .cursor_pointer()
-                            .hover(|s| s.underline().text_color(p.ink))
-                            .child(track.display_artist().to_string())
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                            .child(self.artist_links(
+                                "big-artist-name",
+                                &track,
+                                track.display_artist().to_string(),
+                                p.ink_2,
+                                cx,
+                            ))
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.big = false;
-                                this.navigate(artist.clone(), window, cx);
+                                cx.notify();
                             })),
                     ),
             )
