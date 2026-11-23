@@ -70,6 +70,20 @@ pub(super) fn frosted<E: Styled>(el: E, radius: f32, cx: &App) -> E {
         }])
 }
 
+/// The glass TRIAL (branch win-glass-trial, not for a merge): `NEEDLE_GLASS_TRIAL=1` at the
+/// start blurs the page under the floating bar (GPUI's backdrop blur, DirectX only) and makes
+/// the bar's fill more see-through. Off, or elsewhere: today's look exactly.
+pub(super) fn glass_trial() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        cfg!(windows) && std::env::var("NEEDLE_GLASS_TRIAL").is_ok_and(|v| v.trim() == "1")
+    })
+}
+
+/// The trial's blur under the bar (its spread in pixels) and its fill (dark, light).
+const TRIAL_BLUR: f32 = 18.;
+const TRIAL_ALPHA: (f32, f32) = (0.5, 0.55);
+
 impl AppView {
     /// The floating player, `width` wide at most.
     pub(super) fn floating_player(&self, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -104,7 +118,27 @@ impl AppView {
             .w(px(width))
             .h(px(HEIGHT))
             .flex_shrink_0()
-            .map(|el| self.bar_glass(el, cx))
+            .when(!glass_trial(), |el| self.bar_glass(el, cx))
+            // The trial: the page under the bar blurred first, then the thinner fill over it
+            // (on a layer of its own, so the blur takes only the page), then the bar's parts.
+            .when(glass_trial(), |el| {
+                el.relative()
+                    .child(
+                        canvas(
+                            |_, _, _| {},
+                            |bounds, _, window, _| {
+                                window.paint_backdrop_blur(
+                                    bounds,
+                                    Corners::all(px(HEIGHT / 2.)),
+                                    px(TRIAL_BLUR),
+                                )
+                            },
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .child(self.bar_glass_alpha(div().absolute().inset_0(), Some(TRIAL_ALPHA), cx))
+            })
             .flex()
             .items_center()
             .gap(px(if narrow { 4. } else { 6. }))
@@ -151,14 +185,19 @@ impl AppView {
     /// on the page behind it do not shine through and its words read on any page. No shine,
     /// a thin edge (macOS keeps its own frosted bar).
     fn bar_glass<E: Styled>(&self, el: E, cx: &App) -> E {
+        self.bar_glass_alpha(el, None, cx)
+    }
+
+    /// The bar's glass at today's fill, or (the glass trial) at `alpha` (dark, light).
+    fn bar_glass_alpha<E: Styled>(&self, el: E, alpha: Option<(f32, f32)>, cx: &App) -> E {
         if cfg!(target_os = "macos") {
             return frosted(el, HEIGHT / 2., cx);
         }
         let p = pal(cx);
         let base = if p.dark {
-            hsla(228. / 360., 0.12, 0.11, 0.9)
+            hsla(228. / 360., 0.12, 0.11, alpha.map_or(0.9, |a| a.0))
         } else {
-            hsla(0., 0., 0.97, 0.92)
+            hsla(0., 0., 0.97, alpha.map_or(0.92, |a| a.1))
         };
         let fill = match self.known_now_look() {
             Some(look) => {

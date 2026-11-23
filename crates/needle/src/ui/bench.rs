@@ -929,6 +929,37 @@ impl AppView {
             })
             .detach();
         }
+        // The glass trial's numbers (NEEDLE_GLASS_BENCH, with NEEDLE_FRAME_LOG): Songs, still
+        // for 3 s; 10 s of scrolling up and down under the bar; 5 s still; then the app ends.
+        if std::env::var_os("NEEDLE_GLASS_BENCH").is_some() {
+            cx.spawn_in(window, async move |view, cx| {
+                cx.background_executor().timer(Duration::from_secs(4)).await;
+                let _ = view.update_in(cx, |v, window, cx| open(v, Page::Songs, window, cx));
+                gpui::frame_log_phase("glass settle");
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                gpui::frame_log_phase("glass scroll");
+                let ticks = (10_000 / TICK.as_millis()) as u32;
+                for tick in 0..ticks {
+                    cx.background_executor().timer(TICK).await;
+                    // Up and down over 720 px, 24 px a tick.
+                    let at = (tick * 24) % 1440;
+                    let y = if at > 720 { 1440 - at } else { at };
+                    let _ = view.update(cx, |v, cx| {
+                        v.list_scroll
+                            .0
+                            .borrow()
+                            .base_handle
+                            .set_offset(point(px(0.), px(-(y as f32))));
+                        cx.notify();
+                    });
+                }
+                gpui::frame_log_phase("glass idle");
+                cx.background_executor().timer(Duration::from_secs(5)).await;
+                gpui::frame_log_phase("end");
+                let _ = cx.update(|_, cx| cx.quit());
+            })
+            .detach();
+        }
         if std::env::var_os("NEEDLE_BENCH").is_none() {
             return;
         }

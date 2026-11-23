@@ -3094,6 +3094,32 @@ impl Window {
         });
     }
 
+    /// Needle patch (glass trial; the idea from GPUI Box `Window::paint_backdrop_blur`,
+    /// Apache-2.0, see NEEDLE-BACKDROP-BLUR.md): what is already painted under `bounds` is
+    /// blurred there (a gaussian of about `blur_radius`), inside the rounded corners. Paint a
+    /// see-through fill after it. The DirectX renderer draws it; elsewhere nothing changes.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn paint_backdrop_blur(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        blur_radius: Pixels,
+    ) {
+        self.invalidator.debug_assert_paint();
+        let scale_factor = self.scale_factor();
+        let content_mask = self.content_mask().scale(scale_factor);
+        self.next_frame
+            .scene
+            .insert_backdrop_blur(crate::scene::BackdropBlur {
+                order: 0,
+                blur_radius: blur_radius.scale(scale_factor),
+                bounds: bounds.scale(scale_factor),
+                content_mask,
+                corner_radii: corner_radii.scale(scale_factor),
+            });
+    }
+
     /// Paint the given `Path` into the scene for the next frame at the current z-index.
     ///
     /// This method should only be called as part of the paint phase of element drawing.
@@ -5360,6 +5386,19 @@ pub fn frame_log_note(line: impl FnOnce() -> String) {
     frame_log::note(line);
 }
 
+/// Needle patch (glass trial): whether the `NEEDLE_FRAME_LOG` file is on (the renderer then
+/// times its frames on the graphics chip).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn frame_log_enabled() -> bool {
+    frame_log::enabled()
+}
+
+/// Needle patch (glass trial): one frame's time on the graphics chip, and of its blurs (ms).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn frame_log_gpu(frame_ms: f64, blur_ms: f64) {
+    frame_log::gpu(frame_ms, blur_ms);
+}
+
 /// Needle patch: with `NEEDLE_FRAME_LOG` set to a file path, lines are added there with how
 /// many frames were drawn and how long building (render, layout, paint) and presenting them
 /// took: every 5 seconds, or per step once `frame_log_phase` names one. Off by default; used
@@ -5385,6 +5424,9 @@ mod frame_log {
         /// The root's layout (with the views' render), prepaint and paint, each frame (ms).
         split: Vec<(f64, f64, f64)>,
         wakes: std::collections::HashMap<String, usize>,
+        /// Glass trial: each frame's time on the graphics chip, and of its blurs (ms).
+        gpu: Vec<f64>,
+        gpu_blur: Vec<f64>,
     }
 
     fn stats() -> Option<&'static Mutex<Stats>> {
@@ -5410,6 +5452,8 @@ mod frame_log {
                     over_limit: 0,
                     split: Vec::new(),
                     wakes: std::collections::HashMap::new(),
+                    gpu: Vec::new(),
+                    gpu_blur: Vec::new(),
                 }))
             })
             .as_ref()
@@ -5444,8 +5488,19 @@ mod frame_log {
             mean(|t| t.1),
             mean(|t| t.2)
         );
+        let mut gpu = std::mem::take(&mut s.gpu);
+        let mut gpu_blur = std::mem::take(&mut s.gpu_blur);
+        let gpu = if gpu.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " | gpu ms {} | blur gpu ms {}",
+                summary(&mut gpu),
+                summary(&mut gpu_blur)
+            )
+        };
         let line = format!(
-            "{:<18} {:6.1} frames/s | {frames} frames | build ms {} | {split} | present ms {} | longest gap ms {gap:6.1} | longest frame ms {period:6.1} | over the limit {over}\n",
+            "{:<18} {:6.1} frames/s | {frames} frames | build ms {} | {split} | present ms {} | longest gap ms {gap:6.1} | longest frame ms {period:6.1} | over the limit {over}{gpu}\n",
             s.phase.as_deref().unwrap_or("-"),
             frames as f64 / seconds,
             summary(&mut draws),
@@ -5513,6 +5568,19 @@ mod frame_log {
         let ms = |d: Duration| d.as_secs_f64() * 1000.;
         let mut s = stats.lock().unwrap_or_else(|p| p.into_inner());
         s.split.push((ms(layout), ms(prepaint), ms(paint)));
+    }
+
+    pub(super) fn enabled() -> bool {
+        stats().is_some()
+    }
+
+    pub(super) fn gpu(frame_ms: f64, blur_ms: f64) {
+        let Some(stats) = stats() else {
+            return;
+        };
+        let mut s = stats.lock().unwrap_or_else(|p| p.into_inner());
+        s.gpu.push(frame_ms);
+        s.gpu_blur.push(blur_ms);
     }
 
     pub(super) fn record(started: Instant, drawn: Instant, ended: Instant) {
