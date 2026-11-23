@@ -182,6 +182,11 @@ struct BigPlayer: View {
             picture(p, look: look, immersive: immersive, inPlace: inPlace)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.top, top)
+                // Room that is always there for the "Video" chip (P8): the picture's place ends
+                // 38 above the title (4 + the chip's 26 + 8), for every item, so nothing moves
+                // when the chip comes or goes. Taken from the picture, never from the parts under
+                // the title (with the 22 above the title below, 38 in all at every scale).
+                .padding(.bottom, max(0, 38 - 22 * scale))
             VStack(spacing: 0) {
                 titles(p, scale: scale)
                     // The "Video" chip (P8), for an item that has both: at the left, its left

@@ -30,6 +30,9 @@ struct VideoStage: View {
         let fitted = min(free.width, free.height * aspect)
         let edge = fitted >= free.width - 0.5
         let size = edge ? CGSize(width: area, height: area / aspect) : CGSize(width: fitted, height: fitted / aspect)
+        // `foot` is the top of the room above the title (22 × the player's scale over it): a card
+        // ends 22 above that, 39.6 to 44 above the title, clear of the "Video" chip (it needs 38,
+        // P8); an edge-to-edge picture's soft foot may lie under the chip.
         let bottom = foot - (edge ? 6 : 22)
         let y = max(edge ? 0 : top, bottom - size.height)
         let reaches = y <= 0.5
