@@ -836,6 +836,9 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
         val coverRoom = bigLook == "cover" || stageOn
         val immersive = look.immersiveCover && panel == Panel.Cover && coverRoom && layout == PlayerLayout.Tall
         val wideImmersive = look.immersiveCover && layout == PlayerLayout.Wide
+        // The same, whatever panel shows: what the Cover panel holds while it fades out.
+        val immersiveRoom = look.immersiveCover && coverRoom && layout == PlayerLayout.Tall
+        val pictureRoom = wideImmersive && coverRoom
         val still = reduceMotion()
         // A wide screen's pane, in each view: open or closed as the listener left it.
         val paneShown = paneOpen
@@ -886,6 +889,8 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
         LaunchedEffect(coversAll) {
             if (coversAll) { kotlinx.coroutines.delay(320); coveredAll = true } else coveredAll = false
         }
+        // Hidden only while it is still true now (no frame late when the lyrics open).
+        val hideBehind = coveredAll && coversAll
         // The immersive cover follows a sideways swipe over its room, as the cover does.
         val coverSwipe = rememberSkipSwipe(haptics)
         LaunchedEffect(song.id) { coverSwipe.arrived() }
@@ -899,11 +904,14 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                     Behind.AreaTop -> ImmersiveCover(song, animated = moving, swipe = coverSwipe, width = areaWidth + 20.dp + 96.dp, height = pictureTall, fadeEnd = 116.dp)
                     Behind.Left -> ImmersiveCover(song, animated = moving, swipe = coverSwipe, width = pictureWidth, sideways = true)
                     // Under a video, the darker backdrop: the title and the seek bar read on any video.
-                    // P7: not while the picture covers the whole player (nothing it hides is drawn).
-                    Behind.Backdrop -> if (!coveredAll) Box(Modifier.fillMaxSize()) {
+                    // P7: not drawn while the picture covers the whole player (nothing it hides is
+                    // drawn), but kept, its blurred cover loaded: a press on Lyrics or a tap for
+                    // the whole video shows it in the same frame (it was built anew one frame late,
+                    // its page colour first, then its picture: a blink).
+                    Behind.Backdrop -> Box(Modifier.fillMaxSize().graphicsLayer { alpha = if (hideBehind) 0f else 1f }) {
                         PlayerBackdrop(song, reading = panel != Panel.Cover || stageOn)
                         // Settings › Appearance › Player › Video glow (P4): only while the picture shows.
-                        if (glowOn && stageOn && panel == Panel.Cover) VideoGlow()
+                        if (glowOn && stageOn && panel == Panel.Cover && !hideBehind) VideoGlow()
                     }
                 }
             }
@@ -940,7 +948,11 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                 }
             }
             // The cover, or in its place the record, the lyrics, or the light: one fades into the other.
-            val stage: @Composable (Alignment, StageShape) -> Unit = { align, videoShape ->
+            // `coverPlace`: where the Cover panel (the picture) stands, `otherPlace`: where the
+            // other panels stand; in the phone's layout the picture alone goes edge to edge, so the
+            // lyrics that come in while it fades out stand in their own room from the first frame
+            // (they stood edge to edge from the player's top, over the song's name, then jumped).
+            val stage: @Composable (Alignment, StageShape, Modifier, Modifier) -> Unit = { align, videoShape, coverPlace, otherPlace ->
                 AnimatedContent(
                     panel,
                     Modifier.fillMaxSize(),
@@ -953,12 +965,15 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                         // skips when swiped sideways.
                         // The video's picture, in the cover's room (edge to edge where the immersive
                         // cover lies): the cover and the picture change places with one fade, both ways.
-                        Panel.Cover -> androidx.compose.animation.Crossfade(stageOn, animationSpec = tween(VideoUi.fadeMs(still)), label = "video") { video ->
+                        Panel.Cover -> androidx.compose.animation.Crossfade(stageOn, coverPlace, animationSpec = tween(VideoUi.fadeMs(still)), label = "video") { video ->
                             when {
                                 // The whole frame, never cut (A2): a card, or edge to edge from the
                                 // top where it fills the free area's width (tallParts decides).
                                 video -> VideoStage(videoShape, align = if (videoShape == StageShape.Card) align else Alignment.TopStart)
-                                immersive || pictureOn -> SwipeSpace(look.swipeCover, coverSwipe)
+                                // Not `immersive` / `pictureOn`: they turn false at the press on
+                                // Lyrics, and the Cover panel fading out then drew the plain cover
+                                // card for a moment over the immersive cover (a blink).
+                                immersiveRoom || pictureRoom -> SwipeSpace(look.swipeCover, coverSwipe)
                                 bigLook == "record" -> PlayerCover(song, playing, haptics, record = true)
                                 bigLook == "lyrics" -> BigLyrics(song, position, { open(Route.Timing(song.id)) }, { bigHas = it }) { PlayerCover(song, playing, haptics) }
                                 // The bars stand on the foot of the room, over the title.
@@ -966,10 +981,10 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                                 else -> PlayerCover(song, playing, haptics)
                             }
                         }
-                        Panel.Lyrics -> LyricsPanel(song, position) { open(Route.Timing(song.id)) }
-                        Panel.UpNext -> UpNextPanel(queueVersion)
+                        Panel.Lyrics -> Box(otherPlace) { LyricsPanel(song, position) { open(Route.Timing(song.id)) } }
+                        Panel.UpNext -> Box(otherPlace) { UpNextPanel(queueVersion) }
                         // Light that moves with the music; full screen from its corner.
-                        Panel.Visualizer -> Box(Modifier.fillMaxSize()) {
+                        Panel.Visualizer -> Box(otherPlace.fillMaxSize()) {
                             Visualizer(Modifier.fillMaxSize())
                             IconButton(onClick = { Ui.fullVisualizer.value = true }, modifier = Modifier.align(Alignment.BottomEnd)) {
                                 Icon(Icons.Rounded.Fullscreen, contentDescription = "Full screen", tint = Color.White.copy(alpha = 0.8f))
@@ -1101,14 +1116,21 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                                         val top = it.positionInWindow().y - playerTop[0]
                                         if (kotlin.math.abs(top - slotTopPx) > 0.5f) slotTopPx = top
                                     }
-                                    .then(
-                                        if (edge) Modifier.layout { m, c ->
-                                            // Edge to edge: from the player's top, across the area.
-                                            val p = m.measure(androidx.compose.ui.unit.Constraints.fixed(areaW.roundToPx(), roomTall.roundToPx()))
-                                            this.layout(c.maxWidth, c.maxHeight) { p.place(-24.dp.roundToPx(), -slotTop.roundToPx()) }
-                                        } else Modifier.padding(top = 6.dp, bottom = 14.dp),
-                                    ),
-                            ) { stage(Alignment.TopCenter, if (filled) StageShape.Fill else if (edge) StageShape.Edge else StageShape.Card) }
+                                    .then(if (edge) Modifier else Modifier.padding(top = 6.dp, bottom = 14.dp)),
+                            ) {
+                                // Edge to edge: from the player's top, across the area (the
+                                // picture only; the other panels keep the room's own place).
+                                val edgePlace = Modifier.layout { m, c ->
+                                    val p = m.measure(androidx.compose.ui.unit.Constraints.fixed(areaW.roundToPx(), roomTall.roundToPx()))
+                                    this.layout(c.maxWidth, c.maxHeight) { p.place(-24.dp.roundToPx(), -slotTop.roundToPx()) }
+                                }
+                                stage(
+                                    Alignment.TopCenter,
+                                    if (filled) StageShape.Fill else if (edge) StageShape.Edge else StageShape.Card,
+                                    if (edge) edgePlace else Modifier,
+                                    if (edge) Modifier.padding(top = 6.dp, bottom = 14.dp) else Modifier,
+                                )
+                            }
                             // Where the song and its controls are taller than the room (the largest
                             // text in a small window), they scroll: the pill of tools is never cut off.
                             Column(Modifier.widthIn(max = 560.dp).fillMaxWidth().onSizeChanged { partsH = it.height }.verticalScroll(partsScroll, enabled = partsScroll.maxValue > 0)) {
@@ -1153,7 +1175,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                                 Modifier.weight(1f).align(Alignment.CenterHorizontally).widthIn(max = 640.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
                                 verticalArrangement = Arrangement.Center,
                             ) {
-                                if (panel != Panel.Cover) Box(Modifier.fillMaxWidth().height(240.dp)) { stage(Alignment.Center, StageShape.Card) }
+                                if (panel != Panel.Cover) Box(Modifier.fillMaxWidth().height(240.dp)) { stage(Alignment.Center, StageShape.Card, Modifier, Modifier) }
                                 title(TitleSize.Compact)
                                 if (showsLine) line(false, Modifier.padding(top = 6.dp))
                                 seek()
@@ -1167,7 +1189,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                         // A phone on its side: the cover (or what takes its place) at the left,
                         // the song and its controls at the right, scrolled if they do not fit.
                         Row(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(36.dp)) {
-                            Box(Modifier.weight(1f).fillMaxHeight().padding(bottom = 12.dp), contentAlignment = Alignment.Center) { stage(Alignment.Center, StageShape.Card) }
+                            Box(Modifier.weight(1f).fillMaxHeight().padding(bottom = 12.dp), contentAlignment = Alignment.Center) { stage(Alignment.Center, StageShape.Card, Modifier, Modifier) }
                             Box(Modifier.width((wideWidth * 0.48f).coerceAtMost(520.dp)).fillMaxHeight(), contentAlignment = Alignment.Center) {
                                 CompositionLocalProvider(LocalCompactPlayer provides true) {
                                     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
@@ -1196,7 +1218,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                             Box(
                                 Modifier.fillMaxWidth().height((crease.top - top - 12.dp).coerceAtLeast(80.dp)),
                                 contentAlignment = Alignment.Center,
-                            ) { stage(Alignment.Center, StageShape.Card) }
+                            ) { stage(Alignment.Center, StageShape.Card, Modifier, Modifier) }
                             Spacer(Modifier.height(crease.bottom - crease.top + 24.dp))
                             CompositionLocalProvider(LocalCompactPlayer provides true) {
                                 Column(
@@ -1261,8 +1283,8 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                                     Row(Modifier.fillMaxSize()) {
                                         // A video takes the cover's side (P3): the whole frame, as large as the side lets it be.
                                         Box(Modifier.width(left).fillMaxHeight().padding(start = when { stageOn -> 16.dp; pictureOn -> 0.dp; else -> 48.dp }), contentAlignment = Alignment.Center) {
-                                            if (pictureOn) stage(Alignment.Center, StageShape.Card)
-                                            else Box(Modifier.width(cardSide).fillMaxHeight()) { stage(Alignment.Center, StageShape.Card) }
+                                            if (pictureOn) stage(Alignment.Center, StageShape.Card, Modifier, Modifier)
+                                            else Box(Modifier.width(cardSide).fillMaxHeight()) { stage(Alignment.Center, StageShape.Card, Modifier, Modifier) }
                                         }
                                         // The song and its controls, one group centred in the rest, no
                                         // wider than 560 dp; clear of the speaker's pill at the foot.
