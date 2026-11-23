@@ -103,6 +103,10 @@ struct AppearanceView: View {
                             .accessibilityLabel("Softness")
                     }
                 }
+                // The Windows words (PORT-1123 P4); kept on this device.
+                Toggle(isOn: $videoGlow) {
+                    SettingLabel(title: "Video glow", detail: "The playing video, blurred, behind the player.", icon: "sparkles.tv", tint: .purple)
+                }
                 toggle("Moving covers", "A video, or an animated WebP or GIF, beside the songs.", "play.rectangle.fill", .purple, \.animatedCovers)
                 // A dependent row (SETTINGS-STYLE.md): only while Moving covers is on.
                 if app.animatedCovers {
@@ -175,6 +179,8 @@ struct AppearanceView: View {
             }
         }
     }
+
+    @AppStorage(VideoShow.glowKey) private var videoGlow = true
 
     private func toggle(_ title: String, _ detail: String, _ icon: String, _ tint: Color, _ key: WritableKeyPath<AppSettings, Bool>) -> some View {
         Toggle(isOn: Binding(get: { store.app[keyPath: key] }, set: { v in store.updateApp { $0[keyPath: key] = v } })) {

@@ -87,6 +87,10 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
     /// The most one request "to the end" asks for: AVFoundation asks again for the rest (it
     /// also lets go of a request once it holds enough ahead).
     private static let piece: Int64 = 8 * 1024 * 1024
+    /// Each request asks at most this much: a service slows a long request to about the
+    /// video's own rate (proved on Android: 382 KB/s for one long request against 1.4 to 5.9 MB/s
+    /// for 1 MB parts), so every ask is read as bounded 1 MB parts, one after another.
+    private static let part: Int64 = 1024 * 1024
 
     let queue = DispatchQueue(label: "needle.picture.loader", qos: .userInitiated)
     private let core: Needle
@@ -179,7 +183,9 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
         guard let url = URL(string: link.url) else { return fail(load, line: nil, network: false) }
         var asked = URLRequest(url: url)
         for header in link.headers { asked.setValue(header.value, forHTTPHeaderField: header.name) }
-        asked.setValue("bytes=\(load.from)-\(load.to)", forHTTPHeaderField: "Range")
+        // One bounded 1 MB part of the ask (never open-ended, never the whole ask at once).
+        let end = min(load.to, load.from + Self.part - 1)
+        asked.setValue("bytes=\(load.from)-\(end)", forHTTPHeaderField: "Range")
         let task = session.dataTask(with: asked)
         // A piece asked again (after a refusal, a retry) is this request's now: its end counts.
         load.dropping = false
@@ -258,6 +264,12 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
             again(load, network: true)
             return
         }
+        // The ask's next part, until all of it is read (or AVFoundation let go of it).
+        if load.from <= load.to, !load.request.isCancelled, !load.request.isFinished {
+            load.tries = 0
+            start(load)
+            return
+        }
         load.request.finishLoading()
     }
 
@@ -327,6 +339,46 @@ final class PictureEngine: NSObject {
     private let began = CACurrentMediaTime()
     private var firstShown = false
     private var startAt: Double = 0
+    /// No screen shows the picture now (the player closed, the app in front): the engine and its
+    /// item are kept, paused (no decoding), so the player opens again at once (PORT-1123 P5).
+    var parked = false {
+        didSet {
+            guard parked != oldValue, !released else { return }
+            if parked {
+                player.pause()
+            } else {
+                lastClock = nil
+                follow(VideoClock.shared.clock)
+            }
+        }
+    }
+
+    // What the owner's "Video facts" say: corrections in the last minute, the worst distance.
+    private var seekTimes: [CFTimeInterval] = []
+    private var rateTimes: [CFTimeInterval] = []
+    private var worst: [(at: CFTimeInterval, drift: Double)] = []
+
+    struct Facts {
+        let seeks: Int
+        let rates: Int
+        let worstMs: Int
+        let dropped: Int
+    }
+
+    /// The last minute's corrections, the worst distance from the clock, the frames dropped.
+    func facts() -> Facts {
+        let now = CACurrentMediaTime()
+        let dropped = item.accessLog()?.events.reduce(0) { $0 + max(0, $1.numberOfDroppedVideoFrames) } ?? 0
+        return Facts(seeks: seekTimes.filter { now - $0 < 60 }.count, rates: rateTimes.filter { now - $0 < 60 }.count,
+                     worstMs: Int((worst.filter { now - $0.at < 60 }.map { abs($0.drift) }.max() ?? 0) * 1000), dropped: dropped)
+    }
+
+    private func note(_ list: inout [CFTimeInterval]) {
+        let now = CACurrentMediaTime()
+        list.append(now)
+        list.removeAll { now - $0 > 60 }
+    }
+
     /// During a switch into this video: held at its first frame; the clock is still the song's.
     var holding = false {
         didSet {
@@ -434,6 +486,20 @@ final class PictureEngine: NSObject {
 
     var itemTime: Double { player.currentTime().seconds }
 
+    /// A small copy of the frame shown now (for "Video glow"): 48 points wide, made away from the
+    /// main thread.
+    func smallFrame() -> Task<UIImage?, Never>? {
+        guard let buffer = output.copyPixelBuffer(forItemTime: item.currentTime(), itemTimeForDisplay: nil) else { return nil }
+        let box = PixelBox(buffer)
+        return Task.detached(priority: .utility) {
+            let image = CIImage(cvPixelBuffer: box.buffer)
+            let scale = 48 / max(1, image.extent.width)
+            let small = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            guard let cg = PixelBox.context.createCGImage(small, from: small.extent) else { return nil }
+            return UIImage(cgImage: cg)
+        }
+    }
+
     /// The picture context, made once at start away from the main thread.
     nonisolated static func warmContext() { _ = PixelBox.context }
 
@@ -478,7 +544,7 @@ final class PictureEngine: NSObject {
     /// One change of Needle's clock.
     func follow(_ c: PlaybackClock) {
         guard ready, !released else { return }
-        let moving = c.playing && !c.waiting && !holding
+        let moving = c.playing && !c.waiting && !holding && !parked
         let rate = Float(min(4, max(0.25, c.rate)))
         if rate != clockRate {
             clockRate = rate
@@ -489,7 +555,7 @@ final class PictureEngine: NSObject {
         let before = lastClock
         lastClock = c
         let jumped = before.map { abs(c.position - VideoClock.at($0, c.atNs)) > 0.3 } ?? true
-        if !holding, jumped, !seeking {
+        if !holding, !parked, jumped, !seeking {
             let target = VideoClock.shared.heard()
             if abs(itemTime - target) > 0.3 {
                 seek(to: target, moving: moving)
@@ -516,6 +582,7 @@ final class PictureEngine: NSObject {
         let started = CACurrentMediaTime()
         seeking = true
         lastSeekAt = started
+        note(&seekTimes)
         events.placed(false)
         player.pause()
         VideoLog.note(String(format: "seek to %.3f (lead %d ms)", to, Int(lead * 1000)))
@@ -536,23 +603,31 @@ final class PictureEngine: NSObject {
 
     /// Every 0.5 s: where the picture is against the sound.
     private func correct() {
-        guard ready, !released, !holding, !seeking, item.status == .readyToPlay else { return }
+        guard ready, !released, !holding, !parked, !seeking, item.status == .readyToPlay else { return }
         let c = VideoClock.shared.clock
         let target = VideoClock.shared.heard()
         let drift = itemTime - target
         let moving = c.playing && !c.waiting
         let now = CACurrentMediaTime()
         VideoLog.drift(drift, moving: moving)
+        if moving {
+            worst.append((now, drift))
+            worst.removeAll { now - $0.at > 60 }
+        }
         if !moving {
-            if abs(drift) > 0.034, now - lastSeekAt > 0.3 { seek(to: target, moving: false) }
+            // Still: the right frame, once, at most one seek a second.
+            if abs(drift) > 0.034, now - lastSeekAt > 1 { seek(to: target, moving: false) }
             return
         }
         let rate = clockRate
-        if abs(drift) > 0.25, now - lastSeekAt > 1.5 {
+        // A seek only when far off and none in the last 4 s (a seek on a phone shows); the
+        // speed brings the rest back (PORT-1123 P5).
+        if abs(drift) > 0.35, now - lastSeekAt > 4 {
             seek(to: target, moving: true)
         } else if abs(drift) > 0.02 {
             // Back in about a second: ahead, a little slower; behind, a little faster.
             let nudged = rate * Float(1 - min(0.25, max(-0.25, drift)))
+            if abs(nudged - shownRate) > 0.004 { note(&rateTimes) }
             shownRate = nudged
             player.rate = nudged
         } else if shownRate != rate {

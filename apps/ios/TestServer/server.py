@@ -156,6 +156,12 @@ def picture_link(vid):
             "sound": {"url": f"{BASE}/sound/{sound}", "format": "m4a", "headers": {"X-Needle-Test": "sound"}}}
 
 
+# The offer view's long texts (an old Android report: texts broken before Add).
+PLUGIN2_TOML = PLUGIN_TOML.replace('id = "harbour-tunes"', 'id = "offer-test"').replace('name = "Harbour Tunes"', 'name = "YouTube Music (unofficial)"')     .replace('author = "Needle tests"', 'author = "Independent (not YouTube or Google)"').replace('permissions = ["network"]', 'permissions = ["files", "network"]')
+LIST2 = dict(LIST, id="offer-test", name="YouTube Music (unofficial)", author="Independent (not YouTube or Google)", permissions=["files", "network"],
+             heavy=True, files=[{"path": "plugin.toml", "sha256": sha(PLUGIN2_TOML)}, {"path": "main.js", "sha256": sha(PLUGIN_JS)}])
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -220,6 +226,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
         path = url.path
+        # A second plugin, only to look at its offer (never added by a test): the owner's texts.
+        if path == "/plugin2/list.json":
+            return self.send(LIST2)
+        if path == "/plugin2/plugin.toml":
+            return self.send(PLUGIN2_TOML, "text/plain")
+        if path == "/plugin2/main.js":
+            return self.send(PLUGIN_JS, "text/javascript")
         if path == "/plugin/list.json":
             return self.send(LIST)
         if path == "/plugin/plugin.toml":

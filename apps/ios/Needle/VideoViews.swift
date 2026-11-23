@@ -22,14 +22,65 @@ struct VideoStage: View {
     /// Edge to edge is allowed here (the immersive cover's place): the screen's top is this far
     /// above. nil: always a card.
     var lift: CGFloat? = nil
+    /// The upright phone with "Immersive cover" on (PORT-1123 P6): the video takes exactly the
+    /// immersive cover's room (the same top, the same melt at its foot), scaled to fill it with
+    /// its sides cut; a tap shows the whole video in that room, a second tap fills again.
+    var fillRoom = false
 
     var body: some View {
+        if fillRoom { filled } else { fitted }
+    }
+
+    private var filled: some View {
         let show = VideoShow.shared
         let p = store.playback
         let live = show.live(p)
         let under = show.under(song)
         let reduce = systemReduceMotion || store.app.reduceMotion
-        GeometryReader { g in
+        let fill = !show.wholeVideo
+        return GeometryReader { g in
+            let top = lift ?? 0
+            let room = CGSize(width: g.size.width, height: g.size.height + top)
+            ZStack {
+                switch under {
+                case .frame(let image): Image(uiImage: image).resizable().aspectRatio(contentMode: fill ? .fill : .fit)
+                case .still(let link):
+                    if fill { Artwork(path: link, seed: seed, size: VideoShow.stillSize) }
+                    else { Artwork(path: link, seed: seed, size: VideoShow.stillSize).aspectRatio(show.aspect(p), contentMode: .fit) }
+                case .none: Color.clear
+                }
+                VideoLayer(fill: fill, reduceMotion: reduce).opacity(live ? 1 : 0)
+            }
+            .frame(width: room.width, height: room.height)
+            .clipped()
+            // The immersive cover's own melt at its foot.
+            .mask {
+                LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.5), .init(color: .clear, location: 1)],
+                               startPoint: .top, endPoint: .bottom)
+            }
+            .offset(y: -top)
+            .frame(width: g.size.width, height: g.size.height, alignment: .top)
+            #if DEBUG
+            .overlay(alignment: .bottomLeading) { VideoTestClock() }
+            #endif
+            .animation(reduce ? .easeOut(duration: 0.12) : .easeOut(duration: 0.25), value: fill)
+            .animation(VideoShow.fade(reduce), value: live)
+            .contentShape(.rect)
+            .onTapGesture { show.wholeVideo.toggle() }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(live ? "The video's picture" : "The video's still")
+        .accessibilityHint(fill ? "Shows the whole video" : "Fills the room with the video")
+        .accessibilityAddTraits(.isButton)
+    }
+
+    private var fitted: some View {
+        let show = VideoShow.shared
+        let p = store.playback
+        let live = show.live(p)
+        let under = show.under(song)
+        let reduce = systemReduceMotion || store.app.reduceMotion
+        return GeometryReader { g in
             let aspect = show.aspect(p)
             let wideFit = CGSize(width: g.size.width, height: g.size.width / aspect)
             let edge = lift.map { wideFit.height <= g.size.height + $0 } ?? false
@@ -112,7 +163,8 @@ struct VersionSwitch: View {
         let busy = show.busy(p)
         ChoiceRow(choices: [.init(id: "song", name: "Song", symbol: "music.note"), .init(id: "video", name: "Video", symbol: "play.rectangle")],
                   chosen: lit ? "video" : "song", height: 30, label: "Song or video", glass: true,
-                  mark: { id in (id == "video") == lit && busy }) { id in
+                  mark: { id in (id == "video") == lit && busy },
+                  longPress: show.factsAllowed ? { id in if id == "video" { show.copyFacts() } } : nil) { id in
             show.press(toVideo: id == "video")
         }
         .frame(width: 204)
@@ -141,6 +193,8 @@ struct ChoiceRow: View {
     var glass = false
     /// A small quiet mark on a choice (Song | Video while the other version gets ready).
     var mark: (String) -> Bool = { _ in false }
+    /// A long press on a choice (Song | Video's facts, in test builds only).
+    var longPress: ((String) -> Void)? = nil
     let choose: (String) -> Void
     @Namespace private var lit
 
@@ -165,6 +219,8 @@ struct ChoiceRow: View {
                     .contentShape(.capsule)
                 }
                 .buttonStyle(.plain)
+                .highPriorityGesture(LongPressGesture(minimumDuration: 0.6).onEnded { _ in longPress?(choice.id) },
+                                     including: longPress == nil ? .subviews : .all)
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
         }

@@ -528,6 +528,8 @@ final class VideoTest {
 
     private func port() async {
         guard let store else { return }
+        // "Video glow" on for these pictures (PORT-1123 P4).
+        UserDefaults.standard.set(true, forKey: VideoShow.glowKey)
         await playSong("Harbour Lantern")
         await openPlayer(true)
         await waitForPair()
@@ -545,6 +547,18 @@ final class VideoTest {
         NotificationCenter.default.post(name: .testShowMore, object: nil)
         await wait(3)
         await shot("port-more-look-row")
+        // An unverified plugin's offer (the core's words), with the owner's long texts; then the
+        // plugins list with its small "Unverified" label.
+        NotificationCenter.default.post(name: .testClose, object: nil)
+        await openPlayer(false)
+        UserDefaults.standard.set(server + "/plugin2/list.json", forKey: "plugin-link")
+        window?.opening = .plugins
+        await wait(10)
+        await shot("port-plugin-offer-unverified")
+        NotificationCenter.default.post(name: .testClose, object: nil)
+        UserDefaults.standard.removeObject(forKey: "plugin-link")
+        await wait(4)
+        await shot("port-plugins-unverified-label")
     }
 
     // MARK: Lists and the small players
