@@ -325,6 +325,96 @@ pub fn cache_set(
 mod tests {
     use super::*;
 
+    /// A plugin's requests share one kept-alive client: ten requests to one server use one
+    /// connection (each new client opened its own, with its own TLS on https).
+    #[test]
+    fn a_plugins_requests_reuse_one_connection() {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let connections = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = connections.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut stream = stream;
+                    loop {
+                        let mut line = String::new();
+                        // One request: lines up to the empty one.
+                        loop {
+                            line.clear();
+                            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                                return;
+                            }
+                            if line == "\r\n" {
+                                break;
+                            }
+                        }
+                        if stream
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        for _ in 0..10 {
+            let request =
+                Request::from_value(&json!({ "url": format!("http://127.0.0.1:{port}/x") }))
+                    .unwrap();
+            let answer = send(&request).unwrap();
+            assert_eq!(answer.body, "ok");
+        }
+        assert_eq!(
+            connections.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "one connection for ten requests"
+        );
+    }
+
+    /// Not a test: the time of ten https requests with a new client each, against one kept
+    /// client (a local https server: `NEEDLE_TLS_URL`, its certificate in `NEEDLE_TLS_CERT`).
+    #[test]
+    #[ignore]
+    fn measure_a_kept_client() {
+        let (Ok(url), Ok(cert)) = (
+            std::env::var("NEEDLE_TLS_URL"),
+            std::env::var("NEEDLE_TLS_CERT"),
+        ) else {
+            return;
+        };
+        let cert = reqwest::Certificate::from_pem(&std::fs::read(cert).unwrap()).unwrap();
+        let build = || {
+            reqwest::blocking::Client::builder()
+                .add_root_certificate(cert.clone())
+                .build()
+                .unwrap()
+        };
+        let began = std::time::Instant::now();
+        for _ in 0..10 {
+            build().get(&url).send().unwrap().bytes().unwrap();
+        }
+        let each = began.elapsed();
+        let kept = build();
+        let began = std::time::Instant::now();
+        for _ in 0..10 {
+            kept.get(&url).send().unwrap().bytes().unwrap();
+        }
+        println!(
+            "MEASURE ten https requests: a new client each {each:?}, one kept client {:?}",
+            began.elapsed()
+        );
+        let began = std::time::Instant::now();
+        for _ in 0..10 {
+            let _ = build();
+        }
+        println!("MEASURE building a client: {:?} each", began.elapsed() / 10);
+    }
+
     #[test]
     fn the_budget_holds_a_plugin_to_its_minute_and_its_day() {
         let mut budget = Budget::default();
