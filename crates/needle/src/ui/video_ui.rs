@@ -784,6 +784,8 @@ impl AppView {
         room_w: f32,
         room_h: f32,
         radius: f32,
+        // Settings › Appearance › Immersive cover: no card; a soft halo of the frame round it,
+        // fading to nothing (the frame itself is never cut or faded).
         melt: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -833,6 +835,7 @@ impl AppView {
         } else {
             room_h
         };
+        // The whole frame in its own shape, as large as the room lets it be.
         let (w, h) = if room_w / room_h > aspect {
             (room_h * aspect, room_h)
         } else {
@@ -872,7 +875,7 @@ impl AppView {
         let radius = if melt { 0. } else { radius };
         // What the stage shows, `w` by `h` from its top left (made again for each copy when it
         // melts at its foot).
-        let layers = move || -> Vec<AnyElement> {
+        let layers = move |w: f32, h: f32| -> Vec<AnyElement> {
             let place = |el: Img| {
                 el.absolute()
                     .top_0()
@@ -896,7 +899,7 @@ impl AppView {
             }
             if let Some(image) = frame.clone() {
                 out.push(
-                    place(img(ImageSource::Render(image)))
+                    place(img(ImageSource::Render(image)).object_fit(ObjectFit::Fill))
                         .opacity(strength)
                         .into_any_element(),
                 );
@@ -914,47 +917,35 @@ impl AppView {
             .flex_shrink_0()
             .relative();
         let stage = if melt {
-            // Settings › Appearance › Immersive cover: edge to edge from the top, melting into
-            // the backdrop at its foot (nested copies, each a little shorter and more
-            // see-through: GPUI has no masks), as the immersive cover does.
-            const COPIES: usize = 40;
-            let foot = h * 0.35;
-            // Narrower than its room (a tall video): its sides melt too.
-            let side = if w < room_w - 1. { w * 0.16 } else { 0. };
+            // Settings › Appearance › Immersive cover: round the whole frame, larger copies of
+            // it, each a little smaller and stronger (GPUI has no blur or masks), so it runs on
+            // past its edges and falls off smoothly to nothing; the frame sharp on top.
+            const COPIES: usize = 24;
+            let reach = w.max(h) * 0.2;
             let mut shown = 0f32;
             let mut stage = stage;
             for k in 0..COPIES {
                 let t = (k + 1) as f32 / COPIES as f32;
-                let target = t * t * (3. - 2. * t);
+                let target = 0.75 * t * t * (3. - 2. * t);
                 let alpha = if shown >= 1. {
                     0.
                 } else {
                     1. - (1. - target) / (1. - shown)
                 };
                 shown = target;
-                let lift = foot * k as f32 / COPIES as f32;
-                let inset = side * k as f32 / COPIES as f32;
+                let out = reach * (1. - k as f32 / COPIES as f32);
                 stage = stage.child(
                     div()
                         .absolute()
-                        .top_0()
-                        .left(px(inset))
-                        .w(px(w - 2. * inset))
-                        .h(px(h - lift))
-                        .overflow_hidden()
+                        .top(px(-out))
+                        .left(px(-out))
+                        .w(px(w + 2. * out))
+                        .h(px(h + 2. * out))
                         .opacity(alpha.clamp(0., 1.))
-                        .child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left(px(-inset))
-                                .w(px(w))
-                                .h(px(h))
-                                .children(layers()),
-                        ),
+                        .children(layers(w + 2. * out, h + 2. * out)),
                 );
             }
-            stage
+            stage.children(layers(w, h))
         } else {
             stage
                 .rounded(px(radius))
@@ -967,7 +958,7 @@ impl AppView {
                     blur_radius: px(48.),
                     spread_radius: px(-6.),
                 }])
-                .children(layers())
+                .children(layers(w, h))
         };
         div()
             .flex()
