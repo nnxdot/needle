@@ -133,6 +133,8 @@ struct SearchPage: View {
     @AppStorage("search-browse") private var browseBy = "genres"
     @State private var width: CGFloat = 900
     @Namespace private var chipSpace
+    /// The music sources' groups (Apple Music, plugins), under the library's results.
+    @State private var sources = SourceSearch()
 
     /// The content is too narrow for two columns.
     private var narrow: Bool { width - 56 < 640 }
@@ -196,6 +198,7 @@ struct SearchPage: View {
             // The chip chosen finds nothing for these words: back to All.
             if chip != .all, let next, !next.isEmpty, next.count(chip) == 0 { chip = .all }
         }
+        .task(id: query) { await sources.run(query) }
         .task(id: "\(query.isEmpty)|\(recentVersion)|\(store.libraryVersion)") {
             let json = await store.load { try $0.recentSearchesJson(limit: 8) }
             recent = JSON.decode([RecentFind].self, json) ?? []
@@ -220,9 +223,12 @@ struct SearchPage: View {
         } else if let found {
             if found.isEmpty {
                 nothing(query)
+                SourceResults(search: sources, words: words)
             } else {
                 switch chip {
-                case .all: all(found, query: query)
+                case .all:
+                    all(found, query: query)
+                    SourceResults(search: sources, words: words)
                 case .songs: songsPage(found, query: query)
                 case .albums: albumsPage(found)
                 case .artists: artistsPage(found)
@@ -756,7 +762,7 @@ struct SearchPage: View {
 
 /// A song in Search: its cover, title above the second line, and its length; Play shows on the
 /// cover under the pointer.
-private struct SearchSongRow: View {
+struct SearchSongRow: View {
     private var store: Store { .shared }
     let track: Track
     let title: AttributedString
@@ -776,7 +782,11 @@ private struct SearchSongRow: View {
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).lineLimit(1)
-                Text(detail).font(.needle(.caption)).foregroundStyle(store.colors.ink2).lineLimit(1)
+                HStack(spacing: 4) {
+                    if store.settings.serverMark, let source = Streaming.shared.mark(of: track) { SourceMark(source: source, size: 9) }
+                    Text(detail).lineLimit(1)
+                }
+                .font(.needle(.caption)).foregroundStyle(store.colors.ink2)
             }
             Spacer()
             Text(clock(track.duration)).font(.needle(.caption)).monospacedDigit().foregroundStyle(store.colors.ink3)
@@ -789,6 +799,10 @@ private struct SearchSongRow: View {
         // One click plays at once: no double-click gesture beside it, which made SwiftUI hold
         // every single click for the double-click time.
         .onTapGesture(perform: play)
+        // The app's own song menu (a source's song gets the source's).
+        .contextMenu { SongMenu(tracks: [track]) }
+        // Not out yet: grey, and a click starts nothing.
+        .opacity(Streaming.shared.notOut(track) ? 0.45 : 1)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
         .accessibilityAction(named: "Play") { play() }

@@ -40,10 +40,13 @@ struct HomePage: View {
                         }
                     }
                 }
+                // The music sources' shelves (Apple Music, plugins), at the end of Home.
+                SourceShelves()
             }
             .padding(28)
         }
         .scrollContentBackground(.hidden)
+        .task(id: Streaming.shared.searching.map(\.id)) { await Streaming.shared.loadHome() }
         .task(id: store.libraryVersion) {
             // Read together and shown together, so Start fast never grows tile by tile.
             let nextHome = JSON.decode(HomeData.self, await store.load { try $0.homeJson() })
@@ -407,8 +410,12 @@ struct AlbumTile: View {
                     .shadow(color: .black.opacity(hover ? 0.3 : 0.15), radius: hover ? 10 : 6, y: hover ? 7 : 4)
                     .offset(y: hover && store.motion ? -2 : 0)
                 Text(words.isEmpty ? AttributedString(album.title) : litText(album.title, words)).font(.needle(.callout).weight(.medium)).lineLimit(1)
-                Text(album.year > 0 ? "\(album.artist) · \(album.year)" : album.artist)
-                    .font(.needle(.caption)).foregroundStyle(store.colors.ink2).lineLimit(1)
+                HStack(spacing: 4) {
+                    // Where it is from, when all its songs come from one source (DESIGN part 7).
+                    if store.settings.serverMark, let source = Streaming.shared.tileSource(album) { SourceMark(source: source, size: 9) }
+                    Text(Streaming.shared.tileLine(album) ?? (album.year > 0 ? "\(album.artist) · \(album.year)" : album.artist)).lineLimit(1)
+                }
+                .font(.needle(.caption)).foregroundStyle(store.colors.ink2)
             }
             .frame(width: side, alignment: .leading)
             .contentShape(Rectangle())
@@ -451,6 +458,7 @@ struct AlbumTile: View {
 
     private func play() {
         opened?()
+        if album.source != nil { Streaming.shared.playGroup(album.route); return }
         let (rule, reason) = (album.query, "From the album \(album.album)")
         Task { _ = await store.ask { try $0.playView(query: rule, playlist: nil, filter: "", start: 0, shuffle: false, reason: reason) } }
     }
@@ -471,23 +479,34 @@ struct ArtistTile: View {
         // A real button, so the keyboard reaches it.
         Button {
             opened?()
-            store.navigate(.artist(artist.name))
+            store.navigate(artist.route)
         } label: {
             VStack(spacing: 6) {
                 // Lifts a little under the pointer, as an album's tile does.
-                ArtistPhoto(name: artist.name, side: side)
+                Group {
+                    if let picture = artist.source != nil ? artist.artwork : nil {
+                        // A source's artist: its own picture.
+                        Artwork(path: picture, seed: artist.name, size: Int(side * 2), focus: .top).frame(width: side, height: side).clipShape(Circle())
+                    } else {
+                        ArtistPhoto(name: artist.name, side: side)
+                    }
+                }
                     .shadow(color: .black.opacity(hover ? 0.3 : 0.15), radius: hover ? 10 : 6, y: hover ? 7 : 3)
                     .offset(y: hover && store.motion ? -2 : 0)
                 Text(words.isEmpty ? AttributedString(artist.title) : litText(artist.title, words)).font(.needle(.callout).weight(.medium)).lineLimit(1)
-                Text(artist.albums == 1 ? count(artist.tracks, "track") : "\(artist.albums) albums · \(count(artist.tracks, "track"))")
-                    .font(.needle(.caption)).foregroundStyle(store.colors.ink2).lineLimit(1)
+                HStack(spacing: 4) {
+                    if store.settings.serverMark, let source = Streaming.shared.tileSource(artist) { SourceMark(source: source, size: 9) }
+                    Text(artist.source.map { _ in "Artist" } ?? (artist.albums == 1 ? count(artist.tracks, "track") : "\(artist.albums) albums · \(count(artist.tracks, "track"))"))
+                        .lineLimit(1)
+                }
+                .font(.needle(.caption)).foregroundStyle(store.colors.ink2)
             }
             .frame(width: side)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { h in withAnimation(store.motion ? .snappy(duration: 0.15) : nil) { hover = h } }
-        .contextMenu { GroupMenu(route: .artist(artist.name), title: artist.title) }
+        .contextMenu { GroupMenu(route: artist.route, title: artist.title) }
     }
 }
 
@@ -723,6 +742,10 @@ struct ArtistPage: View {
     private var store: Store { .shared }
     @Environment(\.panelInset) private var panelInset
     let name: String
+    /// A music source's artist (Apple Music, a plugin): this page, filled with the source's data.
+    var source: SourceRef? = nil
+    /// What the source says (a source's artist), or has more of (a library artist).
+    @State private var streamed = SourceArtistData()
     @State private var albums: [AlbumSummary]?
     @State private var top: [Song] = []
     @State private var similar: [String]?
@@ -749,6 +772,7 @@ struct ArtistPage: View {
                             ForEach(albums ?? []) { AlbumTile(album: $0, side: 172, place: "artist") }
                         }
                     }
+                    SourceArtistShelves(data: streamed, name: name)
                 }
                 .padding(.horizontal, 32)
                 .padding(.trailing, panelInset)
@@ -763,6 +787,16 @@ struct ArtistPage: View {
         }
         .task(id: "\(name)\(store.libraryVersion)\(pictures)") {
             let name = name
+            if let source {
+                // A source's artist: its page from the source, its picture as the photo.
+                let route = Route.sourceArtist(source, name: name)
+                await streamed.load(source)
+                albums = streamed.albums
+                top = streamed.top
+                photo = streamed.page.flatMap { $0.artist.cover.isEmpty ? nil : $0.artist.cover }
+                store.setPageTint(await Covers.pageColor(photo ?? albums?.first?.artwork, seed: name), for: route)
+                return
+            }
             // What the library has first: it never waits on the web.
             albums = JSON.decode([AlbumSummary].self, await store.load { try $0.artistAlbumsJson(name: name) }) ?? []
             top = await store.load { try $0.artistSongs(name: name) } ?? []
@@ -777,16 +811,19 @@ struct ArtistPage: View {
             if !Task.isCancelled, let picture = hero ?? photo {
                 store.setPageTint(await Covers.pageColor(picture, seed: name), for: .artist(name))
             }
+            // What a catalogue source has of this artist that the library does not.
+            await streamed.loadMore(name: name, library: albums ?? [])
         }
         // Similar artists measure the whole library: once for the page, not on each change of
         // the library (a play, a heart), and not before the pictures.
         .task(id: name) {
+            guard source == nil else { return }
             let name = name
             similar = await store.load { $0.similarArtists(artist: name) } ?? []
         }
         // The logo on its own: it shows as soon as it is found, not after the pictures.
         .task(id: "\(name)\(store.libraryVersion)\(pictures)") {
-            guard !placeholder else { return }
+            guard !placeholder, source == nil else { return }
             let name = name
             let found = await store.load { $0.artistLogo(name: name) } ?? nil
             if !Task.isCancelled { logo = found }
@@ -864,7 +901,14 @@ struct ArtistPage: View {
                         }
                         .buttonStyle(.plain)
                         .help("Play")
-                        round("dot.radiowaves.left.and.right", "Radio") { store.artistRadio(name) }
+                        if let source {
+                            if Streaming.shared.hasRadio(source.source) {
+                                round("dot.radiowaves.left.and.right", "Radio") { Streaming.shared.artistRadio(source, name: name) }
+                            }
+                        } else {
+                            round("dot.radiowaves.left.and.right", "Radio") { store.artistRadio(name) }
+                        }
+                        if source == nil {
                         Menu {
                             if let similar {
                                 if similar.isEmpty { Text("No other artists are measured yet.") }
@@ -883,7 +927,8 @@ struct ArtistPage: View {
                         .glassButton()
                         .controlSize(.extraLarge)
                         .help("Blend with another artist")
-                        if !placeholder {
+                        }
+                        if !placeholder && source == nil {
                             ArtistPicturesMenu(name: name) {
                                 Photos.forget(name)
                                 pictures += 1
@@ -970,11 +1015,14 @@ struct ArtistPage: View {
     }
 
     private func play(shuffle: Bool) {
+        // A source's artist: all of its songs from the source (`catalogue_artist_songs`).
+        if let source { Streaming.shared.playGroup(.sourceArtist(source, name: name), shuffled: shuffle); return }
         let (rule, reason) = (Route.artist(name).base, "From \(name)")
         Task { _ = await store.ask { try $0.playView(query: rule, playlist: nil, filter: "", start: 0, shuffle: shuffle, reason: reason) } }
     }
 
     private func playAlbum(_ album: AlbumSummary) {
+        if album.source != nil { Streaming.shared.playGroup(album.route); return }
         let (rule, reason) = (album.query, "From the album \(album.album)")
         Task { _ = await store.ask { try $0.playView(query: rule, playlist: nil, filter: "", start: 0, shuffle: false, reason: reason) } }
     }

@@ -264,14 +264,20 @@ struct SeekLine: View {
         let p = store.playback
         let has = p?.hasSong == true
         let duration = max(p?.duration ?? 0, 0.01)
+        // A song with no known length: no times, and nothing to drag (rule A9).
+        let known = (p?.duration ?? 0) > 0
         HStack(spacing: 6) {
-            PlayTimes(held: held, duration: p?.duration ?? 0, apart: true, part: .played)
-                .frame(minWidth: 28, alignment: .leading)
+            if known {
+                PlayTimes(held: held, duration: p?.duration ?? 0, apart: true, part: .played)
+                    .frame(minWidth: 28, alignment: .leading)
+            }
             PositionBar(held: $held, duration: duration, tint: colors.accent, area: small ? 8 : 10)
-                .disabled(!has)
+                .disabled(!has || !known)
                 .overlay { LoopMarks(duration: duration) }
-            PlayTimes(held: held, duration: p?.duration ?? 0, apart: true, part: .left)
-                .frame(minWidth: 32, alignment: .trailing)
+            if known {
+                PlayTimes(held: held, duration: p?.duration ?? 0, apart: true, part: .left)
+                    .frame(minWidth: 32, alignment: .trailing)
+            }
             if let c = store.current, has, let p {
                 QualityBadge(level: p.qualityLevel, format: c.formatName, detail: SignalPath.describe(p, c).1, small: true)
             }
@@ -612,10 +618,15 @@ struct SeekBar: View {
                 VStack(spacing: 2) {
                     line(p, position: position, duration: duration)
                     ZStack {
+                        // A song with no known length shows no time (rule A9).
                         HStack {
-                            Text(clock(p?.hasSong == true ? position : 0))
-                            Spacer()
-                            Text("-" + clock(p?.hasSong == true ? max(0, duration - position) : 0))
+                            if (p?.duration ?? 0) > 0 {
+                                Text(clock(p?.hasSong == true ? position : 0))
+                                Spacer()
+                                Text("-" + clock(p?.hasSong == true ? max(0, duration - position) : 0))
+                            } else {
+                                Spacer()
+                            }
                         }
                         if let format, p?.hasSong == true {
                             QualityBadge(level: level, format: format, detail: formatDetail, light: true)

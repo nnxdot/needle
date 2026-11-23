@@ -39,10 +39,10 @@ struct SongTable: View {
     @AppStorage("song-columns") private var savedColumns = Data()
     @State private var columns = TableColumnCustomization<SongRow>()
 
-    private var albumView: Bool { if case .album = route { true } else { false } }
+    private var albumView: Bool { route.isAlbumPage }
     /// A playlist of picked songs in its own order: songs can be moved about and taken out.
     private var arrangeable: Bool {
-        model.playlistID != nil && model.playlist?.readOnly != true && store.sort == nil && store.search.isEmpty
+        model.playlistID != nil && model.playlist?.fixed != true && store.sort == nil && store.search.isEmpty
     }
     private var compact: Bool { store.compactRows }
 
@@ -321,9 +321,12 @@ struct TitleCell: View {
             let title = HStack(spacing: 6) {
                 Text(track.title)
                     .fontWeight(.medium)
-                    .foregroundStyle(playing ? colors.accent : track.missing ? colors.ink3 : colors.ink)
+                    .foregroundStyle(playing ? colors.accent : track.missing || Streaming.shared.notOut(track) ? colors.ink3 : colors.ink)
                     .lineLimit(1)
-                if track.streamed && store.settings.serverMark {
+                // A song from Apple Music or a plugin: its source's mark (DESIGN part 7).
+                if store.settings.serverMark, let source = Streaming.shared.mark(of: track) {
+                    SourceMark(source: source, size: 10).foregroundStyle(colors.ink3).help("From \(source.name)")
+                } else if track.streamed && store.settings.serverMark {
                     Image(systemName: "server.rack")
                         .font(.needle(.caption2))
                         .foregroundStyle(colors.ink3)

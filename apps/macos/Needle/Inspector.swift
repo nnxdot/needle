@@ -339,7 +339,10 @@ private struct QueueRow: View {
         HStack(spacing: 10) {
             Cover(path: entry.artwork, seed: entry.album + entry.artist, side: 32, corner: 4)
             VStack(alignment: .leading, spacing: 1) {
-                Text(entry.title).lineLimit(1)
+                HStack(spacing: 5) {
+                    Text(entry.title).lineLimit(1)
+                    if entry.isVideo { VideoSign() }
+                }
                 Text(entry.artist).font(.needle(.caption)).foregroundStyle(store.colors.ink2).lineLimit(1)
             }
             Spacer()

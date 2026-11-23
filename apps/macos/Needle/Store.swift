@@ -135,7 +135,13 @@ final class Store {
     var focused: Track?
     var panel: Panel = .details
     /// The big player is open: the window is the player's, not a page's colours.
-    var big = false { didSet { if big != oldValue, pageTint != nil { refreshLook() } } }
+    var big = false {
+        didSet {
+            if big != oldValue, pageTint != nil { refreshLook() }
+            // A video's picture plays only while the big player shows it.
+            if big != oldValue { VideoShow.shared.playerShown(big) }
+        }
+    }
     /// The big player's side pane: the tab it shows, or none (closed). Kept for the next time,
     /// as the phone keeps it.
     var bigPane: BigSide? = BigSide(rawValue: UserDefaults.standard.string(forKey: "big-pane") ?? "") {
@@ -435,6 +441,12 @@ final class Store {
     }
 
     private func follow(_ now: MacPlayback) {
+        // A source's song with no cover file: its cover link, everywhere a cover shows.
+        var now = now
+        if now.artwork == nil, !now.coverUrl.isEmpty { now.artwork = Covers.largest(now.coverUrl) }
+        // A music video of a song shows (and gives the system) its song's title.
+        if !now.shownTitle.isEmpty { now.title = now.shownTitle }
+        VideoShow.shared.follow(now)
         let before = playback
         if now.position != playhead.position { playhead.position = now.position }
         // Only a change other than the place in the song tells the views reading `playback`.
@@ -458,7 +470,12 @@ final class Store {
         if now.queueVersion != queueVersion {
             let first = queueVersion == .max
             queueVersion = now.queueVersion
-            let next = core.queueEntries(offset: 0, limit: 400)
+            let next = core.queueEntries(offset: 0, limit: 400).map { entry in
+                var e = entry
+                if e.artwork == nil, !e.coverUrl.isEmpty { e.artwork = Covers.largest(e.coverUrl) }
+                if !e.shownTitle.isEmpty { e.title = e.shownTitle }
+                return e
+            }
             // Rows slide into place only after a click in the queue panel (Remove, Move Up,
             // Clear); a skipped song, ⌘→, or songs added elsewhere change the list at once. Never
             // with Reduce motion, nor the first time.
@@ -519,6 +536,7 @@ final class Store {
     /// again, once for changes that come together (an import sends many).
     func libraryChanged() {
         core.refreshPlaying()
+        Streaming.shared.libraryChanged()
         libraryTask?.cancel()
         libraryTask = Task {
             try? await Task.sleep(for: .milliseconds(200))
@@ -542,7 +560,10 @@ final class Store {
     }
 
     func reloadPlugins() {
-        plugins = core.plugins()
+        let next = core.plugins()
+        // A plugin turned on or off: the catalogue sources again.
+        if next.map({ "\($0.id)\($0.enabled)" }) != plugins.map({ "\($0.id)\($0.enabled)" }) { Streaming.shared.refresh() }
+        plugins = next
     }
 
     func reloadThemes() {
@@ -813,6 +834,9 @@ final class Store {
     // MARK: - Pages
 
     func navigate(_ to: Route) {
+        // The artist or album of a source's song that plays and is not in the library: the
+        // source's page.
+        let to = Streaming.shared.redirect(to)
         if to == route {
             if !search.isEmpty { search = "" }
             return
@@ -911,6 +935,7 @@ final class Store {
 
     /// The playlist a page shows, when it shows one.
     var pagePlaylist: Playlist? {
+        if case .sourcePlaylist(let ref, let title) = route { return Streaming.shared.playlistRecord(ref, title: title) }
         guard case .playlist(let id) = route else { return nil }
         return playlists.first { $0.id == id }
     }
@@ -969,6 +994,8 @@ final class Store {
 
     /// Plays everything the page shows, from its song `start`, or all of it shuffled.
     func playPage(rule: String, playlist: String?, start: Int = 0, shuffle: Bool = false) {
+        // A source's album or playlist page: its songs through the source.
+        if Streaming.shared.playPage(rule: rule, start: start, shuffle: shuffle) { return }
         let filter = playlist == nil ? "" : search.trimmingCharacters(in: .whitespaces)
         let reason = reason
         Task {
@@ -1092,17 +1119,21 @@ final class Store {
     }
 
     func play(_ tracks: [Track], from start: Int = 0, reason: String? = nil) {
+        // A source's songs not in the library play through the source.
+        if Streaming.shared.play(tracks, from: start) { return }
         let ids = tracks.map(\.id)
         let reason = reason ?? self.reason
         run { _ = try $0.playSongs(ids: ids, start: UInt32(start), reason: reason) }
     }
 
     func playNext(_ ids: [String]) {
+        if Streaming.shared.queue(ids, next: true) { return }
         run { _ = try $0.playNextSongs(ids: ids, reason: "Chosen to play next by you") }
         notify(ids.count == 1 ? "Playing next." : "\(ids.count) tracks play next.")
     }
 
     func enqueue(_ ids: [String]) {
+        if Streaming.shared.queue(ids, next: false) { return }
         run { _ = try $0.enqueueSongs(ids: ids, reason: "Added to the queue by you") }
         notify(ids.count == 1 ? "Added to the queue." : "Added \(ids.count) tracks to the queue.")
     }
@@ -1236,6 +1267,12 @@ final class Store {
             return
         }
         Task {
+            // Songs from another source (an Apple Music playlist takes only Apple Music's):
+            // the core's sentence, and nothing is sent.
+            if let line = await load({ $0.playlistRefuses(playlistId: id, songIds: ids) }) ?? nil {
+                notify(line)
+                return
+            }
             guard let saved = await ask({ try $0.addSongsToPlaylist(id: id, ids: ids) }) else { return }
             let added = Int(saved.changed)
             playlistSaved(saved, from: id, follow: false,

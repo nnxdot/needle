@@ -21,6 +21,12 @@ enum QualityWords {
 extension Covers {
     nonisolated(unsafe) private static var pixelSides: [String: CGFloat] = [:]
 
+    /// A source's cover link asked at its largest (rule A5): a link of the form `…=w544-h544…`
+    /// is asked at 1200; any other link as it is.
+    nonisolated static func largest(_ link: String) -> String {
+        link.replacingOccurrences(of: #"=w\d+-h\d+"#, with: "=w1200-h1200", options: .regularExpression)
+    }
+
     /// The largest side, in points on this screen, a cover shows at and stays sharp: about 1.25
     /// times its own pixels (read from the file's header, once). nil when unknown.
     @MainActor static func sharpSide(_ path: String?) -> CGFloat? {

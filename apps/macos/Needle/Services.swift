@@ -350,6 +350,8 @@ struct MusicServersSection: View {
                 Text("Needle is getting ready to sign in to music servers.").foregroundStyle(.secondary)
             }
             ForEach(servers, id: \.id) { plugin in SourceCard(plugin: plugin) }
+            // Apple Music, beside the music servers (sign in, its library, sign out).
+            AppleMusicCard()
         } header: {
             GroupHeader(title: "Music servers")
         }
@@ -396,6 +398,8 @@ struct PluginsSettings: View {
                     NSWorkspace.shared.open(URL(fileURLWithPath: folder))
                 }
             }
+            // A plugin from a link (look, then yes), and its updates.
+            PluginLinkRow()
         } header: {
             GroupHeader(title: "Plugins", detail: "Add features with small scripts. Each plugin lists what it may do. Music servers are in Settings › Library.")
         } footer: {

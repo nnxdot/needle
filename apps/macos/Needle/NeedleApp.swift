@@ -52,10 +52,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MainActor.assumeIsolated { GlobalKeys.apply() }
         // Siri and Spotlight learn the playlists' names for "Play <playlist> in Needle".
         NeedleShortcuts.updateAppShortcutParameters()
+        // The music sources (Apple Music, plugins) and the music videos' pictures.
+        MainActor.assumeIsolated {
+            Streaming.shared.start()
+            VideoShow.shared.start(Store.shared)
+        }
         #if DEBUG
         MainActor.assumeIsolated {
             TestRenders.start()
             AppleMusicTest.startIfAsked()
+            StreamingTest.startIfAsked()
         }
         #endif
     }

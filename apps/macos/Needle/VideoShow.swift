@@ -1,0 +1,563 @@
+import AVFoundation
+import AppKit
+import CoreAudio
+import SwiftUI
+
+/// Which music video's picture shows on the Mac, and its one engine (main thread). As the iPhone
+/// app's (`VideoShow`): the picture plays only while the big player shows it in its Video look;
+/// with the window hidden, minimised or covered, or with the big player closed, the engine stops
+/// (no decoding, no request) and the sound goes on. Back in view, the picture comes back at the
+/// clock's place, with its exact last frame until then (DESIGN part 13, the final rule A3).
+///
+/// The core is read here away from the main thread (`playback()`, the phones' record, which has
+/// the picture, the other version and the switch's state): when the item changes, twice a second
+/// while the big player shows an item with a video, and quickly while a switch runs. Never four
+/// times a second on the main thread (the iPhone's lesson).
+@MainActor @Observable
+final class VideoShow {
+    static let shared = VideoShow()
+
+    struct Shown: Equatable {
+        var url: String?
+        var frame = false
+        var width = 16
+        var height = 9
+        var failure: String?
+        var placed = true
+    }
+
+    struct Pressed: Equatable {
+        var toVideo: Bool
+        var at: CFTimeInterval
+        var seen: Bool
+    }
+
+    private(set) var shown = Shown()
+    /// This build shows pictures on this Mac ("apart" told to the core).
+    private(set) var offered = false
+    private(set) var pressed: Pressed?
+    /// The core's playing item, as last read (away from the main thread).
+    private(set) var playback: Playback?
+    /// The last frame shown, kept while the picture is away (by the video's key).
+    private(set) var kept: (key: String, image: NSImage)?
+
+    @ObservationIgnored private var core: Needle?
+    @ObservationIgnored private var engine: PictureEngine?
+    @ObservationIgnored private var engineKey: String?
+    @ObservationIgnored private var views: [PictureView] = []
+    @ObservationIgnored private var foreground = true
+    @ObservationIgnored private var failedURL: String?
+    @ObservationIgnored private var told: String?
+    @ObservationIgnored private var unheldSince: CFTimeInterval?
+    @ObservationIgnored private var readied: String?
+    @ObservationIgnored private(set) var playerOpen = false
+    @ObservationIgnored private var openedAt: CFTimeInterval = 0
+    @ObservationIgnored private var later: Task<Void, Never>?
+    @ObservationIgnored private var leaving: Task<Void, Never>?
+    @ObservationIgnored private var quick: Task<Void, Never>?
+    @ObservationIgnored private var stills: [String: String] = [:]
+    @ObservationIgnored private var making: String?
+    @ObservationIgnored private var reading = false
+    @ObservationIgnored private var lastRead: CFTimeInterval = 0
+    @ObservationIgnored private var lastItem: String?
+    @ObservationIgnored private var playbackSummary = ""
+    /// The newest read when nothing the screens show changed (playing, loading, the place).
+    @ObservationIgnored private var playbackQuiet: Playback?
+
+    /// The big player's opening and closing motion.
+    static let motion: Double = 0.3
+
+    // MARK: Start
+
+    /// At start: this app shows pictures apart from the sound ("apart"), the sound of a video
+    /// waits for its first frame at its start (1.5 s at most), the clock comes here, and the
+    /// output's delay is told, again when the output changes.
+    func start(_ store: Store) {
+        let core = store.core
+        self.core = core
+        VideoLog.core = core
+        offered = true
+        Task.detached {
+            core.setVideoShape(shape: "apart")
+            core.setPictureHold(on: true)
+            core.setClockListener(listener: VideoClock.shared)
+            OutputDelay.tell(core)
+            // AVFoundation's player parts are loaded once, away from the main thread, so the
+            // first switch does not load them while the window moves (DESIGN part 17).
+            let player = AVPlayer()
+            let layer = AVPlayerLayer(player: player)
+            _ = layer.isReadyForDisplay
+            PictureEngine.warmContext()
+        }
+        OutputDelay.watch(core)
+    }
+
+    private func noDecoder() {
+        offered = false
+        guard let core else { return }
+        Task.detached {
+            core.setPictureHold(on: false)
+            core.setVideoShape(shape: "none")
+        }
+    }
+
+    // MARK: What plays
+
+    /// The playing item is a video whose picture this app shows.
+    func showsVideo(_ p: Playback?) -> Bool {
+        guard offered, let c = p?.current else { return false }
+        return c.isVideo && c.abilities?.video == true && p?.picture != nil
+    }
+
+    /// The song plays and a switch into its video is on its way.
+    func intoVideo(_ p: Playback?) -> Bool {
+        guard offered, let p, p.current?.isVideo != true else { return false }
+        return pressed?.toVideo == true || (p.switchState != "none" && p.switchPicture != nil)
+    }
+
+    func leavingVideo(_ p: Playback?) -> Bool { pressed?.toVideo == false && p?.current?.isVideo == true }
+
+    /// The big player's picture place shows the Video look now.
+    var stageOn: Bool {
+        guard let p = playback, p.current?.id == Store.shared.playback?.current || intoVideo(p) else { return false }
+        return (showsVideo(p) && !leavingVideo(p)) || intoVideo(p)
+    }
+
+    /// The live frame shows (the playing video's, at the core's place).
+    var live: Bool {
+        playback?.current?.isVideo == true && shown.url != nil && shown.frame && shown.placed && shown.failure == nil
+    }
+
+    /// A video's key: "<source>|<video id>" (a video's own, or a song's video).
+    func key(_ song: Song?) -> String? {
+        guard let song, let source = song.source else { return nil }
+        if song.isVideo {
+            let id = song.sourceItemId.hasPrefix("video:") ? String(song.sourceItemId.dropFirst(6)) : song.sourceItemId
+            return id.isEmpty ? nil : source.id + "|" + id
+        }
+        guard let video = Streaming.shared.catalogueSong(song.id)?.videoId, !video.isEmpty else { return nil }
+        return source.id + "|" + video
+    }
+
+    /// What stands in the picture's place before the live frame: its exact last frame, else its
+    /// still (the source's wide picture), else nothing (the dark backdrop; never the cover).
+    enum Under { case frame(NSImage), still(String), none }
+
+    var under: Under {
+        let song = playback?.current
+        if let key = key(song), let kept, kept.key == key { return .frame(kept.image) }
+        if let song, !song.isVideo, playback?.otherVersion?.isVideo == true, let still = playback?.otherVersion?.still, !still.isEmpty {
+            return .still(still)
+        }
+        if let key = key(song), let still = stills[key] { return .still(still) }
+        return .none
+    }
+
+    /// The picture's shape: the frame's, else the link's, else 16:9.
+    var aspect: CGFloat {
+        if shown.url != nil, shown.width > 0, shown.height > 0 { return CGFloat(shown.width) / CGFloat(shown.height) }
+        if let link = playback?.picture ?? playback?.switchPicture, link.width > 0, link.height > 0 { return CGFloat(link.width) / CGFloat(link.height) }
+        return 16 / 9
+    }
+
+    /// Keep the wide stills of a source's videos (from Search and pages).
+    func remember(_ videos: [CatalogueVideo]) {
+        if stills.count > 2000 { stills.removeAll() }
+        for v in videos where !v.cover.isEmpty { stills[v.source.id + "|" + v.id] = v.cover }
+    }
+
+    /// Plays a source's videos from `start` (their sound in Needle's engine, their picture here).
+    func play(_ videos: [CatalogueVideo], from start: Int) {
+        guard !videos.isEmpty else { return }
+        remember(videos)
+        let at = UInt32(min(max(0, start), videos.count - 1))
+        Store.shared.run { $0.playCatalogueVideos(videos: videos, start: at) }
+        readSoon()
+    }
+
+    // MARK: Following the core
+
+    /// Each read of the store (the main thread's `mac_playback`, ten times a second at most):
+    /// the core's full record is read away from the main thread only when it matters.
+    func follow(_ now: MacPlayback) {
+        let visible = Store.shared.mainVisible
+        if visible != foreground { foreground = visible; decide() }
+        let t = CACurrentMediaTime()
+        let changed = now.current != lastItem
+        let pair = playback?.otherVersion != nil || playback?.current?.isVideo == true
+        let often = pressed != nil || (playback?.switchState ?? "none") != "none"
+        if changed || often && t - lastRead > 0.06 || (playerOpen && pair && t - lastRead > 0.5) || t - lastRead > 5 {
+            lastItem = now.current
+            read()
+        }
+    }
+
+    private func read() {
+        guard let core, !reading else { return }
+        reading = true
+        lastRead = CACurrentMediaTime()
+        Task {
+            let p = await Task.detached { core.playback() }.value
+            reading = false
+            followPlayback(p)
+        }
+    }
+
+    /// A read soon (a press, a new item).
+    func readSoon() { lastRead = 0; lastItem = nil }
+
+    private func followPlayback(_ p: Playback) {
+        // Only a change of what the screens show tells them (not each read).
+        let summary = [p.current?.id ?? "", p.switchState, p.picture?.url ?? "", p.switchPicture?.url ?? "",
+                       "\(p.otherVersion?.isVideo ?? false)", p.otherVersion?.still ?? "", "\(p.current?.abilities?.video ?? false)",
+                       "\(p.current?.isVideo ?? false)"].joined(separator: "|")
+        if summary != playbackSummary || playback == nil {
+            playbackSummary = summary
+            playback = p
+        } else {
+            playbackQuiet = p
+        }
+        Streaming.shared.playingSource = p.current?.source
+        followPress(p)
+        readyOther(p)
+        decide()
+    }
+
+    /// A change of the clock, at once (play, pause, seek, rate, a stall, a new item).
+    func clockChanged(_ c: PlaybackClock) {
+        engine?.follow(c)
+        readSoon()
+    }
+
+    /// The big player opened or closed.
+    func playerShown(_ on: Bool) {
+        guard on != playerOpen else { return }
+        playerOpen = on
+        if on { openedAt = CACurrentMediaTime(); readSoon() }
+        decide()
+    }
+
+    /// Get the other version ready once for each playing item, after 1 s of play while the big
+    /// player shows it (links only; the core asks at most once).
+    private func readyOther(_ p: Playback) {
+        guard offered, playerOpen, let c = p.current, p.otherVersion != nil, p.playing, !p.loading,
+              Store.shared.playhead.position > 1, readied != c.id else { return }
+        readied = c.id
+        core?.readyOtherVersion()
+    }
+
+    // MARK: The switch
+
+    /// The side Song | Video shows lit: the pressed one, else the version that plays.
+    var lit: Bool {
+        if let pressed { return pressed.toVideo }
+        if let p = playback, p.switchState != "none" { return p.current?.isVideo != true }
+        return playback?.current?.isVideo == true
+    }
+
+    /// The other version gets ready (the quiet breathing dot).
+    var busy: Bool { pressed != nil && playback?.switchState != "blending" }
+
+    /// The playing item has both versions (or a switch runs).
+    var hasPair: Bool {
+        guard offered, let p = playback, p.current?.id == Store.shared.playback?.current else { return false }
+        return p.otherVersion != nil || p.switchState != "none" || pressed != nil
+    }
+
+    /// A press on Song | Video: the side moves at once; a press while a switch is on its way turns
+    /// it round. The place after it is the core's.
+    func press(toVideo: Bool) {
+        guard let core else { return }
+        let p = playback
+        let now = CACurrentMediaTime()
+        if pressed != nil || (p?.switchState ?? "none") != "none" {
+            pressed = Pressed(toVideo: !lit, at: now, seen: (p?.switchState ?? "none") != "none")
+        } else {
+            guard toVideo != lit else { return }
+            pressed = Pressed(toVideo: toVideo, at: now, seen: false)
+        }
+        Task.detached { core.switchVersion() }
+        quick?.cancel()
+        quick = Task { [weak self] in
+            for _ in 0..<100 {
+                try? await Task.sleep(for: .milliseconds(80))
+                guard let self, self.pressed != nil, !Task.isCancelled else { return }
+                self.read()
+            }
+        }
+    }
+
+    private func followPress(_ p: Playback) {
+        guard var press = pressed else { return }
+        let state = p.switchState
+        if state != "none" {
+            if !press.seen { press.seen = true; pressed = press }
+        } else if press.seen || (p.current?.isVideo == true) == press.toVideo {
+            pressed = nil
+        } else if CACurrentMediaTime() - press.at > 2 {
+            pressed = nil
+        }
+    }
+
+    // MARK: The engine
+
+    func attach(_ view: PictureView) {
+        views.removeAll { $0 === view }
+        views.append(view)
+        engine.map { view.show($0.player) }
+        leaving?.cancel()
+        leaving = nil
+        decide()
+    }
+
+    func detach(_ view: PictureView) {
+        guard views.contains(where: { $0 === view }) else { return }
+        views.removeAll { $0 === view }
+        view.show(nil)
+        decide()
+    }
+
+    func drawn() { engine?.drawn() }
+
+    private func wanted(_ p: Playback?) -> (link: PictureLink, holding: Bool)? {
+        guard let p else { return nil }
+        let currentVideo = showsVideo(p)
+        if p.switchState != "none", let link = p.switchPicture, !currentVideo { return (link, true) }
+        if currentVideo, let link = p.picture { return (link, false) }
+        return nil
+    }
+
+    private func decide() {
+        guard offered, let core else { return }
+        let p = playback
+        let want = wanted(p)
+        let held = foreground && !views.isEmpty
+        if let running = engine {
+            let same = want.map { running.urls.contains($0.link.url) } ?? false
+            if !foreground {
+                stop()
+                told = nil
+            } else if same, held {
+                leaving?.cancel()
+                leaving = nil
+                running.holding = want?.holding ?? false
+                return
+            } else if same {
+                letGo(after: Self.motion + 0.15)
+                return
+            } else if want == nil {
+                running.holding = true
+                told = nil
+                letGo(after: 0.5)
+                return
+            } else {
+                stop()
+                told = nil
+            }
+        }
+        guard let want else { told = nil; unheldSince = nil; return }
+        let item = (p?.current?.id ?? "") + ":" + want.link.url
+        if !held {
+            // No place shows this picture: its sound need not wait for it.
+            let now = CACurrentMediaTime()
+            if unheldSince == nil { unheldSince = now }
+            if told != item, want.holding || !foreground || !playerOpen || now - (unheldSince ?? now) > 0.8 { tell(item) }
+            if told != item, playerOpen { decideLater(0.85) }
+            return
+        }
+        unheldSince = nil
+        if want.holding, told != item { tell(item) }
+        if failedURL == want.link.url || making == want.link.url { return }
+        let since = CACurrentMediaTime() - openedAt
+        if playerOpen, since < Self.motion {
+            decideLater(Self.motion - since + 0.02)
+            return
+        }
+        start(want.link, holding: want.holding, item: item, core: core, playing: p)
+    }
+
+    private func decideLater(_ seconds: Double) {
+        later?.cancel()
+        later = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled else { return }
+            self?.decide()
+        }
+    }
+
+    private func start(_ link: PictureLink, holding: Bool, item: String, core: Needle, playing p: Playback?) {
+        let key = key(p?.current) ?? (p?.current?.id ?? "")
+        var events = PictureEngine.Events()
+        events.firstFrame = { [weak self] _ in
+            guard let self else { return }
+            self.shown.frame = true
+            if !holding { self.tell(item) }
+        }
+        events.size = { [weak self] w, h in
+            guard let self, self.shown.width != w || self.shown.height != h else { return }
+            self.shown.width = w
+            self.shown.height = h
+        }
+        events.placed = { [weak self] at in
+            guard let self, self.shown.placed != at else { return }
+            self.shown.placed = at
+        }
+        events.failed = { [weak self] line, noDecoder in
+            guard let self else { return }
+            self.failedURL = link.url
+            self.shown.failure = line
+            self.tell(item)
+            self.stop(keepFailure: true)
+            Store.shared.notify(line)
+            if noDecoder { self.noDecoder() }
+        }
+        making = link.url
+        failedURL = nil
+        shown = Shown(url: nil, width: link.width > 0 ? Int(link.width) : 16, height: link.height > 0 ? Int(link.height) : 9)
+        if told != item, !holding { Task.detached { core.pictureState(ready: false) } }
+        let screen = NSScreen.main.map { CGSize(width: $0.frame.width * $0.backingScaleFactor, height: $0.frame.height * $0.backingScaleFactor) }
+            ?? CGSize(width: 1920, height: 1080)
+        Task { [weak self] in
+            let parts = await Task.detached(priority: .userInitiated) { PictureEngine.parts(link: link, core: core, screen: screen) }.value
+            guard let self else { return }
+            self.making = nil
+            guard self.foreground, !self.views.isEmpty, self.engine == nil,
+                  self.wanted(self.playback)?.link.url == link.url else {
+                parts.loader.close()
+                self.decide()
+                return
+            }
+            let started = PictureEngine(link: link, parts: parts, events: events)
+            started.holding = self.wanted(self.playback)?.holding ?? holding
+            self.engine = started
+            self.engineKey = key
+            self.shown.url = link.url
+            for view in self.views { view.show(started.player) }
+            started.start(at: VideoClock.shared.heard())
+        }
+    }
+
+    private func letGo(after seconds: Double) {
+        guard leaving == nil else { return }
+        leaving = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard let self, !Task.isCancelled else { return }
+            self.leaving = nil
+            self.stop()
+            self.decide()
+        }
+    }
+
+    /// The engine stops now: its exact last frame is kept for when the picture comes back (a
+    /// paused video then shows the frame it was paused on, sharp).
+    private func stop(keepFailure: Bool = false) {
+        leaving?.cancel()
+        leaving = nil
+        guard let running = engine else { return }
+        let key = engineKey
+        if let frame = running.lastFrame(), let key {
+            Task { [weak self] in
+                if let image = await frame.value { self?.kept = (key, image) }
+            }
+        }
+        for view in views { view.show(nil) }
+        running.release()
+        engine = nil
+        engineKey = nil
+        let failure = keepFailure ? shown.failure : nil
+        shown = Shown(failure: failure)
+    }
+
+    private func tell(_ item: String) {
+        told = item
+        guard let core else { return }
+        Task.detached { core.pictureState(ready: true) }
+    }
+}
+
+// MARK: - The output's delay
+
+/// The default output device's own delay (its latency, safety offset and buffer), told to the
+/// core so the picture is shown when its sound is heard; again when the device changes.
+enum OutputDelay {
+    nonisolated static func tell(_ core: Needle) {
+        guard let seconds = seconds(), seconds.isFinite, seconds >= 0, seconds < 1 else { return }
+        core.setOutputLatency(seconds: seconds)
+    }
+
+    nonisolated static func watch(_ core: Needle) {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                                                 mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, DispatchQueue.global(qos: .utility)) { _, _ in
+            tell(core)
+        }
+    }
+
+    nonisolated private static func seconds() -> Double? {
+        var device = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                                                 mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device) == noErr, device != 0 else { return nil }
+        func frames(_ selector: AudioObjectPropertySelector) -> UInt32 {
+            var value: UInt32 = 0
+            var size = UInt32(MemoryLayout<UInt32>.size)
+            var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioDevicePropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
+            return AudioObjectGetPropertyData(device, &address, 0, nil, &size, &value) == noErr ? value : 0
+        }
+        var rate: Float64 = 0
+        var rateSize = UInt32(MemoryLayout<Float64>.size)
+        var rateAddress = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyNominalSampleRate,
+                                                     mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        guard AudioObjectGetPropertyData(device, &rateAddress, 0, nil, &rateSize, &rate) == noErr, rate > 0 else { return nil }
+        let total = frames(kAudioDevicePropertyLatency) + frames(kAudioDevicePropertySafetyOffset) + frames(kAudioDevicePropertyBufferFrameSize)
+        return Double(total) / rate
+    }
+}
+
+// MARK: - The picture's place on screen
+
+/// A place on screen for the picture: an `AVPlayerLayer` of the one engine's player, the whole
+/// frame in its own shape (never cropped, never stretched). See-through until a frame is drawn.
+final class PictureView: NSView {
+    private let playerLayer = AVPlayerLayer()
+    private var ready: NSKeyValueObservation?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        playerLayer.videoGravity = .resizeAspect
+        playerLayer.backgroundColor = .clear
+        // A layer-hosting view: the layer first, then `wantsLayer`.
+        layer = playerLayer
+        wantsLayer = true
+        setAccessibilityLabel("The video's picture")
+        setAccessibilityElement(true)
+        ready = playerLayer.observe(\.isReadyForDisplay, options: [.new]) { layer, _ in
+            guard layer.isReadyForDisplay else { return }
+            DispatchQueue.main.async { MainActor.assumeIsolated { VideoShow.shared.drawn() } }
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func show(_ player: AVPlayer?) {
+        guard playerLayer.player !== player else { return }
+        playerLayer.player = player
+    }
+}
+
+struct VideoLayer: NSViewRepresentable {
+    func makeNSView(context: Context) -> PictureView {
+        let view = PictureView()
+        VideoShow.shared.attach(view)
+        return view
+    }
+
+    func updateNSView(_ view: PictureView, context: Context) {}
+
+    static func dismantleNSView(_ view: PictureView, coordinator: ()) {
+        VideoShow.shared.detach(view)
+    }
+}
