@@ -428,6 +428,14 @@ impl VideoState {
             .is_some_and(|f| !f.into_video || shown || f.cover_still())
     }
 
+    /// Whether a frame of the video shows (not the still).
+    pub fn has_frame(&self) -> bool {
+        #[cfg(windows)]
+        return self.shown.is_some();
+        #[cfg(not(windows))]
+        false
+    }
+
     /// Whether a picture's reader runs now.
     pub fn running(&self) -> bool {
         #[cfg(windows)]
@@ -731,6 +739,15 @@ impl AppView {
                 }
                 break;
             }
+            // Paused: the frame of this place as soon as it is decoded, its time or not (the
+            // paused clock stands still, and the first frame after a start or a seek lies a
+            // little after it): a paused video holds its own frame, never the still.
+            if chosen.is_none()
+                && !self.playback.playing
+                && self.video.shown.as_ref().is_none_or(|(_, g)| *g < seek)
+            {
+                chosen = self.video.pending.pop_front();
+            }
             // Far behind the sound (a slow server, a late start): the decoder jumps to a little
             // ahead of it instead of showing every late frame; once in 4 s at most.
             if let Some(frame) = &chosen
@@ -774,6 +791,12 @@ impl AppView {
             let _ = window;
             (None, false)
         }
+    }
+
+    /// The playing video's shape (width over height): its frames', else its link's, else 16:9.
+    pub(super) fn video_aspect(&self) -> f32 {
+        let (vw, vh) = self.video.size.or(self.video.link_size).unwrap_or((16, 9));
+        vw as f32 / vh.max(1) as f32
     }
 
     /// The video's picture where the cover stands: letterboxed in `room_w` by `room_h` on the
@@ -852,7 +875,6 @@ impl AppView {
                 f.live
             ));
         }
-        let cover = fade.as_ref().and_then(|f| f.cover.clone());
         let still = fade
             .as_ref()
             .and_then(|f| Some((f.still.clone()?, super::motion::ease_out(f.t))));
@@ -884,15 +906,11 @@ impl AppView {
                     .h(px(h))
                     .rounded(px(radius))
             };
+            // The Video look never draws the song's cover: the still, then the frame.
             let mut out = vec![];
-            if let Some(path) = cover.clone() {
-                out.push(
-                    place(img(PathBuf::from(path)).object_fit(ObjectFit::Cover)).into_any_element(),
-                );
-            }
             if let Some((path, t)) = still.clone() {
                 out.push(
-                    place(img(PathBuf::from(path)).object_fit(ObjectFit::Cover))
+                    place(img(PathBuf::from(path)).object_fit(ObjectFit::Contain))
                         .opacity(t)
                         .into_any_element(),
                 );
@@ -905,7 +923,8 @@ impl AppView {
                 );
             } else if let Some(path) = waiting.clone() {
                 out.push(
-                    place(img(PathBuf::from(path)).object_fit(ObjectFit::Cover)).into_any_element(),
+                    place(img(PathBuf::from(path)).object_fit(ObjectFit::Contain))
+                        .into_any_element(),
                 );
             }
             out
@@ -917,35 +936,36 @@ impl AppView {
             .flex_shrink_0()
             .relative();
         let stage = if melt {
-            // Settings › Appearance › Immersive cover: round the whole frame, larger copies of
-            // it, each a little smaller and stronger (GPUI has no blur or masks), so it runs on
-            // past its edges and falls off smoothly to nothing; the frame sharp on top.
-            const COPIES: usize = 24;
-            let reach = w.max(h) * 0.2;
+            // Settings › Appearance › Immersive cover: no card; the frame melts at its foot
+            // into the plain backdrop (nested copies, each a little shorter and stronger: GPUI
+            // has no masks). No halo round it (copies of a sharp picture made rays).
+            const COPIES: usize = 40;
+            let foot = h * 0.22;
             let mut shown = 0f32;
             let mut stage = stage;
             for k in 0..COPIES {
                 let t = (k + 1) as f32 / COPIES as f32;
-                let target = 0.75 * t * t * (3. - 2. * t);
+                let target = t * t * (3. - 2. * t);
                 let alpha = if shown >= 1. {
                     0.
                 } else {
                     1. - (1. - target) / (1. - shown)
                 };
                 shown = target;
-                let out = reach * (1. - k as f32 / COPIES as f32);
+                let lift = foot * k as f32 / COPIES as f32;
                 stage = stage.child(
                     div()
                         .absolute()
-                        .top(px(-out))
-                        .left(px(-out))
-                        .w(px(w + 2. * out))
-                        .h(px(h + 2. * out))
+                        .top_0()
+                        .left_0()
+                        .w(px(w))
+                        .h(px(h - lift))
+                        .overflow_hidden()
                         .opacity(alpha.clamp(0., 1.))
-                        .children(layers(w + 2. * out, h + 2. * out)),
+                        .children(layers(w, h)),
                 );
             }
-            stage.children(layers(w, h))
+            stage
         } else {
             stage
                 .rounded(px(radius))

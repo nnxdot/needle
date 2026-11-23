@@ -44,6 +44,9 @@ const PLAY: f32 = 62.;
 #[derive(Default)]
 pub struct Options {
     loaded: bool,
+    /// The Video look's frame runs edge to edge from the window's top this frame (the small
+    /// line at the top would lie on it).
+    pub video_edge: std::cell::Cell<bool>,
     /// One of `PLAY_STYLES`; "" until read (Accent).
     pub play_style: String,
     /// The format pill between the times.
@@ -331,7 +334,8 @@ impl AppView {
             .current
             .clone()
             .or_else(|| self.last_item.as_ref().map(|(item, _)| item.clone()));
-        let on_picture = self.settings.immersive_cover && self.big_look() == "cover";
+        let on_picture = (self.settings.immersive_cover && self.big_look() == "cover")
+            || (self.big_look() == "video" && self.big_opts.video_edge.get());
         div()
             .flex_1()
             .h_full()

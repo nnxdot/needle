@@ -2303,6 +2303,134 @@ async fn live5_run(
     let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
 }
 
+/// A paused video (the owner's 2026-11-23 report): the frame it was paused on must show, in
+/// each state; pictures in a near square and a wide window, and the 954-wide shape playing.
+async fn paused_run(
+    view: &View,
+    cx: &mut AsyncWindowContext,
+    dir: &std::path::Path,
+    videos: &[catalogue::CatalogueVideo],
+) {
+    let Some(i) = videos.iter().position(|v| v.id == "v1") else {
+        log(dir, "no v1");
+        return;
+    };
+    let size = |w: f32, h: f32| gpui::size(gpui::px(w), gpui::px(h));
+    let frame = |v: &AppView| {
+        format!(
+            "frame {} running {} playing {} video {} at {:.2}",
+            v.video.has_frame(),
+            v.video.running(),
+            v.playback.playing,
+            v.playback
+                .current
+                .as_ref()
+                .is_some_and(|c| needle_core::video::is_video(&c.track)),
+            v.playback.position
+        )
+    };
+    let _ = view.update_in(cx, |v, window, cx| {
+        window.resize(size(1000., 960.));
+        v.settings.immersive_cover = true;
+        v.big_side = super::now_playing::Side::None;
+        v.play_videos(&videos[i..=i], 0, "From the test");
+        v.big = true;
+        cx.notify();
+    });
+    let _ = wait(view, cx, Duration::from_secs(15), |v, _| {
+        (v.video.frames_shown > 20).then_some(())
+    })
+    .await;
+    let pause = |view: &View, cx: &mut AsyncWindowContext| {
+        let _ = view.update(cx, |v, cx| {
+            if v.playback.playing {
+                v.toggle_playback(cx);
+            }
+        });
+    };
+    pause(view, cx);
+    sleep(cx, 1.5).await;
+    log(
+        dir,
+        format!(
+            "paused: {}",
+            view.update(cx, |v, _| frame(v)).unwrap_or_default()
+        ),
+    );
+    log(dir, "SHOT paused-square");
+    sleep(cx, 0.6).await;
+    // Seek while paused.
+    let _ = view.update(cx, |v, _| v.player.send(Command::Seek(12.)));
+    sleep(cx, 1.5).await;
+    log(
+        dir,
+        format!(
+            "paused, sought: {}",
+            view.update(cx, |v, _| frame(v)).unwrap_or_default()
+        ),
+    );
+    // Paused, to the song and back.
+    press(view, cx, dir, false).await;
+    sleep(cx, 2.).await;
+    press(view, cx, dir, true).await;
+    sleep(cx, 2.5).await;
+    log(
+        dir,
+        format!(
+            "paused, song and back: {}",
+            view.update(cx, |v, _| frame(v)).unwrap_or_default()
+        ),
+    );
+    // Paused, the big player closed and opened again.
+    let _ = view.update(cx, |v, cx| {
+        v.big = false;
+        cx.notify();
+    });
+    sleep(cx, 1.5).await;
+    let _ = view.update(cx, |v, cx| {
+        v.big = true;
+        cx.notify();
+    });
+    sleep(cx, 2.).await;
+    log(
+        dir,
+        format!(
+            "paused, opened again: {}",
+            view.update(cx, |v, _| frame(v)).unwrap_or_default()
+        ),
+    );
+    let _ = view.update_in(cx, |_, window, _| window.resize(size(1700., 800.)));
+    sleep(cx, 1.5).await;
+    log(dir, "SHOT paused-wide");
+    sleep(cx, 0.6).await;
+    // Playing, in the owner's window shape.
+    let _ = view.update_in(cx, |v, window, cx| {
+        window.resize(size(954., 735.));
+        v.toggle_playback(cx);
+    });
+    sleep(cx, 2.).await;
+    log(
+        dir,
+        format!(
+            "playing 954: {}",
+            view.update(cx, |v, _| frame(v)).unwrap_or_default()
+        ),
+    );
+    log(dir, "SHOT playing-954");
+    sleep(cx, 0.6).await;
+    // Ended.
+    let _ = view.update(cx, |v, _| v.player.send(Command::Seek(19.)));
+    sleep(cx, 3.).await;
+    log(
+        dir,
+        format!(
+            "ended: {}",
+            view.update(cx, |v, _| frame(v)).unwrap_or_default()
+        ),
+    );
+    let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
+}
+
 /// The Video look in four window shapes (the owner's A3), Immersive cover on: a picture of each.
 async fn shapes_run(
     view: &View,
@@ -3110,6 +3238,10 @@ async fn switch_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::P
     }
     if plan == "glance" {
         glance_run(view, cx, dir, &songs).await;
+        return;
+    }
+    if plan == "paused" {
+        paused_run(view, cx, dir, &videos).await;
         return;
     }
     if plan == "shapes" {
