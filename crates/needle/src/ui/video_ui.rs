@@ -503,7 +503,8 @@ impl AppView {
                 .get_json::<bool>(GLOW_KEY)
                 .ok()
                 .flatten()
-                .unwrap_or(false);
+                // On at the start; a listener who turned it off keeps that.
+                .unwrap_or(true);
             #[cfg(windows)]
             super::video_engine::GLOW.store(self.video.glow_on, Ordering::Relaxed);
         }
