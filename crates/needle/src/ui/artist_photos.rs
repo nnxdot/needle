@@ -174,6 +174,100 @@ pub fn take_answers(
     }
 }
 
+/// A photo this many pixels on its short side is sharp in every round artist picture (the
+/// Artists grid's tile at a display scale up to 2).
+const SHARP: u32 = 480;
+/// The most a square cut of a wide picture keeps (the tiles' copies are made from it).
+const CUT: u32 = 1024;
+
+/// The picture for an artist's round tiles, from what is kept (nothing is downloaded): the
+/// listener's own photo; else the listener's own wide picture, cut square; else the kept
+/// photo when it is sharp; else the kept wide picture (the one their page shows) cut square
+/// when it is larger than the photo; else the photo as it is. A wide picture is cut square
+/// round the middle of its upper part, where faces are, and scaled down, never up.
+/// Also whether the artist's folders were not looked in lately.
+pub fn tile_photo(library: &needle_core::database::Library, name: &str) -> (Option<String>, bool) {
+    use needle_core::media::pictures::{self, ArtistPicture};
+    let text = |p: std::path::PathBuf| Some(p.to_string_lossy().into_owned());
+    if let Some(own) = pictures::own_picture(library, name, ArtistPicture::Photo) {
+        return (text(own), false);
+    }
+    let saved = pictures::saved_photo(library, name);
+    if let Some(own) = pictures::own_picture(library, name, ArtistPicture::Banner)
+        && let Some(cut) = square_cut(library, &own)
+    {
+        return (text(cut), saved.folder_unknown);
+    }
+    let short = |path: &std::path::Path| {
+        image::ImageReader::open(path)
+            .ok()
+            .and_then(|r| r.with_guessed_format().ok())
+            .and_then(|r| r.into_dimensions().ok())
+            .map(|(w, h)| w.min(h))
+    };
+    let Some(photo) = saved.path else {
+        return (None, saved.folder_unknown);
+    };
+    let photo_side = short(&photo).unwrap_or(0);
+    if photo_side >= SHARP {
+        return (text(photo), saved.folder_unknown);
+    }
+    // A small photo: the wide picture their page shows, when one is kept and larger.
+    let wide = needle_core::media::artist_banner(library, name, false)
+        .ok()
+        .flatten()
+        .filter(|w| short(w).is_some_and(|side| side > photo_side + photo_side / 4));
+    match wide.and_then(|w| square_cut(library, &w)) {
+        Some(cut) => (text(cut), saved.folder_unknown),
+        None => (text(photo), saved.folder_unknown),
+    }
+}
+
+/// A square cut of `path` (made once and kept, named by the picture and its time): the
+/// middle of a wide picture's upper part, or the upper middle of a tall one, at most `CUT`
+/// pixels across.
+fn square_cut(
+    library: &needle_core::database::Library,
+    path: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    use std::hash::{Hash, Hasher};
+    let stamp = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut hasher);
+    stamp.hash(&mut hasher);
+    let dir = library.directory.join("artwork").join("artist-tiles");
+    let out = dir.join(format!("{:016x}.jpg", hasher.finish()));
+    if out.is_file() {
+        return Some(out);
+    }
+    let picture = image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .decode()
+        .ok()?;
+    let (w, h) = (picture.width(), picture.height());
+    let side = w.min(h);
+    let (x, y) = if w >= h {
+        ((w - side) / 2, 0)
+    } else {
+        (0, ((h - side) as f32 * 0.15) as u32)
+    };
+    let cut = picture.crop_imm(x, y, side, side);
+    let cut = if side > CUT {
+        cut.resize_exact(CUT, CUT, image::imageops::FilterType::Lanczos3)
+    } else {
+        cut
+    };
+    std::fs::create_dir_all(&dir).ok()?;
+    let file = std::fs::File::create(&out).ok()?;
+    let mut writer = std::io::BufWriter::new(file);
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut writer, 90)
+        .encode_image(&cut.to_rgb8())
+        .ok()?;
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Answers, PhotoLoader, take_answers};
