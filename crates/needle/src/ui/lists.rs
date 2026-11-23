@@ -36,6 +36,11 @@ pub struct Capsules {
 #[derive(Default)]
 pub struct Measure {
     pub list: Rc<std::cell::Cell<(f32, f32)>>,
+    /// The title's least width in the rows: its need (the rows scroll sideways before the
+    /// title is cut).
+    pub title_min: std::cell::Cell<f32>,
+    /// The crate's free height, as last drawn.
+    pub crate_high: Rc<std::cell::Cell<f32>>,
     pub wide: std::cell::Cell<Option<f32>>,
     pub empty: RefCell<Option<EmptyColumns>>,
 }

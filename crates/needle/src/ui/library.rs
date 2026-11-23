@@ -1291,7 +1291,8 @@ impl AppView {
                     .map_or(0., |s| f32::from(s.contents.width)),
             )
         };
-        let wide = (drawn_w > 0. && laid > drawn_w + 0.5).then_some(laid);
+        // Truly wider than the card (not a pixel of rounding): only then the bar.
+        let wide = (drawn_w > 0. && laid > drawn_w + 2.).then_some(laid);
         if m.wide.get() != wide {
             m.wide.set(wide);
             _window.request_animation_frame();
@@ -1363,7 +1364,7 @@ impl AppView {
             .child(
                 div()
                     .flex_1()
-                    .min_w(px(super::columns::TITLE_LEAST))
+                    .min_w(px(self.list_measure.title_min.get().max(super::columns::TITLE_LEAST)))
                     .flex()
                     .gap_1()
                     .child(self.sort_label("sort-title", "Title", "title", cx))
@@ -1649,7 +1650,7 @@ impl AppView {
             .child(
                 div()
                     .flex_1()
-                    .min_w(px(super::columns::TITLE_LEAST))
+                    .min_w(px(self.list_measure.title_min.get().max(super::columns::TITLE_LEAST)))
                     .overflow_hidden()
                     .flex()
                     .flex_col()
@@ -2037,9 +2038,11 @@ impl AppView {
     pub(super) fn artist_photo(&self, name: &str, size: f32, cx: &App) -> AnyElement {
         let p = pal(cx);
         if let Some(Some(path)) = self.artist_images.get(name) {
-            // The picture is cut to its circle, whatever its shape; a small copy of a large
-            // one, and a plain circle for the moment it is being made.
-            let Some(file) = super::thumbs::for_size(path, size) else {
+            // The picture is cut to its circle, whatever its shape: a square copy of its middle
+            // at the circle's real pixel size (a copy fitted by its long side left a wide
+            // photo too short for the circle, then scaled up: soft), and a plain circle for
+            // the moment it is being made.
+            let Some(file) = super::thumbs::for_square(path, size) else {
                 return div()
                     .size(px(size))
                     .flex_shrink_0()

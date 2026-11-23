@@ -135,6 +135,9 @@ const FIXED: f32 = super::lists::CARD_INSET * 2.
     + 12. * 5.;
 /// The title always keeps at least this much room.
 const TITLE_ROOM: f32 = 200.;
+/// The keys of the title's need in `column_needs`: on one line (compact rows), on two.
+const TITLE_ONE: &str = "(title on one line)";
+const TITLE_TWO: &str = "(title on two lines)";
 
 /// The fixed parts of a row; an album's rows have no cover.
 fn fixed(album_view: bool) -> f32 {
@@ -252,6 +255,17 @@ impl AppView {
                 needs.insert(k.to_string(), longest);
             }
         }
+        // The title's own need: on one line in compact rows (its name, then the artist with
+        // the source's mark), else the longer of its two lines.
+        let (mut one, mut two) = (0f32, 0f32);
+        for t in &self.tracks {
+            let name = t.title.chars().count() as f32 * 7.4;
+            let artist = t.display_artist().chars().count() as f32 * 6.5 + 16.;
+            one = one.max(name + 8. + artist);
+            two = two.max(name.max(artist));
+        }
+        needs.insert(TITLE_ONE.into(), one + 6.);
+        needs.insert(TITLE_TWO.into(), two + 6.);
         *self.list_measure.empty.borrow_mut() = Some((key, needs.clone()));
         needs
     }
@@ -296,7 +310,17 @@ impl AppView {
         let room = |cols: &[ColumnSetting]| {
             width - fixed - cols.iter().map(|c| c.width + 12.).sum::<f32>()
         };
-        let deficit = TITLE_ROOM - room(&columns);
+        // The title's need comes first: the text columns give way to it (down to 100 px),
+        // and only then does the title go below its need (to its least, then the rows scroll
+        // sideways).
+        let compact = self.list_row_height() < 50.;
+        let title_need = needs
+            .get(if compact { TITLE_ONE } else { TITLE_TWO })
+            .copied()
+            .unwrap_or(TITLE_ROOM)
+            .clamp(TITLE_ROOM, 460.);
+        self.list_measure.title_min.set(title_need);
+        let deficit = title_need - room(&columns);
         if deficit > 0. {
             let text = ["album", "album_artist", "genre"];
             let least = |c: &ColumnSetting| name_width(&c.key).max(100.);
@@ -312,6 +336,18 @@ impl AppView {
                     .filter(|c| text.contains(&c.key.as_str()) && !by_hand(c))
                 {
                     c.width -= (c.width - least(c)).max(0.) * share;
+                }
+            }
+        } else {
+            // Room beyond the title's need: first to the columns their cap cut short (up to
+            // their longest value, 480 px at most), then the title takes the rest.
+            let mut extra = -deficit;
+            for c in columns.iter_mut().filter(|c| !by_hand(c) && c.key != "rating") {
+                let need = needs.get(&c.key).copied().unwrap_or(0.).min(480.);
+                if need > c.width && extra > 0. {
+                    let more = (need - c.width).min(extra);
+                    c.width += more;
+                    extra -= more;
                 }
             }
         }

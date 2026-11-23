@@ -3536,64 +3536,32 @@ async fn replay_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::P
 /// look). Nothing plays.
 async fn list_pages_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::Path) {
     let shot = |name: &str| log(dir, format!("SHOT {name}"));
-    // Songs with many columns (some empty in every row), a narrower window, scrolled to
-    // the end.
+    // The crate at a short window.
     let _ = view.update_in(cx, |v, window, cx| {
-        window.resize(gpui::size(gpui::px(1100.), gpui::px(760.)));
-        v.settings.columns = [
-            "album_artist",
-            "album",
-            "genre",
-            "year",
-            "quality",
-            "bitrate",
-            "sample_rate",
-            "bpm",
-            "plays",
-            "last_played",
-            "time",
-        ]
-        .iter()
-        .map(|k| needle_core::model::ColumnSetting {
-            key: k.to_string(),
-            width: super::columns::COLUMNS
-                .iter()
-                .find(|c| c.0 == *k)
-                .map_or(80., |c| c.3),
-        })
-        .collect();
+        window.resize(gpui::size(gpui::px(1100.), gpui::px(600.)));
+        v.albums_crate = true;
+        v.navigate(Page::Albums, window, cx);
+    });
+    sleep(cx, 3.).await;
+    shot("44-crate-short");
+    sleep(cx, 0.4).await;
+    // Compact rows with many columns.
+    let _ = view.update_in(cx, |v, window, cx| {
+        window.resize(gpui::size(gpui::px(1280.), gpui::px(820.)));
+        v.settings.layout.row_height = 36.;
+        v.settings.columns = ["album", "quality", "plays", "last_played", "added", "rating", "time"]
+            .iter()
+            .map(|k| needle_core::model::ColumnSetting {
+                key: k.to_string(),
+                width: super::columns::COLUMNS
+                    .iter()
+                    .find(|c| c.0 == *k)
+                    .map_or(80., |c| c.3),
+            })
+            .collect();
         v.navigate(Page::Songs, window, cx);
     });
-    sleep(cx, 2.5).await;
-    let _ = view.update_in(cx, |v, window, cx| {
-        v.search.update(cx, |s, cx| s.set_value("Mara", window, cx));
-        v.refresh(cx);
-    });
-    sleep(cx, 2.).await;
-    shot("39-songs-columns");
-    sleep(cx, 0.4).await;
-    let _ = view.update(cx, |v, cx| {
-        v.list_scroll
-            .0
-            .borrow()
-            .base_handle
-            .set_offset(gpui::point(gpui::px(0.), gpui::px(-5000.)));
-        cx.notify();
-    });
-    sleep(cx, 1.).await;
-    shot("39-songs-scrolled-end");
-    sleep(cx, 0.4).await;
-    let _ = view.update_in(cx, |v, window, cx| {
-        v.search.update(cx, |s, cx| s.set_value("", window, cx));
-        v.refresh(cx);
-        window.resize(gpui::size(gpui::px(1280.), gpui::px(820.)));
-        v.open_playlist_editor(None, vec![], None, window, cx);
-        if let Some(editor) = v.editor.as_mut() {
-            editor.set_smart(true);
-        }
-        v.editor_changed_now(cx);
-    });
-    sleep(cx, 2.).await;
-    shot("39-smart-playlist");
+    sleep(cx, 3.).await;
+    shot("44-songs-compact");
     sleep(cx, 0.4).await;
 }
