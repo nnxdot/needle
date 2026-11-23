@@ -71,6 +71,48 @@ const TAIL_ROOM: usize = 128 * 1024;
 const AHEAD_READERS: usize = 2;
 /// Requests for picture parts since the app started (for the test run's count).
 pub static REQUESTS: AtomicU64 = AtomicU64::new(0);
+/// The speed the picture's parts came at, bytes a second (0: not measured yet), smoothed over
+/// the last parts: for Auto's pick (DESIGN part 19, `video_quality::set_view`).
+static SPEED: AtomicU64 = AtomicU64::new(0);
+/// Answers smaller than this say more of the server's wait than of the line: not measured.
+const MEASURED_FROM: usize = 256 * 1024;
+
+/// The measured speed of the picture's parts, bytes a second (0: not measured yet).
+pub fn measured_speed() -> u64 {
+    SPEED.load(Ordering::Relaxed)
+}
+
+fn measure(bytes: usize, took: Duration) {
+    if bytes < MEASURED_FROM || took.is_zero() {
+        return;
+    }
+    let now = (bytes as f64 / took.as_secs_f64()) as u64;
+    let before = SPEED.load(Ordering::Relaxed);
+    SPEED.store(
+        if before == 0 {
+            now
+        } else {
+            (before * 3 + now) / 4
+        },
+        Ordering::Relaxed,
+    );
+}
+
+/// A picture's height as its choice names it (a standing video counts its shorter side; the
+/// core's own rule), 0 when the link does not say.
+pub fn lines_of(link: &PictureLink) -> u32 {
+    if link.width > 0 && link.height > 0 {
+        link.width.min(link.height)
+    } else {
+        link.height
+    }
+}
+
+/// The key a picture's parts are kept under: the video and its height (another height of the
+/// same video is another file, DESIGN part 19).
+pub fn parts_key(id: &str, link: &PictureLink) -> String {
+    format!("{id}#{}", lines_of(link))
+}
 /// Parts read ahead of the one Media Foundation asks for.
 const AHEAD: u64 = 1;
 /// Decoded frames waiting for their time.
@@ -963,6 +1005,9 @@ impl Ranged {
                 answer.len() as u64,
                 asked_at,
             );
+            if !broke {
+                measure(answer.len(), asked_at.elapsed());
+            }
             needle_core::request_cap::note(&format!(
                 "   picture answer: type {kind}, content-range total {}",
                 total.map_or("none".to_string(), |t| t.to_string())

@@ -93,8 +93,25 @@ impl AppView {
         cx.notify();
     }
 
+    /// The choices of the playing video's quality (the big player's More › Video quality).
+    pub(super) fn open_quality_menu(
+        &mut self,
+        track: needle_core::model::Track,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_playing_menu(track, position, cx);
+        if let Some(menu) = self.menu.as_mut() {
+            menu.sub = Some("video-quality");
+        }
+    }
+
     /// Entries for the playing song: what makes sense for one song that is already playing.
     fn playing_entries(&self, track: needle_core::model::Track, sub: Option<&str>) -> Vec<Entry> {
+        // The big player's More › Video quality (DESIGN part 19).
+        if sub == Some("video-quality") {
+            return self.quality_entries(&track);
+        }
         if sub == Some("playlists") {
             return self
                 .playlists

@@ -898,6 +898,37 @@ impl AppView {
             })
             .detach();
         }
+        // The test run of video quality (DESIGN part 19), test builds only (NEEDLE_SHOW_QUALITY):
+        // the big player's More at 7 s, its Video quality choices at 11 s, and the choice 480
+        // at 15 s (a change of picture while the video plays).
+        if std::env::var_os("NEEDLE_SHOW_QUALITY").is_some() {
+            cx.spawn_in(window, async move |view, cx| {
+                cx.background_executor().timer(Duration::from_secs(7)).await;
+                let _ = view.update(cx, |v, cx| {
+                    v.toggle_big_more(true);
+                    cx.notify();
+                });
+                cx.background_executor().timer(Duration::from_secs(4)).await;
+                let _ = view.update_in(cx, |v, window, cx| {
+                    v.close_big_more();
+                    if let Some(track) = v.playing_video().cloned() {
+                        let width = window.viewport_size().width;
+                        v.open_quality_menu(
+                            track,
+                            gpui::point(width - gpui::px(420.), gpui::px(300.)),
+                            cx,
+                        );
+                    }
+                });
+                cx.background_executor().timer(Duration::from_secs(4)).await;
+                let _ = view.update(cx, |v, cx| {
+                    v.menu = None;
+                    let _ = needle_core::video_quality::set_choice(&v.library, 480);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         if std::env::var_os("NEEDLE_BENCH").is_none() {
             return;
         }
