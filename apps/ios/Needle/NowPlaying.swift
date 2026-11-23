@@ -367,7 +367,9 @@ struct NowPlayingView: View {
                 .frame(width: leftWidth)
                 ScrollView(.vertical) {
                     VStack(spacing: 0) {
-                        Spacer(minLength: short ? 50 : 60)
+                        // Under the top buttons' row (50, it takes presses across its width) the
+                        // chip's 40 (P8): at least 90 above the title, always.
+                        Spacer(minLength: 90)
                         panel(song, compact: short, centred: false, withPill: false)
                             .frame(maxWidth: 560)
                         Spacer(minLength: short ? 8 : 24)
@@ -429,8 +431,10 @@ struct NowPlayingView: View {
             // and the frame is as wide as the room, else a card (PORT-1123 A2).
             // An iPhone held upright: the immersive cover's room, filled (PORT-1123 P6); an iPad
             // keeps P2 / P3.
-            VideoStage(song: song, seed: seed, lift: store.app.immersiveCover ? safeTop + 50 : nil,
-                       fillRoom: store.app.immersiveCover && !WideReader.isPad)
+            let fillRoom = store.app.immersiveCover && !WideReader.isPad
+            VideoStage(song: song, seed: seed, lift: store.app.immersiveCover ? safeTop + 50 : nil, fillRoom: fillRoom)
+                // A card leaves the chip's room at its foot (P8); the filled room melts there.
+                .padding(.bottom, fillRoom ? 0 : Self.chipRoom)
                 .contentShape(.rect)
                 .offset(x: swipe)
                 .gesture(store.app.swipeCover ? skipDrag : nil)
@@ -455,8 +459,17 @@ struct NowPlayingView: View {
                 }
                 .frame(width: g.size.width, height: g.size.height)
             }
+            // The chip's room at the card's foot (P8), for every item and look.
+            .padding(.bottom, Self.chipRoom)
         }
     }
+
+    /// The "Video" chip's room (PORT-1123 P8): it needs 4 + 28 + 8 = 40 points over the title. A
+    /// card in a phone's layout is centred in its room with at least 12 under it; these 28 make
+    /// 40, always there (with or without another version, in Song and in Video), so nothing moves
+    /// when the chip comes or goes. An edge-to-edge picture keeps its room: the chip lies over its
+    /// soft foot.
+    static let chipRoom: CGFloat = 28
 
     /// The lyrics in the cover's place: the song small at the top, the words under it.
     private func lyricsInCoverPlace(_ song: Song?, seed: String) -> some View {
