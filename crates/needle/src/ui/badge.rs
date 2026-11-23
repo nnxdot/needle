@@ -25,27 +25,18 @@ impl Badge {
     }
 }
 
-/// The badge's level for a song: a lossless format above 48 kHz is Hi-Res Lossless, up to
-/// 48 kHz Lossless, anything else its format's name. None when the format is not known.
-/// The core gives this level itself soon (branch `streaming-batch-c`): then this body becomes
-/// one line, the core's value.
+/// The badge's level for a song, from the core's one rule (`Track::quality_level`): a lossless
+/// format above 48 kHz is Hi-Res Lossless, up to 48 kHz Lossless, anything else its format's
+/// name. None when the format is not known.
 pub fn level(track: &Track) -> Option<Badge> {
-    const LOSSLESS: [&str; 13] = [
-        "FLAC", "ALAC", "WAV", "WAVE", "AIFF", "AIF", "APE", "WV", "WAVPACK", "DSF", "DFF", "DSD",
-        "TTA",
-    ];
     let format = track.format.trim();
     if format.is_empty() {
         return None;
     }
-    Some(if LOSSLESS.contains(&format.to_uppercase().as_str()) {
-        if track.sample_rate > 48_000 {
-            Badge::HiRes
-        } else {
-            Badge::Lossless
-        }
-    } else {
-        Badge::Lossy(format.to_string())
+    Some(match track.quality_level() {
+        "hi-res-lossless" => Badge::HiRes,
+        "lossless" => Badge::Lossless,
+        _ => Badge::Lossy(format.to_string()),
     })
 }
 
@@ -72,8 +63,6 @@ pub fn content(level: &Badge, size: f32, color: Hsla) -> Div {
 
 /// The badge for a song, with its hover text (the exact format). `id` must be unique in its
 /// window (for example `("row-badge", index)`). None when the song's format is not known.
-// Called by the big player (helper A) and the list rows (helper D).
-#[allow(dead_code)]
 pub fn quality_badge(
     id: impl Into<ElementId>,
     track: &Track,
