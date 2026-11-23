@@ -929,7 +929,26 @@ pub fn seen_video(source: &str, id: &str) -> Option<CatalogueVideo> {
         .cloned()
 }
 
-/// Asks a source for one song's own data (`song(id)`): the plugin host sets it.
+/// The version of the plugin behind each source, by source id (the plugin host keeps it).
+static VERSIONS: RwLock<Option<HashMap<String, String>>> = RwLock::new(None);
+
+/// Keep the plugins' versions (the plugin host, whenever its plugins change).
+pub fn set_source_versions(versions: impl IntoIterator<Item = (String, String)>) {
+    *VERSIONS.write().unwrap_or_else(|e| e.into_inner()) = Some(versions.into_iter().collect());
+}
+
+/// The version of the plugin behind a source now, when it is known.
+pub fn source_version(source: &str) -> Option<String> {
+    VERSIONS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()?
+        .get(source)
+        .cloned()
+}
+
+/// Asks a source for one song's own data (`song(id)`): the plugin host sets it. `None` when
+/// it could not answer now (or the source has no music videos).
 pub type SongFinder = dyn Fn(&str, &str) -> Option<CatalogueSong> + Send + Sync;
 static SONG_FINDER: RwLock<Option<Arc<SongFinder>>> = RwLock::new(None);
 

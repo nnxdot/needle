@@ -326,6 +326,8 @@ pub fn other_version(track: &Track) -> Option<Track> {
             track.title.clone()
         },
         looked_up: false,
+        looked_up_at: 0,
+        looked_up_by: String::new(),
         // To a video: its song's cover is this one's.
         song_cover: if video {
             String::new()

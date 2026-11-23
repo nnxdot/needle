@@ -5,21 +5,65 @@
 //! row's own data, and nothing that writes the row again strips it (`CatalogueIds::merge`:
 //! "Add to library" again from a list without it, a source's sync, "Refresh everything").
 //!
-//! A row made before that, or from a list that did not carry the video: when it plays, what the
-//! source's lists gave lately is used, else the source is asked once for the song
-//! (`song(id)`, on a helper thread; not while it said to try again later). What it answers is
-//! put on the playing item, its copies in the queue, and the row (marked `looked_up`, so a song
-//! with no video is not asked again), and the switch shows a moment later.
+//! A row made before that, or from a list that did not carry the video: what the source's
+//! lists gave lately is used, else the source is asked for the song (`song(id)`, on a helper
+//! thread, first in the plugin's line). This is done for the playing song and the next one in
+//! the queue (never more), so the next song's switch is there at its start:
+//! - a request that fails is tried again after 5, 20 and 60 s, and again at the song's next
+//!   start;
+//! - while the source rests, nothing is asked; when the rest ends and the song still plays (or
+//!   is still next), it is asked then;
+//! - an answer is put on the playing item, its copies in the queue, and the row (marked
+//!   `looked_up`, with when and by which plugin version). An answer of "no video" is kept
+//!   [`NO_VIDEO_KEPT`], or until the plugin's version changes; then the song is asked again
+//!   when it plays. One kept before these marks were kept is asked again once.
 use super::*;
 use crate::model::CatalogueIds;
 use crate::video;
 
+/// How long an answer of "no music video" is kept before the song is asked again: a source's
+/// own answer can change (a video comes out, the plugin learns more), and asking a playing song
+/// again every few days costs one request.
+pub(crate) const NO_VIDEO_KEPT: i64 = 3 * 24 * 60 * 60;
+/// The waits before a failed request is tried again (one start of the song).
+const PAIR_WAITS: [Duration; 3] = [
+    Duration::from_secs(5),
+    Duration::from_secs(20),
+    Duration::from_secs(60),
+];
+
+/// One song's request for its pair in this run.
+struct Asking {
+    /// Requests made since the song's last start.
+    tries: usize,
+    /// Not asked before this.
+    next_at: Instant,
+    /// A request is under way.
+    in_flight: bool,
+}
+
+/// What a request for a pair gave.
+enum Outcome {
+    Found(String, CatalogueIds),
+    Failed(String),
+}
+
 #[derive(Default)]
 pub(super) struct RowsRun {
-    /// Songs asked of their source since the start (one request a song).
-    pub(super) asked: std::collections::HashSet<String>,
-    /// What came back, by library id, for the tick to put in place.
-    found: Arc<Mutex<Vec<(String, CatalogueIds)>>>,
+    /// Songs asked of their source in this run, by library id.
+    asking: HashMap<String, Asking>,
+    /// What the source answered in this run, by library id: put on a copy of the song that
+    /// does not have it yet (a song starts from the copy made when it was queued) with no new
+    /// request.
+    answers: HashMap<String, CatalogueIds>,
+    /// What came back, for the tick to put in place.
+    found: Arc<Mutex<Vec<Outcome>>>,
+    /// Tests: every source's plugin version.
+    #[cfg(test)]
+    pub(super) version: Option<String>,
+    /// Tests: the wait before each new try.
+    #[cfg(test)]
+    pub(super) wait: Option<Duration>,
 }
 
 /// What a source's song says of its own ids.
@@ -30,35 +74,132 @@ fn ids_of(song: &crate::catalogue::CatalogueSong) -> CatalogueIds {
         video_id: song.video_id.clone(),
         other_length: song.video_duration,
         web_url: crate::catalogue::web_url(&song.web_url),
+        other_picture: song.video_cover.clone(),
         ..Default::default()
     }
 }
 
+/// Whether a kept answer of "no music video" is too old to trust: kept before the time was
+/// kept, longer ago than [`NO_VIDEO_KEPT`], or by another version of the plugin.
+pub(crate) fn no_video_is_old(ids: &CatalogueIds, version: Option<&str>, now: i64) -> bool {
+    ids.looked_up_at <= 0
+        || now - ids.looked_up_at > NO_VIDEO_KEPT
+        || now < ids.looked_up_at
+        || version.is_some_and(|v| !ids.looked_up_by.is_empty() && ids.looked_up_by != v)
+}
+
 impl Worker {
-    /// A song started: when it is a source's song with no pair known yet, find it.
-    pub(super) fn find_pair(&mut self, track: &Track) {
+    /// The version of the plugin behind a source now (tests: their own).
+    fn source_version(&self, source: &str) -> Option<String> {
+        #[cfg(test)]
+        if self.rows.version.is_some() {
+            return self.rows.version.clone();
+        }
+        crate::catalogue::source_version(source)
+    }
+
+    /// The source and id to ask for a song's pair, when it needs one: a source's song with no
+    /// video known, never asked, or with a "no video" answer that got old.
+    fn pair_wanted(&self, track: &Track) -> Option<(String, String)> {
         if video::is_video(track) || !crate::catalogue::is_catalogue_track(track) {
-            return;
+            return None;
         }
         let ids = track.catalogue.clone().unwrap_or_default();
-        if !ids.video_id.is_empty() || ids.looked_up {
-            return;
+        if !ids.video_id.is_empty() {
+            return None;
         }
-        let Some((source, id)) = track.source().map(|(s, i)| (s.to_string(), i)) else {
+        let (source, id) = track.source().map(|(s, i)| (s.to_string(), i))?;
+        if ids.looked_up
+            && !no_video_is_old(
+                &ids,
+                self.source_version(&source).as_deref(),
+                chrono::Utc::now().timestamp(),
+            )
+        {
+            return None;
+        }
+        Some((source, id))
+    }
+
+    /// A song started: its pair, and the next song's, are found (see the module's notes). A
+    /// song whose tries were all used is tried again from its new start.
+    pub(super) fn find_pair(&mut self, track: &Track) {
+        if let Some(asking) = self.rows.asking.get_mut(&track.id)
+            && !asking.in_flight
+            && asking.tries > PAIR_WAITS.len()
+        {
+            asking.tries = 0;
+            asking.next_at = Instant::now();
+        }
+        self.pairs_due();
+    }
+
+    /// Ask for the pairs that are due: the playing song's and the next one's (already given to
+    /// the output for a gapless start, or still waiting).
+    pub(super) fn pairs_due(&mut self) {
+        let mut tracks: Vec<Track> = vec![];
+        tracks.extend(self.queue.active.as_ref().map(|i| i.track.clone()));
+        let next = self.queue.staged.front().or(self.queue.pending.front());
+        tracks.extend(next.map(|i| i.track.clone()));
+        for track in tracks {
+            self.ask_pair(&track);
+        }
+    }
+
+    fn ask_pair(&mut self, track: &Track) {
+        let Some((source, id)) = self.pair_wanted(track) else {
             return;
         };
-        // What the source's lists gave lately: no request.
-        if let Some(seen) = crate::catalogue::seen_song(&source, &id)
-            && !seen.video_id.is_empty()
+        let now = Instant::now();
+        // Answered in this run (and still fresh): no request.
+        if let Some(answer) = self.rows.answers.get(&track.id)
+            && (!answer.video_id.is_empty()
+                || !no_video_is_old(
+                    answer,
+                    self.source_version(&source).as_deref(),
+                    chrono::Utc::now().timestamp(),
+                ))
         {
+            let answer = answer.clone();
             self.rows
                 .found
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .push((track.id.clone(), ids_of(&seen)));
+                .push(Outcome::Found(track.id.clone(), answer));
             return;
         }
-        if self.rows.asked.contains(&track.id) || crate::sources::resting(&source).is_some() {
+        // What the source's lists gave lately: no request.
+        if let Some(seen) = crate::catalogue::seen_song(&source, &id)
+            && !seen.video_id.is_empty()
+        {
+            if !self.rows.asking.get(&track.id).is_some_and(|a| a.in_flight) {
+                self.rows
+                    .found
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(Outcome::Found(track.id.clone(), ids_of(&seen)));
+                self.rows.asking.insert(
+                    track.id.clone(),
+                    Asking {
+                        tries: 0,
+                        next_at: now,
+                        in_flight: true,
+                    },
+                );
+            }
+            return;
+        }
+        let asking = self.rows.asking.entry(track.id.clone()).or_insert(Asking {
+            tries: 0,
+            next_at: now,
+            in_flight: false,
+        });
+        if asking.in_flight || asking.tries > PAIR_WAITS.len() || now < asking.next_at {
+            return;
+        }
+        // Resting: asked when the rest ends, if the song still plays or is next.
+        if let Some(rest) = crate::sources::resting(&source) {
+            asking.next_at = now + Duration::from_secs(rest.retry_after.unwrap_or(30).max(1));
             return;
         }
         #[cfg(test)]
@@ -72,29 +213,76 @@ impl Worker {
         let Some(finder) = finder else {
             return;
         };
-        self.rows.asked.insert(track.id.clone());
+        asking.in_flight = true;
+        asking.tries += 1;
+        let version = self.source_version(&source).unwrap_or_default();
         let (found, library_id) = (self.rows.found.clone(), track.id.clone());
         std::thread::spawn(move || {
-            if let Some(song) = finder(&source, &id) {
-                let mut ids = ids_of(&song);
-                // Answered: a song with no video is not asked again.
-                ids.looked_up = true;
-                found
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push((library_id, ids));
-            }
+            let started = Instant::now();
+            let outcome = match crate::plugins::first_in_line(|| finder(&source, &id)) {
+                Some(song) => {
+                    let mut ids = ids_of(&song);
+                    // Answered: a song with no video is not asked again for a while.
+                    ids.looked_up = true;
+                    ids.looked_up_at = chrono::Utc::now().timestamp();
+                    ids.looked_up_by = version;
+                    crate::logfile::info(&format!(
+                        "Pair of {source}:{id}: answered in {} ms, {}",
+                        started.elapsed().as_millis(),
+                        if ids.video_id.is_empty() {
+                            "no music video"
+                        } else {
+                            "a music video"
+                        }
+                    ));
+                    Outcome::Found(library_id, ids)
+                }
+                None => {
+                    crate::logfile::info(&format!(
+                        "Pair of {source}:{id}: no answer after {} ms",
+                        started.elapsed().as_millis()
+                    ));
+                    Outcome::Failed(library_id)
+                }
+            };
+            found
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(outcome);
         });
     }
 
-    /// Put a pair found on the playing item, its copies in the queue, and its row.
+    /// Put a pair found on the playing item, its copies in the queue, and its row; set a
+    /// failed request's next try; and ask for pairs that are due.
     pub(super) fn take_pairs(&mut self) {
-        let found: Vec<(String, CatalogueIds)> =
+        let found: Vec<Outcome> =
             std::mem::take(&mut *self.rows.found.lock().unwrap_or_else(|e| e.into_inner()));
-        if found.is_empty() {
-            return;
-        }
-        for (id, ids) in found {
+        let mut changed = false;
+        for outcome in found {
+            let (id, ids) = match outcome {
+                Outcome::Found(id, ids) => (id, ids),
+                Outcome::Failed(id) => {
+                    if let Some(asking) = self.rows.asking.get_mut(&id) {
+                        asking.in_flight = false;
+                        // After the last wait: not again before the song's next start.
+                        #[allow(unused_mut)]
+                        let mut wait = PAIR_WAITS
+                            .get(asking.tries.saturating_sub(1))
+                            .copied()
+                            .unwrap_or(Duration::from_secs(86_400));
+                        #[cfg(test)]
+                        if let Some(short) = self.rows.wait
+                            && asking.tries <= PAIR_WAITS.len()
+                        {
+                            wait = short;
+                        }
+                        asking.next_at = Instant::now() + wait;
+                    }
+                    continue;
+                }
+            };
+            self.rows.asking.remove(&id);
+            self.rows.answers.insert(id.clone(), ids.clone());
             let fill = |item: &mut QueueItem| {
                 if item.track.id == id {
                     item.track.catalogue =
@@ -109,9 +297,13 @@ impl Worker {
             self.queue.cycle.iter_mut().for_each(fill);
             self.queue.repeat_tail.iter_mut().for_each(fill);
             self.keep_on_row(&id, &ids);
+            changed = true;
         }
-        self.queue.touch();
-        self.clock.dirty = true;
+        if changed {
+            self.queue.touch();
+            self.clock.dirty = true;
+        }
+        self.pairs_due();
     }
 
     /// Keep what is known of a song's source on its library row, when it has one.
@@ -376,7 +568,7 @@ mod tests {
                 .is_some_and(|c| c.looked_up)
         });
         assert_eq!(asked.load(Ordering::SeqCst), 2);
-        s.rig.worker.rows.asked.clear();
+        s.rig.worker.rows = Default::default();
         let answered = row_of(&s, &plain.id);
         play(&mut s, answered);
         s.rig.worker.tick().unwrap();
@@ -385,22 +577,187 @@ mod tests {
             2,
             "not asked again after a restart"
         );
-        // A resting source is not asked.
-        let resting = catalogue::ItemSource {
-            id: "video-rows-resting".into(),
-            name: "Resting".into(),
-            mark: None,
-            kind: catalogue::SourceKind::Catalogue,
-        };
-        catalogue::describe_sources([resting.clone()]);
-        crate::sources::rest_for_tests("video-rows-resting", 600);
-        let mut rested = catalogue::song_track(&CatalogueSong {
-            source: resting,
-            ..song("48", false)
+    }
+
+    /// A finder that counts its requests and answers from `answer` (by song id and the
+    /// request's number; `None`: it could not answer now).
+    fn counting(
+        s: &mut super::super::video_run::tests::Setup,
+        answer: impl Fn(&str, usize) -> Option<CatalogueSong> + Send + Sync + 'static,
+    ) -> Arc<AtomicUsize> {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        s.rig.worker.clock.song_finder = Some(Arc::new(move |_: &str, id: &str| {
+            let n = count.fetch_add(1, Ordering::SeqCst) + 1;
+            answer(id, n)
+        }));
+        s.rig.worker.rows.wait = Some(Duration::from_millis(100));
+        asked
+    }
+
+    fn unpaired(n: &str) -> Track {
+        let mut track = catalogue::song_track(&song(n, false));
+        track.catalogue = None;
+        track
+    }
+
+    fn has_pair(w: &Worker) -> bool {
+        w.queue
+            .active
+            .as_ref()
+            .is_some_and(|i| video::other_version(&i.track).is_some())
+    }
+
+    fn tick_for(s: &mut super::super::video_run::tests::Setup, time: Duration) {
+        let until = Instant::now() + time;
+        while Instant::now() < until {
+            s.rig.worker.tick().unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// A request that fails is tried again after a wait (not dropped): the switch comes with
+    /// the answer. One that keeps failing stops after 4 tries, and is tried again at the
+    /// song's next start.
+    #[test]
+    fn a_failed_request_is_tried_again() {
+        let mut s = setup();
+        let asked = counting(&mut s, |id, n| {
+            (id == "s60" && n >= 3).then(|| song("60", true))
         });
-        rested.catalogue = None;
-        s.rig.worker.find_pair(&rested);
-        assert_eq!(asked.load(Ordering::SeqCst), 2, "resting: not asked");
+        play(&mut s, unpaired("60"));
+        s.rig.until("the pair after two failures", has_pair);
+        assert_eq!(asked.load(Ordering::SeqCst), 3);
+
+        let mut s = setup();
+        let asked = counting(&mut s, |_, _| None);
+        let never = unpaired("61");
+        play(&mut s, never.clone());
+        s.rig
+            .until("four tries", |_| asked.load(Ordering::SeqCst) == 4);
+        tick_for(&mut s, Duration::from_millis(600));
+        assert_eq!(asked.load(Ordering::SeqCst), 4, "not more in one start");
+        play(&mut s, never);
+        s.rig.until("tried again at the next start", |_| {
+            asked.load(Ordering::SeqCst) == 5
+        });
+    }
+
+    /// "No video" is an answer: not asked again while fresh (ticks, plays, a restart); asked
+    /// again when the plugin's version changed, when it is older than `NO_VIDEO_KEPT`, and once
+    /// for one kept before its time was kept.
+    #[test]
+    fn a_no_video_answer_is_kept_and_gets_old() {
+        let mut s = setup();
+        let asked = counting(&mut s, |id, _| {
+            Some(song(id.trim_start_matches('s'), false))
+        });
+        s.rig.worker.rows.version = Some("0.6.3".into());
+        let plain = unpaired("62");
+        s.rig.worker.library.upsert(&plain).unwrap();
+        play(&mut s, plain.clone());
+        let kept_by = |w: &Worker, version: &str| {
+            w.library
+                .track(&plain.id)
+                .ok()
+                .flatten()
+                .and_then(|t| t.catalogue)
+                .is_some_and(|c| c.looked_up && c.looked_up_by == version)
+        };
+        s.rig.until("answered", |w| kept_by(w, "0.6.3"));
+        assert!(row_of(&s, &plain.id).catalogue.unwrap().looked_up_at > 0);
+        tick_for(&mut s, Duration::from_millis(300));
+        // A restart.
+        s.rig.worker.rows = Default::default();
+        s.rig.worker.rows.version = Some("0.6.3".into());
+        let row = row_of(&s, &plain.id);
+        play(&mut s, row);
+        tick_for(&mut s, Duration::from_millis(300));
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "fresh: not asked again");
+        // Another version of the plugin.
+        s.rig.worker.rows.version = Some("0.6.4".into());
+        let row = row_of(&s, &plain.id);
+        play(&mut s, row);
+        s.rig
+            .until("asked of the new version", |w| kept_by(w, "0.6.4"));
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+        // Old (days later: another run).
+        s.rig.worker.rows = Default::default();
+        s.rig.worker.rows.version = Some("0.6.4".into());
+        s.rig.worker.rows.wait = Some(Duration::from_millis(100));
+        let mut row = row_of(&s, &plain.id);
+        row.catalogue.as_mut().unwrap().looked_up_at -= NO_VIDEO_KEPT + 60;
+        s.rig.worker.library.upsert(&row).unwrap();
+        play(&mut s, row);
+        s.rig
+            .until("asked when old", |_| asked.load(Ordering::SeqCst) == 3);
+        // Kept before the time was kept.
+        let mut old = unpaired("63");
+        old.catalogue = Some(CatalogueIds {
+            looked_up: true,
+            ..Default::default()
+        });
+        play(&mut s, old);
+        s.rig
+            .until("asked once", |_| asked.load(Ordering::SeqCst) == 4);
+        assert!(!no_video_is_old(
+            &CatalogueIds {
+                looked_up: true,
+                looked_up_at: 1_000_000,
+                looked_up_by: "1".into(),
+                ..Default::default()
+            },
+            Some("1"),
+            1_000_000 + NO_VIDEO_KEPT - 1
+        ));
+    }
+
+    /// While the source rests nothing is asked; when the rest ends and the song still plays, it
+    /// is asked then.
+    #[test]
+    fn a_rest_that_ends_asks_while_the_song_plays() {
+        let mut s = setup();
+        let asked = counting(&mut s, |id, _| Some(song(id.trim_start_matches('s'), true)));
+        crate::sources::rest_for_tests(SOURCE, 1);
+        play(&mut s, unpaired("64"));
+        tick_for(&mut s, Duration::from_millis(200));
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "resting: not asked");
+        s.rig.until("asked after the rest", has_pair);
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+    }
+
+    /// The next song's pair is asked ahead (one request), so its switch is there at its start;
+    /// never more than the next song.
+    #[test]
+    fn the_next_songs_pair_is_asked_ahead() {
+        let mut s = setup();
+        let asked = counting(&mut s, |id, _| Some(song(id.trim_start_matches('s'), true)));
+        let items: Vec<QueueItem> = ["65", "66", "67"]
+            .into_iter()
+            .map(|n| QueueItem {
+                track: unpaired(n),
+                reason: "Songs".into(),
+            })
+            .collect();
+        let (first, next) = (items[0].track.id.clone(), items[1].track.id.clone());
+        s.rig.run(Command::PlayAt(items, 0));
+        s.rig.until_active(&first);
+        s.rig.until("the next song's pair", |w| {
+            w.queue
+                .pending
+                .iter()
+                .chain(w.queue.staged.iter())
+                .any(|i| i.track.id == next && video::other_version(&i.track).is_some())
+        });
+        tick_for(&mut s, Duration::from_millis(200));
+        assert_eq!(
+            asked.load(Ordering::SeqCst),
+            2,
+            "this song and the next only"
+        );
+        s.rig.run(Command::Next);
+        s.rig.until_active(&next);
+        assert!(has_pair(&s.rig.worker), "there at its start");
     }
 
     /// What the source's lists gave lately gives an old row its pair with no request.
