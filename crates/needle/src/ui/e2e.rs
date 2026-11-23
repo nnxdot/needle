@@ -2484,6 +2484,13 @@ async fn glance_run(
     songs: &[CatalogueSong],
 ) {
     let step = |name: &str| format!("STEP {name}");
+    // `NEEDLE_E2E_TOP`: the player in the title bar.
+    if std::env::var_os("NEEDLE_E2E_TOP").is_some() {
+        let _ = view.update(cx, |v, cx| {
+            v.settings.layout.player_on_top = true;
+            cx.notify();
+        });
+    }
     // A library song plays (the bar shows it on each page).
     let song = view
         .update(cx, |v, _| {

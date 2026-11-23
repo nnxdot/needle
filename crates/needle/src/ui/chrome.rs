@@ -1473,6 +1473,8 @@ impl AppView {
             .ml_1()
             .icon(icon("lyrics"))
             .selected(lyrics_open)
+            // Open: in the accent.
+            .when(lyrics_open, |b| b.text_color(pal(cx).accent))
             .tooltip(super::widgets::keys("Lyrics · Ctrl+L"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.toggle_panel(Panel::Lyrics);
@@ -1501,6 +1503,7 @@ impl AppView {
                     .ml_1()
                     .icon(icon("queue"))
                     .selected(queue_open)
+                    .when(queue_open, |b| b.text_color(p.accent))
                     .tooltip(super::widgets::keys("Queue · Ctrl+J"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.toggle_panel(Panel::Queue);
@@ -1749,30 +1752,55 @@ impl AppView {
 
     /// The title bar with the player in it, as in Apple Music: the controls on the left, the
     /// playing song and its time in the middle, and the volume, lyrics, and queue on the right.
+    /// The player in the title bar (Settings › Appearance › Layout), in the floating bar's
+    /// family: the transport with Play in the listener's style, the song straight on the bar
+    /// (the cover, the name, each artist a link, the seek line in the listener's style with
+    /// both times and the quality badge, the heart), the tools in one pill of glass with the
+    /// volume after a thin divider. Every button claims its own press; the free parts are
+    /// the title bar's (they drag, a double click maximises). As the room runs out, in this
+    /// order: the artists, the loop, Sound and Play on, the times and the badge, shuffle,
+    /// repeat and the mini player, the volume line, the heart; the name shortens last.
     fn top_player(&self, corner: f32, hidden: bool, width: f32, cx: &mut Context<Self>) -> Div {
         let p = pal(cx);
         let current = self.playback.current.as_ref().map(|i| i.track.clone());
-        // The room beside the sidebar's corner and the window's buttons. The controls leave one
-        // group after another as it runs out, so the song keeps a place worth reading and
-        // nothing is pushed out of the window.
         let buttons = if cfg!(target_os = "macos") {
             0.
         } else {
             WINDOW_BUTTONS
         };
         let room = width - corner - buttons;
+        let artists = room >= 1100.;
         let wide = room >= 910.;
-        // Shuffle, repeat, and the mini player: the command palette has them all.
+        let times = room >= 820.;
         let shorter = room < 740.;
-        // Only the mute button (the wheel over it still changes the volume).
         let tight = room < 640.;
-        // Favorite and the song's length: the big player has them.
         let bare = room < 600.;
-        let time = |seconds: f64, cx: &App| {
-            faint(format_duration(seconds), cx)
-                .text_size(px(11.))
-                .w(px(34.))
+        let line = p.ink.opacity(0.1);
+        let divider = move || {
+            div()
+                .w(px(1.))
+                .h(px(26.))
+                .mx(px(8.))
+                .flex_shrink_0()
+                .bg(line)
         };
+        let position = if current.is_some() {
+            self.playback.position
+        } else {
+            0.
+        };
+        let duration = current.as_ref().map_or(0., |t| t.duration);
+        let known = duration > 0. && !self.length_unknown();
+        let time = |text: String| {
+            super::lists::even_digits(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(10.))
+                    .text_color(p.ink_3)
+                    .child(text),
+            )
+        };
+        let style = self.big_opts.style().to_string();
         div()
             .flex_1()
             .min_w_0()
@@ -1794,48 +1822,34 @@ impl AppView {
                     // Each group claims the mouse, or Windows takes presses there (on the
                     // sliders too) as the title bar's, and never reports letting go.
                     .occlude()
-                    // Back, Forward, and the palette in their group, as without the player here.
                     .child(self.nav_group(!wide, cx))
                     .child(div().w(px(6.)))
-                    .child(self.transport_buttons(32., !shorter, cx)),
+                    .child(self.top_transport(!shorter, &style, cx)),
             )
+            .child(divider())
+            // The song, straight on the bar.
+            // The song takes its room first (up to 560 px); the free middle what is left.
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .flex_basis(px(560.))
+                    .flex_shrink()
+                    .min_w(px(160.))
+                    .max_w(px(560.))
                     .h_full()
-                    .px_4()
                     .flex()
                     .items_center()
-                    .justify_center()
                     .child(
                         div()
-                            .w_full()
-                            .max_w(px(600.))
+                            .flex_1()
+                            .min_w_0()
                             .occlude()
-                            .h(px(48.))
-                            // macOS Liquid Glass: the song on a pane of glass.
-                            .map(|el| {
-                                if self.on_glass() {
-                                    el.rounded(px(16.)).glass()
-                                } else {
-                                    el.rounded(px(super::glass::MEDIUM))
-                                        .bg(p.raised.opacity(if p.back.a < 1. { 0.75 } else { 1. }))
-                                }
-                            })
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .pl(px(4.))
-                            .pr_3()
-                            .overflow_hidden()
+                            .gap(px(10.))
                             .child(
                                 div()
                                     .id("open-big")
                                     .flex_shrink_0()
-                                    // Title bar clicks move the window unless something claims
-                                    // them.
-                                    .occlude()
                                     .when_some(current.clone(), |el, track| {
                                         el.on_mouse_down(
                                             MouseButton::Right,
@@ -1852,7 +1866,12 @@ impl AppView {
                                     })
                                     .cursor_pointer()
                                     .hover(|s| s.opacity(0.85))
-                                    .child(artwork(current.as_ref(), 40., cx))
+                                    .child(super::widgets::artwork_rounded(
+                                        current.as_ref(),
+                                        40.,
+                                        9.,
+                                        cx,
+                                    ))
                                     .tooltip(|window, cx| {
                                         gpui_component::tooltip::Tooltip::new(super::widgets::keys(
                                             "Open the big player · Ctrl+P",
@@ -1870,52 +1889,34 @@ impl AppView {
                                     .min_w_0()
                                     .flex()
                                     .flex_col()
+                                    .gap(px(5.))
                                     .child(match &current {
                                         None => div()
                                             .text_size(px(12.5))
                                             .text_color(p.ink_2)
-                                            .text_center()
                                             .child("Nothing playing")
                                             .into_any_element(),
                                         Some(track) => {
                                             let album = self.album_target(track);
-                                            // Centred by its row, so the hover style (which
-                                            // knows nothing of alignment) cannot move it.
-                                            // The song's source mark before it (this
-                                            // layout has no format chip).
+                                            let title = needle_core::video::shown_title(track);
                                             div()
                                                 .flex()
-                                                .justify_center()
                                                 .items_center()
-                                                .gap_1()
+                                                .gap(px(8.))
                                                 .min_w_0()
-                                                .children(self.playing_mark(cx))
                                                 .child(
                                                     div()
                                                         .id("top-now-title")
-                                                        .occlude()
                                                         .min_w_0()
-                                                        .text_size(px(12.5))
+                                                        .flex_shrink_0()
+                                                        .max_w_full()
+                                                        .text_size(px(13.5))
+                                                        .font_weight(FontWeight::BOLD)
                                                         .truncate()
-                                                        .map(|el| {
-                                                            full_text(
-                                                                el,
-                                                                format!(
-                                                                    "{} · {}",
-                                                                    needle_core::video::shown_title(
-                                                                        track
-                                                                    ),
-                                                                    track.display_artist()
-                                                                ),
-                                                            )
-                                                        })
+                                                        .map(|el| full_text(el, title.clone()))
                                                         .cursor_pointer()
                                                         .hover(|s| s.underline())
-                                                        .child(format!(
-                                                            "{} · {}",
-                                                            needle_core::video::shown_title(track),
-                                                            track.display_artist()
-                                                        ))
+                                                        .child(title)
                                                         .on_click(cx.listener(
                                                             move |this, _, window, cx| {
                                                                 this.navigate(
@@ -1926,31 +1927,60 @@ impl AppView {
                                                             },
                                                         )),
                                                 )
+                                                .when(artists, |el| {
+                                                    el.child(
+                                                        self.artist_links(
+                                                            "top-now-artist",
+                                                            track,
+                                                            track.display_artist().to_string(),
+                                                            p.ink_2,
+                                                            cx,
+                                                        )
+                                                        .flex_shrink()
+                                                        .text_size(px(12.)),
+                                                    )
+                                                })
                                                 .into_any_element()
                                         }
                                     })
                                     .child(
                                         div()
+                                            .h(px(14.))
                                             .flex()
                                             .items_center()
-                                            .gap_2()
+                                            .gap(px(8.))
+                                            .when(times, |el| {
+                                                el.child(time(if current.is_some() {
+                                                    format_duration(position)
+                                                } else {
+                                                    String::new()
+                                                }))
+                                            })
                                             .child(
-                                                time(
-                                                    if current.is_some() {
-                                                        self.playback.position
-                                                    } else {
-                                                        0.
-                                                    },
-                                                    cx,
-                                                )
-                                                .text_right(),
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .flex()
+                                                    .items_center()
+                                                    .child(self.wave_seek_bar(
+                                                        "top-seek",
+                                                        current.is_none(),
+                                                        14.,
+                                                        cx,
+                                                    )),
                                             )
-                                            .child(self.seek_bar("seek-bar", current.is_none(), cx))
-                                            .when(!bare, |el| {
-                                                el.child(time(
-                                                    current.as_ref().map_or(0., |t| t.duration),
-                                                    cx,
-                                                ))
+                                            .when(times, |el| {
+                                                el.child(time(if known {
+                                                    format!(
+                                                        "-{}",
+                                                        format_duration(
+                                                            (duration - position).max(0.)
+                                                        )
+                                                    )
+                                                } else {
+                                                    String::new()
+                                                }))
+                                                .children(self.quality_pill("top-badge", cx))
                                             }),
                                     ),
                             )
@@ -1959,33 +1989,88 @@ impl AppView {
                             }),
                     ),
             )
+            // The free middle: the title bar's (it drags the window).
+            .child(div().flex_1().min_w(px(8.)).h_full())
+            // The tools in one pill of glass, the volume after a thin divider.
             .child(
-                div()
+                super::big_card::big_glass(div(), 19., cx)
+                    .id("top-tools")
+                    .occlude()
                     .flex_shrink_0()
+                    .h(px(38.))
+                    .px(px(8.))
+                    .mr_2()
                     .flex()
                     .items_center()
                     .gap_1()
-                    .pr_2()
-                    .occlude()
                     .when(wide, |el| el.child(self.loop_button(cx)))
-                    .child(self.volume_control(
-                        if wide {
-                            100.
-                        } else if tight {
-                            0.
-                        } else {
-                            70.
-                        },
-                        cx,
-                    ))
-                    .when(wide, |el| {
-                        el.child(self.sound_button(cx))
-                            .child(self.speakers_button(cx))
-                    })
                     .child(self.lyrics_button(cx))
+                    .child(self.queue_button(cx))
+                    .when(wide, |el| {
+                        el.child(self.speakers_button(cx))
+                            .child(self.sound_button(cx))
+                    })
                     .when(!shorter, |el| el.child(self.mini_button(cx)))
-                    .child(self.queue_button(cx)),
+                    .child(
+                        div()
+                            .w(px(1.))
+                            .h(px(18.))
+                            .mx(px(6.))
+                            .flex_shrink_0()
+                            .bg(line),
+                    )
+                    .child(self.volume_control(if tight { 0. } else { 54. }, cx)),
             )
+    }
+
+    /// The top player's transport: shuffle, previous, Play (the listener's style, the accent),
+    /// next, repeat; shuffle and repeat in the accent while on.
+    fn top_transport(&self, all: bool, style: &str, cx: &mut Context<Self>) -> Div {
+        let p = pal(cx);
+        let repeat = self.playback.repeat;
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .when(all, |el| {
+                el.child(self.shuffle_button("shuffle", cx).small())
+            })
+            .child(
+                icon_button("previous", "previous", "Previous · Ctrl+Left")
+                    .on_click(cx.listener(|this, _, _, _| this.player.send(Command::Previous))),
+            )
+            .child(div().mx(px(2.)).child(self.big_play(style, 38., cx)))
+            .child(
+                icon_button("next", "next", "Next · Ctrl+Right")
+                    .on_click(cx.listener(|this, _, _, _| this.player.send(Command::Next))),
+            )
+            .when(all, |el| {
+                el.child(
+                    icon_button(
+                        "repeat",
+                        if repeat == Repeat::One {
+                            "repeat-one"
+                        } else {
+                            "repeat"
+                        },
+                        match repeat {
+                            Repeat::Off => "Repeat is off",
+                            Repeat::All => "Repeating the queue",
+                            Repeat::One => "Repeating this track",
+                        },
+                    )
+                    .small()
+                    .when(repeat != Repeat::Off, |b| b.text_color(p.accent))
+                    .on_click(cx.listener(|this, _, _, _| {
+                        let next = match this.playback.repeat {
+                            Repeat::Off => Repeat::All,
+                            Repeat::All => Repeat::One,
+                            Repeat::One => Repeat::Off,
+                        };
+                        this.player.send(Command::Repeat(next));
+                    })),
+                )
+            })
     }
 
     /// With the player in the title bar: the search field and command palette button along
