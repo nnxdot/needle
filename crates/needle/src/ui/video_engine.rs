@@ -380,9 +380,9 @@ fn network_turn() -> u64 {
     *NETWORK_TURN.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Windows tells of each change of a network interface, from the first picture on (for the
-/// app's life).
-fn watch_network() {
+/// Windows tells of each change of a network interface, from the app's start (for its life);
+/// after each change the core is told the network's cost (`tell_core`).
+pub(super) fn watch_network() {
     use windows::Win32::{
         Foundation::HANDLE,
         NetworkManagement::IpHelper::{
@@ -410,7 +410,65 @@ fn watch_network() {
                 done.0
             ));
         }
+        tell_core();
     });
+}
+
+/// After a change of network (or a part that came after a failure, or Play while there is
+/// none): once the changes settle and a network is there, the core is told its cost
+/// (`network::set_metered`, said at each change); a song waiting for the network then tries
+/// again at once (DESIGN part 18).
+fn tell_core() {
+    let _ = std::thread::Builder::new()
+        .name("network-change".into())
+        .spawn(|| {
+            let mut seen = network_turn();
+            loop {
+                {
+                    let mut turn = NETWORK_TURN.lock().unwrap_or_else(|e| e.into_inner());
+                    while *turn == seen {
+                        turn = NETWORK_TURNED.wait(turn).unwrap_or_else(|e| e.into_inner());
+                    }
+                    seen = *turn;
+                }
+                // One change of network brings several: wait until they stop (4 s at most).
+                let began = Instant::now();
+                loop {
+                    std::thread::sleep(Duration::from_millis(700));
+                    let now = network_turn();
+                    let settled = now == seen || began.elapsed() > Duration::from_secs(4);
+                    seen = now;
+                    if settled {
+                        break;
+                    }
+                }
+                // A network that has just come up may not reach the internet yet: asked again
+                // for a few seconds; none at all, nothing is said (the next change tells).
+                for _ in 0..5 {
+                    if let Some(on) = metered_now() {
+                        needle_core::network::set_metered(on);
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+            }
+        });
+}
+
+/// The cost of the connection to the internet now, as Windows sees it (as the core asks it):
+/// `None` when there is no connection to the internet.
+fn metered_now() -> Option<bool> {
+    use windows::Networking::Connectivity::{NetworkCostType, NetworkInformation};
+    let profile = NetworkInformation::GetInternetConnectionProfile().ok()?;
+    let cost = profile.GetConnectionCost().ok()?;
+    let kind = cost.NetworkCostType().ok()?;
+    let costly = kind == NetworkCostType::Fixed || kind == NetworkCostType::Variable;
+    Some(
+        costly
+            || cost.Roaming().unwrap_or(false)
+            || cost.OverDataLimit().unwrap_or(false)
+            || cost.ApproachingDataLimit().unwrap_or(false),
+    )
 }
 
 /// Test runs wait this many times less.
