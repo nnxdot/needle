@@ -1914,7 +1914,8 @@ private fun PlayerPane(
     val tabs = listOf(SideKind.Queue, SideKind.Lyrics)
     Column(
         modifier
-            .glass(RoundedCornerShape(24.dp), cover = cover, large = true, shadow = 16.dp, solid = PlayerGlassSolid, fill = PlayerGlassFill)
+            // Its lists and lyrics: the glass for words, though it sits over the cover.
+            .glass(RoundedCornerShape(24.dp), cover = cover, large = true, shadow = 16.dp, solid = PlayerGlassSolid, fill = PlayerGlassFill, kind = GlassKind.Text)
             .padding(12.dp),
     ) {
         // Its own top line: the two tabs, and a small plain close at the right.

@@ -1209,6 +1209,18 @@ private fun AppearanceSettings(open: (Route) -> Unit) {
             onChange = { grain = it },
             onDone = { update { it.copy(grain = if (grain < 0.05f) 0f else grain) } },
         )
+        // The owner's comparison of the glass (GLASS-TRIAL.md): test builds only, no row in a
+        // release build (there the true glass is always on, from Android 13).
+        if (fyi.nnx.needle.BuildConfig.TEST_LOG) {
+            Divider()
+            val trueOn by TrueGlass.on.collectAsState()
+            SwitchRow(
+                "Glass trial",
+                if (TrueGlass.full) "On: the new glass. Off: the glass of before" else "Needs Android 13: the glass of before here",
+                trueOn,
+                icon = Icons.Rounded.BlurOn,
+            ) { on -> TrueGlass.set(on) }
+        }
     }
     Group("Song lists") {
         SketchRow(Icons.Rounded.ViewHeadline, "Rows", "How close songs sit", listOf("compact" to "Compact", "comfortable" to "Comfortable", "spacious" to "Spacious").map { (id, label) ->
