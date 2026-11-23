@@ -703,16 +703,26 @@ struct Ranged {
     last_refusal: Mutex<Option<Instant>>,
 }
 
+/// The web client of every picture reader: ONE for the run, so the reader of a new quality, a
+/// fresh link or the next start of the video reuses its connections to the host (and their
+/// TLS). A request that stalls ends after 20 s; what came of its part is kept, and the rest is
+/// asked for again (a slow line still gets there, a dead one is found soon).
+fn picture_client() -> Option<reqwest::blocking::Client> {
+    static CLIENT: std::sync::LazyLock<Option<reqwest::blocking::Client>> =
+        std::sync::LazyLock::new(|| {
+            reqwest::blocking::Client::builder()
+                .connect_timeout(Duration::from_secs(15) / TIME_SCALE)
+                .timeout(Duration::from_secs(20) / TIME_SCALE)
+                .build()
+                .ok()
+        });
+    CLIENT.clone()
+}
+
 impl Ranged {
     /// A reader of `link` with nothing read yet.
     fn bare(link: PictureLink, refresh: Refresh, stop: Arc<AtomicBool>) -> Result<Self, Failure> {
-        // A request that stalls ends after 20 s; what came of its part is kept, and the rest is
-        // asked for again (a slow line still gets there, a dead one is found soon).
-        let client = reqwest::blocking::Client::builder()
-            .connect_timeout(Duration::from_secs(15) / TIME_SCALE)
-            .timeout(Duration::from_secs(20) / TIME_SCALE)
-            .build()
-            .map_err(|_| Failure::Network)?;
+        let client = picture_client().ok_or(Failure::Network)?;
         Ok(Self {
             client,
             link: Mutex::new(link),

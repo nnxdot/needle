@@ -1354,6 +1354,17 @@ impl AppView {
     /// A press on Song | Video (or the menu's row): the side moves at once; a press while a
     /// switch is on its way turns it round.
     pub(super) fn press_switch(&mut self, to_video: bool) {
+        // Test builds: the last plugin calls at each press, in the log and the video dump.
+        #[cfg(debug_assertions)]
+        {
+            let facts = needle_core::plugin_calls::facts_text();
+            needle_core::logfile::info(format!(
+                "Switch pressed; the last plugin calls: {}",
+                facts.trim_end().replace('\n', " | ")
+            ));
+            #[cfg(windows)]
+            self.dump_line(format!("plugin calls at the switch:\n{}", facts.trim_end()));
+        }
         let shown = self.switch_side();
         if self.video.pressed.is_some() || self.playback.switch != SwitchState::None {
             // Turned round: back to the other side.
