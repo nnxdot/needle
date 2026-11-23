@@ -405,8 +405,9 @@ struct AlbumTile: View {
             VStack(alignment: .leading, spacing: 5) {
                 Cover(path: album.artwork, seed: album.album + album.artist, side: side, corner: 8)
                     .modifier(TravelingCover(id: album.query, on: store.travelingTile == me))
-                    // Under the pointer the cover lifts a little, with a soft light in its own colour.
-                    .shadow(color: hover ? (glow ?? .black).opacity(0.55) : .black.opacity(0.15), radius: hover ? 16 : 6, y: hover ? 6 : 4)
+                    // Under the pointer the cover lifts a little, with a plain shadow (a coloured
+                    // glow was cut by the rows and pages round it).
+                    .shadow(color: .black.opacity(hover ? 0.3 : 0.15), radius: hover ? 10 : 6, y: hover ? 7 : 4)
                     .offset(y: hover && store.motion ? -2 : 0)
                 Text(words.isEmpty ? AttributedString(album.title) : litText(album.title, words)).font(.needle(.callout).weight(.medium)).lineLimit(1)
                 HStack(spacing: 4) {
@@ -472,6 +473,7 @@ struct ArtistTile: View {
     var words: [String] = []
     /// Search: told when the artist is opened, to remember it.
     var opened: (() -> Void)?
+    @State private var hover = false
 
     var body: some View {
         // A real button, so the keyboard reaches it.
@@ -480,15 +482,17 @@ struct ArtistTile: View {
             store.navigate(artist.route)
         } label: {
             VStack(spacing: 6) {
+                // Lifts a little under the pointer, as an album's tile does.
                 Group {
                     if let picture = artist.source != nil ? artist.artwork : nil {
                         // A source's artist: its own picture.
-                        Artwork(path: picture, seed: artist.name, size: Int(side * 2)).frame(width: side, height: side).clipShape(Circle())
+                        Artwork(path: picture, seed: artist.name, size: Int(side * 2), focus: .top).frame(width: side, height: side).clipShape(Circle())
                     } else {
                         ArtistPhoto(name: artist.name, side: side)
                     }
                 }
-                    .shadow(color: .black.opacity(0.15), radius: 6, y: 3)
+                    .shadow(color: .black.opacity(hover ? 0.3 : 0.15), radius: hover ? 10 : 6, y: hover ? 7 : 3)
+                    .offset(y: hover && store.motion ? -2 : 0)
                 Text(words.isEmpty ? AttributedString(artist.title) : litText(artist.title, words)).font(.needle(.callout).weight(.medium)).lineLimit(1)
                 HStack(spacing: 4) {
                     if store.settings.serverMark, let source = Streaming.shared.tileSource(artist) { SourceMark(source: source, size: 9) }
@@ -501,6 +505,7 @@ struct ArtistTile: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { h in withAnimation(store.motion ? .snappy(duration: 0.15) : nil) { hover = h } }
         .contextMenu { GroupMenu(route: artist.route, title: artist.title) }
     }
 }

@@ -1,0 +1,249 @@
+import AppKit
+import ImageIO
+import SwiftUI
+
+// Small parts of Needle's look shared by the big player, the bars, and the list pages (the
+// batch the Windows app got on 2026-11-23): the quality badge, the artists one by one, and the
+// square of four covers in a list's header.
+
+/// The quality badge's words for a level from the core (`quality_level`): "Hi-Res Lossless",
+/// "Lossless", or the format's own name ("AAC") for "".
+enum QualityWords {
+    static func of(_ level: String, format: String) -> String {
+        switch level {
+        case "hi-res-lossless": "Hi-Res Lossless"
+        case "lossless": "Lossless"
+        default: format
+        }
+    }
+}
+
+extension Covers {
+    nonisolated(unsafe) private static var pixelSides: [String: CGFloat] = [:]
+
+    /// A source's cover link asked at its largest (rule A5): a link of the form `…=w544-h544…`
+    /// is asked at 1200; any other link as it is.
+    nonisolated static func largest(_ link: String) -> String {
+        link.replacingOccurrences(of: #"=w\d+-h\d+"#, with: "=w1200-h1200", options: .regularExpression)
+    }
+
+    /// The largest side, in points on this screen, a cover shows at and stays sharp: about 1.25
+    /// times its own pixels (read from the file's header, once). nil when unknown.
+    @MainActor static func sharpSide(_ path: String?) -> CGFloat? {
+        guard let path, !path.isEmpty else { return nil }
+        let pixels: CGFloat
+        if let known = pixelSides[path] {
+            pixels = known
+        } else {
+            guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+                  let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  let w = props[kCGImagePropertyPixelWidth] as? CGFloat,
+                  let h = props[kCGImagePropertyPixelHeight] as? CGFloat else { return nil }
+            pixels = min(w, h)
+            pixelSides[path] = pixels
+        }
+        let scale = NSScreen.main?.backingScaleFactor ?? 2
+        return pixels * 1.25 / scale
+    }
+}
+
+extension Track {
+    /// The quality badge's level (the core decides: `track_quality_level`).
+    var qualityLevel: String {
+        trackQualityLevel(format: format, bitDepth: Int64(bitDepth), sampleRate: Int64(sampleRate))
+    }
+
+    /// The format's own short name, for a lossy song's badge: the first word of its quality
+    /// ("AAC 256" → "AAC").
+    var formatName: String {
+        quality.split(separator: " ").first.map(String.init) ?? format.uppercased()
+    }
+}
+
+/// The quality badge (in place of the plain format text): a small pill with "Hi-Res Lossless",
+/// "Lossless", or the format's name, and for a lossless level Needle's own small mark, a tiny
+/// record. The exact format shows under the pointer, as the plain text said it.
+struct QualityBadge: View {
+    private var store: Store { .shared }
+    let level: String
+    let format: String
+    /// The exact format, for the tooltip ("FLAC 24/96 → 48 kHz").
+    var detail: String?
+    /// Over the big player's dark colours: white.
+    var light = false
+    var small = false
+
+    var body: some View {
+        let words = QualityWords.of(level, format: format)
+        let ink: Color = light ? .white.opacity(0.7) : store.colors.ink2
+        HStack(spacing: 4) {
+            if !level.isEmpty { RecordMark().frame(width: small ? 8 : 9, height: small ? 8 : 9) }
+            Text(words).lineLimit(1)
+        }
+        .font(.system(size: small ? 10 : 10.5, weight: .semibold))
+        .foregroundStyle(ink)
+        .padding(.horizontal, small ? 6 : 7)
+        .padding(.vertical, small ? 1 : 1.5)
+        .overlay(Capsule().strokeBorder(ink.opacity(0.55), lineWidth: 1))
+        .fixedSize()
+        .help(detail ?? words)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Quality, \(words)")
+        .accessibilityValue(detail ?? "")
+    }
+}
+
+/// Needle's own small mark for lossless: a tiny record (a ring with its label hole), never
+/// another company's mark.
+struct RecordMark: View {
+    var body: some View {
+        GeometryReader { geo in
+            let side = min(geo.size.width, geo.size.height)
+            ZStack {
+                Circle().strokeBorder(lineWidth: max(1, side * 0.14))
+                Circle().frame(width: side * 0.3, height: side * 0.3)
+            }
+            .frame(width: side, height: side)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// A song's artists one by one, each its own link to their page (the core decides how a joined
+/// name splits: `artists` on the playing song, `artist_names` for a list's text). One name:
+/// as before.
+struct ArtistLinks: View {
+    private var store: Store { .shared }
+    /// The names, in order; one name is a single link.
+    let names: [String]
+    var font: Font = .needle(.title3)
+    var color: Color = .white.opacity(0.68)
+    /// Done before opening an artist's page (the big player closes first).
+    var before: () -> Void = {}
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(Array(names.enumerated()), id: \.offset) { i, name in
+                if i > 0 { Text(", ").foregroundStyle(color) }
+                Button(name) {
+                    before()
+                    store.navigate(.artist(name))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(color)
+                .help("Go to \(name)")
+                .accessibilityLabel("Go to the artist, \(name)")
+            }
+        }
+        .font(font)
+        .lineLimit(1)
+        .truncationMode(.tail)
+    }
+}
+
+extension Store {
+    /// The playing song's artists one by one: the core's list when the song names more than
+    /// one, else its artist text as one name.
+    var playingArtists: [String] {
+        guard let p = playback else { return [] }
+        let names = p.artists.map(\.name).filter { !$0.isEmpty }
+        if names.count > 1 { return names }
+        return [current?.artist ?? p.artist]
+    }
+}
+
+/// A small square of four covers (a list's header on Songs, Favorites, Recently added): the
+/// first four albums' covers of the list, or fewer, filled with the first.
+struct CoverSquare: View {
+    let tracks: [Track]
+    var side: CGFloat = 64
+
+    var body: some View {
+        let covers = Self.picks(tracks)
+        let half = side / 2
+        Group {
+            if covers.count >= 4 {
+                VStack(spacing: 0) {
+                    HStack(spacing: 0) { tile(covers[0], half); tile(covers[1], half) }
+                    HStack(spacing: 0) { tile(covers[2], half); tile(covers[3], half) }
+                }
+            } else if let first = covers.first {
+                tile(first, side)
+            } else {
+                Placeholder(seed: "songs").frame(width: side, height: side)
+            }
+        }
+        .frame(width: side, height: side)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .shadow(color: .black.opacity(0.22), radius: 8, y: 4)
+        .accessibilityHidden(true)
+    }
+
+    private func tile(_ track: Track, _ side: CGFloat) -> some View {
+        Artwork(path: track.artwork, seed: track.album + track.displayAlbumArtist, size: Int(side * 2))
+            .frame(width: side, height: side)
+    }
+
+    /// One song per album, the first four albums.
+    static func picks(_ tracks: [Track]) -> [Track] {
+        var seen = Set<String>()
+        var out: [Track] = []
+        for t in tracks where out.count < 4 {
+            let key = t.album + "|" + t.displayAlbumArtist
+            if seen.insert(key).inserted { out.append(t) }
+        }
+        return out
+    }
+}
+
+/// Play in a bar (the main window's, the top one, the mini player's): its shape in the
+/// listener's Play style and the accent, as in the big player, at the bar's size. Trio has no
+/// pill of its own here (no glass on the bar's glass): it is the accent's circle.
+struct BarPlay: View {
+    private var store: Store { .shared }
+    let size: CGFloat
+    /// Over a cover (the mini player): the glass style's fill is a faint white, not glass.
+    var overCover = false
+    @AppStorage(PlayStyle.key) private var saved = PlayStyle.accent.rawValue
+    @State private var clicked = Date.distantPast
+
+    var body: some View {
+        let style = PlayStyle.of(saved)
+        let colors = store.colors
+        let playing = store.playback?.playing == true
+        let wide = style == .wide
+        Button { clicked = .now; store.toggle() } label: {
+            Image(systemName: playing ? "pause.fill" : "play.fill")
+                .font(.system(size: size * 0.4, weight: .semibold))
+                .contentTransition(playMorph(clicked: clicked))
+                .foregroundStyle(style == .glass ? colors.ink : style == .ring ? colors.accent : colors.accentInk)
+                .frame(width: wide ? size * 1.5 : size, height: size)
+                .background { shape(style) }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PlayerPress())
+        .contentShape(.focusEffect, Capsule())
+        .help(playing ? "Pause · Space" : "Play · Space")
+        .accessibilityLabel(playing ? "Pause" : "Play")
+    }
+
+    @ViewBuilder
+    private func shape(_ style: PlayStyle) -> some View {
+        let accent = store.colors.accent
+        switch style {
+        case .glass: Circle().fill(store.colors.ink.opacity(overCover ? 0.16 : 0.1))
+        case .wide: Capsule().fill(accent)
+        case .ring: Circle().strokeBorder(accent, lineWidth: 2)
+        case .square: RoundedRectangle(cornerRadius: size * 0.34, style: .continuous).fill(accent)
+        default: Circle().fill(accent)
+        }
+    }
+}
+
+/// A thin divider between a bar's groups (the buttons, the song, the tools).
+struct BarDivider: View {
+    var height: CGFloat = 24
+    var body: some View {
+        Rectangle().fill(Store.shared.colors.ink.opacity(0.14)).frame(width: 1, height: height).accessibilityHidden(true)
+    }
+}
