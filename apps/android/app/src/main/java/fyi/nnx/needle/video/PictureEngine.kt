@@ -108,8 +108,10 @@ class PictureEngine(
             val letGo = field && !value
             field = value
             work.post {
-                // Let go (the clock is now this video's): where it is now is looked at at once.
-                if (letGo) lastClock = null
+                // Let go (the clock is now this video's): where it is now is looked at at once;
+                // a small gap is caught up by speed (part 17: a seek here asked for the same
+                // piece again and put the first frame 0.7 s later).
+                if (letGo) { lastClock = null; afterHold = true; holdEndedAt = SystemClock.elapsedRealtime() }
                 follow(VideoClock.clock)
             }
         }
@@ -126,6 +128,31 @@ class PictureEngine(
     /** The clock's own rate, last told (a nudge is not undone by the next message). */
     private var clockRate = 1f
     private var stopFollowing: (() -> Unit)? = null
+    /**
+     * Resting after the player closed (part 17): paused, no surface, no loading, its decoder kept,
+     * so neither the close nor a quick reopen pays for freeing or making one. VideoShow frees it
+     * a little later, or at once when the app goes to the background or the item changes.
+     */
+    @Volatile
+    var parked = false
+        private set
+
+    fun park() {
+        parked = true
+        work.post { player?.playWhenReady = false }
+    }
+
+    fun unpark() {
+        parked = false
+        work.post {
+            lastClock = null
+            follow(VideoClock.clock)
+        }
+    }
+
+    /** The hold just ended: a gap under 1.5 s is not a jump. */
+    private var afterHold = false
+    private var holdEndedAt = 0L
     /** The clock told last: a new one far from where it would be is a jump (a seek, a new place). */
     private var lastClock: PlaybackClock? = null
 
@@ -224,15 +251,21 @@ class PictureEngine(
             .setConnectTimeoutMs(8000)
             .setReadTimeoutMs(8000)
             .setTransferListener(Counter)
-        // Every request goes to the link now (a fresh one after a refusal or its end).
-        val source = ResolvingDataSource.Factory(http) { spec -> spec.withUri(link.url.toUri()) }
+        // Every request goes to the link now (a fresh one after a refusal or its end). The file's
+        // head and index may already be in the small cache (read before the press, `warm`):
+        // read from there, never written by playing.
+        val resolving = ResolvingDataSource.Factory(http) { spec -> spec.withUri(link.url.toUri()) }
+        val source = androidx.media3.datasource.cache.CacheDataSource.Factory()
+            .setCache(heads(context))
+            .setUpstreamDataSourceFactory(resolving)
+            .setCacheWriteDataSinkFactory(null)
         val media = ProgressiveMediaSource.Factory(source, androidx.media3.extractor.ExtractorsFactory { arrayOf(FragmentedMp4Extractor()) })
             .setLoadErrorHandlingPolicy(Policy)
             .createMediaSource(MediaItem.fromUri(link.url))
         val p = ExoPlayer.Builder(context, renderers)
             .setLooper(work.looper)
             // A few seconds ahead: about a 2 s fragment more than is shown.
-            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(8_000, 20_000, 400, 800).build())
+            .setLoadControl(Parkable { parked })
             .build()
         p.volume = 0f
         surface?.let { p.setVideoSurface(it) }
@@ -281,7 +314,7 @@ class PictureEngine(
     /** One change of Needle's clock. */
     private fun follow(c: PlaybackClock) {
         val p = player ?: return
-        val moving = c.playing && !c.waiting && !holding
+        val moving = c.playing && !c.waiting && !holding && !parked
         val rate = c.rate.toFloat().coerceIn(0.25f, 4f)
         if (rate != clockRate) {
             clockRate = rate
@@ -293,7 +326,9 @@ class PictureEngine(
         val before = lastClock
         lastClock = c
         val jumped = before == null || abs(c.position - VideoClock.at(before, c.atNs.toLong())) > 0.3
-        if (!holding && jumped) {
+        val small = afterHold && abs(p.currentPosition / 1000.0 - VideoClock.heard()) < 1.5
+        if (!holding) afterHold = false
+        if (!holding && jumped && !small) {
             val target = VideoClock.heard()
             if (abs(p.currentPosition / 1000.0 - target) > 0.3) {
                 // The frame drawn is of another place: it does not show until the seek is ready.
@@ -325,7 +360,7 @@ class PictureEngine(
 
     private fun correct() {
         val p = player ?: return
-        if (holding || p.playbackState != Player.STATE_READY || seekStarted > 0) return
+        if (holding || parked || p.playbackState != Player.STATE_READY || seekStarted > 0) return
         val c = VideoClock.clock
         val target = VideoClock.heard()
         val drift = p.currentPosition / 1000.0 - target
@@ -340,7 +375,7 @@ class PictureEngine(
         }
         val rate = c.rate.toFloat().coerceIn(0.25f, 4f)
         when {
-            abs(drift) > 0.25 && now - lastSeekAt > 1500 -> seek(target, true)
+            abs(drift) > 0.25 && now - lastSeekAt > 1500 && !(now - holdEndedAt < 6000 && abs(drift) < 1.5) -> seek(target, true)
             abs(drift) > 0.02 -> {
                 // Back in about a second: ahead, a little slower; behind, a little faster (at
                 // most a quarter, after a seek that took longer than its lead).
@@ -397,6 +432,34 @@ class PictureEngine(
         }
     }
 
+    /** The load control, with no loading at all while the engine rests (no request out of view). */
+    // ExoPlayer's own load control (a few seconds ahead: about a 2 s fragment more than is
+    // shown), asked first whether the engine rests. Every call of the current interface is passed
+    // on by hand (Kotlin's `by` does not pass on Java's default methods).
+    private class Parkable(private val resting: () -> Boolean) : androidx.media3.exoplayer.LoadControl {
+        private val inner = DefaultLoadControl.Builder().setBufferDurationsMs(8_000, 20_000, 400, 800).build()
+        override fun onPrepared(playerId: androidx.media3.exoplayer.analytics.PlayerId) = inner.onPrepared(playerId)
+        override fun onTracksSelected(
+            parameters: androidx.media3.exoplayer.LoadControl.Parameters,
+            trackGroups: androidx.media3.exoplayer.source.TrackGroupArray,
+            trackSelections: Array<out androidx.media3.exoplayer.trackselection.ExoTrackSelection?>,
+        ) = inner.onTracksSelected(parameters, trackGroups, trackSelections)
+        override fun onStopped(playerId: androidx.media3.exoplayer.analytics.PlayerId) = inner.onStopped(playerId)
+        override fun onReleased(playerId: androidx.media3.exoplayer.analytics.PlayerId) = inner.onReleased(playerId)
+        override fun getAllocator(playerId: androidx.media3.exoplayer.analytics.PlayerId) = inner.getAllocator(playerId)
+        override fun getBackBufferDurationUs(playerId: androidx.media3.exoplayer.analytics.PlayerId) = inner.getBackBufferDurationUs(playerId)
+        override fun retainBackBufferFromKeyframe(playerId: androidx.media3.exoplayer.analytics.PlayerId) = inner.retainBackBufferFromKeyframe(playerId)
+        override fun shouldContinueLoading(parameters: androidx.media3.exoplayer.LoadControl.Parameters) =
+            !resting() && inner.shouldContinueLoading(parameters)
+        override fun shouldContinuePreloading(
+            playerId: androidx.media3.exoplayer.analytics.PlayerId,
+            timeline: androidx.media3.common.Timeline,
+            mediaPeriodId: androidx.media3.exoplayer.source.MediaSource.MediaPeriodId,
+            bufferedDurationUs: Long,
+        ) = !resting() && inner.shouldContinuePreloading(playerId, timeline, mediaPeriodId, bufferedDurationUs)
+        override fun shouldStartPlayback(parameters: androidx.media3.exoplayer.LoadControl.Parameters) = inner.shouldStartPlayback(parameters)
+    }
+
     /** Failed reads: at most twice more, then the picture ends (never a run of requests). */
     private object Policy : DefaultLoadErrorHandlingPolicy(2) {
         override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
@@ -430,6 +493,50 @@ class PictureEngine(
     }
 
     companion object {
+        /** How much of a picture file "its head and index" is: the moov and the sidx, with room. */
+        private const val HEAD_BYTES = 128L * 1024
+
+        /** The files' heads read before a press, by their link (a few MB at most). */
+        @Volatile
+        private var cache: androidx.media3.datasource.cache.SimpleCache? = null
+
+        private fun heads(context: Context): androidx.media3.datasource.cache.SimpleCache = cache ?: synchronized(this) {
+            cache ?: androidx.media3.datasource.cache.SimpleCache(
+                java.io.File(context.cacheDir, "picture-heads"),
+                androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor(8L * 1024 * 1024),
+                androidx.media3.database.StandaloneDatabaseProvider(context),
+            ).also { cache = it }
+        }
+
+        /** The item whose head was read (once for each playing item). */
+        @Volatile
+        private var warmed: String? = null
+
+        /**
+         * Before a press (DESIGN part 17): the other version's picture file's head and index, read
+         * once for each playing item, in ONE bounded request (no frame decoded), on the engine's
+         * thread. Only while the full player is in view (the caller says so).
+         */
+        fun warm(context: Context, item: String, link: PictureLink) {
+            if (warmed == item) return
+            warmed = item
+            Handler(workThread.looper).post {
+                val t = SystemClock.elapsedRealtime()
+                runCatching {
+                    val http = DefaultHttpDataSource.Factory()
+                        .setDefaultRequestProperties(link.headers.associate { it.name to it.value })
+                        .setConnectTimeoutMs(8000).setReadTimeoutMs(8000)
+                        .setTransferListener(Counter)
+                    val writing = androidx.media3.datasource.cache.CacheDataSource.Factory()
+                        .setCache(heads(context))
+                        .setUpstreamDataSourceFactory(http)
+                        .createDataSource()
+                    androidx.media3.datasource.cache.CacheWriter(writing, DataSpec(link.url.toUri(), 0, HEAD_BYTES), null, null).cache()
+                }.onSuccess { note("warm: head and index read in ${SystemClock.elapsedRealtime() - t} ms") }
+                    .onFailure { note("warm: not read (${it.message})") }
+            }
+        }
+
         /** The one thread every picture engine runs on. */
         private val workThread by lazy { android.os.HandlerThread("needle-picture").apply { start() } }
         /** Requests for picture parts since the app started. */
