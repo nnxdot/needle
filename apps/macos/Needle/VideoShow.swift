@@ -184,9 +184,11 @@ final class VideoShow {
         if visible != foreground { foreground = visible; decide() }
         let t = CACurrentMediaTime()
         let changed = now.current != lastItem
-        let pair = playback?.otherVersion != nil || playback?.current?.isVideo == true
         let often = pressed != nil || (playback?.switchState ?? "none") != "none"
-        if changed || often && t - lastRead > 0.06 || (playerOpen && pair && t - lastRead > 0.5) || t - lastRead > 5 {
+        // While the big player shows, twice a second for every item (off the main thread): the
+        // core may learn a song's video some time after the song starts, and the Song | Video
+        // switch then shows at once (before: every 5 s until a pair was known).
+        if changed || often && t - lastRead > 0.06 || (playerOpen && t - lastRead > 0.5) || t - lastRead > 5 {
             lastItem = now.current
             read()
         }
@@ -209,7 +211,8 @@ final class VideoShow {
     private func followPlayback(_ p: Playback) {
         // Only a change of what the screens show tells them (not each read).
         let summary = [p.current?.id ?? "", p.switchState, p.picture?.url ?? "", p.switchPicture?.url ?? "",
-                       "\(p.otherVersion?.isVideo ?? false)", p.otherVersion?.still ?? "", "\(p.current?.abilities?.video ?? false)",
+                       // A pair that appears (a video's song too, whose `isVideo` is false).
+                       "\(p.otherVersion != nil)", "\(p.otherVersion?.isVideo ?? false)", p.otherVersion?.still ?? "", "\(p.current?.abilities?.video ?? false)",
                        "\(p.current?.isVideo ?? false)"].joined(separator: "|")
         if summary != playbackSummary || playback == nil {
             playbackSummary = summary
