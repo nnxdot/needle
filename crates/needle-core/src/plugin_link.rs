@@ -52,6 +52,29 @@ pub const MAX_FILES: usize = 64;
 pub const CHECK_EVERY: i64 = 24 * 60 * 60;
 /// What Needle keeps in a plugin's folder about where it came from.
 pub const RECORD: &str = ".link.json";
+/// Needle's own site: a plugin from a link there (over https) is verified.
+pub const NEEDLE_HOST: &str = "needle.nnx.fyi";
+
+/// Whether a plugin's link is on Needle's own site, over https.
+pub fn from_needle_site(link: &str) -> bool {
+    reqwest::Url::parse(link.trim())
+        .is_ok_and(|url| url.scheme() == "https" && url.host_str() == Some(NEEDLE_HOST))
+}
+
+/// Whether the plugin in `dir` came from Needle's own site (its kept record, no network), with
+/// its files as they came (the hashes kept since this version; a record from before has none,
+/// and its link alone decides).
+pub fn verified(dir: &Path) -> bool {
+    record(dir).is_some_and(|r| {
+        from_needle_site(&r.link)
+            && r.sha256.iter().all(|(path, hash)| {
+                crate::plugin_api::inside(dir, path)
+                    .ok()
+                    .and_then(|file| std::fs::read(file).ok())
+                    .is_some_and(|bytes| sha256(&bytes) == *hash)
+            })
+    })
+}
 
 #[derive(Clone, Debug, Deserialize)]
 struct ListFile {
@@ -89,6 +112,9 @@ pub struct Record {
     pub heavy: bool,
     /// When the link was last looked at (Unix seconds).
     pub checked_at: i64,
+    /// Each file's SHA-256 as it was installed (empty in a record from before 2.1).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub sha256: std::collections::BTreeMap<String, String>,
 }
 
 /// What would be installed, for the apps to show before the listener says yes.
@@ -101,6 +127,9 @@ pub struct Offer {
     pub from: String,
     /// The link and every file came over https.
     pub secure: bool,
+    /// From Needle's own site over https (see `plugins::plugin_verified`); else show
+    /// `plugins::UNVERIFIED_TITLE` and `plugins::UNVERIFIED_TEXT` before Add.
+    pub verified: bool,
     pub id: String,
     pub name: String,
     pub version: String,
@@ -291,6 +320,7 @@ pub fn look(folder: &Path, link: &str) -> Result<Offer> {
         token: uuid::Uuid::new_v4().to_string(),
         link: link.trim().to_string(),
         from: list_url.host_str().unwrap_or_default().to_string(),
+        verified: secure && from_needle_site(link),
         secure,
         id: list.id.clone(),
         name: list.name.clone(),
@@ -384,6 +414,10 @@ fn write(folder: &Path, offer: &Offer, files: &Files) -> Result<()> {
             permissions: offer.permissions.iter().copied().collect(),
             heavy: offer.heavy,
             checked_at: chrono::Utc::now().timestamp(),
+            sha256: files
+                .iter()
+                .map(|(path, bytes)| (path.clone(), sha256(bytes)))
+                .collect(),
         },
     )
 }

@@ -820,3 +820,69 @@ fn a_sources_artist_list_reaches_the_song() {
             .is_empty()
     );
 }
+
+/// "Verified" reaches the phones' and the Mac's records: a bundled plugin is, a plugin from a
+/// file is not; the offer carries it (and the Mac's offer JSON); the words are the core's.
+#[test]
+fn the_verified_flag_reaches_the_apps() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = needle_core::database::Library::open(dir.path()).unwrap();
+    let bundled = needle_core::plugins::EXAMPLES[0].0;
+    needle_core::plugins::install_example(&library, bundled).unwrap();
+    let own = library.directory.join("plugins").join("my-own");
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::write(
+        own.join("plugin.toml"),
+        "id = \"my-own\"\nname = \"Mine\"\n",
+    )
+    .unwrap();
+    std::fs::write(own.join("main.js"), "function a() {}").unwrap();
+    drop(library);
+    let needle = needle(&dir);
+    let started = Instant::now();
+    let items = loop {
+        let items = needle.plugins();
+        if items.iter().any(|p| p.id == "my-own") && items.iter().any(|p| p.id == bundled) {
+            break items;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "plugins never loaded"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let verified = |id: &str| items.iter().find(|p| p.id == id).unwrap().verified;
+    assert!(verified(bundled) && !verified("my-own"));
+
+    let offer = needle_core::plugin_link::Offer {
+        token: "t".into(),
+        link: "https://needle.nnx.fyi/plugins/x/list.json".into(),
+        from: "needle.nnx.fyi".into(),
+        secure: true,
+        verified: true,
+        id: "x".into(),
+        name: "X".into(),
+        version: "1.0.0".into(),
+        description: String::new(),
+        author: String::new(),
+        permissions: vec![],
+        permission_texts: vec![],
+        heavy: false,
+        installed_version: None,
+        new_permissions: vec![],
+        needs_yes: true,
+        mark: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&offer).unwrap()["verified"],
+        true,
+        "the Mac's JSON"
+    );
+    assert!(crate::catalogue::PluginOffer::from(offer).verified);
+    let words = crate::catalogue::plugin_warning();
+    assert_eq!(
+        (words.label.as_str(), words.title.as_str()),
+        ("Unverified", "Unverified plugin")
+    );
+    assert_eq!(words.text, needle_core::plugins::UNVERIFIED_TEXT);
+}
