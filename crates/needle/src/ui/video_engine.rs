@@ -89,7 +89,7 @@ pub struct Frame {
     /// Its width (the test dump reads the frame's own number from it).
     #[cfg_attr(not(debug_assertions), allow(dead_code))]
     pub width: u32,
-    /// The video glow: this frame made very small (`GLOW_WIDTH` wide), about ten times a
+    /// The video glow: this frame blurred and eased into the glow (`GlowMaker`), about ten times a
     /// second while the glow is on; the window draws it large, so it is soft.
     pub glow: Option<Arc<gpui::RenderImage>>,
 }
@@ -97,54 +97,143 @@ pub struct Frame {
 /// The video glow is on (Settings › Appearance › Video glow): the decoder makes the small
 /// pictures for it.
 pub static GLOW: AtomicBool = AtomicBool::new(false);
-/// The glow's picture is this many pixels wide.
-const GLOW_WIDTH: usize = 48;
+/// The glow's working picture is this many pixels wide (each frame averaged down to it).
+const GLOW_SMALL: usize = 64;
+/// The picture the window draws large: this many pixels wide, made from the blurred working
+/// picture by smooth (bilinear) steps, so the drawing's own scaling has nothing blocky left to
+/// show.
+const GLOW_OUT: usize = 256;
+/// The blur: box passes of this radius (in working pixels) each way; three passes are close
+/// to a true soft (Gaussian) blur.
+const GLOW_RADIUS: usize = 4;
+const GLOW_PASSES: usize = 3;
+/// Each new picture's share in the glow (about ten a second): the glow follows the video
+/// softly and slowly (about a third of a second), with no flicker at a cut.
+const GLOW_EASE: f32 = 0.3;
 /// Seconds of the video between two glow pictures (about ten a second).
 const GLOW_EVERY: f64 = 0.1;
 
-/// A frame (BGRA rows, `width` by `height`) made `GLOW_WIDTH` wide: each pixel the average of
-/// its block (a box filter: smooth, and cheap: every pixel of the frame is read once).
-fn glow_of(bgra: &[u8], width: usize, height: usize) -> Option<Arc<gpui::RenderImage>> {
-    if width < GLOW_WIDTH || height == 0 {
-        return None;
-    }
-    let out_w = GLOW_WIDTH;
-    let out_h = (height * out_w / width).max(1);
-    let mut out = vec![0u8; out_w * out_h * 4];
-    for oy in 0..out_h {
-        let (y0, y1) = (
-            oy * height / out_h,
-            ((oy + 1) * height / out_h).max(oy * height / out_h + 1),
-        );
-        for ox in 0..out_w {
-            let (x0, x1) = (
-                ox * width / out_w,
-                ((ox + 1) * width / out_w).max(ox * width / out_w + 1),
-            );
-            let mut sum = [0u64; 3];
-            // Every second row and column of the block: as smooth, half the reading.
-            let mut count = 0u64;
-            for y in (y0..y1).step_by(2) {
-                let row = &bgra[(y * width + x0) * 4..(y * width + x1) * 4];
-                for p in row.as_chunks::<8>().0 {
-                    sum[0] += p[0] as u64;
-                    sum[1] += p[1] as u64;
-                    sum[2] += p[2] as u64;
-                    count += 1;
+/// Makes the video glow's pictures on the decoder's thread (owner's point 14: no blocks, no
+/// steps, no flicker): each frame averaged down small, blurred in several passes, eased into
+/// the glow so far, then made larger by smooth steps with dithering (fine noise of less than
+/// one shade) so the soft ramps show no bands. A few thousand pixels a picture: cheap.
+#[derive(Default)]
+struct GlowMaker {
+    /// The glow so far (RGB, 0-255), `w` by `h`.
+    eased: Vec<f32>,
+    w: usize,
+    h: usize,
+    /// The dither's noise.
+    seed: u32,
+}
+
+impl GlowMaker {
+    fn make(&mut self, bgra: &[u8], width: usize, height: usize) -> Option<Arc<gpui::RenderImage>> {
+        if width < GLOW_SMALL || height == 0 {
+            return None;
+        }
+        let (w, h) = (GLOW_SMALL, (height * GLOW_SMALL / width).max(1));
+        // Each working pixel the average of its block (every second row and column: as
+        // smooth, half the reading).
+        let mut small = vec![0f32; w * h * 3];
+        for oy in 0..h {
+            let (y0, y1) = (oy * height / h, ((oy + 1) * height / h).max(oy * height / h + 1));
+            for ox in 0..w {
+                let (x0, x1) = (ox * width / w, ((ox + 1) * width / w).max(ox * width / w + 1));
+                let mut sum = [0u64; 3];
+                let mut count = 0u64;
+                for y in (y0..y1).step_by(2) {
+                    let row = &bgra[(y * width + x0) * 4..(y * width + x1) * 4];
+                    for p in row.as_chunks::<8>().0 {
+                        sum[0] += p[0] as u64;
+                        sum[1] += p[1] as u64;
+                        sum[2] += p[2] as u64;
+                        count += 1;
+                    }
+                }
+                let count = count.max(1) as f32;
+                let at = (oy * w + ox) * 3;
+                for c in 0..3 {
+                    small[at + c] = sum[c] as f32 / count;
                 }
             }
-            let count = count.max(1);
-            let at = (oy * out_w + ox) * 4;
-            out[at] = (sum[0] / count) as u8;
-            out[at + 1] = (sum[1] / count) as u8;
-            out[at + 2] = (sum[2] / count) as u8;
-            out[at + 3] = 255;
+        }
+        for _ in 0..GLOW_PASSES {
+            box_blur(&mut small, w, h, GLOW_RADIUS, true);
+            box_blur(&mut small, w, h, GLOW_RADIUS, false);
+        }
+        // Eased into the glow so far (a new size starts it again).
+        if self.w != w || self.h != h || self.eased.len() != small.len() {
+            self.eased = small;
+            (self.w, self.h) = (w, h);
+        } else {
+            for (e, s) in self.eased.iter_mut().zip(&small) {
+                *e += (s - *e) * GLOW_EASE;
+            }
+        }
+        // Larger by smooth steps, each shade dithered (two noises: a soft triangle).
+        let (ow, oh) = (GLOW_OUT, (h * GLOW_OUT / w).max(1));
+        let mut out = vec![0u8; ow * oh * 4];
+        let mut seed = if self.seed == 0 { 0x9E37_79B9 } else { self.seed };
+        let mut noise = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let eased = &self.eased;
+        let at = |x: usize, y: usize, c: usize| eased[(y * w + x) * 3 + c];
+        for oy in 0..oh {
+            let fy = ((oy as f32 + 0.5) * h as f32 / oh as f32 - 0.5).clamp(0., (h - 1) as f32);
+            let (y0, ty) = (fy.floor() as usize, fy.fract());
+            let y1 = (y0 + 1).min(h - 1);
+            for ox in 0..ow {
+                let fx =
+                    ((ox as f32 + 0.5) * w as f32 / ow as f32 - 0.5).clamp(0., (w - 1) as f32);
+                let (x0, tx) = (fx.floor() as usize, fx.fract());
+                let x1 = (x0 + 1).min(w - 1);
+                let o = (oy * ow + ox) * 4;
+                for c in 0..3 {
+                    let top = at(x0, y0, c) + (at(x1, y0, c) - at(x0, y0, c)) * tx;
+                    let bottom = at(x0, y1, c) + (at(x1, y1, c) - at(x0, y1, c)) * tx;
+                    let v = top + (bottom - top) * ty + noise() - noise();
+                    out[o + c] = v.round().clamp(0., 255.) as u8;
+                }
+                out[o + 3] = 255;
+            }
+        }
+        self.seed = seed;
+        let picture = image::RgbaImage::from_raw(ow as u32, oh as u32, out)?;
+        Some(Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
+            picture,
+        )])))
+    }
+}
+
+/// One box blur pass of `radius` along rows (`across`) or columns of an RGB picture, the
+/// edges held (a running sum: the same cost for any radius).
+fn box_blur(px: &mut [f32], w: usize, h: usize, radius: usize, across: bool) {
+    let (lines, len) = if across { (h, w) } else { (w, h) };
+    let index = |line: usize, i: usize| if across { line * w + i } else { i * w + line };
+    let mut copy = vec![0f32; len * 3];
+    let span = (2 * radius + 1) as f32;
+    for line in 0..lines {
+        for i in 0..len {
+            let from = index(line, i) * 3;
+            copy[i * 3..i * 3 + 3].copy_from_slice(&px[from..from + 3]);
+        }
+        let pick = |i: isize, c: usize| copy[(i.clamp(0, len as isize - 1) as usize) * 3 + c];
+        for c in 0..3 {
+            let mut sum: f32 = (-(radius as isize)..=radius as isize)
+                .map(|i| pick(i, c))
+                .sum();
+            for i in 0..len {
+                px[index(line, i) * 3 + c] = sum / span;
+                let i = i as isize;
+                sum += pick(i + radius as isize + 1, c) - pick(i - radius as isize, c);
+            }
         }
     }
-    let picture = image::RgbaImage::from_raw(out_w as u32, out_h as u32, out)?;
-    Some(Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
-        picture,
-    )])))
 }
 
 /// What the engine tells the window.
@@ -1413,6 +1502,7 @@ unsafe fn run(
         };
         let mut zeroed = false;
         let mut last_glow = f64::NEG_INFINITY;
+        let mut glow_maker = GlowMaker::default();
         let mut at_end = false;
         if start_at > 0.1 {
             at_end = !seek(start_at, &mut skip_before)?;
@@ -1509,7 +1599,7 @@ unsafe fn run(
             }
             // The glow's small picture, from this frame (no second decoder).
             let glow = (GLOW.load(Ordering::Relaxed) && (pts - last_glow).abs() >= GLOW_EVERY)
-                .then(|| glow_of(&bgra, width as usize, height as usize))
+                .then(|| glow_maker.make(&bgra, width as usize, height as usize))
                 .flatten();
             if glow.is_some() {
                 last_glow = pts;
