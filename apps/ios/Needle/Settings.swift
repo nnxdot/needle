@@ -391,6 +391,18 @@ struct PlaybackSettingsView: View {
 
     var body: some View {
         Form {
+            // The page's first row, above the first group: a plain row with no heading and a
+            // group's space under it (the owner's choice; SETTINGS-STYLE.md: a row, not a group).
+            if VideoShow.shared.offered {
+                Section {
+                    Toggle(isOn: Binding(get: { lowData }, set: { on in
+                        lowData = on
+                        store.run { try $0.setLowDataMode(on: on) }
+                    })) {
+                        SettingLabel(title: "Low data mode", detail: "Smaller video pictures, to use less data.", icon: "arrow.down.circle", tint: .orange)
+                    }
+                }
+            }
             if let settings {
                 let save = saved($settings, store) { try $0.setPlaybackSettings(value: $1) }
                 Section("Playing") {
@@ -428,18 +440,6 @@ struct PlaybackSettingsView: View {
                 }
                 Section("Sleep timer") {
                     SleepMenu()
-                }
-                // One plain row at the page's end, no heading (SETTINGS-STYLE.md: a row, not a
-                // new group); this page has no group about streaming or the network.
-                if VideoShow.shared.offered {
-                    Section {
-                        Toggle(isOn: Binding(get: { lowData }, set: { on in
-                            lowData = on
-                            store.run { try $0.setLowDataMode(on: on) }
-                        })) {
-                            SettingLabel(title: "Low data mode", detail: "Smaller video pictures, to use less data.", icon: "arrow.down.circle", tint: .orange)
-                        }
-                    }
                 }
             }
         }
