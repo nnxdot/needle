@@ -323,6 +323,19 @@ fn cover_file(folder: &std::path::Path, url: &str) -> PathBuf {
     folder.join(format!("{:016x}.img", h.finish()))
 }
 
+/// The web client of the covers: ONE for the run (each cover from a host it asked before reuses
+/// that connection and its TLS).
+fn covers_client() -> Option<reqwest::blocking::Client> {
+    static CLIENT: std::sync::LazyLock<Option<reqwest::blocking::Client>> =
+        std::sync::LazyLock::new(|| {
+            reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(20))
+                .build()
+                .ok()
+        });
+    CLIENT.clone()
+}
+
 /// Start the cover fetcher (once): covers are fetched one at a time, and each that comes
 /// redraws the window.
 pub fn start_covers(directory: &std::path::Path, sender: crossbeam_channel::Sender<Event>) {
@@ -333,10 +346,7 @@ pub fn start_covers(directory: &std::path::Path, sender: crossbeam_channel::Send
     std::thread::Builder::new()
         .name("catalogue-covers".into())
         .spawn(move || {
-            let Ok(client) = reqwest::blocking::Client::builder()
-                .timeout(Duration::from_secs(20))
-                .build()
-            else {
+            let Some(client) = covers_client() else {
                 return;
             };
             for url in rx {

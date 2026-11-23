@@ -160,8 +160,8 @@ impl AppView {
                 move |this, window, cx| this.navigate(target.clone(), window, cx),
             )
         }));
-        // One setting found by its own words (DESIGN part 19: "low data", "data", "video"): it
-        // sits at the end of Settings › Playback.
+        // One setting found by its own words (DESIGN part 19: "low data", "data", "video"): the
+        // first row of Settings › Playback.
         if super::video_ui::offered() {
             items.push(item(
                 "Settings",
@@ -172,7 +172,7 @@ impl AppView {
                 |this, window, cx| {
                     this.settings_tab = 0;
                     this.navigate(Page::Settings, window, cx);
-                    this.settings_scroll.scroll_to_bottom();
+                    this.settings_scroll.set_offset(point(px(0.), px(0.)));
                 },
             ));
         }

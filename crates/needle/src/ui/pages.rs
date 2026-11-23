@@ -818,7 +818,24 @@ impl AppView {
                     // Playback
                     .when(tab == 0, |el| {
                         el
-                    .child(self.first_title("Sound output"))
+                    // The video picture's Low data mode (DESIGN part 19), where a picture shows:
+                    // the page's first row (the owner's choice), a plain row with no heading, and
+                    // a group's room under it before "Sound output".
+                    .when(super::video_ui::offered(), |el| {
+                        el.child(div().mt(px(8.)).child(setting_row(
+                            "Low data mode",
+                            "Smaller video pictures, to use less data.",
+                            Switch::new("low-data").checked(needle_core::video_quality::low_data()).on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                if let Err(error) = needle_core::video_quality::set_low_data(&this.library, *checked) {
+                                    this.fail(error.to_string());
+                                }
+                                cx.notify();
+                            })),
+                            cx,
+                        )))
+                        .child(self.section_title("Sound output", "", cx))
+                    })
+                    .when(!super::video_ui::offered(), |el| el.child(self.first_title("Sound output")))
                     // Exclusive output is WASAPI's, so Windows only.
                     .when(cfg!(windows), |el| el.child(self.rest_wrap(super::resting::Tool::Speakers, setting_row(
                         "Exclusive output",
@@ -941,22 +958,6 @@ impl AppView {
                     })
                     .child(self.section_title("Window and phone", "", cx))
                     .child(self.remote_settings(cx))
-                    // The video picture's Low data mode (DESIGN part 19), where a picture shows:
-                    // the page has no group about streaming or the network, so it is a row of its
-                    // own at the end, with a group's room above it and no heading.
-                    .when(super::video_ui::offered(), |el| {
-                        el.child(div().mt_10().child(setting_row(
-                            "Low data mode",
-                            "Smaller video pictures, to use less data.",
-                            Switch::new("low-data").checked(needle_core::video_quality::low_data()).on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                if let Err(error) = needle_core::video_quality::set_low_data(&this.library, *checked) {
-                                    this.fail(error.to_string());
-                                }
-                                cx.notify();
-                            })),
-                            cx,
-                        )))
-                    })
                     })
                     // Sound: the same tools as the Sound page
                     .when(tab == 1, |el| el.child(self.sound_body(cx)))
