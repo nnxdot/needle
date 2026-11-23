@@ -902,6 +902,20 @@ impl AppView {
                         })),
                         cx,
                     ))
+                    // The video picture's Low data mode (DESIGN part 19): where a picture shows.
+                    .when(super::video_ui::offered(), |el| {
+                        el.child(setting_row(
+                            "Low data mode",
+                            "Smaller video pictures, to use less data.",
+                            Switch::new("low-data").checked(needle_core::video_quality::low_data()).on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                if let Err(error) = needle_core::video_quality::set_low_data(&this.library, *checked) {
+                                    this.fail(error.to_string());
+                                }
+                                cx.notify();
+                            })),
+                            cx,
+                        ))
+                    })
                     .child({
                         let rule = self.settings.autoplay_query.trim().to_string();
                         let shown = if rule.is_empty() { "Off".to_string() } else { rule };

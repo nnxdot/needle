@@ -447,6 +447,7 @@ pub fn row_icon(title: &str) -> Option<&'static str> {
         "Output device" => "speaker",
         "ReplayGain" => "wave",
         "Crossfade" => "blend",
+        "Low data mode" => "signal",
         "When the queue runs out" => "smart",
         "Hide to tray" | "Keep in the menu bar" => "mini",
         "Phone remote" => "cast",
