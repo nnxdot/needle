@@ -264,7 +264,18 @@ pub fn moving_cover(id: &'static str, path: &str, size: f32) -> Option<AnyElemen
 }
 
 pub fn cover(path: Option<&str>, seed: &str, size: f32, cx: &App) -> AnyElement {
-    cover_with(path, seed, size, false, cx)
+    cover_with(path, seed, size, false, None, cx)
+}
+
+/// A cover with corners of `radius` (the list pages' rounder covers).
+pub fn cover_rounded(path: Option<&str>, seed: &str, size: f32, radius: f32, cx: &App) -> AnyElement {
+    cover_with(path, seed, size, false, Some(radius), cx)
+}
+
+/// A track's cover with corners of `radius`.
+pub fn artwork_rounded(track: Option<&Track>, size: f32, radius: f32, cx: &App) -> AnyElement {
+    let seed = track.map(track_seed).unwrap_or_default();
+    cover_rounded(track.and_then(|t| t.artwork.as_deref()), &seed, size, radius, cx)
 }
 
 /// A cover that fades in on its own plain tile once its picture is there (Search's arrivals),
@@ -279,14 +290,22 @@ pub fn cover_in(path: Option<&str>, coming: bool, seed: &str, size: f32, cx: &Ap
             .bg(pal(cx).raised)
             .into_any_element();
     }
-    cover_with(path, seed, size, true, cx)
+    cover_with(path, seed, size, true, None, cx)
 }
 
-fn cover_with(path: Option<&str>, seed: &str, size: f32, fade: bool, cx: &App) -> AnyElement {
+fn cover_with(
+    path: Option<&str>,
+    seed: &str,
+    size: f32,
+    fade: bool,
+    radius: Option<f32>,
+    cx: &App,
+) -> AnyElement {
     #[cfg(debug_assertions)]
     let _part = super::e2e::Part::new("a cover");
     let p = pal(cx);
-    let radius = px((size * 0.06).clamp(3., 8.));
+    let rounded = radius;
+    let radius = px(radius.unwrap_or((size * 0.06).clamp(3., 8.)));
     if let Some(path) = path {
         // A small copy of a large cover (a wide picture cut to its centred square); a plain
         // tile for the moment it is being made.
@@ -323,8 +342,12 @@ fn cover_with(path: Option<&str>, seed: &str, size: f32, fade: bool, cx: &App) -
             .child(picture)
             .into_any_element();
     }
-    let _ = radius;
-    generated_cover(seed, size, false, &p).into_any_element()
+    match rounded {
+        Some(r) => generated_cover(seed, size, false, &p)
+            .rounded(px(r))
+            .into_any_element(),
+        None => generated_cover(seed, size, false, &p).into_any_element(),
+    }
 }
 pub fn artwork(track: Option<&Track>, size: f32, cx: &App) -> AnyElement {
     let seed = track.map(track_seed).unwrap_or_default();

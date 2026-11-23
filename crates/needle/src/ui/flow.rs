@@ -115,13 +115,25 @@ impl AppView {
         size: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        self.cover_play_at(index, page, size, 10., cx)
+    }
+
+    /// The same button `inset` in from the picture's corner (inside a round picture).
+    pub(super) fn cover_play_at(
+        &self,
+        index: usize,
+        page: Page,
+        size: f32,
+        inset: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let p = pal(cx);
         let button = (size * 0.22).clamp(34., 46.);
         div()
             .id(("cover-play", index))
             .absolute()
-            .right(px(10.))
-            .bottom(px(10.))
+            .right(px(inset))
+            .bottom(px(inset))
             .size(px(button))
             .rounded_full()
             .bg(p.accent)
