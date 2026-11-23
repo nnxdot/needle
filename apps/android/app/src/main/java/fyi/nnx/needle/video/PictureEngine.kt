@@ -563,6 +563,7 @@ class PictureEngine(
         override fun onBytesTransferred(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean, bytesTransferred: Int) {
             if (!isNetwork) return
             bytes.addAndGet(bytesTransferred.toLong())
+            Facts.firstByte()
             open[source]?.let { it[1] += bytesTransferred }
         }
         override fun onTransferEnd(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
@@ -599,12 +600,45 @@ class PictureEngine(
         private val speeds = ArrayDeque<Long>()
         private val drifts = ArrayDeque<Pair<Long, Double>>()
 
+        /**
+         * The last switch to the video, as only the app sees it (ms after the press; -1: not
+         * seen): the picture link in the app, the engine's start, the first part's first byte,
+         * the first frame. Each step counts once, within a minute of the press.
+         */
+        @Volatile private var pressedAt = 0L
+        private val steps = longArrayOf(-1, -1, -1, -1)
+
+        fun switchPressed() = synchronized(steps) { pressedAt = SystemClock.elapsedRealtime(); steps.fill(-1) }
+        fun linkCame() = step(0)
+        fun engineStarted() = step(1)
+        fun firstByte() = step(2)
+        private fun step(i: Int) = synchronized(steps) {
+            val since = SystemClock.elapsedRealtime() - pressedAt
+            if (pressedAt > 0 && steps[i] < 0 && since < 60_000) steps[i] = since
+        }
+        private fun switchText(): String = synchronized(steps) {
+            fun at(v: Long) = if (v < 0) "not seen" else "+$v ms"
+            if (pressedAt == 0L) "Last switch: none yet"
+            else "Last switch, from the press: picture link ${at(steps[0])}, engine start ${at(steps[1])}, first byte ${at(steps[2])}, first frame ${at(steps[3])}"
+        }
+
+        /**
+         * The core's wait-free text of the plugin calls (`core-speed-1128`, part A). Its name
+         * comes when that core is merged: then the one line below is the call.
+         */
+        private fun pluginCalls(): String =
+            // runCatching { NeedleApp.instance.core.<the core's call>() }.getOrNull() ?:
+            "(not in this core yet)"
+
         fun started(holding: Boolean, link: PictureLink) {
             startIsSwitch = holding
             fps = link.fps
             linkSize = "${link.width}x${link.height}"
         }
-        fun firstFrame(ms: Long) { if (startIsSwitch) lastSwitchFirst = ms else lastStartFirst = ms }
+        fun firstFrame(ms: Long) {
+            if (startIsSwitch) lastSwitchFirst = ms else lastStartFirst = ms
+            step(3)
+        }
         fun size(w: Int, h: Int) { width = w; height = h }
         fun dropped(n: Int) { droppedTotal += n }
         fun decoder(name: String, onChip: Boolean) { decoderName = name; hardware = onChip }
@@ -634,6 +668,9 @@ class PictureEngine(
                 "Output delay: ${delay?.let { (route, s) -> "$route ${s?.let { v -> "%.3f s".format(v) } ?: "not measured (the core's own)"}" } ?: "not measured yet"}",
                 "First frame: last start ${ms(lastStartFirst)}, last switch ${ms(lastSwitchFirst)}",
                 "Picture requests since start: ${requests.get()} (${bytes.get() / 1024} KB)",
+                switchText(),
+                "Plugin calls:",
+                pluginCalls(),
             ).joinToString("\n")
         }
     }

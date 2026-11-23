@@ -182,6 +182,7 @@ object VideoShow {
         }
         val want = wanted(playback)
         val link = want?.first
+        if (link != null) PictureEngine.Facts.linkCame()
         val held = foreground && views.isNotEmpty()
         val running = engine
         if (running != null && link == null && held) {
@@ -292,6 +293,7 @@ object VideoShow {
             _shown.value = Shown(url = link.url, width = size.first, height = size.second)
             if (told != item) runCatching { NeedleApp.instance.core.pictureState(false) }
             val t3 = System.nanoTime()
+            PictureEngine.Facts.engineStarted()
             started.start(VideoClock.heard())
             PictureEngine.note("main thread: engine start ${(System.nanoTime() - t3) / 1_000_000} ms")
         } else {
@@ -299,6 +301,7 @@ object VideoShow {
                 if (e.parked) {
                     main.removeCallbacks(parkEnd)
                     e.attach(views.lastOrNull())
+                    PictureEngine.Facts.engineStarted()
                     e.unpark()
                     PictureEngine.note("engine wakes (the player opened again)")
                 }
