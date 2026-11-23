@@ -38,10 +38,37 @@ object VideoTest {
                 group.error?.let { error("the search failed: $it") }
                 // Line 4: a word its title must hold (a video with a song pair), else the first.
                 val word = lines.getOrNull(3)
-                val video = (word?.let { w -> group.videos.firstOrNull { it.title.contains(w, ignoreCase = true) } } ?: group.videos.firstOrNull()) ?: error("the search gave no video")
-                Log.i(TAG, "video test: playing \"${video.title}\" (${group.videos.size} videos found)")
+                // Line 5 "song": the song of that title (its shape, its pair), else the video.
+                val asSong = lines.getOrNull(4) == "song"
                 val started = android.os.SystemClock.elapsedRealtime()
-                main.post { core.playCatalogueVideos(listOf(video), 0u) }
+                if (asSong) {
+                    val song = (word?.let { w -> group.songs.firstOrNull { it.title.contains(w, ignoreCase = true) } } ?: group.songs.firstOrNull()) ?: error("the search gave no song")
+                    Log.i(TAG, "video test: playing the song \"${song.title}\" (video id ${song.videoId.ifEmpty { "none" }})")
+                    main.post { fyi.nnx.needle.ui.playSourceSongs(listOf(song), 0) }
+                } else {
+                    val video = (word?.let { w -> group.videos.firstOrNull { it.title.contains(w, ignoreCase = true) } } ?: group.videos.firstOrNull()) ?: error("the search gave no video")
+                    Log.i(TAG, "video test: playing \"${video.title}\" (${group.videos.size} videos found)")
+                    main.post { core.playCatalogueVideos(listOf(video), 0u) }
+                }
+                // Each second: the seek bar's shape as the core knows it, and when the other
+                // version (the Song | Video pair) is first there.
+                thread(name = "needle-shape-watch") {
+                    var pairSeen = false
+                    var n = 0
+                    while (android.os.SystemClock.elapsedRealtime() - started < seconds * 1000) {
+                        val p = runCatching { core.playback() }.getOrNull()
+                        val id = p?.current?.id
+                        if (!pairSeen && p?.otherVersion != null) {
+                            pairSeen = true
+                            Log.i(TAG, "video test: other_version there at ${android.os.SystemClock.elapsedRealtime()} (${android.os.SystemClock.elapsedRealtime() - started} ms after the press)")
+                        }
+                        if (id != null && n++ % 10 == 0) {
+                            val s = runCatching { core.waveformShape(id, 90u) }.getOrNull()
+                            Log.i(TAG, "video test: shape of $id at ${"%.0f".format(p.position)} s: ${s?.state} until ${"%.2f".format(s?.knownUntil ?: 0.0)} (${s?.heights?.count { it > 0f } ?: 0} bars)")
+                        }
+                        Thread.sleep(100)
+                    }
+                }
                 Thread.sleep(1500)
                 main.post { fyi.nnx.needle.ui.Ui.showPlayer.tryEmit(Unit) }
                 Thread.sleep(seconds * 1000)

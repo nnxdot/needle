@@ -131,13 +131,14 @@ fun rememberShape(song: fyi.nnx.needle.core.Song, count: Int = 90): List<Float> 
     val wanted = seekStyle() == SeekStyle.Shape && !song.onComputer()
     val shape by androidx.compose.runtime.produceState(emptyList<Float>(), song.id, wanted) {
         value = emptyList()
+        var asked = 0
         while (wanted) {
             val answer = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching { NeedleApp.instance.core.waveformShape(song.id, count.toUInt()) }.getOrNull()
             }
             val state = answer?.state ?: "waiting"
             val heights = answer?.heights.orEmpty()
-            value = when {
+            val next = when {
                 state == "known" && heights.isNotEmpty() -> heights
                 state == "partial" && heights.isNotEmpty() -> {
                     // Up to what is known; the rest waits as low bars.
@@ -146,8 +147,13 @@ fun rememberShape(song: fyi.nnx.needle.core.Song, count: Int = 90): List<Float> 
                 }
                 else -> emptyList()
             }
+            // Once some of the shape is known it stays (2026-11-25, the owner's phone): a source
+            // that keeps nothing has its shape only while its song downloads; after that the core
+            // says "waiting" again, and the bar went flat. As the desktop does, the last shape stays.
+            if (next.isNotEmpty() || value.isEmpty()) value = next
             if (state == "known" || state == "none") break
-            kotlinx.coroutines.delay(3_000)
+            // Each second while it comes (a song downloads in a few seconds), then every 3 s.
+            kotlinx.coroutines.delay(if (asked++ < 60) 1_000 else 3_000)
         }
     }
     return shape
