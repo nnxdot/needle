@@ -33,6 +33,11 @@ enum StreamingTest {
                 _ = await store.load { try $0.catalogueAddToLibrary(songs: [first]) }
                 store.libraryChanged()
             }
+            // A second album, whole, so the Songs page has more than one cover.
+            if let low = await store.load({ try $0.catalogueAlbum(source: plugin, id: "lt") })?.songs, !low.isEmpty {
+                _ = await store.load { try $0.catalogueAddToLibrary(songs: low) }
+                store.libraryChanged()
+            }
             try? await Task.sleep(for: .seconds(2))
             for (i, step) in tour.enumerated() {
                 await run(step)
@@ -73,6 +78,9 @@ enum StreamingTest {
             store.search = arg
             try? await Task.sleep(for: .seconds(4))
             scrollToEnd()
+        case "songs":
+            store.showBig(false)
+            store.navigate(.songs)
         case "libalbum":
             // The library's own album of the song added at the start (Night Ferry).
             store.showBig(false)
