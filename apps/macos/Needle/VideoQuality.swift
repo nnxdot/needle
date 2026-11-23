@@ -38,8 +38,9 @@ final class VideoQualityModel {
 
 /// The big player's More: "Video quality" with its value, only while a video's picture shows and
 /// the video offers two heights or more. A click opens the choices (the Mac's own menu): "Auto",
-/// then each height, the chosen one checked; under a divider the switch "Low data mode" (a
-/// checked item). One click chooses and closes the menu (a Mac menu closes at every click).
+/// then each height, the chosen one checked. One click chooses and closes the menu. "Low data
+/// mode" lives in Settings › Playback only (the owner); the value still says "· Low data" when
+/// that switch limits Auto.
 struct VideoQualityRow: View {
     private var store: Store { .shared }
 
@@ -54,8 +55,6 @@ struct VideoQualityRow: View {
                     }
                     .pickerStyle(.inline)
                     .labelsHidden()
-                    Divider()
-                    Toggle("Low data mode", isOn: Binding(get: { q.lowData }, set: { model.setLowData($0) }))
                 } label: {
                     HStack(spacing: 14) {
                         Image(systemName: "sparkles.tv").font(.system(size: 15)).opacity(0.7).frame(width: 24)
@@ -84,7 +83,8 @@ struct VideoQualityRow: View {
     }
 }
 
-/// Settings › Playback: "Low data mode", the same setting as the switch in the player's More.
+/// Settings › Playback: "Low data mode", a plain row of its own at the page's end (the page has
+/// no group about streaming or the network; a row is not a new group, SETTINGS-STYLE.md).
 struct LowDataRow: View {
     var body: some View {
         let model = VideoQualityModel.shared
