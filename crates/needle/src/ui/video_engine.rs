@@ -7,11 +7,17 @@
 //!   and the next one ahead on two connections; a seek asks for its fragment's parts at once on
 //!   connections of its own. At most 16 parts kept (the farthest from where it reads go first),
 //!   and kept for the next start of the same video. A part being fetched is never asked for
-//!   twice. A failed part stops the reader: Media Foundation reads again and again after a
-//!   failed read, and each read must not become a request. At most twice the file's parts.
-//! - A part refused (401/403/410) or a link past its time: a fresh link from the core; the core
-//!   gives one after a refusal, and a second refusal ends the picture in its words (the sound
-//!   plays on).
+//!   twice. At most twice the file's parts (tries after a failure not counted).
+//! - The network going away or changing (DESIGN part 18): a failed or stalled request is tried
+//!   again, from the byte where its answer broke off, after waits that grow (about 1, 2, 4, 8 s,
+//!   then every 15 s), at once when the network may be back (Windows says a network changed, or
+//!   another part came). The read waits meanwhile (Media Foundation's read does not fail, so it
+//!   does not read again and again), and the window holds the last frame. After 2 minutes the
+//!   player says so in words, and the reader goes on trying. When it is back, the late frames
+//!   make the window move the picture to the sound's clock (`video_ui.rs`, catch up).
+//! - A part refused (401/403/410) or a link past its time: a fresh link from the core (at most
+//!   one in 10 s), and the read goes on at the same byte. The core decides how many refusals
+//!   it answers; its words end the picture (the sound plays on).
 //! - The index: a streaming service's files have none at their end, and Media Foundation then
 //!   finds a place by reading every fragment up to it; one is made from the file's segment list
 //!   (`made_index`).
@@ -25,7 +31,7 @@ use std::{
     collections::HashMap,
     ffi::c_void,
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender, SyncSender, TrySendError},
     },
@@ -246,6 +252,7 @@ fn box_blur(px: &mut [f32], w: usize, h: usize, radius: usize, across: bool) {
 }
 
 /// What the engine tells the window.
+#[derive(Debug, PartialEq)]
 pub enum Note {
     Opened {
         width: u32,
@@ -256,6 +263,9 @@ pub enum Note {
     },
     /// The picture cannot go on; the sound plays. The line is for the listener.
     Failed(Failure),
+    /// The picture's requests have failed for the long limit (2 minutes): it holds its frame,
+    /// waits, and tries again (`true`); a part came again (`false`).
+    Offline(bool),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -350,6 +360,84 @@ impl Seeker {
     pub fn seek(&self, at: f64, generation: u64) {
         let _ = self.0.send(Command::Seek(at, generation));
     }
+}
+
+// ---- The network going away and coming back (DESIGN part 18) ----------------------------
+
+/// Grows when the network may be back: Windows says a network interface changed (Wi-Fi back,
+/// another network, a VPN on or off, a wake from sleep), a part came after a failure, or the
+/// listener pressed Play. A reader waiting to try again tries at once then.
+static NETWORK_TURN: Mutex<u64> = Mutex::new(0);
+static NETWORK_TURNED: Condvar = Condvar::new();
+
+/// The network may be back: readers that wait try again now.
+pub fn network_back() {
+    *NETWORK_TURN.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+    NETWORK_TURNED.notify_all();
+}
+
+fn network_turn() -> u64 {
+    *NETWORK_TURN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Windows tells of each change of a network interface, from the first picture on (for the
+/// app's life).
+fn watch_network() {
+    use windows::Win32::{
+        Foundation::HANDLE,
+        NetworkManagement::IpHelper::{
+            MIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE, NotifyIpInterfaceChange,
+        },
+        Networking::WinSock::AF_UNSPEC,
+    };
+    unsafe extern "system" fn changed(
+        _: *const c_void,
+        _: *const MIB_IPINTERFACE_ROW,
+        _: MIB_NOTIFICATION_TYPE,
+    ) {
+        network_back();
+    }
+    static WATCHING: std::sync::Once = std::sync::Once::new();
+    WATCHING.call_once(|| {
+        let mut handle = HANDLE::default();
+        // SAFETY: the callback is a plain function that lives as long as the app; the handle
+        // is never closed.
+        let done =
+            unsafe { NotifyIpInterfaceChange(AF_UNSPEC, Some(changed), None, false, &mut handle) };
+        if done.0 != 0 {
+            needle_core::logfile::info(format!(
+                "Network changes cannot be followed ({}); the picture tries again on its waits",
+                done.0
+            ));
+        }
+    });
+}
+
+/// Test runs wait this many times less.
+#[cfg(not(test))]
+const TIME_SCALE: u32 = 1;
+#[cfg(test)]
+const TIME_SCALE: u32 = 20;
+
+/// The wait before the next try after `waits` failed ones: about 1, 2, 4, 8 s, then 15 s.
+fn pause(waits: u32) -> Duration {
+    let secs = [1, 2, 4, 8].get(waits as usize).copied().unwrap_or(15);
+    Duration::from_secs(secs) / TIME_SCALE
+}
+
+/// How long failed tries go on before the player says so in words (they go on after it).
+fn long_limit() -> Duration {
+    Duration::from_secs(120) / TIME_SCALE
+}
+
+/// At most one fresh link after a refusal in this time (DESIGN part 18, point 6).
+fn refusal_gap() -> Duration {
+    Duration::from_secs(10) / TIME_SCALE
+}
+
+/// A wait ended by a network change is still at least this long after the failure.
+fn least_pause() -> Duration {
+    Duration::from_millis(300) / TIME_SCALE
 }
 
 // ---- Reading the link in parts -----------------------------------------------------------
@@ -502,14 +590,27 @@ struct Ranged {
     /// Requests for this picture (at most `most_requests`).
     asked: AtomicU64,
     stop: Arc<AtomicBool>,
+    /// The picture's reader: after a failure it waits and tries again for as long as the
+    /// picture plays. The read-ahead before a switch (`prepare`) gives up after 3 quick tries.
+    patient: bool,
+    /// Since when requests fail (none while they work).
+    down_since: Mutex<Option<Instant>>,
+    /// The long limit's words were sent.
+    told_offline: AtomicBool,
+    /// Where the long limit is told (the picture's reader).
+    notes: Option<Sender<Note>>,
+    /// When the last fresh link after a refusal was asked for.
+    last_refusal: Mutex<Option<Instant>>,
 }
 
 impl Ranged {
     /// A reader of `link` with nothing read yet.
     fn bare(link: PictureLink, refresh: Refresh, stop: Arc<AtomicBool>) -> Result<Self, Failure> {
+        // A request that stalls ends after 20 s; what came of its part is kept, and the rest is
+        // asked for again (a slow line still gets there, a dead one is found soon).
         let client = reqwest::blocking::Client::builder()
-            .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(45))
+            .connect_timeout(Duration::from_secs(15) / TIME_SCALE)
+            .timeout(Duration::from_secs(20) / TIME_SCALE)
             .build()
             .map_err(|_| Failure::Network)?;
         Ok(Self {
@@ -531,6 +632,11 @@ impl Ranged {
             failed: Mutex::new(None),
             asked: AtomicU64::new(0),
             stop,
+            patient: false,
+            down_since: Mutex::new(None),
+            told_offline: AtomicBool::new(false),
+            notes: None,
+            last_refusal: Mutex::new(None),
         })
     }
 
@@ -539,8 +645,12 @@ impl Ranged {
         refresh: Refresh,
         stop: Arc<AtomicBool>,
         key: String,
+        notes: Sender<Note>,
     ) -> Result<Arc<Self>, Failure> {
+        watch_network();
         let mut this = Self::bare(link, refresh, stop)?;
+        this.patient = true;
+        this.notes = Some(notes);
         // Its first part read ahead now (`prepare`): it waits for that, at most 10 s.
         {
             let preparing = PREPARING.lock().unwrap();
@@ -669,7 +779,8 @@ impl Ranged {
     }
 
     fn fetch_once(&self, start: u64, size: u64) -> Result<(Vec<u8>, u64), Failure> {
-        let mut tries = 0;
+        // Failed tries so far (the next wait grows with them).
+        let mut waits = 0u32;
         let mut got: Vec<u8> = vec![];
         loop {
             if self.stop.load(Ordering::SeqCst) {
@@ -686,9 +797,15 @@ impl Ranged {
                     "The video's picture cannot load now. The sound plays.".into(),
                 ));
             }
-            tries += 1;
-            if Self::expired(&self.link.lock().unwrap()) {
-                self.renew(false)?;
+            // A change of the network after this moment ends the wait after a failure.
+            let turn = network_turn();
+            if Self::expired(&self.link.lock().unwrap())
+                && let Err(failure) = self.renew(false)
+            {
+                // No fresh link now (the source cannot be reached): tried again, as a request.
+                self.asked.fetch_sub(1, Ordering::SeqCst);
+                self.wait_again(&mut waits, turn).map_err(|_| failure)?;
+                continue;
             }
             let link = self.link.lock().unwrap().clone();
             let end = if self.length > 0 {
@@ -696,7 +813,7 @@ impl Ranged {
             } else {
                 start + size - 1
             };
-            // After a short answer: the rest of the part.
+            // After a short or broken answer: the rest of the part.
             let from = start + got.len() as u64;
             let mut request = self
                 .client
@@ -713,7 +830,7 @@ impl Ranged {
             let range = format!("bytes={from}-{end}");
             let asked_at = Instant::now();
             REQUESTS.fetch_add(1, Ordering::Relaxed);
-            let response = match request.send() {
+            let mut response = match request.send() {
                 Ok(response) => response,
                 Err(error) => {
                     needle_core::request_cap::answered(
@@ -729,10 +846,9 @@ impl Ranged {
                             "the answer broke off"
                         }
                     ));
-                    if tries < 3 {
-                        continue;
-                    }
-                    return Err(Failure::Network);
+                    self.asked.fetch_sub(1, Ordering::SeqCst);
+                    self.wait_again(&mut waits, turn)?;
+                    continue;
                 }
             };
             let status = response.status().as_u16();
@@ -742,11 +858,15 @@ impl Ranged {
                 ));
             }
             if status == 401 || status == 403 || status == 410 {
-                self.renew(true)?;
+                // The server answered: the network is there; the link is not good any more.
+                self.line_ok();
+                self.refused()?;
                 continue;
             }
             if status != 206 && status != 200 {
-                if tries < 3 && (status == 429 || status >= 500) {
+                if status == 429 || status >= 500 {
+                    self.asked.fetch_sub(1, Ordering::SeqCst);
+                    self.wait_again(&mut waits, turn)?;
                     continue;
                 }
                 return Err(Failure::Refused(format!(
@@ -765,38 +885,59 @@ impl Ranged {
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("")
                 .to_string();
-            let answer = response.bytes();
+            // The answer as it comes: what came before a break or a stall is kept.
+            let mut answer = Vec::new();
+            let mut chunk = vec![0u8; 64 * 1024];
+            let broke = loop {
+                match std::io::Read::read(&mut response, &mut chunk) {
+                    Ok(0) => break false,
+                    Ok(n) => answer.extend_from_slice(&chunk[..n]),
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break true,
+                }
+            };
             needle_core::request_cap::answered(
                 number,
                 "picture",
                 &link.url,
                 &range,
                 Some(status),
-                answer.as_ref().map_or(0, |b| b.len() as u64),
+                answer.len() as u64,
                 asked_at,
             );
             needle_core::request_cap::note(&format!(
                 "   picture answer: type {kind}, content-range total {}",
                 total.map_or("none".to_string(), |t| t.to_string())
             ));
-            let Ok(bytes) = answer else {
-                needle_core::logfile::info("A video's picture part: the answer broke off");
-                if tries < 3 {
-                    continue;
-                }
-                return Err(Failure::Network);
-            };
             // A server that ignored the range: keep only this part.
             if status == 200 {
-                let total = bytes.len() as u64;
+                if broke {
+                    needle_core::logfile::info("A video's picture part: the answer broke off");
+                    self.wait_again(&mut waits, turn)?;
+                    continue;
+                }
+                self.line_ok();
+                let total = answer.len() as u64;
                 let from = start.min(total) as usize;
                 let to = (start + size).min(total) as usize;
-                return Ok((bytes[from..to].to_vec(), total));
+                return Ok((answer[from..to].to_vec(), total));
             }
-            if bytes.is_empty() {
-                return Err(Failure::Network);
+            let came = answer.len();
+            got.extend_from_slice(&answer);
+            if broke || came == 0 {
+                needle_core::logfile::info(format!(
+                    "A video's picture part: the answer broke off after {came} bytes; the rest is asked for again"
+                ));
+                if came > 0 {
+                    // The line works, slowly or for a while: the waits start again.
+                    waits = 0;
+                } else {
+                    self.asked.fetch_sub(1, Ordering::SeqCst);
+                }
+                self.wait_again(&mut waits, turn)?;
+                continue;
             }
-            got.extend_from_slice(&bytes);
+            self.line_ok();
             let total = total.unwrap_or(0);
             let wanted = if total > 0 {
                 (start + size).min(total) - start
@@ -813,6 +954,99 @@ impl Ranged {
             }
             return Ok((got, total));
         }
+    }
+
+    /// After a failed try: `Ok` to try again. The picture's reader waits first, longer after
+    /// each failure (about 1, 2, 4, 8 s, then every 15 s), and less when the network may be
+    /// back; it tries for as long as the picture plays (after the long limit the player says
+    /// so). The read-ahead before a switch tries 3 times at once, then gives up. `Err` when the
+    /// picture stops.
+    fn wait_again(&self, waits: &mut u32, turn: u64) -> Result<(), Failure> {
+        if self.stop.load(Ordering::SeqCst) {
+            return Err(Failure::Network);
+        }
+        if !self.patient {
+            *waits += 1;
+            return if *waits < 3 {
+                Ok(())
+            } else {
+                Err(Failure::Network)
+            };
+        }
+        self.line_down();
+        let began = Instant::now();
+        let until = began + pause(*waits);
+        *waits += 1;
+        let mut current = NETWORK_TURN.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if self.stop.load(Ordering::SeqCst) {
+                return Err(Failure::Network);
+            }
+            let now = Instant::now();
+            if now >= until || (*current != turn && now - began >= least_pause()) {
+                return Ok(());
+            }
+            let left = until
+                .saturating_duration_since(now)
+                .min(Duration::from_millis(100));
+            current = NETWORK_TURNED
+                .wait_timeout(current, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
+    /// A request failed: since when they fail; after the long limit, the player is told.
+    fn line_down(&self) {
+        let since = *self
+            .down_since
+            .lock()
+            .unwrap()
+            .get_or_insert_with(Instant::now);
+        if since.elapsed() >= long_limit() && !self.told_offline.swap(true, Ordering::SeqCst) {
+            needle_core::logfile::info(
+                "A video's picture: no connection for 2 minutes; it waits and tries again",
+            );
+            if let Some(notes) = &self.notes {
+                let _ = notes.send(Note::Offline(true));
+            }
+        }
+    }
+
+    /// The server answered: the readers that wait try again at once, and the player's words
+    /// go.
+    fn line_ok(&self) {
+        if self.down_since.lock().unwrap().take().is_some() {
+            needle_core::logfile::info("A video's picture: the connection is back");
+            network_back();
+        }
+        if self.told_offline.swap(false, Ordering::SeqCst)
+            && let Some(notes) = &self.notes
+        {
+            let _ = notes.send(Note::Offline(false));
+        }
+    }
+
+    /// A refused link (401/403/410: the address changed with the network, or the link is past
+    /// its time): a fresh one from the core (`fresh_picture` with `refused`), at most one in
+    /// 10 s; the read goes on at the same byte. The core's words end the picture.
+    fn refused(&self) -> Result<(), Failure> {
+        let last = *self.last_refusal.lock().unwrap();
+        if let Some(at) = last {
+            let until = at + refusal_gap();
+            while Instant::now() < until {
+                if self.stop.load(Ordering::SeqCst) {
+                    return Err(Failure::Network);
+                }
+                std::thread::sleep(
+                    until
+                        .saturating_duration_since(Instant::now())
+                        .min(Duration::from_millis(100)),
+                );
+            }
+        }
+        *self.last_refusal.lock().unwrap() = Some(Instant::now());
+        self.renew(true)
     }
 
     fn part(&self, index: u64) -> Result<Arc<Vec<u8>>, Failure> {
@@ -1443,7 +1677,7 @@ unsafe fn run(
             .ok()
             .map_err(|_| Failure::NoDecoder)?;
         MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(|_| Failure::NoDecoder)?;
-        let file = Ranged::open(link, refresh, stop.clone(), key)?;
+        let file = Ranged::open(link, refresh, stop.clone(), key, notes.clone())?;
         let offset = std::cell::Cell::new(
             file.parts
                 .lock()
@@ -1663,6 +1897,239 @@ unsafe fn run(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use std::{
+        collections::VecDeque,
+        io::{Read, Write},
+        net::{TcpListener, TcpStream},
+    };
+
+    /// What the fake server does with the next request.
+    #[derive(Clone, Copy, Debug)]
+    enum Act {
+        /// Sends this many bytes of the part, then drops the line.
+        Drop(usize),
+        /// Sends this many bytes, then sends nothing more (longer than the reader's time).
+        Stall(usize),
+        /// Refuses the link (as after a change of network).
+        Refuse,
+    }
+
+    /// A fake picture server on this computer (DESIGN part 18, point 7): 5 MB of made-up
+    /// bytes, in ranges; it drops, stalls, refuses, or is gone, as the test says.
+    struct Fake {
+        port: u16,
+        acts: Arc<Mutex<VecDeque<Act>>>,
+        /// While set: every connection is closed at once (no network).
+        down: Arc<AtomicBool>,
+        /// Connections closed while `down`.
+        closed: Arc<AtomicU64>,
+        /// The requests seen: (the path, where the range starts).
+        seen: Arc<Mutex<Vec<(String, u64)>>>,
+    }
+
+    const SIZE: usize = 5 * 1024 * 1024;
+
+    fn byte(i: usize) -> u8 {
+        (i * 7 % 251) as u8
+    }
+
+    fn fake() -> Fake {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let acts = Arc::new(Mutex::new(VecDeque::new()));
+        let down = Arc::new(AtomicBool::new(false));
+        let seen = Arc::new(Mutex::new(vec![]));
+        let closed = Arc::new(AtomicU64::new(0));
+        let (a, d, c, s) = (acts.clone(), down.clone(), closed.clone(), seen.clone());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let (a, d, c, s) = (a.clone(), d.clone(), c.clone(), s.clone());
+                std::thread::spawn(move || answer(stream, &a, &d, &c, &s));
+            }
+        });
+        Fake {
+            port,
+            acts,
+            down,
+            closed,
+            seen,
+        }
+    }
+
+    fn answer(
+        mut stream: TcpStream,
+        acts: &Mutex<VecDeque<Act>>,
+        down: &AtomicBool,
+        closed: &AtomicU64,
+        seen: &Mutex<Vec<(String, u64)>>,
+    ) {
+        if down.load(Ordering::SeqCst) {
+            closed.fetch_add(1, Ordering::SeqCst);
+            return;
+        }
+        let mut head = vec![];
+        let mut one = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            if stream.read(&mut one).unwrap_or(0) == 0 {
+                return;
+            }
+            head.push(one[0]);
+        }
+        let head = String::from_utf8_lossy(&head).to_string();
+        let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
+        let range = head
+            .lines()
+            .find_map(|l| {
+                l.to_ascii_lowercase()
+                    .strip_prefix("range: bytes=")
+                    .map(String::from)
+            })
+            .unwrap_or_default();
+        let (from, to) = range.split_once('-').unwrap();
+        let from: usize = from.trim().parse().unwrap();
+        let to: usize = to.trim().parse::<usize>().unwrap().min(SIZE - 1);
+        seen.lock().unwrap().push((path, from as u64));
+        let act = acts.lock().unwrap().pop_front();
+        if let Some(Act::Refuse) = act {
+            let _ = stream.write_all(
+                b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+            return;
+        }
+        let body: Vec<u8> = (from..=to).map(byte).collect();
+        let _ = stream.write_all(
+            format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {from}-{to}/{SIZE}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .as_bytes(),
+        );
+        match act {
+            Some(Act::Drop(n)) => {
+                let _ = stream.write_all(&body[..n]);
+            }
+            Some(Act::Stall(n)) => {
+                let _ = stream.write_all(&body[..n]);
+                let _ = stream.flush();
+                std::thread::sleep(Duration::from_secs(3));
+            }
+            _ => {
+                let _ = stream.write_all(&body);
+            }
+        }
+    }
+
+    /// The five cases of DESIGN part 18 for the picture's reader, against the fake server:
+    /// a part that breaks off, one that stalls, a refused link (twice), and no network for
+    /// longer than the long limit. Times are 20 times shorter than in the app.
+    #[test]
+    fn the_picture_comes_back_after_the_network() {
+        let server = fake();
+        let at = |path: &str| PictureLink {
+            url: format!("http://127.0.0.1:{}/{path}", server.port),
+            ..Default::default()
+        };
+        let fresh_links = Arc::new(AtomicU64::new(0));
+        let refresh: Refresh = {
+            let (fresh_links, at) = (fresh_links.clone(), at("fresh"));
+            Arc::new(move |refused| {
+                assert!(refused);
+                fresh_links.fetch_add(1, Ordering::SeqCst);
+                Ok(at.clone())
+            })
+        };
+        let (tx, notes) = mpsc::channel();
+        let mut file =
+            Ranged::bare(at("first"), refresh, Arc::new(AtomicBool::new(false))).unwrap();
+        file.patient = true;
+        file.notes = Some(tx);
+        file.length = SIZE as u64;
+        let whole = |index: u64, got: &[u8]| {
+            let start = (index * PART) as usize;
+            got.len() == PART as usize && got.iter().enumerate().all(|(i, b)| *b == byte(start + i))
+        };
+        let starts = |seen: &Mutex<Vec<(String, u64)>>| -> Vec<u64> {
+            seen.lock().unwrap().drain(..).map(|(_, at)| at).collect()
+        };
+
+        // 1. The line breaks in the middle of a part: tried again from the same byte.
+        server.acts.lock().unwrap().push_back(Act::Drop(300_000));
+        let (got, _) = file.fetch(0).unwrap();
+        assert!(whole(0, &got));
+        assert_eq!(starts(&server.seen), vec![0, 300_000]);
+
+        // 2. A request stalls: after the reader's time, from the byte where it stood.
+        server.acts.lock().unwrap().push_back(Act::Stall(100_000));
+        let began = Instant::now();
+        let (got, _) = file.fetch(1).unwrap();
+        assert!(whole(1, &got));
+        assert_eq!(starts(&server.seen), vec![PART, PART + 100_000]);
+        assert!(
+            began.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            began.elapsed()
+        );
+
+        // 3. The link is refused (a new address): a fresh link, the same byte; and once more
+        // (Wi-Fi, 5G, Wi-Fi), never sooner than the gap after the first.
+        server.acts.lock().unwrap().push_back(Act::Refuse);
+        let (got, _) = file.fetch(2).unwrap();
+        assert!(
+            got.iter()
+                .enumerate()
+                .all(|(i, b)| *b == byte(2 * PART as usize + i))
+        );
+        let first_refusal = Instant::now();
+        server.acts.lock().unwrap().push_back(Act::Drop(50_000));
+        server.acts.lock().unwrap().push_back(Act::Refuse);
+        let (got, _) = file.fetch(0).unwrap();
+        assert!(whole(0, &got));
+        assert!(first_refusal.elapsed() >= refusal_gap() - Duration::from_millis(50));
+        assert_eq!(fresh_links.load(Ordering::SeqCst), 2);
+        let seen: Vec<(String, u64)> = server.seen.lock().unwrap().drain(..).collect();
+        assert_eq!(
+            seen,
+            vec![
+                ("/first".into(), 2 * PART),
+                ("/fresh".into(), 2 * PART),
+                ("/fresh".into(), 0),
+                ("/fresh".into(), 50_000),
+                ("/fresh".into(), 50_000),
+            ]
+        );
+
+        // 4. No network for longer than the long limit: the read waits (the waits grow), the
+        // player is told, and the part comes when the network is back, at once when it says so.
+        server.down.store(true, Ordering::SeqCst);
+        let file = Arc::new(file);
+        let reader = {
+            let file = file.clone();
+            std::thread::spawn(move || file.fetch(1).map(|(got, _)| got))
+        };
+        std::thread::sleep(long_limit() + Duration::from_millis(500));
+        assert_eq!(notes.try_recv().ok(), Some(Note::Offline(true)));
+        // About 1, 2, 4, 8, then 15 s apart (here 20 times less): about 12 tries, not hundreds.
+        let tries = server.closed.load(Ordering::SeqCst);
+        assert!(
+            (6..=16).contains(&tries),
+            "{tries} tries while the network was gone"
+        );
+        server.down.store(false, Ordering::SeqCst);
+        let back = Instant::now();
+        network_back();
+        let got = reader.join().unwrap().unwrap();
+        assert!(whole(1, &got));
+        assert!(
+            back.elapsed() < Duration::from_millis(400),
+            "{:?}",
+            back.elapsed()
+        );
+        assert_eq!(notes.try_recv().ok(), Some(Note::Offline(false)));
+        // The picture's requests stayed in their count (failed tries are not counted).
+        assert!(file.asked.load(Ordering::SeqCst) <= 12);
+    }
+
     /// The header read ahead ends at the first fragment; a longer header asks for its size.
     #[test]
     fn the_header_ends_at_the_first_fragment() {
