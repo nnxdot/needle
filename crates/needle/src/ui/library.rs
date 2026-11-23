@@ -2,7 +2,6 @@ use super::{
     AppView, Page, Sort, motion, pal,
     widgets::{artwork, count as thousands, cover, faint, glyph, icon, icon_button, meta, quality},
 };
-use super::widgets::SidewaysOnly as _;
 use gpui::{prelude::*, *};
 use gpui_component::{
     Disableable, Sizable,
@@ -526,9 +525,8 @@ impl AppView {
         } else {
             (buttons, None)
         };
-        let beside = beside.or_else(|| {
-            (self.page == Page::Artists).then(|| self.artist_sort_controls(width < 700., cx))
-        });
+        let beside = beside
+            .or_else(|| (self.page == Page::Artists).then(|| self.artist_sort_controls(tight, cx)));
         // Albums: a grid, or a record crate to flip through.
         let beside = beside.or_else(|| {
             (self.page == Page::Albums).then(|| {
@@ -547,48 +545,18 @@ impl AppView {
                 ))
             })
         });
-        // Too narrow for the title and the choices side by side (the choices never shrink):
-        // the choices go under the title, in a row that scrolls sideways if it still does not
-        // fit, so the title and its count keep their line and nothing is cut.
-        let stack = beside.is_some()
-            && width
-                < match self.page {
-                    Page::Artists => 940.,
-                    Page::Albums => 420.,
-                    _ => 540.,
-                };
-        let beside = beside.map(|row| {
-            if stack {
-                div()
-                    .id("page-choices")
-                    .w_full()
-                    .overflow_x_scroll()
-                    .sideways_only()
-                    .child(row)
-                    .into_any_element()
-            } else {
-                row.into_any_element()
-            }
-        });
-        // The grid's covers need room above them for their hover light: the grid keeps it
-        // (`GLOW_ROOM`), the header gives up its own foot for it.
-        let grid_below = !big
-            && self.page.is_grid()
-            && !(self.page == Page::Albums && self.albums_crate)
-            && !self.groups.is_empty();
         div()
             .flex_shrink_0()
             .px_6()
             .pt_6()
             .pb_4()
             .flex()
-            .when(stack, |el| el.flex_col().gap_3())
-            .when(!stack, |el| el.items_end().gap_5())
+            .items_end()
+            .gap_5()
             .when(
                 album_art.is_some() || artist.is_some() || playlist.is_some(),
                 |el| el.pt(px(34. - 22. * fold)).pb(px(24. - 10. * fold)),
             )
-            .when(grid_below, |el| el.pb(px(0.)))
             .when_some(playlist.clone(), |el, list| {
                 el.child(div().rounded(px(8.)).shadow_lg().child(self.playlist_cover(
                     list.cover.as_deref(),
@@ -699,8 +667,6 @@ impl AppView {
                                 },
                                 cx,
                             )
-                            // One line at any width ("3 artists"), never a letter a line.
-                            .truncate()
                             .mt_1(),
                         )
                     })
@@ -1625,8 +1591,6 @@ impl AppView {
         )
         .track_scroll(self.grid_scroll.clone())
         .flex_1()
-        // Room above the first row for its covers' hover light (the list clips it).
-        .pt(px(GLOW_ROOM))
         .pb(self.foot_room());
         div()
             .flex_1()
@@ -1783,25 +1747,19 @@ fn with_scrollbar(list: impl IntoElement, handle: &UniformListScrollHandle) -> D
         .child(Scrollbar::vertical(handle).scrollbar_show(ScrollbarShow::Always))
 }
 
-/// The room a row of tiles leaves above and beside its covers for their hover light.
-pub(super) const GLOW_ROOM: f32 = 22.;
-
 impl AppView {
     /// Under the pointer, a cover lifts a little, with a soft light in its own colour behind
     /// it (its colour once Needle knows it; the page's until then). Still with Reduce motion.
-    /// GPUI draws a shadow out to about twice its blur, so the light is kept close (it fades
-    /// out within `GLOW_ROOM` of the cover): every row of tiles leaves that much room round
-    /// its covers, and nothing cuts it.
     pub(super) fn cover_glow(&self, artwork: Option<&str>, cx: &App) -> Vec<BoxShadow> {
         let p = pal(cx);
         let color = artwork
             .and_then(|path| self.cached_look(path))
             .map_or(p.accent, |look| look.vivid);
         vec![BoxShadow {
-            color: color.opacity(if p.dark { 0.5 } else { 0.38 }),
-            offset: point(px(0.), px(6.)),
-            blur_radius: px(9.),
-            spread_radius: px(-2.),
+            color: color.opacity(if p.dark { 0.45 } else { 0.35 }),
+            offset: point(px(0.), px(10.)),
+            blur_radius: px(34.),
+            spread_radius: px(-4.),
         }]
     }
 }

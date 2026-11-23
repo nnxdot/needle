@@ -361,18 +361,7 @@ impl AppView {
                     .overflow_x_scroll()
                     .sideways_only()
                     .track_scroll(&scroll)
-                    // Room above the covers for their hover light (the row clips it), taken
-                    // back from the space above, so the row stays where it was.
-                    .mt(px(-super::library::GLOW_ROOM))
-                    .child(
-                        div()
-                            .flex_none()
-                            .px_8()
-                            .pt(px(super::library::GLOW_ROOM))
-                            .flex()
-                            .gap(px(20.))
-                            .children(tiles),
-                    ),
+                    .child(div().flex_none().px_8().flex().gap(px(20.)).children(tiles)),
             )
             .when(offset < px(-1.), |el| el.child(arrow(true)))
             .when(offset > most + px(1.), |el| el.child(arrow(false)))
