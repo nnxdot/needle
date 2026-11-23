@@ -44,7 +44,7 @@ fun Dock(
 ) {
     // With a song in it, the glass takes the cover's colour from the left (Glass.kt).
     val cover = playingGlassCover()
-    Column(modifier.fillMaxWidth().glass(DockShape, cover = if (showPlayer) cover else null)) {
+    Column(modifier.fillMaxWidth().glass(DockShape, cover = if (showPlayer) cover else null, trial = TrialGlass.Regular)) {
         // Reduce motion: the mini player fades in and out; the dock does not grow or shrink.
         val reduce = reduceMotion()
         androidx.compose.animation.AnimatedVisibility(

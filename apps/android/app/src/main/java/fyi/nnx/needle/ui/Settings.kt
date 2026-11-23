@@ -1209,6 +1209,17 @@ private fun AppearanceSettings(open: (Route) -> Unit) {
             onChange = { grain = it },
             onDone = { update { it.copy(grain = if (grain < 0.05f) 0f else grain) } },
         )
+        // The glass trial (GLASS-TRIAL.md): test builds only, no row in a release build.
+        if (fyi.nnx.needle.BuildConfig.TEST_LOG) {
+            Divider()
+            val trialOn by GlassTrial.on.collectAsState()
+            SwitchRow(
+                "Glass trial",
+                if (GlassTrial.full) "Haze glass on the dock, the pill and the Video chip" else "Needs Android 13: today's glass here",
+                trialOn,
+                icon = Icons.Rounded.BlurOn,
+            ) { on -> GlassTrial.set(on) }
+        }
     }
     Group("Song lists") {
         SketchRow(Icons.Rounded.ViewHeadline, "Rows", "How close songs sit", listOf("compact" to "Compact", "comfortable" to "Comfortable", "spacious" to "Spacious").map { (id, label) ->

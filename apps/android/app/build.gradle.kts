@@ -133,8 +133,10 @@ dependencies {
     // Scans the QR code of Needle on a computer (Google's scanner: no camera permission).
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     // Frosted glass for the dock and the floating player: the page behind blurred (Android 12+).
-    implementation("dev.chrisbanes.haze:haze:2.0.1")
-    implementation("dev.chrisbanes.haze:haze-blur:2.0.1")
+    implementation("dev.chrisbanes.haze:haze:2.1.0")
+    implementation("dev.chrisbanes.haze:haze-blur:2.1.0")
+    // The glass trial (GLASS-TRIAL.md): Haze's glass, at the same version as haze.
+    implementation("dev.chrisbanes.haze:haze-glass:2.1.0")
     // Lyrics translated on the phone (Google's ML Kit: the language found, then translated
     // on the device; each language's model downloads once, on Wi-Fi).
     implementation("com.google.mlkit:translate:17.0.3")

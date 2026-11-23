@@ -1861,7 +1861,7 @@ private fun ToolsPill(
         modifier
             .fillMaxWidth()
             .height(if (compact) 52.dp else 58.dp)
-            .glass(shape, cover = cover, shadow = 14.dp, solid = PlayerGlassSolid, fill = PlayerGlassFill),
+            .glass(shape, cover = cover, shadow = 14.dp, solid = PlayerGlassSolid, fill = PlayerGlassFill, trial = TrialGlass.Clear),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         PillCell(LyricsIcon, "Lyrics", lyrics, if (lyrics) "Showing" else "Hidden", onLyrics)
