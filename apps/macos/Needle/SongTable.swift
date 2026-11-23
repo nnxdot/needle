@@ -165,6 +165,18 @@ struct SongTable: View {
         return checks.filter { _, has in !rows.contains(where: has) }.map(\.0)
     }
 
+
+    /// The title's and the album's ideal widths, from the longest texts of the first rows (the
+    /// cover and the gaps added to the title's).
+    private var widths: (title: CGFloat, album: CGFloat) {
+        let rows = model.tracks.prefix(300)
+        let font = NSFont.systemFont(ofSize: 13, weight: .medium)
+        func width(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: font]).width }
+        let title = rows.map { max(width($0.title), width($0.displayArtist) * 0.92) }.max() ?? 240
+        let album = rows.map { width($0.displayAlbum) }.max() ?? 160
+        let cover: CGFloat = albumView ? 0 : (compact ? 32 : 46)
+        return (min(560, max(240, title + cover + 24)), min(300, max(90, album + 20)))
+    }
     private var playing: String? { store.playingID }
 
     private var colors: Palette { store.colors }
@@ -180,7 +192,9 @@ struct SongTable: View {
             TitleCell(track: row.track, playing: row.track.id == playing, cover: !albumView, compact: compact,
                       showArtist: !albumView || (row.artist != row.albumArtist && !row.albumArtist.isEmpty))
         }
-        .width(min: 180, ideal: 320)
+        // The title gets its room first: its ideal from its longest text (and a minimum), the
+        // album only as wide as its longest name needs (at most 300).
+        .width(min: 200, ideal: widths.title)
         .customizationID("title")
         .disabledCustomizationBehavior(.visibility)
 
@@ -192,7 +206,7 @@ struct SongTable: View {
             Text(row.track.displayAlbum).foregroundStyle(colors.ink2)
         }
         // A most width, so the title gets its room first.
-        .width(min: 80, ideal: 200, max: 300)
+        .width(min: 80, ideal: widths.album, max: 300)
         .customizationID("album")
         .defaultVisibility(albumView ? .hidden : .automatic)
         TableColumn("Album artist", value: \.albumArtist) { row in Text(row.albumArtist).foregroundStyle(colors.ink2) }

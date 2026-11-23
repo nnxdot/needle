@@ -661,6 +661,21 @@ extension BigPlayer {
         // `--top-player-at <seconds>`: the player moves into the title bar that long after the
         // start (the main window's top, for one look in one start).
         if arguments.contains("--mini-controls") { MiniPlayer.showControls = true }
+        // `--look-tour <words>`: for one look in one start: Albums (as a crate, when that is
+        // chosen) at 12 s, Search for the words at 22 s, a new smart playlist's dialog at 32 s.
+        if let words = value("--look-tour") {
+            Task {
+                try? await Task.sleep(for: .seconds(12))
+                store.navigate(.albums)
+                try? await Task.sleep(for: .seconds(10))
+                store.navigate(.search)
+                store.search = words
+                try? await Task.sleep(for: .seconds(10))
+                var playlist = PlaylistModel.new()
+                playlist.query = "artist contains \"\""
+                store.editor = playlist
+            }
+        }
         if let at = value("--top-player-at").flatMap(Double.init) {
             Task { try? await Task.sleep(for: .seconds(at)); store.setLayout(["player_on_top": true]) }
         }
