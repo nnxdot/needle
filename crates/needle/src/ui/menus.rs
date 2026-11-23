@@ -962,6 +962,8 @@ pub struct GroupMenu {
     pub serial: usize,
     /// The list of playlists to add to shows instead.
     pub playlists: bool,
+    /// An artist's: the joined credit they are a part of, as the artist list splits it.
+    pub joined: Option<String>,
 }
 
 impl AppView {
@@ -978,11 +980,16 @@ impl AppView {
         self.menu = None;
         self.playlist_menu = None;
         self.menu_serial += 1;
+        let joined = match &page {
+            Page::Artist(name) => self.joined_credit_of(name),
+            _ => None,
+        };
         self.group_menu = Some(GroupMenu {
             position,
             page,
             serial: self.menu_serial,
             playlists: false,
+            joined,
         });
         cx.notify();
     }
@@ -1082,7 +1089,65 @@ impl AppView {
                 move |this, window, cx| this.navigate(open.clone(), window, cx),
             )),
         }
+        if let Page::Artist(name) = &page {
+            entries.extend(self.credit_entries(name, menu.joined.as_deref()));
+        }
         entries
+    }
+
+    /// The one row (and its way back) that says how a joined credit counts: "Split into
+    /// separate artists" for a name of several kept as one, "This is one artist: <name>" for
+    /// a part of a split one, "Let Needle decide" to take a choice back. None elsewhere.
+    fn credit_entries(&self, name: &str, joined: Option<&str>) -> Vec<Entry> {
+        use needle_core::artists::CreditChoice;
+        let set = |who: String, choice: Option<CreditChoice>| {
+            move |this: &mut AppView, _: &mut Window, cx: &mut Context<AppView>| {
+                match this.library.set_artist_credit_choice(&who, choice) {
+                    Ok(()) => this.refresh(cx),
+                    Err(error) => this.fail(format!("{error:#}")),
+                }
+            }
+        };
+        let mut rows = vec![];
+        if let Some(joined) = joined {
+            let chosen = self.library.artist_credit_choice(joined);
+            rows.push(Entry::item(
+                "artists",
+                format!("This is one artist: {joined}"),
+                None,
+                set(joined.to_string(), Some(CreditChoice::One)),
+            ));
+            if chosen.is_some() {
+                rows.push(Entry::item(
+                    "undo",
+                    "Let Needle decide",
+                    None,
+                    set(joined.to_string(), None),
+                ));
+            }
+        } else if super::lists::looks_joined(name) {
+            let chosen = self.library.artist_credit_choice(name);
+            rows.push(Entry::item(
+                "blend",
+                "Split into separate artists",
+                None,
+                set(name.to_string(), Some(CreditChoice::Separate)),
+            ));
+            if chosen.is_some() {
+                rows.push(Entry::item(
+                    "undo",
+                    "Let Needle decide",
+                    None,
+                    set(name.to_string(), None),
+                ));
+            }
+        }
+        if rows.is_empty() {
+            return rows;
+        }
+        let mut out = vec![Entry::Separator];
+        out.extend(rows);
+        out
     }
 
     pub(super) fn group_menu_view(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {

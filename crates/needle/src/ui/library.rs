@@ -725,6 +725,25 @@ impl AppView {
                                     .as_ref()
                                     .map(|s| s.artist_page.clone())
                                     .unwrap_or_else(|| Some(Page::Artist(artist_name.clone())));
+                                // A credit of several artists: each name its own link.
+                                let mut credit = track.clone();
+                                if !track.album_artist.is_empty() {
+                                    credit.artist = track.album_artist.clone();
+                                    credit.artists.clear();
+                                }
+                                if needle_core::artists::names_of(&credit).len() > 1 {
+                                    return el.child(
+                                        self.artist_links(
+                                            "album-artist-names",
+                                            &credit,
+                                            artist_name,
+                                            p.accent,
+                                            cx,
+                                        )
+                                        .text_size(px(14.))
+                                        .font_weight(FontWeight::SEMIBOLD),
+                                    );
+                                }
                                 el.child(
                                     div()
                                         .id("album-artist")
