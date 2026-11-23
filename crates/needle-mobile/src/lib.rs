@@ -151,6 +151,10 @@ pub struct Song {
     /// with the song, so the playing song and a queue restored after a restart have it too.
     #[uniffi(default = "")]
     pub cover_url: String,
+    /// The quality badge: "hi-res-lossless", "lossless", or "" for a lossy format (show
+    /// `quality` as today). The hover shows `quality`.
+    #[uniffi(default = "")]
+    pub quality_level: String,
 }
 
 /// A track's ids on its source: its own, its artist's, its album's ("" when not known).
@@ -189,6 +193,7 @@ impl From<&Track> for Song {
             source_artist_id,
             source_album_id,
             cover_url: needle_core::video::small_cover_link(track).unwrap_or_default(),
+            quality_level: track.quality_level().into(),
         }
     }
 }

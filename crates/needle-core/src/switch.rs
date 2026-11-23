@@ -445,6 +445,10 @@ pub fn prepare_listening(
                 Some((crate::sound_place::Verdict::Found { shift, .. }, end)) => {
                     (true, (end + shift).max(0.), shift)
                 }
+                // Neither its listed length nor its stream says one (old kept data, a source that
+                // gives none): no reason to think the two differ, so the same second, never the
+                // beginning. Two real lengths that differ and no clear place: its beginning.
+                _ if real.is_none() => (true, at.max(0.), 0.),
                 _ => (false, 0., 0.),
             }
         };

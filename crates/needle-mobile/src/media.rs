@@ -30,7 +30,8 @@ pub struct Lyrics {
     pub lines: Vec<LyricLine>,
     pub plain: String,
     pub instrumental: bool,
-    /// Where they came from: "file", "online", "plugin", or "phone" (timed here).
+    /// Where they came from: "file", "online", "plugin", "own" (written or timed by the listener
+    /// in Needle, kept in the library: any song), or "phone" (timed on this phone before).
     pub source: String,
     /// The song id an edit of these lyrics saves to (`save_timed_lyrics`): the item's own, or
     /// for a video that shows its song's lyrics, the song's. "" when not said.
@@ -211,7 +212,9 @@ impl Needle {
         }
     }
 
-    /// Saves lyrics timed on the phone (one time per line, in seconds).
+    /// Saves the listener's own timing of a song's lyrics (one time per line, in seconds), in
+    /// the core's store: any song, with a file or not (a server's, a source's, Apple Music's).
+    /// `id` is the song the lyrics belong to (`Lyrics.belongs_to`).
     pub fn save_timed_lyrics(&self, id: String, lines: Vec<LyricLine>) -> Result<()> {
         let lines: Vec<CoreLine> = lines
             .into_iter()
@@ -228,16 +231,23 @@ impl Needle {
                     .collect(),
             })
             .collect();
-        let path = self.own_lyrics(&id);
-        if let Some(folder) = path.parent() {
-            std::fs::create_dir_all(folder).map_err(anyhow::Error::from)?;
-        }
-        std::fs::write(&path, media::to_lrc(&lines)).map_err(anyhow::Error::from)?;
+        media::save_lyrics_timed(&self.library, &id, &lines)?;
+        // The phone's own older copy gives way.
+        let _ = std::fs::remove_file(self.own_lyrics(&id));
         Ok(())
     }
 
-    /// Forgets lyrics timed on the phone for a song.
+    /// Saves the listener's own lyrics for a song as text (plain lines, or LRC with times):
+    /// any song, with a file or not. Empty text forgets them.
+    pub fn save_lyrics_text(&self, id: String, text: String) -> Result<()> {
+        media::save_lyrics_text(&self.library, &id, &text)?;
+        let _ = std::fs::remove_file(self.own_lyrics(&id));
+        Ok(())
+    }
+
+    /// Forgets the listener's own lyrics for a song (a file's own lyrics stay).
     pub fn delete_timed_lyrics(&self, id: String) {
+        let _ = media::delete_own_lyrics(&self.library, &id);
         let _ = std::fs::remove_file(self.own_lyrics(&id));
     }
 
@@ -662,6 +672,7 @@ fn shown(l: media::Lyrics, belongs_to: String) -> Lyrics {
         source: match l.source {
             media::LyricsSource::Sidecar | media::LyricsSource::Embedded => "file",
             media::LyricsSource::Plugin => "plugin",
+            media::LyricsSource::Own => "own",
             _ => "online",
         }
         .into(),
