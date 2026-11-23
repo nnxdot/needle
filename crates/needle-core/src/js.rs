@@ -638,4 +638,91 @@ mod tests {
             set_device_memory(0);
         });
     }
+
+    /// `http_requests`: four requests to a slow server (300 ms each) take about the time of
+    /// one, the answers come in the same order, each counts in the budget, and one that cannot
+    /// go gives its error in its place.
+    #[test]
+    fn requests_side_by_side() {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut stream = stream;
+                    loop {
+                        let mut first = String::new();
+                        if reader.read_line(&mut first).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        let path = first.split_whitespace().nth(1).unwrap_or("/").to_string();
+                        let mut line = String::new();
+                        while reader.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
+                            line.clear();
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(300));
+                        let answer = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{path}",
+                            path.len()
+                        );
+                        if stream.write_all(answer.as_bytes()).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        on_plugin_thread(move || {
+            let dir = tempfile::tempdir().unwrap();
+            let library = Library::open(dir.path()).unwrap();
+            let manifest = Manifest {
+                id: "js-together-test".into(),
+                name: "JS together test".into(),
+                version: "1".into(),
+                description: String::new(),
+                author: String::new(),
+                entry: "main.js".into(),
+                permissions: [crate::plugins::Permission::Network].into(),
+                opens: vec![],
+                heavy: false,
+                mark: None,
+            };
+            let api = Arc::new(HostApi::new(
+                &manifest,
+                dir.path(),
+                library,
+                Arc::new(|_| {}),
+                Arc::default(),
+                true,
+            ));
+            let script = r#"
+                function four(base) {
+                    return http_requests(["/a", "/b", "/c", "/d"].map((p) => ({ url: base + p })));
+                }
+                function one_bad(base) {
+                    return http_requests([{ url: "file:///etc/hosts" }, { url: base + "/e" }]);
+                }
+            "#;
+            let mut plugin = JsPlugin::new(api, "main.js", script.into());
+            let began = std::time::Instant::now();
+            let answers = plugin.call("four", &[json!(base)]).unwrap();
+            let took = began.elapsed();
+            let bodies: Vec<&str> = answers
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| a["body"].as_str().unwrap_or_else(|| panic!("{answers}")))
+                .collect();
+            assert_eq!(bodies, ["/a", "/b", "/c", "/d"], "in the same order");
+            assert!(
+                took < std::time::Duration::from_millis(800),
+                "side by side: {took:?} (one after another: 1.2 s)"
+            );
+            let answers = plugin.call("one_bad", &[json!(base)]).unwrap();
+            assert!(answers[0]["error"].as_str().is_some(), "{answers}");
+            assert_eq!(answers[1]["body"], "/e");
+        });
+    }
 }

@@ -2496,6 +2496,17 @@ fn engine_for(api: Arc<HostApi>) -> Engine {
             },
         );
     }
+    {
+        let api = api.clone();
+        engine.register_fn(
+            "http_requests",
+            move |requests: Array| -> Result<Dynamic, Fail> {
+                let requests = serde_json::to_value(Dynamic::from(requests))
+                    .map_err(|e| fail(e.to_string()))?;
+                json(api.http_requests(&requests).map_err(fail)?)
+            },
+        );
+    }
     // Asking the person: type something, or choose a file.
     {
         let api = api.clone();

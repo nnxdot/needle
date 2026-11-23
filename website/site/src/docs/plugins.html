@@ -288,6 +288,7 @@ fn run(command, ids) {
         <p>A request stops after 15 seconds. A reply is cut at 1 MB. A reply that is not a success fails with the server's status.</p>
         <dl class="api">
           <dt><code>http_request(#{ method, url, headers, body, timeout })</code></dt><dd>Sends any request and gives back <code>#{ status, headers, body }</code>. The method is GET, POST, PUT, PATCH, DELETE, HEAD, or OPTIONS; a map as the body goes as JSON; <code>timeout</code> is 1 to 30 seconds (15 if left out). Header names come back in lower case. A status such as 403 or 429 is yours to handle, not an error. Replies over 8 MB are refused.</dd>
+          <dt><code>http_requests([request, request, …])</code></dt><dd>Sends several requests side by side, each as <code>http_request</code> takes it, and gives back their answers in the same order: so four requests take about the time of the slowest one. At most 4 go at once (more wait for a free place), and one call takes at most 16. Each counts as one request in the limits below. A request that cannot go (a bad address, past the limits, no connection) gives <code>#{ error }</code> in its place, and the others still come back. Use it for requests that do not need each other's answers, such as two searches.</dd>
         </dl>
         <p>Each plugin may make 60 requests a minute and 2,000 a day. Past that, requests fail with a message until time passes. This counts every <code>http_request</code>, and every request of a JavaScript plugin or a <a href="#catalogue">music service</a>.</p>
 

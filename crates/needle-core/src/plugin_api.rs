@@ -92,6 +92,7 @@ pub const FUNCTIONS: &[&str] = &[
     "http_get",
     "http_post_json",
     "http_request",
+    "http_requests",
     "ask_text",
     "pick_file",
     "md5",
@@ -268,6 +269,35 @@ impl HostApi {
         crate::plugin_net::reachable(&request.url)?;
         self.spend(true)?;
         crate::plugin_net::send(&request).map(|r| r.to_value())
+    }
+
+    /// Several requests side by side: the answers in the same order, each as `http_request`
+    /// gives it, or `{ error }` for one that could not be sent (a bad request, an address a
+    /// plugin may not reach, over the budget, no connection). Each counts in the budget, as one
+    /// `http_request`. At most [`crate::plugin_net::TOGETHER`] run at once (the rest wait for a
+    /// free place), and a call takes at most [`crate::plugin_net::MOST_IN_ONE`].
+    pub fn http_requests(&self, requests: &Value) -> Result<Value, String> {
+        self.allowed(Permission::Network)?;
+        let list = requests
+            .as_array()
+            .ok_or("http_requests takes a list of requests")?;
+        if list.len() > crate::plugin_net::MOST_IN_ONE {
+            return Err(format!(
+                "http_requests takes at most {} requests",
+                crate::plugin_net::MOST_IN_ONE
+            ));
+        }
+        // Each checked and counted before it goes; one that cannot go has its error.
+        let ready: Vec<Result<crate::plugin_net::Request, String>> = list
+            .iter()
+            .map(|value| {
+                let request = crate::plugin_net::Request::from_value(value)?;
+                crate::plugin_net::reachable(&request.url)?;
+                self.spend(true)?;
+                Ok(request)
+            })
+            .collect();
+        Ok(Value::Array(crate::plugin_net::send_together(ready)))
     }
 
     pub fn ask_text(
@@ -455,6 +485,7 @@ impl HostApi {
                 .http_post_json(&text(0)?, arg(1).to_string())
                 .map(Value::String),
             "http_request" => self.http_request(&arg(0)),
+            "http_requests" => self.http_requests(&arg(0)),
             "ask_text" => Ok(some(
                 self.ask_text(&text(0)?, &text(1)?, &optional_text(2)?)?
                     .map(Value::String),

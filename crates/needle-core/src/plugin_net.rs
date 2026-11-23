@@ -186,6 +186,52 @@ pub fn reachable(url: &str) -> Result<reqwest::Url, String> {
     Ok(parsed)
 }
 
+/// The most requests `http_requests` sends at once.
+pub const TOGETHER: usize = 4;
+/// The most requests one `http_requests` call takes.
+pub const MOST_IN_ONE: usize = 16;
+
+/// Send requests side by side, at most [`TOGETHER`] at once, and give their answers (or `{
+/// error }`) in the same order. The budget is counted by the caller. Each request's time and
+/// size count for the plugin call under way (on this thread).
+pub fn send_together(requests: Vec<Result<Request, String>>) -> Vec<Value> {
+    let mut answers: Vec<Value> = Vec::with_capacity(requests.len());
+    for group in requests.chunks(TOGETHER) {
+        let sent: Vec<(Result<Response, String>, u64)> = std::thread::scope(|scope| {
+            let running: Vec<_> = group
+                .iter()
+                .map(|request| {
+                    scope.spawn(move || {
+                        let began = std::time::Instant::now();
+                        let answer = match request {
+                            Ok(request) => send(request),
+                            Err(error) => Err(error.clone()),
+                        };
+                        (answer, began.elapsed().as_millis() as u64)
+                    })
+                })
+                .collect();
+            running
+                .into_iter()
+                .map(|r| {
+                    r.join()
+                        .unwrap_or_else(|_| (Err("The request failed".into()), 0))
+                })
+                .collect()
+        });
+        for (answer, ms) in sent {
+            answers.push(match answer {
+                Ok(response) => {
+                    crate::plugin_calls::note_request(ms, response.body.len() as u64);
+                    response.to_value()
+                }
+                Err(error) => json!({ "error": error }),
+            });
+        }
+    }
+    answers
+}
+
 /// Send a plugin's request. The budget is counted by the caller.
 pub fn send(request: &Request) -> Result<Response, String> {
     let url = reachable(&request.url)?;
