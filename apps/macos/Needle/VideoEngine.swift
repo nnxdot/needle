@@ -87,6 +87,9 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
     /// The most one request "to the end" asks for: AVFoundation asks again for the rest (it
     /// also lets go of a request once it holds enough ahead).
     private static let piece: Int64 = 8 * 1024 * 1024
+    /// The most one network request asks for (P5): every request is a BOUNDED part, never an
+    /// open-ended one (a service slows those); a longer piece is read part after part.
+    private static let part: Int64 = 1024 * 1024
 
     let queue = DispatchQueue(label: "needle.picture.loader", qos: .userInitiated)
     private let core: Needle
@@ -179,14 +182,15 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
         guard let url = URL(string: link.url) else { return fail(load, line: nil, network: false) }
         var asked = URLRequest(url: url)
         for header in link.headers { asked.setValue(header.value, forHTTPHeaderField: header.name) }
-        asked.setValue("bytes=\(load.from)-\(load.to)", forHTTPHeaderField: "Range")
+        let end = min(load.to, load.from + Self.part - 1)
+        asked.setValue("bytes=\(load.from)-\(end)", forHTTPHeaderField: "Range")
         let task = session.dataTask(with: asked)
         // A piece asked again (after a refusal, a retry) is this request's now: its end counts.
         load.dropping = false
         load.task = task
         loads[task.taskIdentifier] = load
         PictureCount.request()
-        VideoLog.note("request \(PictureCount.now.requests) bytes \(load.from)-\(load.to)")
+        VideoLog.note("request \(PictureCount.now.requests) bytes \(load.from)-\(end) (of \(load.to))")
         task.resume()
     }
 
@@ -256,6 +260,12 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
             if (error as NSError).code == NSURLErrorCancelled { return }
             VideoLog.note("read failed: \((error as NSError).code)")
             again(load, network: true)
+            return
+        }
+        // One part read: the next part of the same piece, until AVFoundation has what it asked.
+        if load.from <= load.to, failed == nil, !load.request.isCancelled, !load.request.isFinished {
+            load.tries = 0
+            start(load)
             return
         }
         load.request.finishLoading()
@@ -548,7 +558,8 @@ final class PictureEngine: NSObject {
             return
         }
         let rate = clockRate
-        if abs(drift) > 0.25, now - lastSeekAt > 1.5 {
+        // A rate change first (P5); a seek only far off (over 0.6 s), and at most once in 4 s.
+        if abs(drift) > 0.6, now - lastSeekAt > 4 {
             seek(to: target, moving: true)
         } else if abs(drift) > 0.02 {
             // Back in about a second: ahead, a little slower; behind, a little faster.
@@ -560,6 +571,22 @@ final class PictureEngine: NSObject {
             player.rate = rate
         } else if player.rate == 0 {
             anchor()
+        }
+    }
+}
+
+extension PictureEngine {
+    /// A small, soft copy of the frame shown now, for Video glow: about 48 points wide, blurred,
+    /// made away from the main thread.
+    func glowFrame() -> Task<CGImage?, Never>? {
+        guard let buffer = output.copyPixelBuffer(forItemTime: player.currentTime(), itemTimeForDisplay: nil) else { return nil }
+        let box = PixelBox(buffer)
+        return Task.detached(priority: .utility) {
+            let image = CIImage(cvPixelBuffer: box.buffer)
+            let scale = 48 / max(1, image.extent.width)
+            let small = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            let soft = small.clampedToExtent().applyingGaussianBlur(sigma: 3).cropped(to: small.extent)
+            return PixelBox.context.createCGImage(soft, from: small.extent)
         }
     }
 }
