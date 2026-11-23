@@ -9,6 +9,8 @@ use gpui_component::{
 };
 use needle_core::browse::{AlbumSummary, ArtistSummary};
 
+/// The room a shelf under a short list needs (its name, a row of tiles and their names).
+const LIST_SHELF: f32 = 290.;
 /// How far a list scrolls for the header above it to fold all the way.
 const FOLD_SCROLL: f32 = 200.;
 /// The most height the header gives up when it folds (the cover, and the room around it).
@@ -297,6 +299,21 @@ impl AppView {
             let tracks: usize = self.groups.iter().map(|g| g.tracks).sum();
             summary.push_str(&format!(" · {} tracks", thousands(tracks)));
         }
+        // Songs, Favorites, Recently added: a small square of four of the page's covers at
+        // the title's left, and the number of artists on the count line.
+        let mosaic = matches!(self.page, Page::Songs | Page::Favorites | Page::Recent)
+            && !self.tracks.is_empty();
+        if mosaic && count > 0 && count <= self.tracks.len() {
+            let artists: std::collections::HashSet<String> = self
+                .tracks
+                .iter()
+                .map(|t| t.display_artist().trim().to_lowercase())
+                .collect();
+            summary.push_str(&match artists.len() {
+                1 => " · 1 artist".to_string(),
+                n => format!(" · {} artists", thousands(n)),
+            });
+        }
         let rule = playlist
             .as_ref()
             .and_then(|p| p.query.clone())
@@ -582,7 +599,7 @@ impl AppView {
                         .when(columns, |el| el.child(self.columns_button(cx))),
                 )
         });
-        let (beside_cover, under_title) = if big {
+        let (beside_cover, under_title) = if big || mosaic {
             (actions, None)
         } else {
             (None, actions)
@@ -632,8 +649,28 @@ impl AppView {
             .child(
                 div()
                     .flex()
-                    .items_end()
-                    .gap_5()
+                    .when(mosaic, |el| el.items_center().gap_4())
+                    .when(!mosaic, |el| el.items_end().gap_5())
+                    .when(mosaic, |el| {
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .rounded(px(14.))
+                                .shadow(vec![BoxShadow {
+                                    color: gpui::black().opacity(if p.dark { 0.42 } else { 0.18 }),
+                                    offset: point(px(0.), px(10.)),
+                                    blur_radius: px(24.),
+                                    spread_radius: px(-8.),
+                                }])
+                                .child(self.playlist_cover_rounded(
+                                    None,
+                                    &self.tracks,
+                                    96.,
+                                    14.,
+                                    cx,
+                                )),
+                        )
+                    })
                     .when_some(playlist.clone(), |el, list| {
                         el.child(
                             div()
@@ -1313,11 +1350,28 @@ impl AppView {
         // page's foot, inside its padding and outline), and a small gap. Only when the rows
         // do not all fit above the player: a list that fits does not scroll.
         let foot = f32::from(self.foot_room());
-        let over = if foot > 0. {
-            (foot - 12. - CARD_PAD - 1.).max(0.) + 6.
+        // The card ends after its last row: its height, and where its foot lies above the
+        // area's (the floating player lies over the area's lower `foot`).
+        let area = m.area.get();
+        let card_full = rows as f32 * self.list_row_height()
+            + 32.
+            + CARD_PAD * 2.
+            + 2.
+            + if wide.is_some() { 10. } else { 0. };
+        let card_high = if area > 0. {
+            card_full.min(area - 12.)
+        } else {
+            card_full
+        };
+        let over = if foot > 0. && area > 0. {
+            (foot + 6. - (area - card_high)).max(0.)
         } else {
             0.
         };
+        // A short list: a shelf in the room under it, when a whole one fits above the player.
+        let shelf = (area > 0. && area - card_full - 12. - foot >= LIST_SHELF)
+            .then(|| self.list_shelf(album_view, cx))
+            .flatten();
         let rows_high = rows as f32 * self.list_row_height();
         // GPUI's list takes its bottom padding off what it shows AND adds it to what it
         // holds, so it counts twice: half of the room goes in.
@@ -1448,6 +1502,7 @@ impl AppView {
                 list_card(cx)
                     .flex_1()
                     .min_h_0()
+                    .max_h(px(card_full))
                     .min_w_0()
                     .overflow_hidden()
                     .mx(px(super::lists::CARD_INSET))
@@ -1476,6 +1531,84 @@ impl AppView {
                             .child(list_size),
                     ),
             )
+            .children(shelf)
+            // The area's height (card and shelf), drawn again when it changed.
+            .relative()
+            .child({
+                let cell = self.list_measure.area.clone();
+                canvas(
+                    move |bounds, window, _| {
+                        let high = f32::from(bounds.size.height);
+                        if (cell.get() - high).abs() > 0.5 {
+                            cell.set(high);
+                            window.request_animation_frame();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full()
+            })
+    }
+
+    /// The shelf under a short list: Recently played on Songs, Favorites and Recently added;
+    /// "More by <artist>" (their other albums in the library) on an album page; none
+    /// elsewhere, or when there is nothing to show.
+    fn list_shelf(&self, album_view: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (title, groups) = match &self.page {
+            Page::Songs | Page::Favorites | Page::Recent => (
+                "Recently played".to_string(),
+                album_groups(self.home.as_ref()?.recent.clone()),
+            ),
+            Page::Album { album, .. } if album_view => {
+                let track = self.tracks.first()?;
+                let artist = if track.album_artist.is_empty() {
+                    track.artist.clone()
+                } else {
+                    track.album_artist.clone()
+                };
+                let known = self
+                    .list_measure
+                    .more_by
+                    .borrow()
+                    .as_ref()
+                    .filter(|(a, _)| *a == artist)
+                    .map(|(_, albums)| albums.clone());
+                let albums = match known {
+                    Some(albums) => albums,
+                    None => {
+                        let albums = self.library.artist_albums(&artist).unwrap_or_default();
+                        *self.list_measure.more_by.borrow_mut() =
+                            Some((artist.clone(), albums.clone()));
+                        albums
+                    }
+                };
+                let others: Vec<_> = albums.into_iter().filter(|a| a.album != *album).collect();
+                (format!("More by {artist}"), album_groups(others))
+            }
+            _ => return None,
+        };
+        if groups.is_empty() {
+            return None;
+        }
+        let tiles: Vec<AnyElement> = groups
+            .iter()
+            .enumerate()
+            .map(|(i, group)| self.shelf_tile(70_000 + i, group, false, cx).into_any_element())
+            .collect();
+        Some(
+            div()
+                .flex_shrink_0()
+                .pt_2()
+                .child(
+                    div()
+                        .px(px(super::lists::CARD_INSET + 8.))
+                        .pb_3()
+                        .child(super::widgets::display(title, 20.)),
+                )
+                .child(self.shelf("list-shelf", super::home::TILE, tiles, cx))
+                .into_any_element(),
+        )
     }
 
     /// Records the track list's size on screen, and asks for a new frame when it changed.

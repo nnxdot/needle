@@ -3536,32 +3536,39 @@ async fn replay_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::P
 /// look). Nothing plays.
 async fn list_pages_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::Path) {
     let shot = |name: &str| log(dir, format!("SHOT {name}"));
-    // The crate at a short window.
+    // A short Songs list: the cover square, the count line, the shelf under it.
     let _ = view.update_in(cx, |v, window, cx| {
-        window.resize(gpui::size(gpui::px(1100.), gpui::px(600.)));
-        v.albums_crate = true;
-        v.navigate(Page::Albums, window, cx);
-    });
-    sleep(cx, 3.).await;
-    shot("44-crate-short");
-    sleep(cx, 0.4).await;
-    // Compact rows with many columns.
-    let _ = view.update_in(cx, |v, window, cx| {
-        window.resize(gpui::size(gpui::px(1280.), gpui::px(820.)));
-        v.settings.layout.row_height = 36.;
-        v.settings.columns = ["album", "quality", "plays", "last_played", "added", "rating", "time"]
-            .iter()
-            .map(|k| needle_core::model::ColumnSetting {
-                key: k.to_string(),
-                width: super::columns::COLUMNS
-                    .iter()
-                    .find(|c| c.0 == *k)
-                    .map_or(80., |c| c.3),
-            })
-            .collect();
+        window.resize(gpui::size(gpui::px(1280.), gpui::px(900.)));
         v.navigate(Page::Songs, window, cx);
     });
+    sleep(cx, 2.).await;
+    let _ = view.update_in(cx, |v, window, cx| {
+        v.search.update(cx, |s, cx| s.set_value("Harbor", window, cx));
+        v.refresh(cx);
+    });
     sleep(cx, 3.).await;
-    shot("44-songs-compact");
+    shot("45-songs-short-shelf");
     sleep(cx, 0.4).await;
+    // An album whose artist has another: "More by".
+    let _ = view.update_in(cx, |v, window, cx| {
+        v.search.update(cx, |s, cx| s.set_value("", window, cx));
+        v.refresh(cx);
+        v.navigate(Page::Albums, window, cx);
+    });
+    sleep(cx, 2.5).await;
+    let album = view
+        .update(cx, |v, _| {
+            v.groups
+                .iter()
+                .find(|g| g.subtitle.contains("Juniper Hale"))
+                .map(|g| g.page.clone())
+        })
+        .ok()
+        .flatten();
+    if let Some(album) = album {
+        let _ = view.update_in(cx, |v, window, cx| v.navigate(album.clone(), window, cx));
+        sleep(cx, 3.).await;
+        shot("45-album-more-by");
+        sleep(cx, 0.4).await;
+    }
 }
