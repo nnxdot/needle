@@ -240,21 +240,17 @@ impl AppView {
             (entry.1, entry.2)
         };
         let spots = self.capsules.spots.clone();
-        // Where the parts were drawn, from the holder's left edge.
-        let place = {
+        // The pill is drawn in the chosen part itself (so it is always exactly under its word);
+        // while it slides it starts where the part chosen before was, by the two parts' places.
+        let shift = {
             let spots = spots.borrow();
-            let holder = spots.get(&(id, usize::MAX)).copied();
-            move |index: usize| {
-                let (holder, spot) = (holder?, spots.get(&(id, index))?);
-                Some((
-                    f32::from(spot.origin.x - holder.origin.x),
-                    f32::from(spot.size.width),
-                ))
+            match (spots.get(&(id, from)), spots.get(&(id, selected))) {
+                (Some(a), Some(b)) if from != selected => Some((
+                    f32::from(a.origin.x - b.origin.x),
+                    f32::from(a.size.width - b.size.width),
+                )),
+                _ => None,
             }
-        };
-        let slider = match (place(from), place(selected)) {
-            (Some(a), Some(b)) => Some((a, b)),
-            _ => None,
         };
         let probe = |key: usize| {
             let spots = spots.clone();
@@ -267,20 +263,33 @@ impl AppView {
             .absolute()
             .size_full()
         };
-        let pill = slider.map(|((x0, w0), (x1, w1))| {
-            motion::animate(
-                div()
-                    .absolute()
-                    .top(px(3.))
-                    .h(px(PILL - 8.))
-                    .rounded_full()
-                    .bg(p.accent),
-                (SharedString::from(format!("capsule-{id}")), serial),
-                200,
-                cx,
-                move |el, t| el.left(px(x0 + (x1 - x0) * t)).w(px(w0 + (w1 - w0) * t)),
-            )
-        });
+        let pill = |width: Option<f32>| {
+            let pill = div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .rounded_full()
+                .bg(p.accent);
+            match (shift, width) {
+                (Some((dx, dw)), Some(w)) => motion::animate(
+                    pill,
+                    (SharedString::from(format!("capsule-{id}")), serial),
+                    200,
+                    cx,
+                    move |el, t| {
+                        el.left(px(dx * (1. - t)))
+                            .w(px((w + dw * (1. - t)).max(0.)))
+                    },
+                ),
+                _ => pill.left_0().right_0().into_any_element(),
+            }
+        };
+        let width_of = |index: usize| {
+            spots
+                .borrow()
+                .get(&(id, index))
+                .map(|b| f32::from(b.size.width))
+        };
         big_glass(div(), PILL / 2., cx)
             .relative()
             .flex_shrink_0()
@@ -288,8 +297,6 @@ impl AppView {
             .p(px(3.))
             .flex()
             .gap(px(2.))
-            .child(probe(usize::MAX))
-            .children(pill)
             .children(options.iter().enumerate().map(|(index, label)| {
                 let on = index == selected;
                 let on_select = on_select.clone();
@@ -305,12 +312,12 @@ impl AppView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .whitespace_nowrap()
                     .cursor_pointer()
-                    // Before the parts were measured: the chosen part's own fill.
-                    .when(on && slider.is_none(), |el| el.bg(p.accent))
                     .text_color(if on { p.accent_ink } else { p.ink_2 })
                     .when(!on, |el| el.hover(|s| s.text_color(p.ink)))
                     .child(probe(index))
-                    .child(*label)
+                    .when(on, |el| el.child(pill(width_of(index))))
+                    // Over the pill.
+                    .child(div().relative().child(*label))
                     .on_click(move |_, window, cx| on_select(index, window, cx))
             }))
     }

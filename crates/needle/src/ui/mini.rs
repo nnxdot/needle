@@ -970,7 +970,15 @@ impl MiniView {
                         .size(px(15.))
                         .text_color(p.ink_2),
                     )
-                    .child(Slider::new(&self.volume).flex_1()),
+                    .child(
+                        super::widgets::volume_line(
+                            now.volume,
+                            Slider::new(&self.volume).w_full(),
+                            false,
+                            cx,
+                        )
+                        .flex_1(),
+                    ),
             )
             .child(div().flex_1().flex().justify_center().child(transport))
             .child(div().w(px(96.)).flex().justify_end().children(badge))

@@ -1451,9 +1451,16 @@ impl AppView {
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_mute(window, cx))),
             )
             .when(slider > 0., |el| {
-                el.child(Slider::new(&self.volume).w(px(slider)).disabled(
-                    self.playback.exclusive || self.resting(super::resting::Tool::Volume),
-                ))
+                let off = self.playback.exclusive || self.resting(super::resting::Tool::Volume);
+                el.child(
+                    super::widgets::volume_line(
+                        self.playback.volume,
+                        Slider::new(&self.volume).w(px(slider)).disabled(off),
+                        off,
+                        cx,
+                    )
+                    .w(px(slider)),
+                )
             })
     }
 
