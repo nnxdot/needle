@@ -149,6 +149,16 @@ fun ColorScheme.with(theme: ThemeInfo): ColorScheme {
 val playerShowing = androidx.compose.runtime.mutableStateOf(false)
 
 /**
+ * The full player's slide in and out (the root screen sets it at the press, in the same frame).
+ * The music video's engine does not start or wake while it moves: its decoder's start would hold
+ * up the frames of the motion (DESIGN part 17).
+ */
+var playerMotion: androidx.compose.animation.core.MutableTransitionState<Boolean>? = null
+
+/** True while the full player slides in or out. */
+fun playerMoving(): Boolean = playerMotion?.isIdle == false
+
+/**
  * Whether the page under the clock is light now, so the clock and the icons are dark. Kept here
  * for the activity: Android sets the bars' icons again at each change of the screen (a turn, a
  * fold, the text size, the phone's own light or dark mode), and after the start picture goes.

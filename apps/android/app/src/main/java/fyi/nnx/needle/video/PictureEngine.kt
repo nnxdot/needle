@@ -128,6 +128,28 @@ class PictureEngine(
     /** The clock's own rate, last told (a nudge is not undone by the next message). */
     private var clockRate = 1f
     private var stopFollowing: (() -> Unit)? = null
+    /**
+     * Resting after the player closed (part 17): paused, no surface, no loading, its decoder kept,
+     * so neither the close nor a quick reopen pays for freeing or making one. VideoShow frees it
+     * a little later, or at once when the app goes to the background or the item changes.
+     */
+    @Volatile
+    var parked = false
+        private set
+
+    fun park() {
+        parked = true
+        work.post { player?.playWhenReady = false }
+    }
+
+    fun unpark() {
+        parked = false
+        work.post {
+            lastClock = null
+            follow(VideoClock.clock)
+        }
+    }
+
     /** The hold just ended: a gap under 1.5 s is not a jump. */
     private var afterHold = false
     private var holdEndedAt = 0L
@@ -243,7 +265,7 @@ class PictureEngine(
         val p = ExoPlayer.Builder(context, renderers)
             .setLooper(work.looper)
             // A few seconds ahead: about a 2 s fragment more than is shown.
-            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(8_000, 20_000, 400, 800).build())
+            .setLoadControl(Parkable { parked })
             .build()
         p.volume = 0f
         surface?.let { p.setVideoSurface(it) }
@@ -292,7 +314,7 @@ class PictureEngine(
     /** One change of Needle's clock. */
     private fun follow(c: PlaybackClock) {
         val p = player ?: return
-        val moving = c.playing && !c.waiting && !holding
+        val moving = c.playing && !c.waiting && !holding && !parked
         val rate = c.rate.toFloat().coerceIn(0.25f, 4f)
         if (rate != clockRate) {
             clockRate = rate
@@ -338,7 +360,7 @@ class PictureEngine(
 
     private fun correct() {
         val p = player ?: return
-        if (holding || p.playbackState != Player.STATE_READY || seekStarted > 0) return
+        if (holding || parked || p.playbackState != Player.STATE_READY || seekStarted > 0) return
         val c = VideoClock.clock
         val target = VideoClock.heard()
         val drift = p.currentPosition / 1000.0 - target
@@ -408,6 +430,34 @@ class PictureEngine(
                 }
             }
         }
+    }
+
+    /** The load control, with no loading at all while the engine rests (no request out of view). */
+    // ExoPlayer's own load control (a few seconds ahead: about a 2 s fragment more than is
+    // shown), asked first whether the engine rests. Every call of the current interface is passed
+    // on by hand (Kotlin's `by` does not pass on Java's default methods).
+    private class Parkable(private val resting: () -> Boolean) : androidx.media3.exoplayer.LoadControl {
+        private val inner = DefaultLoadControl.Builder().setBufferDurationsMs(8_000, 20_000, 400, 800).build()
+        override fun onPrepared(playerId: androidx.media3.exoplayer.analytics.PlayerId) = inner.onPrepared(playerId)
+        override fun onTracksSelected(
+            parameters: androidx.media3.exoplayer.LoadControl.Parameters,
+            trackGroups: androidx.media3.exoplayer.source.TrackGroupArray,
+            trackSelections: Array<out androidx.media3.exoplayer.trackselection.ExoTrackSelection?>,
+        ) = inner.onTracksSelected(parameters, trackGroups, trackSelections)
+        override fun onStopped(playerId: androidx.media3.exoplayer.analytics.PlayerId) = inner.onStopped(playerId)
+        override fun onReleased(playerId: androidx.media3.exoplayer.analytics.PlayerId) = inner.onReleased(playerId)
+        override fun getAllocator(playerId: androidx.media3.exoplayer.analytics.PlayerId) = inner.getAllocator(playerId)
+        override fun getBackBufferDurationUs(playerId: androidx.media3.exoplayer.analytics.PlayerId) = inner.getBackBufferDurationUs(playerId)
+        override fun retainBackBufferFromKeyframe(playerId: androidx.media3.exoplayer.analytics.PlayerId) = inner.retainBackBufferFromKeyframe(playerId)
+        override fun shouldContinueLoading(parameters: androidx.media3.exoplayer.LoadControl.Parameters) =
+            !resting() && inner.shouldContinueLoading(parameters)
+        override fun shouldContinuePreloading(
+            playerId: androidx.media3.exoplayer.analytics.PlayerId,
+            timeline: androidx.media3.common.Timeline,
+            mediaPeriodId: androidx.media3.exoplayer.source.MediaSource.MediaPeriodId,
+            bufferedDurationUs: Long,
+        ) = !resting() && inner.shouldContinuePreloading(playerId, timeline, mediaPeriodId, bufferedDurationUs)
+        override fun shouldStartPlayback(parameters: androidx.media3.exoplayer.LoadControl.Parameters) = inner.shouldStartPlayback(parameters)
     }
 
     /** Failed reads: at most twice more, then the picture ends (never a run of requests). */

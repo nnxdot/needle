@@ -569,8 +569,19 @@ fun NeedleRoot() {
                 }
                 }
                 }
+                // Set at the press, in the same frame as the player's first one: the music
+                // video's engine starts or wakes at the motion's end, not before.
+                val playerVisible = (playerOpen || book) && hasSong
+                val motion = remember { androidx.compose.animation.core.MutableTransitionState(playerVisible) }
+                motion.targetState = playerVisible
+                playerMotion = motion
+                LaunchedEffect(motion) {
+                    androidx.compose.runtime.snapshotFlow { motion.isIdle }.collect { idle ->
+                        if (idle) fyi.nnx.needle.video.VideoShow.settled()
+                    }
+                }
                 AnimatedVisibility(
-                    visible = (playerOpen || book) && hasSong,
+                    visibleState = motion,
                     // Held as a book: the player has the right of the crease.
                     modifier = if (book && hinge != null) {
                         Modifier.align(androidx.compose.ui.Alignment.TopEnd).then(Modifier.fillMaxHeight()).width((window.width - hinge.right).coerceAtLeast(0.dp))

@@ -62,14 +62,26 @@ object VideoShow {
         views += view
         PictureEngine.note("view attached (${views.size} now)")
         if (engine != null) _shown.value = _shown.value.copy(drawn = false)
-        engine?.attach(view)
+        // A resting engine gets the new view after the player's motion (decide wakes it then).
+        if (engine?.parked != true) engine?.attach(view)
         decide()
     }
+
+    /** The player's motion ended (or the player left): an engine that waited may start now. */
+    fun settled() {
+        if (!fyi.nnx.needle.ui.playerMoving()) decide()
+    }
+
+    /** True while the player slides: no engine starts or wakes then. */
+    private fun waitsForMotion() = fyi.nnx.needle.ui.playerMoving()
 
     fun detach(view: TextureView) {
         if (!views.remove(view)) return
         PictureEngine.note("view detached (${views.size} now)")
         if (engine != null) _shown.value = _shown.value.copy(drawn = false)
+        // The last view goes (the player closed, after its motion): its last frame is kept, to
+        // stand in the picture's place when the player opens again, until a live frame is drawn.
+        if (views.isEmpty()) engine?.let { e -> e.lastFrame()?.let { b -> e.urls.firstOrNull()?.let { kept = it to b } } }
         engine?.attach(views.lastOrNull())
         decide()
     }
@@ -105,6 +117,20 @@ object VideoShow {
             switching && !currentVideo -> p.switchPicture!! to true
             currentVideo -> p.picture!! to false
             else -> null
+        }
+    }
+
+    /** How long the engine rests after the player closed before it is freed. */
+    private const val PARK_MS = 10_000L
+
+    /** The rest is over: the engine goes (on its own thread), the screen does not move then. */
+    private val parkEnd = Runnable {
+        val e = engine ?: return@Runnable
+        if (e.parked) {
+            e.release()
+            engine = null
+            _shown.value = Shown()
+            PictureEngine.note("engine freed after its rest")
         }
     }
 
@@ -148,7 +174,17 @@ object VideoShow {
         leaving?.let { main.removeCallbacks(it); leaving = null }
         // The picture's link changed while it played (a fresh one): the same engine.
         val same = running != null && link != null && link.url in running.urls
-        if (running != null && (!held || link == null || !same)) {
+        // Out of view with the same video playing on (the player closed): the engine rests for
+        // a while instead of being freed in the motion; freed later, when nothing moves.
+        if (running != null && !held && foreground && same) {
+            if (!running.parked) {
+                running.park()
+                PictureEngine.note("engine rests (the player closed)")
+                main.removeCallbacks(parkEnd)
+                main.postDelayed(parkEnd, PARK_MS)
+            }
+        } else if (running != null && (!held || link == null || !same)) {
+            main.removeCallbacks(parkEnd)
             val t0 = System.nanoTime()
             running.lastFrame()?.let { bitmap -> running.urls.firstOrNull()?.let { kept = it to bitmap } }
             val t1 = System.nanoTime()
@@ -177,6 +213,12 @@ object VideoShow {
         }
         unheldSince = 0L
         if (failedUrl == link.url) return
+        // The player slides in: the engine starts (or wakes) at the motion's end. Until then the
+        // still or the kept frame shows (DESIGN part 17).
+        if (waitsForMotion() && engine?.parked != false) {
+            PictureEngine.note("the picture waits for the player's motion")
+            return
+        }
         if (engine == null) {
             val started = PictureEngine(NeedleApp.instance, link, object : PictureEngine.Listener {
                 override fun firstFrame(ms: Long, hardware: Boolean) {
@@ -219,7 +261,15 @@ object VideoShow {
             started.start(VideoClock.heard())
             PictureEngine.note("main thread: engine start ${(System.nanoTime() - t3) / 1_000_000} ms")
         } else {
-            engine?.holding = want.second
+            engine?.let { e ->
+                if (e.parked) {
+                    main.removeCallbacks(parkEnd)
+                    e.attach(views.lastOrNull())
+                    e.unpark()
+                    PictureEngine.note("engine wakes (the player opened again)")
+                }
+                e.holding = want.second
+            }
         }
     }
 
