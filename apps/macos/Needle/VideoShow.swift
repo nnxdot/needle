@@ -334,16 +334,17 @@ final class VideoShow {
         let held = foreground && !views.isEmpty
         if let running = engine {
             let same = want.map { running.urls.contains($0.link.url) } ?? false
-            if !foreground {
-                stop()
-                told = nil
-            } else if same, held {
+            if same {
+                // The player item is kept while this video is the playing item (P5): with no
+                // place in view (the big player closed, the window hidden) it is parked, paused
+                // with no corrections, and comes back at the clock's place, its frame meanwhile.
                 leaving?.cancel()
                 leaving = nil
-                running.holding = want?.holding ?? false
-                return
-            } else if same {
-                letGo(after: Self.motion + 0.15)
+                running.holding = (want?.holding ?? false) || !held
+                if !held, let want {
+                    let item = (p?.current?.id ?? "") + ":" + want.link.url
+                    if told != item { tell(item) }
+                }
                 return
             } else if want == nil {
                 running.holding = true
@@ -560,4 +561,67 @@ struct VideoLayer: NSViewRepresentable {
     static func dismantleNSView(_ view: PictureView, coordinator: ()) {
         VideoShow.shared.detach(view)
     }
+}
+
+// MARK: - Video glow
+
+extension VideoShow {
+    /// Settings › Appearance › Video glow (the app's own setting, off at the start).
+    nonisolated static let glowKey = "video-glow"
+
+    /// A small, soft copy of the frame shown now (nil with no live picture).
+    func glowFrame() -> Task<CGImage?, Never>? {
+        guard live else { return nil }
+        return engine?.glowFrame()
+    }
+}
+
+/// Video glow (P4, as on Windows): the playing video, far out of focus, filling the big player
+/// behind its parts. Made from small frames (about 48 points wide) away from the main thread,
+/// one about each 1.5 s, each eased in over the last (1.2 s): soft and slow, no blocks, no
+/// bands, no rays. With Reduce motion it stays still on one frame.
+struct VideoGlow: View {
+    private var store: Store { .shared }
+    @AppStorage(VideoShow.glowKey) private var on = false
+    @State private var frames: [GlowFrame] = []
+    @State private var count = 0
+
+    var body: some View {
+        if on {
+            ZStack {
+                ForEach(frames, id: \.id) { frame in
+                    Image(decorative: frame.image, scale: 1)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fill)
+                        .blur(radius: 40, opaque: true)
+                        .transition(.opacity)
+                }
+            }
+            .opacity(0.55)
+            .clipped()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .task(id: store.playback?.current) {
+                frames = []
+                while !Task.isCancelled {
+                    if let next = await VideoShow.shared.glowFrame()?.value {
+                        count += 1
+                        let id = count
+                        withAnimation(store.motion ? .easeInOut(duration: 1.2) : nil) {
+                            frames.append(GlowFrame(id: id, image: next))
+                            if frames.count > 2 { frames.removeFirst(frames.count - 2) }
+                        }
+                        if !store.motion { break }
+                    }
+                    try? await Task.sleep(for: .seconds(frames.isEmpty ? 0.5 : 1.5))
+                }
+            }
+        }
+    }
+}
+
+private struct GlowFrame: Identifiable {
+    let id: Int
+    let image: CGImage
 }

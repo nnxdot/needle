@@ -432,6 +432,15 @@ private struct PluginCard: View {
                             .background(plugin.official ? store.plainColors.accentSoft : store.plainColors.raised, in: Capsule())
                         if plugin.verified {
                             Image(systemName: "checkmark.seal.fill").foregroundStyle(store.plainColors.accent).help("Verified: comes with Needle and is unchanged")
+                        } else {
+                            // Not from Needle (the core's rule and words): a small quiet label.
+                            let warning = pluginWarning()
+                            Text(warning.label)
+                                .font(.needle(.caption2).weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6).padding(.vertical, 1)
+                                .overlay(Capsule().strokeBorder(.secondary.opacity(0.4), lineWidth: 1))
+                                .help(warning.text)
                         }
                     }
                     if !plugin.author.isEmpty { Text("By \(plugin.author)").font(.needle(.caption)).foregroundStyle(.secondary) }

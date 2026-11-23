@@ -1,5 +1,7 @@
 package fyi.nnx.needle.ui
 
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -121,8 +123,16 @@ fun PluginsScreen(open: (Route) -> Unit) {
                 ) {
                     Column(Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(plugin.name, style = MaterialTheme.typography.bodyLarge)
-                            if (plugin.verified) Icon(Icons.Rounded.Verified, contentDescription = "Comes with Needle", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(0.dp))
+                            Text(plugin.name, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f, fill = false))
+                            if (plugin.verified) Icon(Icons.Rounded.Verified, contentDescription = "Verified", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(0.dp))
+                            // Not from the Needle team: a small quiet label (the core's word).
+                            else Text(
+                                PluginWords.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape).padding(horizontal = 6.dp, vertical = 1.dp),
+                            )
                         }
                         Text(
                             plugin.error ?: plugin.description,

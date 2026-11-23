@@ -417,6 +417,31 @@ pub struct PluginOffer {
     pub needs_yes: bool,
     /// The mark it brings (SVG path data), to show with its name.
     pub mark: Option<String>,
+    /// From Needle's own site. When false, show `plugin_warning()`'s title and text in this
+    /// view, before Add (Add still works).
+    #[uniffi(default = false)]
+    pub verified: bool,
+}
+
+/// The words every app shows for an unverified plugin (the same everywhere).
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct PluginWarning {
+    /// The small label beside the plugin's name in the plugins list: "Unverified".
+    pub label: String,
+    /// The warning's title in the offer view: "Unverified plugin".
+    pub title: String,
+    /// The warning's text in the offer view.
+    pub text: String,
+}
+
+/// The words for an unverified plugin (`PluginItem::verified` / `PluginOffer::verified` false).
+#[uniffi::export]
+pub fn plugin_warning() -> PluginWarning {
+    PluginWarning {
+        label: needle_core::plugins::UNVERIFIED_LABEL.into(),
+        title: needle_core::plugins::UNVERIFIED_TITLE.into(),
+        text: needle_core::plugins::UNVERIFIED_TEXT.into(),
+    }
 }
 
 impl From<plugin_link::Offer> for PluginOffer {
@@ -438,6 +463,7 @@ impl From<plugin_link::Offer> for PluginOffer {
             new_permissions: offer.new_permissions,
             needs_yes: offer.needs_yes,
             mark: offer.mark,
+            verified: offer.verified,
         }
     }
 }

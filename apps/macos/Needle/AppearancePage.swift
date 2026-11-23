@@ -11,6 +11,8 @@ struct AppearanceSettings: View {
     /// The film grain's slider is held.
     @State private var grainHeld = false
     @AppStorage(SongFormat.key) private var songFormat = true
+    /// Video glow is the app's own setting (as on Windows), off at the start.
+    @AppStorage(VideoShow.glowKey) private var videoGlow = false
 
     var body: some View {
         let s = store.settings
@@ -165,6 +167,9 @@ struct AppearanceSettings: View {
             }
             SettingRow(title: "Moving covers", detail: "A video, or an animated WebP or GIF, beside the songs.", icon: "play.rectangle") {
                 SettingSwitch(key: "animated_covers", on: s.animatedCovers)
+            }
+            SettingRow(title: "Video glow", detail: "The playing video, blurred, behind the player.", icon: "sparkles.tv") {
+                RowToggle(isOn: $videoGlow).toggleStyle(.switch).labelsHidden()
             }
         } header: {
             GroupHeader(title: "While music plays")

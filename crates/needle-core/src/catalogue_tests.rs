@@ -799,6 +799,7 @@ fn a_plugin_from_a_link_is_shown_installed_after_a_yes_and_updated() {
     );
     assert_eq!(offer.permission_texts, ["Use the internet"]);
     assert!(offer.needs_yes && !offer.secure && offer.installed_version.is_none());
+    assert!(!offer.verified, "a link on another host than Needle's");
     assert!(!folder.join("linked").exists(), "nothing before the yes");
     // No: nothing is installed.
     plugin_link::forget(&offer.token);
@@ -828,6 +829,7 @@ fn a_plugin_from_a_link_is_shown_installed_after_a_yes_and_updated() {
             .find(|p| p.manifest.id == "linked")
     });
     assert!(!linked.enabled && linked.error.is_none(), "{linked:?}");
+    assert!(!linked.verified);
     host.send(PluginEvent::Shutdown);
 
     // At most once a day: a check right away looks at nothing.

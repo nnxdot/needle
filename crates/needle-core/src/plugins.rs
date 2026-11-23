@@ -138,7 +138,9 @@ pub struct PluginInfo {
     pub update: Option<String>,
     /// One of the plugins that come with Needle (in its own folder, under its own id).
     pub official: bool,
-    /// Official, and its files exactly as Needle wrote them.
+    /// Verified (`plugin_verified`): it ships inside Needle and its files are as Needle has
+    /// them, or it came from Needle's own site. Else the apps show `UNVERIFIED_LABEL` beside
+    /// its name. Nothing is blocked either way.
     pub verified: bool,
     /// Part of Needle, not a script (Navidrome / Subsonic): always on, with no folder.
     /// Settings show it with the music servers, not in the plugin list.
@@ -2043,8 +2045,7 @@ fn load_all(
                 translates: false,
                 update: bundled_update(&dir, &manifest.id),
                 official: is_official(&dir, &manifest.id),
-                verified: is_official(&dir, &manifest.id)
-                    && unedited_version(&dir, &manifest.id).is_some(),
+                verified: plugin_verified(&dir, &manifest.id),
                 builtin: false,
                 catalogue: None,
             },
@@ -2970,6 +2971,34 @@ fn bundled_files(name: &str) -> Vec<(&'static str, &'static str)> {
     files
 }
 
+/// The small label beside an unverified plugin's name.
+pub const UNVERIFIED_LABEL: &str = "Unverified";
+/// The title of the warning before an unverified plugin is added.
+pub const UNVERIFIED_TITLE: &str = "Unverified plugin";
+/// The warning's text.
+pub const UNVERIFIED_TEXT: &str = "The Needle team did not check this plugin or its developer. It can have content that the Needle team did not approve, and the Needle team is not responsible for it. Add it only if you trust where it came from.";
+
+/// Whether the plugin in `dir` (with this id) is verified, from what is kept (no network):
+/// - one that ships inside Needle, in its own folder and as some version of Needle wrote it;
+/// - a folder that holds the very same plugin (a bundled id, and its files exactly this
+///   build's: a copy from a file);
+/// - one from a link on Needle's own site (`plugin_link::verified`).
+///
+/// Anything else is unverified: any other link, any other folder from a file.
+pub fn plugin_verified(dir: &Path, id: &str) -> bool {
+    (is_official(dir, id) && unedited_version(dir, id).is_some())
+        || same_as_bundled(dir, id)
+        || crate::plugin_link::verified(dir)
+}
+
+/// Whether the files in `dir` are exactly this build's bundled plugin `id`.
+fn same_as_bundled(dir: &Path, id: &str) -> bool {
+    let files = bundled_files(id);
+    !files.is_empty()
+        && fingerprint_on_disk(dir, id)
+            == fingerprint(files.iter().map(|(f, c)| (*f, c.as_bytes().to_vec())))
+}
+
 /// Whether the plugin in `dir` is one Needle ships: its id is a bundled plugin's, in the
 /// folder of that name.
 pub fn is_official(dir: &Path, id: &str) -> bool {
@@ -3217,6 +3246,90 @@ mod tests {
     use super::*;
     use crate::plugin_api::inside;
     use std::time::Instant;
+
+    /// One rule for "verified", from what is kept (no network): a bundled plugin, and the same
+    /// plugin from a file, are; another file, an edited copy, and a link on another host are
+    /// not; a link on Needle's own site is (over https, its files as they came).
+    #[test]
+    fn plugins_are_verified_by_one_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path()).unwrap();
+        let folder = library.directory.join("plugins");
+        let name = EXAMPLES[0].0;
+        install_example(&library, name).unwrap();
+        assert!(plugin_verified(&folder.join(name), name), "bundled");
+
+        // The same plugin from a file (a folder of another name, no record).
+        let copy = folder.join("copied");
+        std::fs::create_dir_all(&copy).unwrap();
+        for (file, contents) in bundled_files(name) {
+            std::fs::write(copy.join(file), contents).unwrap();
+        }
+        assert!(plugin_verified(&copy, name), "the same plugin from a file");
+        std::fs::write(copy.join("main.rhai"), "// changed").unwrap();
+        assert!(!plugin_verified(&copy, name), "an edited copy");
+
+        // Another plugin from a file.
+        let own = folder.join("my-own");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(
+            own.join("plugin.toml"),
+            "id = \"my-own\"
+name = \"Mine\"
+",
+        )
+        .unwrap();
+        std::fs::write(own.join("main.js"), "function a() {}").unwrap();
+        assert!(!plugin_verified(&own, "my-own"), "another file");
+
+        // From a link: the kept record decides.
+        let record = |link: &str, hashes: &[(&str, &str)]| {
+            let record = crate::plugin_link::Record {
+                link: link.into(),
+                version: "1.0.0".into(),
+                files: vec!["plugin.toml".into(), "main.js".into()],
+                sha256: hashes
+                    .iter()
+                    .map(|(p, h)| (p.to_string(), h.to_string()))
+                    .collect(),
+                ..Default::default()
+            };
+            std::fs::write(
+                own.join(crate::plugin_link::RECORD),
+                serde_json::to_string(&record).unwrap(),
+            )
+            .unwrap();
+        };
+        use sha2::{Digest, Sha256};
+        let script_hash = format!("{:x}", Sha256::digest(b"function a() {}"));
+        record("https://plugins.example.org/list.json", &[]);
+        assert!(!plugin_verified(&own, "my-own"), "a link on another host");
+        record("http://needle.nnx.fyi/plugins/my-own/list.json", &[]);
+        assert!(
+            !plugin_verified(&own, "my-own"),
+            "Needle's host, not over https"
+        );
+        record("https://needle.nnx.fyi.example.org/list.json", &[]);
+        assert!(
+            !plugin_verified(&own, "my-own"),
+            "a host that only starts the same"
+        );
+        record(
+            "https://needle.nnx.fyi/plugins/my-own/list.json",
+            &[("main.js", &script_hash)],
+        );
+        assert!(plugin_verified(&own, "my-own"), "a link on Needle's host");
+        record("https://needle.nnx.fyi/plugins/my-own/list.json", &[]);
+        assert!(
+            plugin_verified(&own, "my-own"),
+            "a record from before the hashes"
+        );
+        record(
+            "https://needle.nnx.fyi/plugins/my-own/list.json",
+            &[("main.js", &"0".repeat(64))],
+        );
+        assert!(!plugin_verified(&own, "my-own"), "its files changed since");
+    }
 
     #[test]
     fn waiting_playlist_changes_try_again_later_and_later() {
