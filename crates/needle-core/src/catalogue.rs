@@ -1539,6 +1539,7 @@ pub fn video_track(video: &CatalogueVideo) -> Track {
             id: format!("{}{}", crate::video::PREFIX, video.id),
             title: video.title.clone(),
             artist: video.artist.clone(),
+            artists: video.artists.clone(),
             duration: video.duration,
             ..Default::default()
         },

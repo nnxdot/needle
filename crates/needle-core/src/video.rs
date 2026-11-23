@@ -354,6 +354,9 @@ pub fn fill_from_song(video: &mut Track, song: &Track) {
     if video.artist.trim().is_empty() {
         video.artist = song.artist.clone();
     }
+    if video.artists.is_empty() && video.artist == song.artist {
+        video.artists = song.artists.clone();
+    }
     if video.album.trim().is_empty() {
         video.album = song.album.clone();
         video.album_artist = song.album_artist.clone();

@@ -41,6 +41,9 @@ pub struct CatalogueVideo {
     /// name>" and open it in the system's browser.
     #[uniffi(default = "")]
     pub web_url: String,
+    /// The artists one by one, when the source gives them (see `CatalogueSong::artists`).
+    #[uniffi(default = [])]
+    pub artists: Vec<crate::SongArtist>,
 }
 
 impl From<core::CatalogueVideo> for CatalogueVideo {
@@ -58,6 +61,7 @@ impl From<core::CatalogueVideo> for CatalogueVideo {
             song_duration: v.song_duration,
             kind: v.kind,
             explicit: v.explicit,
+            artists: v.artists.iter().map(Into::into).collect(),
             web_url: v.web_url,
         }
     }
@@ -78,6 +82,7 @@ impl CatalogueVideo {
             kind: self.kind.clone(),
             explicit: self.explicit,
             web_url: core::web_url(&self.web_url),
+            artists: crate::catalogue::core_artists(&self.artists),
         }
     }
 }

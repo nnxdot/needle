@@ -155,6 +155,50 @@ pub struct Song {
     /// `quality` as today). The hover shows `quality`.
     #[uniffi(default = "")]
     pub quality_level: String,
+    /// The artists one by one, in credit order, when the song names more than one
+    /// ("LE SSERAFIM, ILLIT, KATSEYE" → three): show each as its own link where the app shows
+    /// an artist link today (`id` opens a source's artist page; "" opens the library's page by
+    /// `name`). Empty when the song names one artist: show `artist` as today.
+    #[uniffi(default = [])]
+    pub artists: Vec<SongArtist>,
+}
+
+/// One artist of a song (see `Song::artists`).
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct SongArtist {
+    /// Its id on the song's source ("" when not known: a file, a guessed split).
+    pub id: String,
+    pub name: String,
+}
+
+/// A song's artists one by one (`artists::names_of`), with their ids on its source when the
+/// source gave them; none when it names one artist.
+pub(crate) fn song_artists(track: &Track) -> Vec<SongArtist> {
+    let names = needle_core::artists::names_of(track);
+    if names.len() < 2 {
+        return vec![];
+    }
+    names
+        .into_iter()
+        .map(|name| SongArtist {
+            id: track
+                .artists
+                .iter()
+                .find(|a| a.name == name)
+                .map(|a| a.id.clone())
+                .unwrap_or_default(),
+            name,
+        })
+        .collect()
+}
+
+impl From<&needle_core::model::ArtistCredit> for SongArtist {
+    fn from(a: &needle_core::model::ArtistCredit) -> Self {
+        Self {
+            id: a.id.clone(),
+            name: a.name.clone(),
+        }
+    }
 }
 
 /// A track's ids on its source: its own, its artist's, its album's ("" when not known).
@@ -194,6 +238,7 @@ impl From<&Track> for Song {
             source_album_id,
             cover_url: needle_core::video::small_cover_link(track).unwrap_or_default(),
             quality_level: track.quality_level().into(),
+            artists: song_artists(track),
         }
     }
 }

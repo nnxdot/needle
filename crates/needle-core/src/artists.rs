@@ -77,11 +77,7 @@ const GUESTS: [&str; 6] = [
 ];
 /// Separators that only a list of names uses (tags with several values come joined by these).
 const LISTS: [&str; 3] = ["; ", " / ", "\u{0}"];
-/// Separators a band's own name may hold ("Simon & Garfunkel", "Earth, Wind & Fire"): a credit
-/// is split at these only when every part is an artist with songs of their own.
-const JOINS: [&str; 5] = [" & ", ", ", " x ", " X ", " and "];
-
-/// The names a credit holds, the main one first, without splitting at `JOINS` ("Jay & Kay
+/// The names a credit holds, the main one first, without splitting at `SPLITS_AT` ("Jay & Kay
 /// feat. Bo" → ["Jay & Kay", "Bo"]).
 pub fn credits(credit: &str) -> Vec<String> {
     let mut main = credit.trim();
@@ -125,30 +121,384 @@ pub fn credits(credit: &str) -> Vec<String> {
     names
 }
 
-/// The parts of a joined name ("A & B" → ["A", "B"]), when `known` (lowercase names of artists
-/// with songs of their own) has every part; otherwise the name alone.
-fn split_joined(name: &str, known: &HashSet<String>) -> Vec<String> {
-    for join in JOINS {
-        if name.contains(join) {
-            let parts: Vec<&str> = name.split(join).map(str::trim).collect();
-            // Every part, or a "A, B & C" list: split at ", " and the last " & ".
-            let parts: Vec<String> = parts
-                .iter()
-                .flat_map(|p| {
-                    JOINS
-                        .iter()
-                        .find(|j| p.contains(*j))
-                        .map_or(vec![p.to_string()], |j| {
-                            p.split(j).map(|s| s.trim().to_string()).collect()
-                        })
-                })
-                .collect();
-            if parts.len() > 1 && parts.iter().all(|p| known.contains(&p.to_lowercase())) {
-                return parts;
+/// Well-known names that hold a separator and are ONE artist (lowercase): never split by the
+/// guess.
+const ONE_ARTIST: &[&str] = &[
+    "earth, wind & fire",
+    "earth wind & fire",
+    "tyler, the creator",
+    "crosby, stills, nash & young",
+    "crosby, stills & nash",
+    "emerson, lake & palmer",
+    "blood, sweat & tears",
+    "peter, paul and mary",
+    "simon & garfunkel",
+    "hall & oates",
+    "daryl hall & john oates",
+    "florence + the machine",
+    "kool & the gang",
+    "now, now",
+    "me first and the gimme gimmes",
+    "chase & status",
+    "years & years",
+    "above & beyond",
+    "she & him",
+    "tegan and sara",
+    "angus & julia stone",
+    "matt and kim",
+    "macklemore & ryan lewis",
+    "ike & tina turner",
+    "sam & dave",
+    "brooks & dunn",
+    "big & rich",
+    "dan + shay",
+    "aly & aj",
+    "mumford & sons",
+    "iron & wine",
+    "of monsters and men",
+    "belle and sebastian",
+    "love and rockets",
+    "for king & country",
+    "captain & tennille",
+    "ashford & simpson",
+    "peaches & herb",
+    "eric b. & rakim",
+    "derek and the dominos",
+    "the mamas & the papas",
+    "bob marley & the wailers",
+    "sly & the family stone",
+    "echo & the bunnymen",
+    "siouxsie and the banshees",
+    "hootie & the blowfish",
+    "huey lewis and the news",
+    "tom petty and the heartbreakers",
+    "katrina and the waves",
+    "marina and the diamonds",
+    "nick cave & the bad seeds",
+    "kc and the sunshine band",
+    "martha and the vandellas",
+    "gladys knight & the pips",
+    "smokey robinson & the miracles",
+    "booker t. & the m.g.'s",
+    "dj jazzy jeff & the fresh prince",
+    "rob base & dj e-z rock",
+    "edward sharpe and the magnetic zeros",
+    "prince & the revolution",
+    "the naked and famous",
+    "panic! at the disco",
+    "salt & pepa",
+    "zager & evans",
+    "jan & dean",
+    "chad & jeremy",
+    "brooks & dunn",
+    "seals & crofts",
+    "loggins & messina",
+    "england dan & john ford coley",
+    "bachman–turner overdrive",
+    "maze featuring frankie beverly",
+];
+
+/// Parts too generic to be a name on their own: a joined name with one of them is one artist
+/// ("Kool & the Gang", "Earth, Wind & Fire").
+const NOT_A_NAME: &[&str] = &[
+    "fire",
+    "wind",
+    "the creator",
+    "the gang",
+    "the machine",
+    "the band",
+    "the boys",
+    "the girls",
+    "friends",
+    "sons",
+    "daughters",
+    "brothers",
+    "sisters",
+    "co.",
+    "company",
+    "orchestra",
+    "his orchestra",
+    "her orchestra",
+    "the orchestra",
+    "the family",
+    "family",
+    "the crew",
+    "the news",
+    "the waves",
+    "the wailers",
+    "the heartbreakers",
+    "the e street band",
+    "now",
+    "lake",
+    "sweat & tears",
+    "tears",
+];
+
+/// The joins a credit is split at, by the guess, in the order tried.
+const SPLITS_AT: [&str; 6] = [", ", " & ", " and ", " x ", " X ", " + "];
+
+/// The parts of a joined name ("A, B & C" → ["A", "B", "C"]), or none when it holds no join.
+fn parts_of(name: &str) -> Vec<String> {
+    let mut parts = vec![name.trim().to_string()];
+    for join in SPLITS_AT {
+        parts = parts
+            .iter()
+            .flat_map(|p| {
+                p.split(join)
+                    .map(|s| s.trim().to_string())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|p| !p.is_empty())
+            .collect();
+    }
+    if parts.len() > 1 { parts } else { vec![] }
+}
+
+/// What a joined credit is, as a listener chose or MusicBrainz said.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CreditChoice {
+    /// One artist ("Simon & Garfunkel").
+    One,
+    /// Separate artists ("LE SSERAFIM, ILLIT, KATSEYE").
+    Separate,
+}
+
+impl CreditChoice {
+    pub fn name(self) -> &'static str {
+        match self {
+            CreditChoice::One => "one",
+            CreditChoice::Separate => "separate",
+        }
+    }
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "one" => Some(CreditChoice::One),
+            "separate" => Some(CreditChoice::Separate),
+            _ => None,
+        }
+    }
+}
+
+/// What decides how joined credits split, read once for a list: the listener's choices,
+/// MusicBrainz's answers, the names with songs of their own, the album artists' albums.
+#[derive(Default)]
+pub(crate) struct CreditRules {
+    choices: HashMap<String, CreditChoice>,
+    answers: HashMap<String, CreditChoice>,
+    known: HashSet<String>,
+    own_albums: HashMap<String, HashSet<String>>,
+}
+
+impl CreditRules {
+    /// The names a joined credit stands for (DESIGN: the listener's choice; MusicBrainz's kept
+    /// answer; the careful guess). A credit with no join is itself.
+    pub(crate) fn split(&self, name: &str) -> Vec<String> {
+        let key = name.trim().to_lowercase();
+        let parts = parts_of(name);
+        if parts.is_empty() {
+            return vec![name.trim().to_string()];
+        }
+        let decided = self
+            .choices
+            .get(&key)
+            .or_else(|| self.answers.get(&key))
+            .copied()
+            .unwrap_or_else(|| guess(name, &parts, &self.known, &self.own_albums));
+        match decided {
+            CreditChoice::One => vec![name.trim().to_string()],
+            CreditChoice::Separate => parts,
+        }
+    }
+}
+
+/// The careful guess for a joined name with no data and no answer: one artist when the name is
+/// protected (a well-known name; one with albums of its own as album artist, two or more; a
+/// part too short or too generic to be a name; "X & the Y"), else separate artists when at least
+/// one part is an artist the library knows (a song credits it alone, as its artist or a guest,
+/// or names it in an exact list), else one artist.
+pub(crate) fn guess(
+    name: &str,
+    parts: &[String],
+    known: &HashSet<String>,
+    own_albums: &HashMap<String, HashSet<String>>,
+) -> CreditChoice {
+    let key = name.trim().to_lowercase();
+    let band_style = [" & ", " and ", " + "].iter().any(|j| name.contains(j));
+    let protected = ONE_ARTIST.contains(&key.as_str())
+        || own_albums.get(&key).is_some_and(|albums| albums.len() >= 2)
+        || parts.iter().any(|p| {
+            let p = p.to_lowercase();
+            p.chars().filter(|c| c.is_alphanumeric()).count() < 2
+                || NOT_A_NAME.contains(&p.as_str())
+                || (band_style && p.starts_with("the ") && !known.contains(&p))
+        });
+    if protected {
+        return CreditChoice::One;
+    }
+    if parts.iter().any(|p| known.contains(&p.to_lowercase())) {
+        CreditChoice::Separate
+    } else {
+        CreditChoice::One
+    }
+}
+
+/// The splits the last artist list made, by joined name (lowercase), for links from a song
+/// (`names_of`) with no library read.
+static SPLITS: std::sync::LazyLock<std::sync::Mutex<HashMap<String, Vec<String>>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// The artists a song names, one by one, for links: its exact list when it has one; else its
+/// credits ("A feat. B"), each joined one split as the artist list splits it.
+pub fn names_of(track: &crate::model::Track) -> Vec<String> {
+    if !track.artists.is_empty() {
+        return track.artists.iter().map(|a| a.name.clone()).collect();
+    }
+    let splits = SPLITS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut names: Vec<String> = vec![];
+    for credit in credits(&track.artist) {
+        // Kept whole: the song's own spelling.
+        let parts = splits
+            .get(&credit.to_lowercase())
+            .filter(|parts| parts.len() > 1)
+            .cloned()
+            .unwrap_or_else(|| vec![credit.clone()]);
+        for part in parts {
+            if !names.iter().any(|n| n.eq_ignore_ascii_case(&part)) {
+                names.push(part);
             }
         }
     }
-    vec![name.to_string()]
+    names
+}
+
+/// The key of a listener's choice for a joined name, and of MusicBrainz's answer.
+fn choice_key(name: &str) -> String {
+    format!("artist-credit:{}", name.trim().to_lowercase())
+}
+fn answer_key(name: &str) -> String {
+    format!("artist-credit-mb:{}", name.trim().to_lowercase())
+}
+
+/// What MusicBrainz's artist search says of a joined name: one artist when an artist of exactly
+/// that name scores 90 or more; `None` when it does not say.
+pub(crate) fn one_artist_by_search(found: &serde_json::Value, name: &str) -> bool {
+    found["artists"].as_array().is_some_and(|list| {
+        list.iter().any(|a| {
+            a["score"].as_i64().unwrap_or(0) >= 90
+                && a["name"]
+                    .as_str()
+                    .is_some_and(|n| n.trim().eq_ignore_ascii_case(name.trim()))
+        })
+    })
+}
+
+/// Ask MusicBrainz about joined credits with no exact list, no choice and no answer yet: once
+/// each, one request a second (`integrations::musicbrainz_get`), on a thread of its own, only
+/// with "Look up lyrics and artists" on. Answers are kept for good.
+fn ask_musicbrainz(library: Library, credits: Vec<String>) {
+    static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if credits.is_empty() || RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(move || {
+        for name in credits.into_iter().take(50) {
+            if !library.settings().is_ok_and(|s| s.online_media) {
+                break;
+            }
+            let query = format!("artist:\"{}\"", name.replace('"', ""));
+            let Ok(found) = crate::integrations::musicbrainz_get(
+                "artist/",
+                &[("query", query.as_str()), ("limit", "5"), ("fmt", "json")],
+            ) else {
+                continue;
+            };
+            let answer = if one_artist_by_search(&found, &name) {
+                CreditChoice::One
+            } else {
+                // Each part one artist of its own: separate.
+                let parts = parts_of(&name);
+                let all = !parts.is_empty()
+                    && parts.iter().all(|part| {
+                        let query = format!("artist:\"{}\"", part.replace('"', ""));
+                        crate::integrations::musicbrainz_get(
+                            "artist/",
+                            &[("query", query.as_str()), ("limit", "5"), ("fmt", "json")],
+                        )
+                        .is_ok_and(|found| one_artist_by_search(&found, part))
+                    });
+                if !all {
+                    // Not said either way: the guess goes on deciding (kept, not asked again).
+                    let _ = library.set_json(&answer_key(&name), &"unknown");
+                    continue;
+                }
+                CreditChoice::Separate
+            };
+            let _ = library.set_json(&answer_key(&name), &answer.name());
+        }
+        RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+    });
+}
+
+impl Library {
+    /// The listener's choice for a joined artist name ("one artist" or "separate artists"), or
+    /// none (the core decides).
+    pub fn artist_credit_choice(&self, name: &str) -> Option<CreditChoice> {
+        let kept: Option<String> = self.get_json(&choice_key(name)).ok().flatten();
+        kept.as_deref().and_then(CreditChoice::from_name)
+    }
+
+    /// Set (or, with `None`, take back) the listener's choice for a joined artist name. It
+    /// survives a library refresh and is in the backup.
+    pub fn set_artist_credit_choice(&self, name: &str, choice: Option<CreditChoice>) -> Result<()> {
+        // Links from songs follow at once (the artist list reads it all again).
+        {
+            let mut splits = SPLITS.lock().unwrap_or_else(|e| e.into_inner());
+            let key = name.trim().to_lowercase();
+            match choice {
+                Some(CreditChoice::Separate) if !parts_of(name).is_empty() => {
+                    splits.insert(key, parts_of(name));
+                }
+                Some(_) => {
+                    splits.insert(key, vec![name.trim().to_string()]);
+                }
+                None => {
+                    splits.remove(&key);
+                }
+            }
+        }
+        match choice {
+            Some(choice) => self.set_json(&choice_key(name), &choice.name()),
+            None => self.delete_json(&choice_key(name)),
+        }
+    }
+
+    /// What decides how joined credits split now (one read of the kept choices and answers).
+    pub(crate) fn credit_rules(&self) -> CreditRules {
+        let mut rules = CreditRules::default();
+        let Ok(db) = self.connection() else {
+            return rules;
+        };
+        if let Ok(mut stmt) =
+            db.prepare("SELECT key, value FROM settings WHERE key LIKE 'artist-credit%'")
+        {
+            let kept: Vec<(String, String)> = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map(|rows| rows.flatten().collect())
+                .unwrap_or_default();
+            for (key, value) in kept {
+                let value: String = serde_json::from_str(&value).unwrap_or_default();
+                let Some(choice) = CreditChoice::from_name(&value) else {
+                    continue;
+                };
+                if let Some(name) = key.strip_prefix("artist-credit-mb:") {
+                    rules.answers.insert(name.to_string(), choice);
+                } else if let Some(name) = key.strip_prefix("artist-credit:") {
+                    rules.choices.insert(name.to_string(), choice);
+                }
+            }
+        }
+        rules
+    }
 }
 
 /// The key an artist sorts by: the file's sort tag when it has one, else the name without a
@@ -268,7 +618,8 @@ impl Library {
         let mut stmt = db.prepare(&format!(
             "SELECT t.artist, t.album_artist, t.album, t.duration, t.play_count, t.added_at,
                 json_extract(t.data,'$.artwork'), json_extract(t.data,'$.artist_sort'),
-                json_extract(t.data,'$.album_artist_sort'), json_extract(t.data,'$.compilation')
+                json_extract(t.data,'$.album_artist_sort'), json_extract(t.data,'$.compilation'),
+                json_extract(t.data,'$.artists')
              FROM {source}"
         ))?;
         struct Row {
@@ -282,6 +633,8 @@ impl Library {
             artist_sort: Option<String>,
             album_artist_sort: Option<String>,
             compilation: bool,
+            /// The exact list, when the song has one.
+            exact: Vec<String>,
         }
         let rows: Vec<Row> = stmt
             .query_map(rusqlite::params_from_iter(parameters), |r| {
@@ -296,15 +649,78 @@ impl Library {
                     artist_sort: r.get(7)?,
                     album_artist_sort: r.get(8)?,
                     compilation: r.get::<_, Option<i64>>(9)?.unwrap_or(0) != 0,
+                    exact: r
+                        .get::<_, Option<String>>(10)?
+                        .and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok())
+                        .map(|v| {
+                            crate::model::artist_credits(&v)
+                                .into_iter()
+                                .map(|a| a.name)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
                 })
             })?
             .collect::<std::result::Result<_, _>>()?;
-        // Names with songs of their own, as the main credit: "A & B" splits only into these.
-        let known: HashSet<String> = rows
+        // What decides how joined credits split: the listener's choices, MusicBrainz's answers,
+        // the names with songs of their own (as the main credit, or in an exact list), the
+        // album artists' own albums.
+        let mut rules = self.credit_rules();
+        rules.known = rows
             .iter()
-            .filter_map(|r| credits(&r.artist).into_iter().next())
+            .flat_map(|r| {
+                if r.exact.is_empty() {
+                    credits(&r.artist)
+                } else {
+                    r.exact.clone()
+                }
+            })
             .map(|n| n.to_lowercase())
             .collect();
+        for row in &rows {
+            if !row.album_artist.trim().is_empty() {
+                rules
+                    .own_albums
+                    .entry(row.album_artist.trim().to_lowercase())
+                    .or_default()
+                    .insert(row.album.to_lowercase());
+            }
+        }
+        // Joined credits with no exact list and nothing decided yet: asked of MusicBrainz in the
+        // background (lookups on), and the splits kept for links from songs.
+        let mut ask = vec![];
+        {
+            // Each read puts its own splits over the kept ones (a search lists some songs only).
+            let mut splits = SPLITS.lock().unwrap_or_else(|e| e.into_inner());
+            let mut seen = HashSet::new();
+            for row in rows.iter().filter(|r| r.exact.is_empty()) {
+                for credit in credits(&row.artist)
+                    .into_iter()
+                    .chain(credits(&row.album_artist))
+                {
+                    let key = credit.to_lowercase();
+                    if parts_of(&credit).is_empty() || !seen.insert(key.clone()) {
+                        continue;
+                    }
+                    if !rules.choices.contains_key(&key) && !rules.answers.contains_key(&key) {
+                        ask.push(credit.clone());
+                    }
+                    splits.insert(key, rules.split(&credit));
+                }
+            }
+        }
+        if self.settings().is_ok_and(|s| s.online_media) {
+            let asked: HashSet<String> = {
+                let db = self.connection()?;
+                let mut stmt =
+                    db.prepare("SELECT key FROM settings WHERE key LIKE 'artist-credit-mb:%'")?;
+                stmt.query_map([], |r| r.get::<_, String>(0))?
+                    .flatten()
+                    .collect()
+            };
+            ask.retain(|c| !asked.contains(&answer_key(c)));
+            ask_musicbrainz(self.clone(), ask);
+        }
         // Albums without an album artist whose songs name more than one main artist: shown as
         // "Various artists", so they count as compilations too.
         let mut untagged: HashMap<String, HashSet<String>> = HashMap::new();
@@ -325,14 +741,23 @@ impl Library {
                         .get(&row.album.to_lowercase())
                         .is_some_and(|artists| artists.len() > 1));
             let mut names = vec![];
-            for (i, credit) in credits(&row.artist).into_iter().enumerate() {
-                for name in split_joined(&credit, &known) {
-                    names.push((name, i == 0 && !credit.contains(" & ")));
+            if row.exact.is_empty() {
+                for (i, credit) in credits(&row.artist).into_iter().enumerate() {
+                    let split = rules.split(&credit);
+                    let alone = split.len() == 1;
+                    for name in split {
+                        names.push((name, i == 0 && alone));
+                    }
+                }
+            } else {
+                // The exact list: nothing guessed.
+                for (i, name) in row.exact.iter().enumerate() {
+                    names.push((name.clone(), i == 0));
                 }
             }
             let album_artists: HashSet<String> = credits(&row.album_artist)
                 .into_iter()
-                .flat_map(|c| split_joined(&c, &known))
+                .flat_map(|c| rules.split(&c))
                 .map(|n| n.to_lowercase())
                 .collect();
             for (n, (name, main)) in names.into_iter().enumerate() {
@@ -414,30 +839,59 @@ impl Library {
                 .replace('_', "\\_")
         );
         let mut stmt = db.prepare(
-            "SELECT id, artist, album_artist, album FROM tracks
-             WHERE artist LIKE ?1 ESCAPE '\\' OR album_artist LIKE ?1 ESCAPE '\\'",
+            "SELECT id, artist, album_artist, album, json_extract(data,'$.artists') FROM tracks
+             WHERE artist LIKE ?1 ESCAPE '\\' OR album_artist LIKE ?1 ESCAPE '\\'
+                OR json_extract(data,'$.artists') LIKE ?1 ESCAPE '\\'",
         )?;
-        let rows: Vec<Credited> = stmt
+        let rows: Vec<(Credited, Option<String>)> = stmt
             .query_map([pattern], |r| {
-                Ok(Credited {
-                    id: r.get(0)?,
-                    artist: r.get(1)?,
-                    album_artist: r.get(2)?,
-                    album: r.get(3)?,
-                })
+                Ok((
+                    Credited {
+                        id: r.get(0)?,
+                        artist: r.get(1)?,
+                        album_artist: r.get(2)?,
+                        album: r.get(3)?,
+                    },
+                    r.get(4)?,
+                ))
             })?
             .collect::<std::result::Result<_, _>>()?;
+        let rules = self.credit_rules();
+        let splits = SPLITS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        // A joined credit's names: the listener's choice or MusicBrainz's answer; else as the
+        // artist list split it; else the whole name and every part (a page asked for by name).
+        let split = |credit: &str| -> Vec<String> {
+            let key = credit.trim().to_lowercase();
+            if rules.choices.contains_key(&key) || rules.answers.contains_key(&key) {
+                return rules.split(credit);
+            }
+            if let Some(parts) = splits.get(&key) {
+                return parts.clone();
+            }
+            let mut names = vec![credit.trim().to_string()];
+            names.extend(parts_of(credit));
+            names
+        };
         let named = |credit: &str| {
-            credits(credit).iter().any(|c| {
-                c.to_lowercase() == wanted
-                    || JOINS
-                        .iter()
-                        .any(|j| c.split(j).any(|p| p.trim().to_lowercase() == wanted))
-            })
+            credits(credit)
+                .iter()
+                .any(|c| split(c).iter().any(|p| p.to_lowercase() == wanted))
         };
         Ok(rows
             .into_iter()
-            .filter(|c| named(&c.artist) || named(&c.album_artist))
+            .filter(|(c, exact)| {
+                let listed = exact
+                    .as_deref()
+                    .and_then(|e| serde_json::from_str::<serde_json::Value>(e).ok())
+                    .map(|e| crate::model::artist_credits(&e))
+                    .unwrap_or_default();
+                if listed.is_empty() {
+                    named(&c.artist) || named(&c.album_artist)
+                } else {
+                    listed.iter().any(|a| a.name.to_lowercase() == wanted) || named(&c.album_artist)
+                }
+            })
+            .map(|(c, _)| c)
             .collect())
     }
 }
@@ -468,18 +922,68 @@ mod tests {
         assert_eq!(credits("  "), Vec::<String>::new());
     }
 
+    /// The careful guess (step 3) on hard names, both ways. Every part on the left of each name
+    /// is an artist the library knows, so only the protection keeps a name whole.
     #[test]
-    fn joined_names_split_only_into_known_artists() {
-        let known: HashSet<String> = ["jay", "kay"].iter().map(|s| s.to_string()).collect();
-        assert_eq!(split_joined("Jay & Kay", &known), ["Jay", "Kay"]);
-        assert_eq!(
-            split_joined("Simon & Garfunkel", &known),
-            ["Simon & Garfunkel"]
+    fn the_guess_splits_lists_and_keeps_band_names() {
+        let known: HashSet<String> = [
+            "le sserafim",
+            "jay",
+            "kay",
+            "simon",
+            "tyler",
+            "kool",
+            "earth",
+            "florence",
+            "mumford",
+            "bob marley",
+            "tina turner",
+            "nick cave",
+            "duo",
+            "bo",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let mut own_albums: HashMap<String, HashSet<String>> = HashMap::new();
+        own_albums.insert(
+            "duo & bo".into(),
+            ["first".to_string(), "second".to_string()].into(),
         );
+        let rules = CreditRules {
+            known,
+            own_albums,
+            ..Default::default()
+        };
+        let split = |name: &str| rules.split(name);
+        // Separate artists: at least one part is known, nothing protects the name.
         assert_eq!(
-            split_joined("Earth, Wind & Fire", &known),
-            ["Earth, Wind & Fire"]
+            split("LE SSERAFIM, ILLIT, KATSEYE"),
+            ["LE SSERAFIM", "ILLIT", "KATSEYE"]
         );
+        assert_eq!(split("Jay & Kay"), ["Jay", "Kay"]);
+        assert_eq!(split("Jay and Newcomer"), ["Jay", "Newcomer"]);
+        assert_eq!(split("Jay x Newcomer"), ["Jay", "Newcomer"]);
+        assert_eq!(split("Newcomer + Jay"), ["Newcomer", "Jay"]);
+        assert_eq!(split("Jay, Kay & Newcomer"), ["Jay", "Kay", "Newcomer"]);
+        // One artist.
+        for one in [
+            "Simon & Garfunkel",      // the built-in list
+            "Tyler, The Creator",     // the list, and "the creator" is not a name
+            "Kool & the Gang",        // the list, and "the gang"
+            "Earth, Wind & Fire",     // the list, and "wind", "fire"
+            "Florence + the Machine", // the list
+            "Mumford & Sons",         // the list, and "sons"
+            "Bob Marley & the Wailers",
+            "Ike & Tina Turner",         // the list (Tina Turner is known)
+            "Nick Cave & The Bad Seeds", // "& The ..." that is not a known artist
+            "Duo & Bo",                  // two albums of its own as album artist
+            "Jay & K",                   // a part too short
+            "Newcomer & Stranger",       // no part known
+            "Jay",                       // no join
+        ] {
+            assert_eq!(split(one), [one], "{one}");
+        }
     }
 
     #[test]
@@ -588,6 +1092,109 @@ mod tests {
         assert_eq!((jay.tracks, jay.albums, jay.letter.as_str()), (2, 2, "J"));
         assert_eq!(library.artist_albums("Kay").unwrap().len(), 2);
         assert_eq!(library.top_tracks("Guest Singer", 10).unwrap().len(), 1);
+    }
+
+    /// MusicBrainz's artist search (a recorded answer): one artist only for an exact name that
+    /// scores 90 or more.
+    #[test]
+    fn musicbrainz_says_one_artist_by_an_exact_strong_match() {
+        let found = serde_json::json!({ "artists": [
+            { "name": "Simon & Garfunkel", "score": 100 },
+            { "name": "Simon", "score": 95 },
+        ]});
+        assert!(one_artist_by_search(&found, "simon & garfunkel"));
+        assert!(!one_artist_by_search(&found, "Garfunkel"));
+        let weak = serde_json::json!({ "artists": [{ "name": "Jay & Kay", "score": 60 }] });
+        assert!(!one_artist_by_search(&weak, "Jay & Kay"));
+    }
+
+    /// Artist credits: an exact list is used as it is; a joined name is split by the guess; the
+    /// listener's choice wins, is kept when the library opens again, and can be taken back;
+    /// MusicBrainz's kept answer counts; artist pages and links from songs follow.
+    #[test]
+    fn credits_follow_lists_choices_and_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path()).unwrap();
+        let mut listed = song("c3", "Oner, Twoer", "", "Pair", 1);
+        listed.artists = ["Oner", "Twoer"]
+            .map(|name| crate::model::ArtistCredit {
+                id: format!("id-{name}"),
+                name: name.into(),
+            })
+            .to_vec();
+        for t in [
+            song("c1", "LE SSERAFIM", "LE SSERAFIM", "Solo", 1),
+            song("c2", "LE SSERAFIM, ILLIT, KATSEYE", "", "Together", 1),
+            listed,
+            song("c4", "Simon & Garfunkel", "", "Bridge", 1),
+            song("c5", "Newcomer & Stranger", "", "New", 1),
+        ] {
+            library.upsert(&t).unwrap();
+        }
+        library
+            .set_json(&answer_key("Newcomer & Stranger"), &"separate")
+            .unwrap();
+        let names = |library: &Library| {
+            library
+                .artists_by("", ArtistChoice::default())
+                .unwrap()
+                .into_iter()
+                .map(|a| a.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(&library),
+            [
+                "ILLIT",
+                "KATSEYE",
+                "LE SSERAFIM",
+                "Newcomer",
+                "Oner",
+                "Simon & Garfunkel",
+                "Stranger",
+                "Twoer"
+            ]
+        );
+        let ids = |name: &str| {
+            let mut ids: Vec<String> = library
+                .credited(name)
+                .unwrap()
+                .into_iter()
+                .map(|c| c.id)
+                .collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(ids("ILLIT"), ["c2"]);
+        assert_eq!(ids("LE SSERAFIM"), ["c1", "c2"]);
+        assert_eq!(ids("Twoer"), ["c3"]);
+        let joined = library.track("c2").unwrap().unwrap();
+        assert_eq!(names_of(&joined), ["LE SSERAFIM", "ILLIT", "KATSEYE"]);
+        // The listener's choice wins, both ways, and stays.
+        library
+            .set_artist_credit_choice("Simon & Garfunkel", Some(CreditChoice::Separate))
+            .unwrap();
+        library
+            .set_artist_credit_choice("le sserafim, illit, katseye", Some(CreditChoice::One))
+            .unwrap();
+        assert_eq!(names_of(&joined), ["LE SSERAFIM, ILLIT, KATSEYE"]);
+        let library = Library::open(dir.path()).unwrap();
+        assert_eq!(
+            library.artist_credit_choice("Simon & Garfunkel"),
+            Some(CreditChoice::Separate)
+        );
+        let now = names(&library);
+        assert!(
+            now.contains(&"Garfunkel".to_string())
+                && now.contains(&"LE SSERAFIM, ILLIT, KATSEYE".to_string()),
+            "{now:?}"
+        );
+        // Taken back: Needle decides again.
+        library
+            .set_artist_credit_choice("Simon & Garfunkel", None)
+            .unwrap();
+        assert_eq!(library.artist_credit_choice("Simon & Garfunkel"), None);
+        assert!(names(&library).contains(&"Simon & Garfunkel".to_string()));
     }
 
     #[test]

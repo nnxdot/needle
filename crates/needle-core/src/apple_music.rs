@@ -212,6 +212,8 @@ pub struct AmSong {
     /// does; a list gives the album's through the song's page link).
     pub artist_id: Option<String>,
     pub album_id: Option<String>,
+    /// Its artists one by one (Apple's artists relationship, when it names them).
+    pub artists: Vec<crate::model::ArtistCredit>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1508,6 +1510,22 @@ fn text_or_twin(v: &Value, key: &str) -> String {
 }
 
 /// The first id of a relationship (`artists`, `albums`), when Apple gave it.
+/// Every artist of the artists relationship that has a name (Apple names them when it includes
+/// them); fewer than two: none (the joined text says it all).
+fn all_artists(v: &Value) -> Vec<crate::model::ArtistCredit> {
+    let list: Vec<crate::model::ArtistCredit> = data(&v["relationships"]["artists"])
+        .iter()
+        .filter_map(|r| {
+            let name = r["attributes"]["name"].as_str()?.trim();
+            (!name.is_empty()).then(|| crate::model::ArtistCredit {
+                id: r["id"].as_str().unwrap_or_default().to_string(),
+                name: name.to_string(),
+            })
+        })
+        .collect();
+    if list.len() > 1 { list } else { vec![] }
+}
+
 fn first_id(v: &Value, relationship: &str) -> Option<String> {
     data(&v["relationships"][relationship])
         .first()
@@ -1562,6 +1580,7 @@ fn song(v: &Value, cx: &Cx) -> Option<AmSong> {
         album_id: catalogue
             .and_then(|c| first_id(c, "albums"))
             .or_else(|| album_id_from_url(&url)),
+        artists: catalogue.map(all_artists).unwrap_or_default(),
         url,
     })
 }

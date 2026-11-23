@@ -106,6 +106,7 @@ impl Song {
             id: text("id"),
             title: text("title"),
             artist: text("artist"),
+            artists: crate::model::artist_credits(&value["artists"]),
             album: text("album"),
             album_artist: text("album_artist"),
             genre: text("genre"),
