@@ -50,7 +50,7 @@ object VideoShow {
     /** The picture whose failure is shown (it is not started again for that link). */
     private var failedUrl: String? = null
     /** A frame kept: its link, the picture, and the clock's place it shows (as heard). */
-    class Kept(val url: String, val bitmap: Bitmap, val at: Double)
+    class Kept(val url: String, val bitmap: Bitmap, val at: Double, val item: String? = null)
 
     /**
      * The last frame, kept while the picture is away (the background, the player closed, the
@@ -64,7 +64,7 @@ object VideoShow {
         val url = e.urls.firstOrNull() ?: return
         // The exact frame only when paused (A3); playing on, a smaller, cheaper copy (P5).
         val paused = playback?.playing != true
-        e.lastFrame(exact = paused)?.let { kept = Kept(url, it, VideoClock.heard()) }
+        e.lastFrame(exact = paused)?.let { kept = Kept(url, it, VideoClock.heard(), playback?.current?.id) }
     }
 
     /** A small copy of the frame shown now, for the video glow (off the main thread); null when none. */
@@ -305,6 +305,34 @@ object VideoShow {
                 e.holding = want.second
             }
         }
+    }
+
+    /**
+     * DESIGN part 19: what only the app knows, for the core's Auto quality: the drawn picture's
+     * shorter side in pixels, full screen or not, and the parts' measured speed. Told when one
+     * changes (the speed: by a fifth or more), never at each frame.
+     */
+    private var viewLines = 0
+    private var viewFull = false
+    private var viewSpeed = 0L
+
+    fun pictureView(lines: Int, full: Boolean) {
+        if (lines == viewLines && full == viewFull) return
+        viewLines = lines
+        viewFull = full
+        sendView()
+    }
+
+    /** The parts' speed, from the reader (bytes a second). */
+    fun pictureSpeed(bytesPerSecond: Long) {
+        if (viewSpeed > 0 && kotlin.math.abs(bytesPerSecond - viewSpeed) * 5 < viewSpeed) return
+        viewSpeed = bytesPerSecond
+        main.post { sendView() }
+    }
+
+    private fun sendView() {
+        if (viewLines <= 0) return
+        runCatching { NeedleApp.instance.core.pictureView(viewLines.toUInt(), viewFull, viewSpeed.toULong()) }
     }
 
     private fun tell(item: String) {

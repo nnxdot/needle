@@ -317,6 +317,13 @@ class PictureEngine(
             }
 
             override fun onPlaybackStateChanged(state: Int) {
+                // The picture waits for its data while the sound goes on (part 19: two in 30 s
+                // step Auto down): one call for one stall, not at a seek, a hold or a rest.
+                if (state == Player.STATE_BUFFERING && wasReady && seekStarted == 0L && !holding && !parked && VideoClock.clock.playing) {
+                    note("picture stalled")
+                    runCatching { NeedleApp.instance.core.pictureStalled() }
+                }
+                wasReady = state == Player.STATE_READY
                 if (state == Player.STATE_READY && seekStarted > 0) {
                     listener.placed(true)
                     val took = (SystemClock.elapsedRealtime() - seekStarted) / 1000.0
@@ -440,6 +447,8 @@ class PictureEngine(
 
     /** When a fresh link was last asked for this engine (part 18: never faster than one in 10 s). */
     private var lastFresh = 0L
+    /** The player was ready (a stall is a ready picture that waits again). */
+    private var wasReady = false
     /** Failed reads in a row (their waits grow); none again once a frame is drawn. */
     private var errorTries = 0
 
@@ -560,6 +569,12 @@ class PictureEngine(
             val done = open.remove(source) ?: return
             val ms = (SystemClock.elapsedRealtime() - done[0]).coerceAtLeast(1)
             note("request done: ${done[1] / 1024} KB in $ms ms (${done[1] * 1000 / ms / 1024} KB/s)")
+            // A whole part's speed, for the core's Auto quality (part 19); a small read says little.
+            if (done[1] >= 256 * 1024) {
+                val now = done[1] * 1000 / ms
+                speed = if (speed == 0L) now else (speed * 2 + now) / 3
+                VideoShow.pictureSpeed(speed)
+            }
         }
     }
 
@@ -679,6 +694,9 @@ class PictureEngine(
 
         /** The one thread every picture engine runs on. */
         private val workThread by lazy { android.os.HandlerThread("needle-picture").apply { start() } }
+        /** The parts' speed lately, bytes a second (0 before a measure). */
+        @Volatile var speed = 0L
+
         /** Requests for picture parts since the app started, and their bytes. */
         val requests = AtomicLong()
         val bytes = AtomicLong()
