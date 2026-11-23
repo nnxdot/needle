@@ -66,7 +66,12 @@ object NetworkWatch {
         online = up
         offlineSince = if (up) 0L else (offlineSince.takeIf { it > 0 } ?: SystemClock.elapsedRealtime())
         PictureEngine.note("network $what (online=$up)")
-        // The core, when it has its call for it (part 18, the sound's side): one line here.
+        // The core (part 18, the sound's side): a network back or changed is told with its
+        // metered value, and the core tries the waiting sound again at once.
+        if (up) runCatching {
+            val manager = fyi.nnx.needle.NeedleApp.instance.getSystemService(ConnectivityManager::class.java)
+            fyi.nnx.needle.NeedleApp.instance.core.setMetered(manager?.isActiveNetworkMetered ?: false)
+        }
         lock.withLock {
             generation++
             changed.signalAll()

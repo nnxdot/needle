@@ -65,7 +65,11 @@ object VideoTest {
                         if (n++ % 10 == 0 && p != null) {
                             // The sound, each second (part 18's proof): place, playing, loading, error.
                             val t = (android.os.SystemClock.elapsedRealtime() - started) / 1000
-                            Log.i(TAG, "video test: t=${t}s item=${p.current?.title} video=${p.current?.isVideo} at ${"%.1f".format(p.position)} playing=${p.playing} loading=${p.loading} error=${p.error ?: "-"}")
+                            Log.i(TAG, "video test: t=${t}s item=${p.current?.title} video=${p.current?.isVideo} at ${"%.1f".format(p.position)} playing=${p.playing} loading=${p.loading} waitingNet=${p.waitingForNetwork} error=${p.error ?: "-"}")
+                            p.current?.id?.let { id ->
+                                val s = runCatching { core.waveformShape(id, 90u) }.getOrNull()
+                                Log.i(TAG, "video test: shape at t=${t}s: ${s?.state} until ${"%.2f".format(s?.knownUntil ?: 0.0)} (${s?.heights?.count { it > 0f } ?: 0} bars)")
+                            }
                         }
                         Thread.sleep(100)
                     }
@@ -102,7 +106,7 @@ object LyricsTest {
             }
             runCatching {
                 Log.i("NeedleVideo", "lyrics test: online lookups ${runCatching { core.playbackSettings().onlineMedia }.getOrNull()}")
-                val yt = fyi.nnx.needle.core.SongSource("youtube-music-unofficial", "YouTube Music (unofficial)", null, "catalogue")
+                val yt = fyi.nnx.needle.core.SongSource("youtube-music-unofficial", "YouTube Music", null, "catalogue")
                 val am = fyi.nnx.needle.core.SongSource("apple-music", "Apple Music", null, "built_in")
                 val ytIn = DemoSources.cat(yt, "ytA", "Supernova", "aespa", "Armageddon", 1, 1, 178.0)
                 val amIn = DemoSources.cat(am, "amA", "Drama", "aespa", "Drama", 2, 1, 214.0)

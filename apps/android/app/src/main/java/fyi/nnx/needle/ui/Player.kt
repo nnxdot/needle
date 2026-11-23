@@ -541,19 +541,9 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
             errorSeen = errorNow
         } else if (errorNow == null) errorSeen = null
     }
-    // DESIGN part 18, point 5: a streamed item that waits for a network gone for more than the
-    // long limit (2 minutes) says so in plain words; the item stays, Play tries again, and a
-    // returned network starts it by itself (the core's).
-    var noConnection by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            val since = fyi.nnx.needle.video.NetworkWatch.offlineSince
-            val p = playbackState.value
-            val streamed = p?.current?.let { it.source != null || it.isVideo } == true
-            noConnection = since > 0 && android.os.SystemClock.elapsedRealtime() - since >= 120_000 && streamed && (p?.loading == true || p?.playing != true)
-            kotlinx.coroutines.delay(2000)
-        }
-    }
+    // DESIGN part 18, point 5: while the sound waits for the network (the core's
+    // `waiting_for_network`), one quiet line; it goes when the sound goes on.
+    val noConnection by remember { derivedStateOf { playbackState.value?.waitingForNetwork == true } }
     val stopped = (if (noConnection) "No connection. Needle tries again when it is back." else null)
         ?: errorNow?.takeIf { it != errorSeen || playbackState.value?.playing != true }
     LaunchedEffect(stopped) { stopped?.let { fyi.nnx.needle.video.PictureEngine.note("line shows: $it") } }
@@ -694,6 +684,9 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
     // Let go short of closing, the player springs back up.
     // Read only where it is drawn (graphicsLayer): the player is not redrawn at each move.
     val shown = remember { androidx.compose.animation.core.Animatable(0f) }
+    val playerTop = remember { floatArrayOf(0f) }
+    // How far the cover's room starts under the player's top, as laid out (px; -1: not yet).
+    var slotTopPx by remember { mutableFloatStateOf(-1f) }
     var tall by remember { mutableFloatStateOf(1f) }
     val closer = androidx.compose.runtime.rememberCoroutineScope()
     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -757,6 +750,9 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
             .fillMaxSize()
             .onSizeChanged { tall = it.height.toFloat().coerceAtLeast(1f) }
             .graphicsLayer { translationY = if (dragging) pulled(pull) else shown.value }
+            // Where the player's top is on the screen (for the video's room: measured, not
+            // reckoned from the status bar, which a fold's right pane may not report).
+            .onGloballyPositioned { playerTop[0] = it.positionInWindow().y }
             // Nothing of the player is drawn outside its own room (a fold held as a book: the
             // backdrop and the glow stopped at the hinge, never over the library).
             .clipToBounds()
@@ -1045,6 +1041,8 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                 var partsH by remember { androidx.compose.runtime.mutableIntStateOf(0) }
                 var headH by remember { androidx.compose.runtime.mutableIntStateOf(0) }
                 val videoHere = stageOn && panel == Panel.Cover
+                // The room's real top (the round buttons' row may differ from the reckoning).
+                val slotTop = if (slotTopPx >= 0f) with(density) { slotTopPx.toDp() } else slotTop
                 BoxWithConstraints(modifier.padding(horizontal = 24.dp)) {
                     val room = maxHeight - with(density) { (partsH + headH).toDp() }
                     // The frame across the whole area, and the part of it under the round buttons.
@@ -1077,6 +1075,10 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                                 Modifier
                                     .fillMaxSize()
                                     .then(if (measure) Modifier.onGloballyPositioned { roomFoot = it.positionInParent().y + it.size.height } else Modifier)
+                                    .onGloballyPositioned {
+                                        val top = it.positionInWindow().y - playerTop[0]
+                                        if (kotlin.math.abs(top - slotTopPx) > 0.5f) slotTopPx = top
+                                    }
                                     .then(
                                         if (edge) Modifier.layout { m, c ->
                                             // Edge to edge: from the player's top, across the area.
