@@ -547,6 +547,12 @@ impl Library {
             .map(|s| serde_json::from_str(&s).context("Invalid saved setting"))
             .transpose()
     }
+    /// Forget what is kept under `key`.
+    pub fn delete_json(&self, key: &str) -> Result<()> {
+        self.connection()?
+            .execute("DELETE FROM settings WHERE key=?", [key])?;
+        Ok(())
+    }
     pub fn set_json<T: serde::Serialize>(&self, key: &str, value: &T) -> Result<()> {
         Self::set_json_on(&self.connection()?, key, value)
     }
