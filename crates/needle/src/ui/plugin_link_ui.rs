@@ -340,6 +340,37 @@ impl AppView {
             .when(offer.heavy, |el| {
                 el.child(faint(needle_core::plugins::HEAVY_DESCRIPTION, cx).w_full())
             })
+            // Not from the Needle team: a calm warning before Add (nothing is blocked).
+            .when(!offer.verified, |el| {
+                el.child(
+                    div()
+                        .mt_1()
+                        .p_3()
+                        .rounded(px(7.))
+                        .bg(p.ink.opacity(0.045))
+                        .border_1()
+                        .border_color(p.line_soft)
+                        .flex()
+                        .items_start()
+                        .gap_3()
+                        .child(
+                            super::widgets::glyph("alert")
+                                .size(px(16.))
+                                .mt(px(1.))
+                                .text_color(p.ink_2),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(strong(needle_core::plugins::UNVERIFIED_TITLE))
+                                .child(meta(needle_core::plugins::UNVERIFIED_TEXT, cx).w_full()),
+                        ),
+                )
+            })
             .child(
                 div()
                     .flex()

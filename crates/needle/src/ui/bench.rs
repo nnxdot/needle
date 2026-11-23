@@ -579,6 +579,50 @@ impl AppView {
                 .detach();
             }
         }
+        // For screenshots: Search with these words (NEEDLE_SHOW_SEARCH), once the window is up.
+        if let Ok(words) = std::env::var("NEEDLE_SHOW_SEARCH") {
+            cx.spawn_in(window, async move |view, cx| {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                let _ = view.update_in(cx, |v, window, cx| {
+                    open(v, Page::Search, window, cx);
+                    v.search
+                        .update(cx, |s, cx| s.set_value(words.clone(), window, cx));
+                    v.run_find(cx);
+                });
+            })
+            .detach();
+        }
+        // For screenshots: play the first music video a catalogue source finds
+        // (NEEDLE_SHOW_VIDEO = "source/words").
+        if let Ok(what) = std::env::var("NEEDLE_SHOW_VIDEO")
+            && let Some((source, words)) = what.split_once('/')
+        {
+            let (source, words) = (source.to_string(), words.to_string());
+            cx.spawn_in(window, async move |view, cx| {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                let Ok(host) = view.update(cx, |v, _| v.plugins.clone()) else {
+                    return;
+                };
+                let found = cx
+                    .background_executor()
+                    .spawn(async move {
+                        needle_core::catalogue::source(&host, &source)
+                            .and_then(|s| {
+                                s.search(&words, &[needle_core::catalogue::Kind::Video], 0)
+                                    .ok()
+                            })
+                            .map(|r| r.videos)
+                            .unwrap_or_default()
+                    })
+                    .await;
+                if let Some(first) = found.first().cloned() {
+                    let _ = view.update(cx, |v, _| {
+                        v.play_videos(std::slice::from_ref(&first), 0, "From Lantern")
+                    });
+                }
+            })
+            .detach();
+        }
         // For screenshots: play what a catalogue source finds (NEEDLE_SHOW_PLAY_SOURCE =
         // "source/words"), songs that are not in the library.
         if let Ok(what) = std::env::var("NEEDLE_SHOW_PLAY_SOURCE")
@@ -842,9 +886,12 @@ impl AppView {
                     }
                     // "visualizer": with the visualizer on.
                     v.visualizer = how == "visualizer";
-                    // "alone": with no pane beside it.
+                    // "alone": with no pane beside it; "lyrics": with the lyrics pane open.
                     if how == "alone" {
                         v.big_side = super::now_playing::Side::None;
+                    }
+                    if how == "lyrics" {
+                        v.big_side = super::now_playing::Side::Lyrics;
                     }
                     cx.notify();
                 });
