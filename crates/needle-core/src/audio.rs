@@ -2908,11 +2908,14 @@ impl Worker {
     /// The playing song waits for a part of its stream that has not come yet. That may also
     /// be the song just put on the output and not started yet (Play after a pause opens it
     /// again, and its first seek waits for the stream).
+    /// Also the other version a switch blends in (its sound is what the output reads then): a
+    /// late part of it is a wait, not a stuck device (which would load the item anew).
     fn stream_waiting(&self) -> bool {
         self.queue
             .active
             .iter()
             .chain(self.queue.staged.front())
+            .chain(self.switch.switching.as_ref().map(|s| &s.other))
             .any(|item| item.track.is_streamed() && crate::sources::waiting(&item.track))
     }
     fn default_changed(&mut self) -> Option<String> {
@@ -3101,7 +3104,14 @@ impl Worker {
         let switch = self.switch_now();
         let mut state = self.state.lock().unwrap();
         state.output_device = self.settings.output_device.clone();
-        state.current = self.loading.clone().or_else(|| self.queue.active.clone());
+        // Always the item on its way while nothing has started yet: one opening, else one put on
+        // the output and not started (a stream already here opens at once; a video's start may
+        // wait for its picture). Never none in between: an app would take the player away.
+        state.current = self
+            .loading
+            .clone()
+            .or_else(|| self.queue.active.clone())
+            .or_else(|| self.queue.staged.front().cloned());
         state.loading = self.loading.is_some() || self.outside_loading();
         state.outside = self.outside_now();
         state.error_kind = self.error_kind(state.error.as_deref());

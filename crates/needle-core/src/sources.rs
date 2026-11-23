@@ -901,27 +901,34 @@ fn kept_path_in(cache: &Path, track: &Track) -> Result<PathBuf> {
 /// come yet (a slow server, or a dropped connection that is asked again). The output does
 /// not move then, but it is not stuck.
 pub fn waiting(track: &Track) -> bool {
-    track.source().is_some() && cache_dir().is_ok_and(|cache| waiting_in(&cache, track))
+    job_of(track).is_some_and(|job| job.lock().waiting > 0)
+}
+
+/// The download under way for a song's stream (in whichever cache folder it goes to: found by
+/// its file's name).
+fn job_of(track: &Track) -> Option<Arc<Download>> {
+    let (plugin, name) = file_name(track).ok()?;
+    let active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+    active
+        .iter()
+        .find(|(target, _)| {
+            target.file_name().is_some_and(|n| n == name.as_str())
+                && target
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .is_some_and(|p| p == plugin.as_str())
+        })
+        .map(|(_, job)| job.clone())
 }
 
 /// Whether the song's stream is asking again for a part that did not come (a dropped or
 /// stalled connection, a refused link waiting for a fresh one) while someone listens: the
 /// player waits for the network.
 pub fn retrying(track: &Track) -> bool {
-    let Some(target) = cache_dir()
-        .ok()
-        .and_then(|cache| cache_path_in(&cache, track).ok())
-    else {
-        return false;
-    };
-    ACTIVE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&target)
-        .is_some_and(|job| {
-            let progress = job.lock();
-            progress.retrying && progress.readers > 0
-        })
+    job_of(track).is_some_and(|job| {
+        let progress = job.lock();
+        progress.retrying && progress.readers > 0
+    })
 }
 
 /// Whether the song's stream gave up part way (the server stopped answering for `GIVE_UP`,
@@ -944,6 +951,7 @@ fn cut_short_in(cache: &Path, track: &Track) -> bool {
     })
 }
 
+#[cfg(test)]
 fn waiting_in(cache: &Path, track: &Track) -> bool {
     let Ok(target) = cache_path_in(cache, track) else {
         return false;
@@ -1418,9 +1426,9 @@ fn may_retry(job: &Download, tries: &mut u32, quiet: Instant) -> bool {
         if job.lock().readers == 0 {
             return false;
         }
-        // The network came back or changed: ask again at once.
+        // The network came back or changed: ask again at once (the next wait still grows: a
+        // phone may say so often).
         if crate::network::epoch() != seen {
-            *tries = 0;
             break;
         }
         std::thread::sleep(Duration::from_millis(100));
