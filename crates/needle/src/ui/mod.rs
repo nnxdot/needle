@@ -3493,8 +3493,10 @@ impl AppView {
     }
 
     /// The seek bar over the song's shape: its loud and quiet parts as bars, the part played in
-    /// the accent; the bar itself is see-through on top, for clicking and dragging. A plain seek
-    /// bar until the shape is measured.
+    /// the accent; the bar itself is see-through on top, for clicking and dragging. Until the
+    /// shape is measured (a stream's comes once it has downloaded), the same bars low and even,
+    /// the shape's own quiet waiting form; the shape then fades in over them. Never another
+    /// style in its place.
     pub(super) fn wave_seek_bar(
         &self,
         id: &'static str,
@@ -3510,14 +3512,11 @@ impl AppView {
         if style != "shape" {
             return self.styled_seek_bar(id, disabled, height, cx);
         }
-        let Some(heights) = self
+        let heights = self
             .waveform
             .as_ref()
             .filter(|(id, _)| Some(id) == current.as_ref())
-            .map(|(_, h)| h.clone())
-        else {
-            return self.seek_bar(id, disabled, cx);
-        };
+            .map(|(_, h)| h.clone());
         let p = pal(cx);
         let duration = self
             .playback
@@ -3530,36 +3529,52 @@ impl AppView {
             0.
         };
         let (accent, rest) = (p.accent, p.ink.opacity(0.22));
+        let bars = move |heights: Vec<f32>| {
+            canvas(
+                |_, _, _| {},
+                move |b, _, window, _| {
+                    let count = heights.len().max(1);
+                    let step = b.size.width / count as f32;
+                    let bar = (step * 0.62).max(px(1.));
+                    for (i, h) in heights.iter().enumerate() {
+                        let tall = (b.size.height * h.max(0.06)).max(px(2.));
+                        let x = b.left() + step * i as f32;
+                        let y = b.top() + (b.size.height - tall) / 2.;
+                        let color = if (i as f32 + 0.5) / count as f32 <= played {
+                            accent
+                        } else {
+                            rest
+                        };
+                        window.paint_quad(
+                            fill(Bounds::new(point(x, y), size(bar, tall)), color)
+                                .corner_radii(bar / 2.),
+                        );
+                    }
+                },
+            )
+            .absolute()
+            .inset_0()
+        };
+        let known = heights.is_some();
+        let shape = heights.map(|heights| {
+            motion::animate(
+                div().absolute().inset_0().child(bars(heights)),
+                SharedString::from(format!(
+                    "{id}-shape-{}",
+                    current.clone().unwrap_or_default()
+                )),
+                400,
+                cx,
+                |el, t| el.opacity(t),
+            )
+        });
         div()
             .flex_1()
             .h(px(height))
             .relative()
-            .child(
-                canvas(
-                    |_, _, _| {},
-                    move |b, _, window, _| {
-                        let count = heights.len().max(1);
-                        let step = b.size.width / count as f32;
-                        let bar = (step * 0.62).max(px(1.));
-                        for (i, h) in heights.iter().enumerate() {
-                            let tall = (b.size.height * h.max(0.06)).max(px(2.));
-                            let x = b.left() + step * i as f32;
-                            let y = b.top() + (b.size.height - tall) / 2.;
-                            let color = if (i as f32 + 0.5) / count as f32 <= played {
-                                accent
-                            } else {
-                                rest
-                            };
-                            window.paint_quad(
-                                fill(Bounds::new(point(x, y), size(bar, tall)), color)
-                                    .corner_radii(bar / 2.),
-                            );
-                        }
-                    },
-                )
-                .absolute()
-                .inset_0(),
-            )
+            // Waiting for the shape: the same bars, low and even.
+            .when(!known, |el| el.child(bars(vec![0.1; 120])))
+            .children(shape)
             .child(
                 div()
                     .absolute()

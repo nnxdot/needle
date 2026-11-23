@@ -11,14 +11,31 @@ use needle_core::audio::Command;
 /// copies of itself, the outer ones more see-through toward the sides and the foot. In a window much wider than tall it
 /// spans 1.35 times its height, in the middle (a square cover edge to edge would be a thin
 /// band). A moving cover is one picture (its frames step only in one image), melting at its
-/// foot into the page's colour.
-fn top_cover(path: &str, moving: bool, veil: Hsla, w: f32, h: f32, scale: f32) -> AnyElement {
+/// foot into the page's colour. With the side pane beside the column (`under` wide on the
+/// right), a cover that fills the column goes on under the pane and fades to nothing there (no
+/// hard edge where the pane starts; the phone's rule).
+fn top_cover(
+    path: &str,
+    moving: bool,
+    veil: Hsla,
+    w: f32,
+    h: f32,
+    under: f32,
+    scale: f32,
+) -> AnyElement {
     /// Nested copies, from the edge in.
     const LAYERS: usize = 64;
     // On whole screen pixels, so the copies' edges and pictures line up exactly.
     let snap = |v: f32| (v * scale).round() / scale.max(0.5);
     let cover_w = snap(w.min(h * 1.35).max(1.));
     let x0 = snap((w - cover_w) / 2.);
+    // Filling the column beside the pane: on under it, fading out there.
+    let under = if cover_w >= w - 1. {
+        snap(under.max(0.))
+    } else {
+        0.
+    };
+    let (cover_w, w) = (cover_w + under, w + under);
     let frames = moving
         .then(|| super::moving::image(std::path::Path::new(path)))
         .flatten();
@@ -54,7 +71,22 @@ fn top_cover(path: &str, moving: bool, veil: Hsla, w: f32, h: f32, scale: f32) -
                         linear_color_stop(veil.opacity(0.), 0.),
                         linear_color_stop(veil, 1.),
                     )),
-            );
+            )
+            .when(under > 0., |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right_0()
+                        .w(px(under))
+                        .bg(linear_gradient(
+                            90.,
+                            linear_color_stop(veil.opacity(0.), 0.),
+                            linear_color_stop(veil, 1.),
+                        )),
+                )
+            });
     } else {
         let still: ImageSource = super::thumbs::for_size(path, cover_w.max(h))
             .unwrap_or_else(|| path.into())
@@ -62,7 +94,10 @@ fn top_cover(path: &str, moving: bool, veil: Hsla, w: f32, h: f32, scale: f32) -
         // Nested copies of the cover, each a little smaller (in from the sides, up from the
         // foot): their strengths stack to a smooth ramp, and no two copies meet edge to edge,
         // so there is no seam. Over the blurred copy of the same picture the steps vanish.
+        // In from the sides when the cover is narrower than its room; under the pane, in from
+        // the right across the part under it.
         let side = if cover_w < w - 1. { cover_w * 0.24 } else { 0. };
+        let side_r = if under > 0. { under } else { side };
         let foot = h * 0.5;
         let mut shown = 0f32;
         for k in 0..LAYERS {
@@ -76,8 +111,9 @@ fn top_cover(path: &str, moving: bool, veil: Hsla, w: f32, h: f32, scale: f32) -
             };
             shown = target;
             let inset = snap(side * k as f32 / LAYERS as f32);
+            let inset_r = snap(side_r * k as f32 / LAYERS as f32);
             let lift = snap(foot * k as f32 / LAYERS as f32);
-            let (x, cw, ch) = (x0 + inset, cover_w - 2. * inset, h - lift);
+            let (x, cw, ch) = (x0 + inset, cover_w - inset - inset_r, h - lift);
             layer = layer.child(
                 div()
                     .absolute()
@@ -297,6 +333,7 @@ impl AppView {
                         p.canvas,
                         area_w,
                         imm_h,
+                        w - area_w,
                         window.scale_factor(),
                     ),
                     tone_of(tint),
@@ -374,14 +411,26 @@ impl AppView {
         // The picture's place: the pane (a window too narrow for both), the video, the look's
         // stage, the card; on an immersive cover, room (the cover is behind).
         let pane_in_picture = side != Side::None && !pane_beside;
+        // Settings › Appearance › Immersive cover on a video: the video from the top edge.
+        let melt_video = self.settings.immersive_cover && big_look == "video" && !pane_in_picture;
         #[cfg(debug_assertions)]
         let picture_part = super::e2e::Part::new("picture");
         let picture: AnyElement = if pane_in_picture {
             // The picture's room, as wide as the column.
             let room = (h - title_h - below - 16.).max(150.);
             self.big_pane(side, col, room, cx)
+        } else if big_look == "video" && melt_video {
+            // As large as the window lets it be: from the top edge, the whole width.
+            self.video_stage(area_w, (h - below - 16.).max(150.), 0., true, window, cx)
         } else if big_look == "video" {
-            self.video_stage((area_w - 96.).clamp(260., 1280.), art, 12., window, cx)
+            self.video_stage(
+                (area_w - 96.).clamp(260., 1280.),
+                art,
+                12.,
+                false,
+                window,
+                cx,
+            )
         } else if !plain {
             div().into_any_element()
         } else if big_look == "lyrics" {
@@ -484,7 +533,9 @@ impl AppView {
             .items_center()
             .gap(px(18.))
             .pb(px(18.))
-            .child(div().h(px(title_h - 18.)).flex_shrink_0())
+            .when(!melt_video, |el| {
+                el.child(div().h(px(title_h - 18.)).flex_shrink_0())
+            })
             .child(
                 div()
                     .flex_1()
@@ -493,7 +544,8 @@ impl AppView {
                     // Nothing here clips: a clip cuts the card's and the pane's soft shadows
                     // into bands (the pane keeps its own content in).
                     .flex()
-                    .items_center()
+                    .when(melt_video, |el| el.items_start())
+                    .when(!melt_video, |el| el.items_center())
                     .justify_center()
                     .child(picture),
             )

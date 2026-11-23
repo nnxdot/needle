@@ -206,6 +206,9 @@ impl AppView {
             .items_center()
             .justify_center()
             .cursor_pointer()
+            // In the title bar: the button takes the click, not the window's drag area under it
+            // (a left click otherwise moved the window and the button did nothing).
+            .occlude()
             .hover(|s| s.opacity(0.86))
             .active(|s| super::glass::press_round(s, ROUND))
             .child(
@@ -376,13 +379,41 @@ impl AppView {
                         )
                     }),
             )
+            // More is in the tools pill; here, the floating player and full screen.
             .child(
-                self.glass_round("big-more", "more", "More", self.big_opts.more.is_some(), cx)
-                    .child(probe(self.big_opts.more_top.clone()))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_big_more(false);
+                self.glass_round("big-mini", "mini", "Mini player · Ctrl+M", false, cx)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_big_more();
+                        if this.immersive {
+                            this.set_immersive(false, window, cx);
+                        }
+                        this.big = false;
+                        this.open_mini(window, cx);
                         cx.notify();
                     })),
+            )
+            .child(
+                self.glass_round(
+                    "big-full",
+                    if self.immersive {
+                        "fullscreen-exit"
+                    } else {
+                        "fullscreen"
+                    },
+                    if self.immersive {
+                        "Leave full screen · F11"
+                    } else {
+                        "Full screen · F11"
+                    },
+                    false,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.close_big_more();
+                    let on = !this.immersive;
+                    this.set_immersive(on, window, cx);
+                    cx.notify();
+                })),
             )
     }
 
@@ -1329,10 +1360,17 @@ impl AppView {
                 } else {
                     look == id || (id == "cover" && look.is_empty())
                 };
+                // Equal cells that never change size: nothing moves under the pointer.
                 div()
                     .id(SharedString::from(format!("big-look-{id}")))
                     .flex_1()
-                    .py(px(5.))
+                    .min_w_0()
+                    .h(px(26.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
                     .rounded_full()
                     .text_center()
                     .text_size(px(12.5))

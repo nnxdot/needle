@@ -290,6 +290,8 @@ pub struct VideoState {
     pressed: Option<Pressed>,
     /// The playing item whose other version was got ready (once for each item).
     readied: Option<String>,
+    /// Song | Video's lit side last drawn, and how many times it changed (its pill slides).
+    slide: std::cell::Cell<Option<(bool, u32)>>,
     /// The playing item's other still (DESIGN part 17): the item's id, and the still's file
     /// once it is here (loaded while the big player shows the item, before any press).
     still: Option<(String, Option<String>)>,
@@ -782,6 +784,7 @@ impl AppView {
         room_w: f32,
         room_h: f32,
         radius: f32,
+        melt: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -846,83 +849,132 @@ impl AppView {
                 f.live
             ));
         }
-        let layer = |path: String, opacity: f32| {
-            img(PathBuf::from(path))
-                .absolute()
-                .inset_0()
-                .size_full()
-                .rounded(px(radius))
-                .object_fit(ObjectFit::Cover)
-                .opacity(opacity)
-        };
-        let under = fade
+        let cover = fade.as_ref().and_then(|f| f.cover.clone());
+        let still = fade
             .as_ref()
-            .and_then(|f| f.cover.clone())
-            .map(|path| layer(path, 1.));
-        let still = fade.as_ref().and_then(|f| {
-            let path = f.still.clone()?;
-            Some(layer(path, super::motion::ease_out(f.t)))
-        });
+            .and_then(|f| Some((f.still.clone()?, super::motion::ease_out(f.t))));
         let strength = fade
             .as_ref()
             .map_or(1., |f| super::motion::ease_out(f.live));
-        let picture = match frame {
-            Some(image) => img(ImageSource::Render(image))
-                .absolute()
-                .inset_0()
-                .size_full()
-                .rounded(px(radius))
-                .opacity(strength)
-                .into_any_element(),
-            // In the fade: the cover before (or the still) stays until the first frame comes.
-            None if fade
+        // In the fade the cover before (or the still) stays until the first frame comes; with
+        // no fade, the video's wide picture while the first frame comes.
+        let waiting = (frame.is_none()
+            && !fade
                 .as_ref()
-                .is_some_and(|f| f.cover.is_some() || f.still.is_some()) =>
-            {
-                div().size_full().into_any_element()
+                .is_some_and(|f| f.cover.is_some() || f.still.is_some()))
+        .then(|| {
+            track
+                .as_ref()
+                .and_then(picture_link)
+                .and_then(|link| super::catalogue_ui::cover_path(&link))
+        })
+        .flatten();
+        let radius = if melt { 0. } else { radius };
+        // What the stage shows, `w` by `h` from its top left (made again for each copy when it
+        // melts at its foot).
+        let layers = move || -> Vec<AnyElement> {
+            let place = |el: Img| {
+                el.absolute()
+                    .top_0()
+                    .left_0()
+                    .w(px(w))
+                    .h(px(h))
+                    .rounded(px(radius))
+            };
+            let mut out = vec![];
+            if let Some(path) = cover.clone() {
+                out.push(
+                    place(img(PathBuf::from(path)).object_fit(ObjectFit::Cover)).into_any_element(),
+                );
             }
-            None => {
-                // The video's wide picture while the first frame comes.
-                let still = track
-                    .as_ref()
-                    .and_then(picture_link)
-                    .and_then(|link| super::catalogue_ui::cover_path(&link));
-                match still {
-                    Some(path) => img(PathBuf::from(path))
-                        .size_full()
-                        .rounded(px(radius))
-                        .object_fit(ObjectFit::Cover)
+            if let Some((path, t)) = still.clone() {
+                out.push(
+                    place(img(PathBuf::from(path)).object_fit(ObjectFit::Cover))
+                        .opacity(t)
                         .into_any_element(),
-                    None => div().size_full().into_any_element(),
-                }
+                );
             }
+            if let Some(image) = frame.clone() {
+                out.push(
+                    place(img(ImageSource::Render(image)))
+                        .opacity(strength)
+                        .into_any_element(),
+                );
+            } else if let Some(path) = waiting.clone() {
+                out.push(
+                    place(img(PathBuf::from(path)).object_fit(ObjectFit::Cover)).into_any_element(),
+                );
+            }
+            out
+        };
+        let stage = div()
+            .id("video-picture")
+            .w(px(w))
+            .h(px(h))
+            .flex_shrink_0()
+            .relative();
+        let stage = if melt {
+            // Settings › Appearance › Immersive cover: edge to edge from the top, melting into
+            // the backdrop at its foot (nested copies, each a little shorter and more
+            // see-through: GPUI has no masks), as the immersive cover does.
+            const COPIES: usize = 40;
+            let foot = h * 0.35;
+            // Narrower than its room (a tall video): its sides melt too.
+            let side = if w < room_w - 1. { w * 0.16 } else { 0. };
+            let mut shown = 0f32;
+            let mut stage = stage;
+            for k in 0..COPIES {
+                let t = (k + 1) as f32 / COPIES as f32;
+                let target = t * t * (3. - 2. * t);
+                let alpha = if shown >= 1. {
+                    0.
+                } else {
+                    1. - (1. - target) / (1. - shown)
+                };
+                shown = target;
+                let lift = foot * k as f32 / COPIES as f32;
+                let inset = side * k as f32 / COPIES as f32;
+                stage = stage.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left(px(inset))
+                        .w(px(w - 2. * inset))
+                        .h(px(h - lift))
+                        .overflow_hidden()
+                        .opacity(alpha.clamp(0., 1.))
+                        .child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left(px(-inset))
+                                .w(px(w))
+                                .h(px(h))
+                                .children(layers()),
+                        ),
+                );
+            }
+            stage
+        } else {
+            stage
+                .rounded(px(radius))
+                .overflow_hidden()
+                // The cover's plain tile, not black: never a black flash.
+                .bg(p.raised)
+                .shadow(vec![BoxShadow {
+                    color: gpui::black().opacity(if p.dark { 0.55 } else { 0.18 }),
+                    offset: point(px(0.), px(18.)),
+                    blur_radius: px(48.),
+                    spread_radius: px(-6.),
+                }])
+                .children(layers())
         };
         div()
             .flex()
             .flex_col()
             .items_center()
             .gap_3()
-            .child(
-                div()
-                    .id("video-picture")
-                    .w(px(w))
-                    .h(px(h))
-                    .flex_shrink_0()
-                    .relative()
-                    .rounded(px(radius))
-                    .overflow_hidden()
-                    // The cover's plain tile, not black: never a black flash.
-                    .bg(p.raised)
-                    .shadow(vec![BoxShadow {
-                        color: gpui::black().opacity(if p.dark { 0.55 } else { 0.18 }),
-                        offset: point(px(0.), px(18.)),
-                        blur_radius: px(48.),
-                        spread_radius: px(-6.),
-                    }])
-                    .children(under)
-                    .children(still)
-                    .child(picture),
-            )
+            .child(stage)
             .children(failure.map(|line| div().text_size(px(13.)).text_color(p.ink_2).child(line)))
             .into_any_element()
     }
@@ -1240,8 +1292,11 @@ impl AppView {
         }
     }
 
-    /// Song | Video: shown when the playing item's source knows its other version. The lit side
-    /// moves at the press; while the other version gets ready, a small quiet mark shows on it.
+    /// Song | Video: shown when the playing item's source knows its other version. One small
+    /// capsule of Needle's glass; each side its icon and word; the chosen side a pill in the
+    /// accent that slides to the other side at a change (0.2 s; none with Reduce motion, none
+    /// when it first shows). While the other version gets ready, a small quiet mark breathes on
+    /// the chosen side.
     pub(super) fn version_switch(&self, id: &'static str, cx: &mut Context<Self>) -> Option<Div> {
         if !offered() {
             return None;
@@ -1253,51 +1308,76 @@ impl AppView {
         let p = pal(cx);
         let lit = self.switch_side();
         let busy = self.video.pressed.is_some() && self.playback.switch != SwitchState::Blending;
-        let side = |index: usize, name: &'static str, cx: &mut Context<Self>| {
-            let active = (index == 1) == lit;
-            div()
-                .id((id, index))
-                .px_3()
-                .py(px(5.))
-                .rounded(px(6.))
-                .text_size(px(13.))
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .when(active, |el| {
-                    el.bg(p.canvas)
-                        .text_color(p.ink)
-                        .font_weight(FontWeight::MEDIUM)
-                })
-                .when(!active, |el| {
-                    el.text_color(p.ink_2).hover(|s| s.text_color(p.ink))
-                })
-                .child(name)
-                // Getting ready: a small mark that breathes (still with Reduce motion).
-                .when(active && busy, |el| {
-                    el.child(super::motion::slow_repeat(
-                        div().size(px(5.)).rounded_full().bg(p.accent),
-                        900,
-                        1.,
-                        cx,
-                        |el, t| el.opacity(0.35 + 0.65 * t),
-                    ))
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.press_switch(index == 1);
-                    cx.notify();
-                }))
+        // A change of side since the last frame: the pill slides (counted, for its motion).
+        let serial = match self.video.slide.get() {
+            Some((side, serial)) if side == lit => serial,
+            Some((_, serial)) => serial + 1,
+            None => 0,
         };
+        self.video.slide.set(Some((lit, serial)));
+        const SIDE: f32 = 84.;
+        const PAD: f32 = 3.;
+        let pill = div()
+            .absolute()
+            .top(px(PAD))
+            .bottom(px(PAD))
+            .w(px(SIDE))
+            .rounded_full()
+            .bg(p.accent);
+        let at = move |t: f32| px(PAD + SIDE * if lit { t } else { 1. - t });
+        let pill = if serial == 0 || !super::motion::enabled(cx) {
+            pill.left(at(1.)).into_any_element()
+        } else {
+            super::motion::animate(pill, (id, serial), 200, cx, move |el, t| el.left(at(t)))
+        };
+        let side =
+            |index: usize, icon: &'static str, name: &'static str, cx: &mut Context<Self>| {
+                let active = (index == 1) == lit;
+                let ink = if active { p.accent_ink } else { p.ink_2 };
+                div()
+                    .id((id, index))
+                    .relative()
+                    .w(px(SIDE))
+                    .h(px(28.))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(6.))
+                    .text_size(px(13.))
+                    .cursor_pointer()
+                    .text_color(ink)
+                    .when(active, |el| el.font_weight(FontWeight::MEDIUM))
+                    .when(!active, |el| {
+                        el.hover(|s| s.text_color(p.ink).bg(super::glass::hover_fill(&p)))
+                            .active(|s| s.bg(super::glass::active_fill(&p)))
+                    })
+                    .when(active, |el| el.active(|s| s.opacity(0.85)))
+                    .child(super::widgets::glyph(icon).size(px(14.)).text_color(ink))
+                    .child(name)
+                    // Getting ready: a small mark that breathes (still with Reduce motion).
+                    .when(active && busy, |el| {
+                        el.child(super::motion::slow_repeat(
+                            div().size(px(5.)).rounded_full().bg(p.accent_ink),
+                            900,
+                            1.,
+                            cx,
+                            |el, t| el.opacity(0.35 + 0.65 * t),
+                        ))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.press_switch(index == 1);
+                        cx.notify();
+                    }))
+            };
         Some(
-            div()
+            super::big_card::big_glass(div(), (28. + 2. * PAD) / 2., cx)
+                .relative()
                 .flex()
-                .p(px(3.))
-                .gap(px(2.))
-                .rounded(px(8.))
-                .bg(p.raised)
-                .child(side(0, "Song", cx))
-                .child(side(1, "Video", cx)),
+                .p(px(PAD))
+                .child(pill)
+                .child(side(0, "music-note", "Song", cx))
+                .child(side(1, "video", "Video", cx)),
         )
     }
 
