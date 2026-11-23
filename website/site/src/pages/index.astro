@@ -9,10 +9,11 @@ import winArtists from "../assets/shots2/win-artists.webp";
 import winCrate from "../assets/shots2/win-crate.webp";
 import winNumbers from "../assets/shots2/win-numbers.webp";
 import winBig from "../assets/shots2/win-big.webp";
-// STAND-INS until the 2.1.0 pictures arrive: each line names the file it waits for.
-import winVideo from "../assets/shots2/win-big.webp"; // STAND-IN for win-video.webp
-import winSearch from "../assets/shots2/win-albums.webp"; // STAND-IN for win-search.webp
-import winSongs from "../assets/shots2/win-albums.webp"; // STAND-IN for win-songs.webp
+import winButtons from "../assets/shots2/win-buttons.webp";
+import winVideo from "../assets/shots2/win-video.webp";
+import winSearch from "../assets/shots2/win-search.webp";
+import winSongs from "../assets/shots2/win-songs.webp";
+// STAND-IN until the 2.1.0 phone pictures arrive.
 import phoneVideo from "../assets/shots2/phone-player.webp"; // STAND-IN for phone-video.webp
 import phoneHome from "../assets/shots2/phone-home.webp";
 import phonePlayer from "../assets/shots2/phone-player.webp";
@@ -98,7 +99,7 @@ const platforms = [
 
     <div class="stage" data-stage>
       <figure class="frame frame-hero" data-stage-shot>
-        <Image src={winHome} widths={[720, 1080, 1396]} sizes="(max-width: 1240px) 94vw, 1160px" loading="eager" alt="Needle on Windows: Home with a greeting and the song playing, and the player over the foot of the page." />
+        <Image src={winHome} widths={[720, 1080, 1396]} sizes="(max-width: 1240px) 94vw, 1160px" loading="eager" alt="Needle on Windows: Home says Good evening, with tiles for Favorites, Your station, and four albums, then Jump back in and New in your library, and the queue in a pane beside it." />
       </figure>
     </div>
   </section>
@@ -123,7 +124,7 @@ const platforms = [
       </div>
       <div class="look-pair" data-reveal>
         <figure class="frame look-desk">
-          <Image src={winSearch} widths={[720, 1080, 1396]} sizes="(max-width: 900px) 94vw, 860px" loading="lazy" alt="Search on Windows: songs from your library first, and a music service's songs, albums, and artists under them, each with its mark." />
+          <Image src={winSearch} widths={[720, 1080, 1396]} sizes="(max-width: 900px) 94vw, 860px" loading="lazy" alt="Search on Windows for night: albums, artists, and a line in the lyrics from your library, then a plugin's own group with its songs, marked Plays from Lantern, Not in your library, and the start of its Videos." />
         </figure>
         <figure class="phone look-phone">
           <Image src={phoneHome} widths={[300, 600]} sizes="280px" loading="lazy" alt="Needle on Android: Home with a greeting, the song playing, and shelves of albums, over a floating dock." />
@@ -144,21 +145,21 @@ const platforms = [
         <p>A new big player on the computer, made like the phone's: the cover on top, the line being sung, the seek bar, and one glass pill with the tools. And when a song has a music video, you can watch it.</p>
       </div>
       <figure class="frame big-shot" data-reveal>
-        <Image src={winBig} widths={[720, 1080, 1396]} sizes="(max-width: 1240px) 94vw, 1160px" loading="lazy" alt="Needle's new big player on Windows: the cover on top, the song and its heart, the line being sung, the seek bar, and one glass pill of tools." />
+        <Image src={winBig} widths={[720, 1080, 1396]} sizes="(max-width: 1240px) 94vw, 1160px" loading="lazy" alt="Needle's new big player on Windows: the cover large, the song and its heart, the seek bar in the song's shape, a Lossless badge, one glass pill of tools, and the lyrics beside it with the line being sung lit." />
       </figure>
       <div class="big-points">
-        <div class="card big-viz" data-reveal>
-          <span class="disc"><Icon name="waveform" /></span>
-          <h3>A visualizer</h3>
-          <p>In the big player, or across the whole screen for a party or a TV.</p>
-          <div class="viz" aria-hidden="true">{wave.slice(0, 40).map((h, i) => <i style={`--h:${h};--i:${i}`}></i>)}</div>
-        </div>
         <div class="card big-video" data-reveal>
           <span class="disc"><Icon name="video" /></span>
           <h3>Music videos</h3>
           <p class="switch" aria-hidden="true"><span>Song</span><span class="on">Video</span></p>
           <p>A song with a music video gets a Song | Video switch. The sound blends from one to the other, and your place stays. On Linux and Android TV, a video plays as its sound.</p>
-          <div class="crop"><Image src={winVideo} widths={[900]} sizes="560px" loading="lazy" alt="The big player on Windows with a music video playing, and the Song | Video switch." /></div>
+          <div class="crop"><Image src={winVideo} widths={[900]} sizes="560px" loading="lazy" alt="The big player on Windows playing a music video from a plugin, with Video lit in the Song | Video switch." /></div>
+        </div>
+        <div class="card big-viz" data-reveal>
+          <span class="disc"><Icon name="waveform" /></span>
+          <h3>A visualizer</h3>
+          <p>In the big player, or across the whole screen for a party or a TV.</p>
+          <div class="viz" aria-hidden="true">{wave.slice(0, 40).map((h, i) => <i style={`--h:${h};--i:${i}`}></i>)}</div>
         </div>
         <div class="card" data-reveal>
           <span class="disc"><Icon name="translate" /></span>
@@ -233,14 +234,21 @@ const platforms = [
           <span class="disc"><Icon name="chart-pie-slice" /></span>
           <h3>Your library in numbers</h3>
           <p>Formats, hi-res share, decades, genres, and the albums still missing a cover.</p>
-          <div class="crop"><Image src={winNumbers} widths={[900]} sizes="560px" loading="lazy" alt="Your library: 38 songs, 12 albums, 10 artists, 100% lossless, and bars for formats and decades." /></div>
+          <div class="crop"><Image src={winNumbers} widths={[900]} sizes="560px" loading="lazy" alt="Your library: 38 songs, 12 albums, 10 artists, 100% lossless, 100% hi-res, 0% lossy, and bars for formats, decades, and genres." /></div>
         </article>
 
         <article class="card c-glass" data-reveal>
           <span class="disc"><Icon name="stack" /></span>
           <h3>Lists on glass</h3>
           <p>On the computer, Songs, albums, and Favorites sit on one glass card, with your covers at the top of the page.</p>
-          <div class="crop"><Image src={winSongs} widths={[900]} sizes="680px" loading="lazy" alt="The Songs page on Windows: the list on one glass card, with covers at the top of the page." /></div>
+          <div class="crop"><Image src={winSongs} widths={[900]} sizes="680px" loading="lazy" alt="The Songs page on Windows: four covers and Play and Shuffle at the top, the list on one glass card with Hi-Res Lossless and Lossless badges, the playing song lit, and the queue beside it." /></div>
+        </article>
+
+        <article class="card c-buttons" data-reveal>
+          <span class="disc"><Icon name="sliders" /></span>
+          <h3>The player, your way</h3>
+          <p>Six looks for Play, four seek bars, the song's format, and the line being sung under the player.</p>
+          <div class="crop"><Image src={winButtons} widths={[900]} sizes="680px" loading="lazy" alt="Settings › Appearance on Windows: the six looks for the Play button (Accent, Glass, Wide, Ring, Soft square, Trio), the four seek bars, Song format, Lyrics under the player, and Mark where songs are from." /></div>
         </article>
 
         <article class="card c-artists" data-reveal>
