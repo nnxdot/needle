@@ -317,7 +317,8 @@ struct NowPlayingView: View {
         .background(alignment: .topLeading) {
             if immersiveBehind {
                 // On an iPad beside the pane the cover goes on under it and fades there.
-                SharpCover(song: song, seed: seed, animated: store.app.animatedCovers && !reduceMotion, fadeRight: paneOpen ? 116 : 0)
+                SharpCover(song: song, seed: seed, animated: store.app.animatedCovers && !reduceMotion, fadeRight: paneOpen ? 116 : 0,
+                           whole: !WideReader.isPad)
                     .frame(width: area.width + (paneOpen ? 108 : 0), height: coverHeight)
                     .offset(x: swipe, y: -safeTop)
                     .allowsHitTesting(false)
@@ -806,6 +807,7 @@ struct PlayerBackdrop: View {
 
     /// The cover's colour only, no cover (the Video look).
     var plain = false
+    @AppStorage(VideoShow.glowKey) private var glowOn = false
 
     init(song: Song?, seed: String, plain: Bool = false) {
         self.song = song
@@ -818,6 +820,15 @@ struct PlayerBackdrop: View {
     var body: some View {
         ZStack {
             tone
+            // "Video glow": the playing video, blurred, behind the player (PORT-1123 P4); a
+            // small frame each 0.8 s, eased, still with Reduce motion's fade off.
+            if plain, glowOn, let glow = VideoShow.shared.glow {
+                Image(uiImage: glow).resizable().interpolation(.medium).aspectRatio(contentMode: .fill)
+                    .blur(radius: 60, opaque: true)
+                    .opacity(0.75)
+                    .transition(.opacity)
+                LinearGradient(colors: [tone.opacity(0.3), tone.opacity(0.6)], startPoint: .top, endPoint: .bottom)
+            }
             if store.app.coverBackdrop && !reduceTransparency && !plain {
                 CoverBackdrop(path: song?.cover, seed: seed, blur: CGFloat(store.app.backdropBlur),
                               moving: store.app.movingBackdrop && !(systemReduceMotion || store.app.reduceMotion))
@@ -852,11 +863,47 @@ struct SharpCover: View {
     var fadeRight: CGFloat = 0
     /// The foot fades out (the phone's layout); side by side it runs to the foot.
     var fadeBottom = true
+    /// Whole and never above 1.25x its pixels (PORT-1123 A5): an iPhone held upright only. Every
+    /// wide layout (an iPad, side by side) fills its side as 2.0.7 did (PORT-1123 P2).
+    var whole = false
     @Environment(\.displayScale) private var scale
     @State private var pixels: CGFloat?
 
     var body: some View {
         let path = Covers.largest(song?.cover)
+        if whole { wholeCover(path) } else { filled(path) }
+    }
+
+    /// 2.0.7's immersive cover: it fills its room, going out of focus below (the phone's layout)
+    /// and to the right; only the largest copy is new.
+    private func filled(_ path: String?) -> some View {
+        GeometryReader { geo in
+            Artwork(path: path, seed: seed, size: 1800)
+                .overlay { MovingCoverLayer(song: song, on: animated) }
+                .aspectRatio(1, contentMode: .fill)
+                .frame(width: geo.size.width, height: geo.size.height)
+                .clipped()
+                // The status bar and the round buttons read over a bright cover.
+                .overlay(alignment: .top) {
+                    LinearGradient(colors: [.black.opacity(0.3), .clear], startPoint: .top, endPoint: .bottom)
+                        .frame(height: geo.size.height * 0.22)
+                }
+                .mask {
+                    let right = geo.size.width > 0 ? min(1, fadeRight / geo.size.width) : 0
+                    LinearGradient(stops: fadeBottom
+                                   ? [.init(color: .black, location: 0), .init(color: .black, location: 0.5), .init(color: .clear, location: 1)]
+                                   : [.init(color: .black, location: 0), .init(color: .black, location: 1)],
+                                   startPoint: .top, endPoint: .bottom)
+                        .mask {
+                            LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 1 - right), .init(color: .clear, location: 1)],
+                                           startPoint: .leading, endPoint: .trailing)
+                        }
+                }
+        }
+        .accessibilityHidden(true)
+    }
+
+    private func wholeCover(_ path: String?) -> some View {
         GeometryReader { geo in
             let room = geo.size
             // At most 1.25 times its own pixels (unknown yet: the room's size).

@@ -1,4 +1,5 @@
 import AVFoundation
+import StoreKit
 import SwiftUI
 import UIKit
 
@@ -93,6 +94,7 @@ final class VideoShow {
         self.core = core
         VideoLog.core = core
         offered = true
+        checkFactsAllowed()
         Task.detached {
             core.setVideoShape(shape: "apart")
             core.setPictureHold(on: true)
@@ -204,6 +206,87 @@ final class VideoShow {
         return 16 / 9
     }
 
+    // MARK: Video facts (Debug and TestFlight test builds only: PORT-1123 P5)
+
+    /// The last start's first frame (ms) and the last switch's press to the live frame (ms).
+    @ObservationIgnored private var lastFirstFrame: Int?
+    @ObservationIgnored private var lastSwitchLive: Int?
+    @ObservationIgnored private var pressAt: CFTimeInterval?
+    /// A long press on "Video" may copy the facts: a Debug build, or a TestFlight one.
+    @ObservationIgnored private(set) var factsAllowed = false
+
+    private func checkFactsAllowed() {
+        #if DEBUG
+        factsAllowed = true
+        #else
+        Task { [weak self] in
+            // TestFlight (and Xcode) builds: StoreKit says "sandbox"; an App Store one "production".
+            if let result = try? await AppTransaction.shared, case .verified(let t) = result {
+                self?.factsAllowed = t.environment != .production
+            }
+        }
+        #endif
+    }
+
+    private func noteLive() {
+        guard let at = pressAt, live(playback) else { return }
+        lastSwitchLive = Int((CACurrentMediaTime() - at) * 1000)
+        pressAt = nil
+    }
+
+    /// The short text a long press copies.
+    func factsText() -> String {
+        let link = playback?.picture ?? playback?.switchPicture
+        var lines = ["Needle video facts"]
+        lines.append("size \(shown.width)x\(shown.height), \(link.map { String(format: "%.0f", $0.fps) } ?? "?") fps")
+        if let facts = engine?.facts() {
+            lines.append("frames dropped \(facts.dropped)")
+            lines.append("last minute: \(facts.seeks) corrections by seek, \(facts.rates) by rate")
+            let now = engine.map { Int(($0.itemTime - VideoClock.shared.heard()) * 1000) } ?? 0
+            lines.append("picture vs clock now \(now) ms, worst \(facts.worstMs) ms")
+        } else {
+            lines.append("no picture engine now")
+        }
+        lines.append("first frame: last start \(lastFirstFrame.map { "\($0) ms" } ?? "-"), last switch \(lastSwitchLive.map { "\($0) ms" } ?? "-")")
+        return lines.joined(separator: "\n")
+    }
+
+    func copyFacts() {
+        guard factsAllowed else { return }
+        UIPasteboard.general.string = factsText()
+        store?.message = "Video facts copied"
+    }
+
+    /// "Video glow" (Settings › Appearance › The player): a soft, slow, blurred copy of the
+    /// playing video behind the player, from small frames made away from the main thread.
+    static let glowKey = "videoGlow"
+    private(set) var glow: UIImage?
+    @ObservationIgnored private var glowTimer: Timer?
+
+    private func followGlow() {
+        let on = UserDefaults.standard.bool(forKey: Self.glowKey) && engine != nil && playerOpen && foreground
+        if !on {
+            glowTimer?.invalidate()
+            glowTimer = nil
+            if glow != nil, engine == nil || !UserDefaults.standard.bool(forKey: Self.glowKey) { glow = nil }
+            return
+        }
+        guard glowTimer == nil else { return }
+        let timer = Timer(timeInterval: 0.8, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.takeGlow() } }
+        timer.tolerance = 0.2
+        RunLoop.main.add(timer, forMode: .common)
+        glowTimer = timer
+        takeGlow()
+    }
+
+    private func takeGlow() {
+        guard let frame = engine?.smallFrame() else { return }
+        Task { [weak self] in
+            guard let image = await frame.value, let self else { return }
+            withAnimation(.easeInOut(duration: 0.8)) { self.glow = image }
+        }
+    }
+
     /// Keep the wide stills of a source's videos (from Search and pages).
     func remember(_ videos: [CatalogueVideo]) {
         if stills.count > 2000 { stills.removeAll() }
@@ -225,6 +308,7 @@ final class VideoShow {
     /// Each new state of the player (the store's reads).
     func follow(_ p: Playback?) {
         playback = p
+        followGlow()
         followPress(p)
         readyOther(p)
         prefetchStill(p)
@@ -316,6 +400,7 @@ final class VideoShow {
             pressed = Pressed(toVideo: toVideo, at: now, seen: false)
         }
         VideoLog.note("switch pressed: to \(pressed?.toVideo == true ? "video" : "song") (state \(p?.switchState ?? "none"))")
+        pressAt = pressed?.toVideo == true ? now : nil
         #if DEBUG
         VideoTimes.shared.pressed(toVideo: pressed?.toVideo == true)
         #endif
@@ -393,11 +478,18 @@ final class VideoShow {
             } else if same, held {
                 leaving?.cancel()
                 leaving = nil
+                running.parked = false
                 running.holding = want?.holding ?? false
                 return
             } else if same {
-                // No screen holds it (the player closes): it goes once the motion has ended.
-                letGo(after: Self.motion + 0.15)
+                // No screen holds it (the player closes, only the mini player shows): the engine
+                // and its item are kept, paused, while the video plays and the app is in front,
+                // so the player opens again at once (PORT-1123 P5). Freed in the background and
+                // when the item changes.
+                if !running.parked {
+                    keepFrame()
+                    running.parked = true
+                }
                 return
             } else if want == nil {
                 // Back to the song: the last frame stays while the screen fades to the cover,
@@ -453,6 +545,8 @@ final class VideoShow {
             guard let self else { return }
             self.shown.frame = true
             self.shown.firstFrameMs = ms
+            if !holding { self.lastFirstFrame = ms }
+            self.noteLive()
             if !holding { self.tell(item) }
             #if DEBUG
             VideoTimes.shared.firstFrame(ms)
@@ -466,6 +560,7 @@ final class VideoShow {
         events.placed = { [weak self] at in
             guard let self, self.shown.placed != at else { return }
             self.shown.placed = at
+            if at { self.noteLive() }
             #if DEBUG
             if at { VideoTimes.shared.placed() }
             #endif

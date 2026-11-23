@@ -112,7 +112,8 @@ struct VersionSwitch: View {
         let busy = show.busy(p)
         ChoiceRow(choices: [.init(id: "song", name: "Song", symbol: "music.note"), .init(id: "video", name: "Video", symbol: "play.rectangle")],
                   chosen: lit ? "video" : "song", height: 30, label: "Song or video", glass: true,
-                  mark: { id in (id == "video") == lit && busy }) { id in
+                  mark: { id in (id == "video") == lit && busy },
+                  longPress: show.factsAllowed ? { id in if id == "video" { show.copyFacts() } } : nil) { id in
             show.press(toVideo: id == "video")
         }
         .frame(width: 204)
@@ -141,6 +142,8 @@ struct ChoiceRow: View {
     var glass = false
     /// A small quiet mark on a choice (Song | Video while the other version gets ready).
     var mark: (String) -> Bool = { _ in false }
+    /// A long press on a choice (Song | Video's facts, in test builds only).
+    var longPress: ((String) -> Void)? = nil
     let choose: (String) -> Void
     @Namespace private var lit
 
@@ -165,6 +168,8 @@ struct ChoiceRow: View {
                     .contentShape(.capsule)
                 }
                 .buttonStyle(.plain)
+                .highPriorityGesture(LongPressGesture(minimumDuration: 0.6).onEnded { _ in longPress?(choice.id) },
+                                     including: longPress == nil ? .subviews : .all)
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
