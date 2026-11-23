@@ -667,6 +667,7 @@ class PictureEngine(
                 "Output delay: ${delay?.let { (route, s) -> "$route ${s?.let { v -> "%.3f s".format(v) } ?: "not measured (the core's own)"}" } ?: "not measured yet"}",
                 "First frame: last start ${ms(lastStartFirst)}, last switch ${ms(lastSwitchFirst)}",
                 "Picture requests since start: ${requests.get()} (${bytes.get() / 1024} KB)",
+                "Network changes told to the core: ${NetworkWatch.tellings} since start",
                 switchText(),
                 "Plugin calls:",
                 pluginCalls(),

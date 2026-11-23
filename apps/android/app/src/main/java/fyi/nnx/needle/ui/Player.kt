@@ -564,8 +564,16 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
         VideoUi.videoStill.value = link
         coil3.SingletonImageLoader.get(context).enqueue(coil3.request.ImageRequest.Builder(context).data(link).build())
     }
-    // The same object while the song is the same: what takes it can then skip a redraw.
-    val song = remember(current) { current } ?: return
+    // The same object while the song is the same: what takes it can then skip a redraw. The last
+    // song stays while the playback has none for a moment (a switch between a song and its
+    // video, a new list): without it the whole player left and was built anew, its motion with
+    // it ("it goes out the player and back into it", the owner on mobile data). Nothing playing
+    // for longer shuts the player (Root, hasSong).
+    var last by remember { mutableStateOf<Song?>(null) }
+    val song = remember(current) { current } ?: last ?: return
+    androidx.compose.runtime.SideEffect { if (current != null) last = current }
+    // Test builds: each time the player is built anew (a refresh), in the notes.
+    if (fyi.nnx.needle.BuildConfig.TEST_LOG) LaunchedEffect(Unit) { fyi.nnx.needle.video.PictureEngine.note("full player built for ${song.id}") }
     val position = { playbackState.value?.position ?: 0.0 }
     var panel by rememberSaveable { mutableStateOf(Panel.Cover) }
     val haptics = rememberHaptics()
@@ -1346,7 +1354,10 @@ fun SidePane(kind: SideKind, open: (Route) -> Unit, modifier: Modifier = Modifie
     val playbackState = NeedleApp.instance.playback.collectAsState()
     val current by remember { derivedStateOf { playbackState.value?.current } }
     val queueVersion by remember { derivedStateOf { playbackState.value?.queueVersion ?: 0uL } }
-    val song = remember(current) { current } ?: return
+    // The last song stays while the playback has none for a moment, as in the full player.
+    var last by remember { mutableStateOf<Song?>(null) }
+    val song = remember(current) { current } ?: last ?: return
+    androidx.compose.runtime.SideEffect { if (current != null) last = current }
     val position = { playbackState.value?.position ?: 0.0 }
     val shape = RoundedCornerShape(22.dp)
     // Glass over the page where it can blur it (Glass.kt); elsewhere the player's backdrop, solid.

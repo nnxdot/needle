@@ -24,6 +24,19 @@ object VideoTest {
         val plugin = lines.getOrNull(0) ?: return
         val query = lines.getOrNull(1) ?: return
         val seconds = lines.getOrNull(2)?.toLongOrNull() ?: 60
+        // Line 6 "old": the core is told at each capability change, as before the fix.
+        // The emulator changes its capabilities seldom: then the test tells the core every 2.5 s,
+        // as the owner's phone on 5G did.
+        if (lines.getOrNull(5) == "old") {
+            fyi.nnx.needle.video.NetworkWatch.tellEachForTest = true
+            thread(name = "needle-old-telling", isDaemon = true) {
+                repeat(400) {
+                    Thread.sleep(2500)
+                    Log.i(TAG, "old telling: setMetered(true)")
+                    runCatching { NeedleApp.instance.core.setMetered(true) }
+                }
+            }
+        }
         val core = NeedleApp.instance.core
         val main = Handler(Looper.getMainLooper())
         thread(name = "needle-video-test") {
@@ -55,6 +68,9 @@ object VideoTest {
                 thread(name = "needle-shape-watch") {
                     var pairSeen = false
                     var n = 0
+                    // Each change of what the listener sees of the playback, at once (100 ms).
+                    var seenWhat = ""
+                    var lastPos = -1.0
                     while (android.os.SystemClock.elapsedRealtime() - started < seconds * 1000) {
                         val p = runCatching { core.playback() }.getOrNull()
                         val id = p?.current?.id
@@ -62,6 +78,15 @@ object VideoTest {
                             pairSeen = true
                             Log.i(TAG, "video test: other_version there at ${android.os.SystemClock.elapsedRealtime()} (${android.os.SystemClock.elapsedRealtime() - started} ms after the press)")
                         }
+                        if (p != null) {
+                            val what = "item=${p.current?.id ?: "NONE"} video=${p.current?.isVideo} switch=${p.switchState} loading=${p.loading} playing=${p.playing} waitingNet=${p.waitingForNetwork} error=${p.error ?: "-"}"
+                            if (what != seenWhat) {
+                                seenWhat = what
+                                Log.i(TAG, "watch: t=${android.os.SystemClock.elapsedRealtime() - started} ms $what at ${"%.2f".format(p.position)}")
+                            }
+                            if (lastPos >= 0 && p.playing && (p.position < lastPos - 1.0 || p.position > lastPos + 1.5)) Log.i(TAG, "watch: place jumped ${"%.2f".format(lastPos)} -> ${"%.2f".format(p.position)}")
+                            lastPos = p.position
+                        } else if (seenWhat != "null") { seenWhat = "null"; Log.i(TAG, "watch: playback() failed or null") }
                         if (n++ % 10 == 0 && p != null) {
                             // The sound, each second (part 18's proof): place, playing, loading, error.
                             val t = (android.os.SystemClock.elapsedRealtime() - started) / 1000

@@ -185,9 +185,11 @@ class NeedleApp : Application() {
         // The background search for artists' pictures follows the network and the settings.
         getSystemService(android.net.ConnectivityManager::class.java)?.registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
             override fun onCapabilitiesChanged(network: android.net.Network, capabilities: android.net.NetworkCapabilities) {
-                // The core's own background lookups wait on a metered network (Settings).
-                runCatching { core.setMetered(!capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) }
-                artistPicturesAllowed()
+                // The core's own background lookups wait on a metered network (Settings). On
+                // mobile data this is called at each change of signal or speed estimate: only a
+                // new metered value is told (DESIGN part 18, late: the core takes each telling as
+                // "the network changed"). The real changes are told by NetworkWatch.
+                if (fyi.nnx.needle.video.NetworkWatch.metered(!capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED))) artistPicturesAllowed()
             }
             override fun onLost(network: android.net.Network) = artistPicturesAllowed()
         })

@@ -534,7 +534,11 @@ fun Song.signsVideo() = isVideo && VideoClock.offered()
 fun FullVideo(onClose: () -> Unit) {
     val playbackState = NeedleApp.instance.playback.collectAsState()
     val current by remember { derivedStateOf { playbackState.value?.current } }
-    val song = current ?: return
+    // The last item stays while the playback has none for a moment (a switch): else the full
+    // screen left for a tick, the system bars came back and hid again.
+    var last by remember { mutableStateOf<fyi.nnx.needle.core.Song?>(null) }
+    val song = current ?: last ?: return
+    androidx.compose.runtime.SideEffect { if (current != null) last = current }
     KeepScreenOn("video", true)
     androidx.activity.compose.BackHandler(onBack = onClose)
     val view = androidx.compose.ui.platform.LocalView.current
