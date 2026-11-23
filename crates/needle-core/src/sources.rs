@@ -815,6 +815,19 @@ pub fn local_copy(track: &Track) -> Option<PathBuf> {
     .find(|p| p.is_file())
 }
 
+/// The start of a source song's stream already on this device while it downloads: its `.part`
+/// file and how many bytes from its start have come (none when no download runs for it).
+pub fn partial_copy(track: &Track) -> Option<(PathBuf, u64)> {
+    let target = cache_path(track).ok()?;
+    let job = ACTIVE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&target)
+        .cloned()?;
+    let until = job.lock().covered_until(0)?;
+    Some((job.part.clone(), until))
+}
+
 /// The cache file for a source song.
 pub fn cache_path(track: &Track) -> Result<PathBuf> {
     cache_path_in(&cache_dir()?, track)

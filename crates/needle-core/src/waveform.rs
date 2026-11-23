@@ -170,7 +170,187 @@ impl Library {
     }
 }
 
+/// How much of a song's shape is known now (for the seek bar's style: the app shows the style's
+/// waiting form, never another style).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShapeKnown {
+    /// Nothing yet (a stream whose first part has not come).
+    NotYet,
+    /// The start of it, up to `PartShape::until` (a stream that downloads; it fills in).
+    Partly,
+    /// All of it (measured once and kept).
+    Known,
+    /// It cannot be known: an outside player plays it, Needle has no sound of it to measure
+    /// (show the style's quiet form).
+    NoSound,
+}
+
+impl ShapeKnown {
+    pub fn name(self) -> &'static str {
+        match self {
+            ShapeKnown::NotYet => "waiting",
+            ShapeKnown::Partly => "partial",
+            ShapeKnown::Known => "known",
+            ShapeKnown::NoSound => "none",
+        }
+    }
+}
+
+/// A song's shape as far as it is known: the parts not known yet are 0.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PartShape {
+    pub waveform: Waveform,
+    pub known: Option<ShapeKnown>,
+    /// How much of the song it covers, 0 to 1.
+    pub until: f64,
+}
+
+/// The last shape measured from each stream's start, and how many bytes it was measured from.
+static PARTS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, (u64, PartShape)>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// Measured again once this much more of a stream has come.
+const PART_STEP: u64 = 256 * 1024;
+
+/// `BINS` parts of a song `length` seconds long, from the first part of it in `source` (the
+/// rest stays 0), and how much of the song that covers.
+fn measure_start(source: impl Source<Item = f32>, length: f64) -> (Waveform, f64) {
+    let channels = source.channels().max(1) as usize;
+    let rate = source.sample_rate();
+    let mut pieces: Vec<(f32, f32)> = vec![];
+    if rate > 0 {
+        let piece = (rate as usize / 50).max(1) * channels;
+        let (mut peak, mut sum, mut count) = (0f32, 0f32, 0usize);
+        for sample in source {
+            peak = peak.max(sample.abs());
+            sum += sample * sample;
+            count += 1;
+            if count == piece {
+                pieces.push((peak, (sum / count as f32).sqrt()));
+                (peak, sum, count) = (0., 0., 0);
+            }
+        }
+    }
+    let seconds = pieces.len() as f64 * 0.02;
+    let until = if length > 0. {
+        (seconds / length).min(1.)
+    } else {
+        0.
+    };
+    let mut peaks = vec![0f32; BINS];
+    let mut loudness = vec![0f32; BINS];
+    let mut counts = vec![0usize; BINS];
+    for (i, (peak, rms)) in pieces.iter().enumerate() {
+        let bin = ((i as f64 * 0.02 / length.max(0.001)) * BINS as f64) as usize;
+        let bin = bin.min(BINS - 1);
+        peaks[bin] = peaks[bin].max(*peak);
+        loudness[bin] += rms;
+        counts[bin] += 1;
+    }
+    for (value, count) in loudness.iter_mut().zip(&counts) {
+        if *count > 0 {
+            *value /= *count as f32;
+        }
+    }
+    let scale = |values: &[f32]| -> Vec<u8> {
+        let top = values.iter().cloned().fold(0f32, f32::max);
+        values
+            .iter()
+            .map(|v| {
+                if top > 0. {
+                    (v / top * 255.).round().clamp(0., 255.) as u8
+                } else {
+                    0
+                }
+            })
+            .collect()
+    };
+    (
+        Waveform {
+            version: VERSION,
+            peaks: scale(&peaks),
+            loudness: scale(&loudness),
+        },
+        until,
+    )
+}
+
 impl Library {
+    /// A song's shape as far as it is known now, for the seek bar (one rule for every app): a
+    /// file's or a whole stream's, measured once and kept ("known"); a stream that downloads,
+    /// from the part already here ("partial": it fills in, and is kept whole once all of it has
+    /// come, like a file's); nothing yet ("waiting"); an outside player's song ("none": there is
+    /// no sound to measure). Measuring may take a second the first time: call it off the main
+    /// thread.
+    pub fn waveform_as_known(&self, track: &Track) -> Result<PartShape> {
+        if matches!(
+            crate::outside::kind_of(track),
+            crate::outside::StreamKind::Outside(_)
+        ) {
+            return Ok(PartShape {
+                known: Some(ShapeKnown::NoSound),
+                ..Default::default()
+            });
+        }
+        let whole = self.waveform_now(track)?;
+        if !whole.loudness.is_empty() {
+            return Ok(PartShape {
+                waveform: whole,
+                known: Some(ShapeKnown::Known),
+                until: 1.,
+            });
+        }
+        let waiting = PartShape {
+            known: Some(ShapeKnown::NotYet),
+            ..Default::default()
+        };
+        let Some((part, bytes)) = crate::sources::partial_copy(track) else {
+            return Ok(waiting);
+        };
+        if track.duration <= 0. || bytes == 0 {
+            return Ok(waiting);
+        }
+        if let Some((measured_at, kept)) = PARTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&track.id)
+            .cloned()
+            && bytes < measured_at + PART_STEP
+        {
+            return Ok(kept);
+        }
+        let Ok(mut data) = std::fs::read(&part) else {
+            return Ok(waiting);
+        };
+        data.truncate(bytes as usize);
+        let length = data.len() as u64;
+        let decoder = rodio::Decoder::builder()
+            .with_data(std::io::Cursor::new(data))
+            .with_byte_len(length)
+            .with_hint(&track.format.to_lowercase())
+            .build();
+        let Ok(decoder) = decoder else {
+            return Ok(waiting);
+        };
+        let (waveform, until) = measure_start(decoder, track.duration);
+        let shape = PartShape {
+            waveform,
+            known: Some(if until > 0. {
+                ShapeKnown::Partly
+            } else {
+                ShapeKnown::NotYet
+            }),
+            until,
+        };
+        let mut parts = PARTS.lock().unwrap_or_else(|e| e.into_inner());
+        if parts.len() > 50 {
+            parts.clear();
+        }
+        parts.insert(track.id.clone(), (bytes, shape.clone()));
+        Ok(shape)
+    }
+
     /// A server's song's shape from `file`, its whole song on this device; none yet (and
     /// nothing kept) while there is no such file.
     fn streamed_waveform(
@@ -288,5 +468,21 @@ mod tests {
             &w.loudness[..12]
         );
         assert_eq!(library.waveform("t").unwrap(), Some(w));
+    }
+
+    /// The start of a song (10 s of a 20 s song) gives the first half of its shape; the rest
+    /// is not known yet (0).
+    #[test]
+    fn a_streams_start_gives_part_of_its_shape() {
+        let rate = 8000;
+        let samples: Vec<f32> = (0..rate * 10)
+            .map(|i| ((i as f32) * 0.05).sin() * 0.5)
+            .collect();
+        let source = rodio::buffer::SamplesBuffer::new(1, rate as u32, samples);
+        let (shape, until) = measure_start(source, 20.);
+        assert!((until - 0.5).abs() < 0.01, "{until}");
+        assert!(shape.loudness[..BINS / 2 - 2].iter().all(|&v| v > 0));
+        assert!(shape.loudness[BINS / 2 + 1..].iter().all(|&v| v == 0));
+        assert_eq!(ShapeKnown::Partly.name(), "partial");
     }
 }

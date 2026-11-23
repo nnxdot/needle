@@ -160,6 +160,9 @@ pub struct MacPlayback {
     /// `Song::cover_url`): load it as it is.
     #[uniffi(default = "")]
     pub cover_url: String,
+    /// The quality badge's level: "hi-res-lossless", "lossless", or "" (lossy).
+    #[uniffi(default = "")]
+    pub quality_level: String,
 }
 
 /// One song up next.
@@ -924,6 +927,7 @@ impl Needle {
                 .and_then(|c| needle_core::video::small_cover_link(&c.track))
                 .or_else(|| track.and_then(needle_core::video::small_cover_link))
                 .unwrap_or_default(),
+            quality_level: track.map_or("", |t| t.quality_level()).into(),
         }
     }
 
@@ -2288,6 +2292,20 @@ pub fn track_quality(format: String, bit_depth: i64, sample_rate: i64, bitrate: 
         ..Track::default()
     }
     .quality()
+}
+
+/// The quality badge's level for a song from its fields ("hi-res-lossless", "lossless", or ""
+/// for a lossy format: see `Track::quality_level`). For the Mac's `Track`, which comes as JSON.
+#[uniffi::export]
+pub fn track_quality_level(format: String, bit_depth: i64, sample_rate: i64) -> String {
+    Track {
+        format,
+        bit_depth,
+        sample_rate,
+        ..Track::default()
+    }
+    .quality_level()
+    .into()
 }
 
 /// A song's own page on its catalogue source's service, when it has one.

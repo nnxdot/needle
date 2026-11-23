@@ -67,6 +67,30 @@ fn ask_java(key: Key) -> Option<i32> {
     .ok()
 }
 
+/// Needle: join the Java VM under this thread's name (the `jni` crate joins with no name, so
+/// Android would call it "Thread-N"); the later calls find it joined.
+fn join_java_named() {
+    let Ok(context) = std::panic::catch_unwind(ndk_context::android_context) else {
+        return;
+    };
+    let vm = context.vm() as *mut self::jni::sys::JavaVM;
+    if vm.is_null() {
+        return;
+    }
+    let mut env: *mut std::ffi::c_void = std::ptr::null_mut();
+    let mut args = self::jni::sys::JavaVMAttachArgs {
+        version: self::jni::sys::JNI_VERSION_1_6,
+        name: c"needle-android-media".as_ptr() as *mut std::ffi::c_char,
+        group: std::ptr::null_mut(),
+    };
+    // SAFETY: a live Java VM (the app's), and arguments that live for the call.
+    unsafe {
+        if let Some(attach) = (**vm).AttachCurrentThreadAsDaemon {
+            attach(vm, &mut env, &mut args as *mut _ as *mut std::ffi::c_void);
+        }
+    }
+}
+
 fn ask_on_helper(key: Key) -> Option<i32> {
     let (reply, answer) = std::sync::mpsc::channel();
     let sent = {
@@ -76,6 +100,7 @@ fn ask_on_helper(key: Key) -> Option<i32> {
             let started = std::thread::Builder::new()
                 .name("needle-android-media".into())
                 .spawn(move || {
+                    join_java_named();
                     for (key, reply) in rx {
                         let _ = reply.send(ask_java(key));
                     }

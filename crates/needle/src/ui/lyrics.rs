@@ -390,6 +390,7 @@ impl AppView {
             LyricsSource::Embedded => "From the song's tags".to_string(),
             LyricsSource::Lrclib => "From LRCLIB".to_string(),
             LyricsSource::Plugin => format!("From {}", lyrics.provider),
+            LyricsSource::Own => "Your own".to_string(),
         };
         // Lines are direct children of the scroll area so the view can scroll to one of them.
         let gap = if huge {

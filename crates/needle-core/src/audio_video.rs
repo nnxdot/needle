@@ -188,7 +188,9 @@ impl Worker {
         let at = self.position();
         let kept = kept_shift(&active.track);
         let place = match kept {
-            _ if length <= 0. => crate::switch::Start::Beginning,
+            // The playing version's own length is not known (old kept data): the same second,
+            // never its beginning (a playing song is never reset).
+            _ if length <= 0. => crate::switch::Start::Same(at),
             Some((shift, other_length)) => crate::switch::Start::Kept {
                 at,
                 shift,
