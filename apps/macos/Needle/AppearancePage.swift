@@ -11,8 +11,8 @@ struct AppearanceSettings: View {
     /// The film grain's slider is held.
     @State private var grainHeld = false
     @AppStorage(SongFormat.key) private var songFormat = true
-    /// Video glow is the app's own setting (as on Windows), off at the start.
-    @AppStorage(VideoShow.glowKey) private var videoGlow = false
+    /// Video glow is the app's own setting (as on Windows), on at the start.
+    @AppStorage(VideoShow.glowKey) private var videoGlow = true
 
     var body: some View {
         let s = store.settings
