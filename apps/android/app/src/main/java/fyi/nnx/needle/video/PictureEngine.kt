@@ -623,12 +623,11 @@ class PictureEngine(
         }
 
         /**
-         * The core's wait-free text of the plugin calls (`core-speed-1128`, part A). Its name
-         * comes when that core is merged: then the one line below is the call.
+         * The core's wait-free text (`plugin_call_facts`): the last 40 plugin calls and the
+         * core's steps of the last switch.
          */
         private fun pluginCalls(): String =
-            // runCatching { NeedleApp.instance.core.<the core's call>() }.getOrNull() ?:
-            "(not in this core yet)"
+            runCatching { NeedleApp.instance.core.pluginCallFacts() }.getOrElse { "(not given: ${it.message})" }
 
         fun started(holding: Boolean, link: PictureLink) {
             startIsSwitch = holding
