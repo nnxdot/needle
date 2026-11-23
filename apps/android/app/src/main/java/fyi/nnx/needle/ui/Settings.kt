@@ -66,6 +66,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.WavingHand
 import androidx.compose.material.icons.rounded.Wallpaper
@@ -1148,6 +1149,13 @@ private fun AppearanceSettings(open: (Route) -> Unit) {
             DependentRow {
                 SwitchRow("On mobile data", "Downloads moving covers without Wi-Fi.", app.movingCoversOnMobileData) { on -> update { it.copy(movingCoversOnMobileData = on) } }
             }
+        }
+        // Settings › Appearance › Player › Video glow (P4, the Windows words), off at the start;
+        // only where this device shows videos. Kept in the app's own choices.
+        if (fyi.nnx.needle.video.VideoClock.offered()) {
+            Divider()
+            val glow by VideoUi.glow.collectAsState()
+            SwitchRow("Video glow", "The playing video, blurred, behind the player.", glow, icon = Icons.Rounded.BlurOn) { on -> VideoUi.setGlow(on) }
         }
         Divider()
         SwitchRow("Volume slider", "A slider under the buttons", app.volumeSlider, icon = Icons.Rounded.VolumeUp) { on ->

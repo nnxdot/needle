@@ -62,7 +62,18 @@ object VideoShow {
 
     private fun keep(e: PictureEngine) {
         val url = e.urls.firstOrNull() ?: return
-        e.lastFrame()?.let { kept = Kept(url, it, VideoClock.heard()) }
+        // The exact frame only when paused (A3); playing on, a smaller, cheaper copy (P5).
+        val paused = playback?.playing != true
+        e.lastFrame(exact = paused)?.let { kept = Kept(url, it, VideoClock.heard()) }
+    }
+
+    /** A small copy of the frame shown now, for the video glow (off the main thread); null when none. */
+    suspend fun smallFrame(): Bitmap? {
+        val e = engine ?: return null
+        val shown = _shown.value
+        val w = 96
+        val h = (w * shown.height.toFloat() / shown.width.coerceAtLeast(1)).toInt().coerceIn(16, 160)
+        return kotlinx.coroutines.suspendCancellableCoroutine { wait -> e.smallFrame(w, h) { b -> if (wait.isActive) wait.resumeWith(Result.success(b)) } }
     }
     /** The item whose picture the core was told is ready (or will not show). */
     private var told: String? = null
@@ -193,8 +204,10 @@ object VideoShow {
             if (!running.parked) {
                 running.park()
                 PictureEngine.note("engine rests (the player closed)")
+                // Kept while this video is the playing item and the app is in front (P5: coming
+                // back needed a new decoder and new requests); freed in the background or when the
+                // item changes.
                 main.removeCallbacks(parkEnd)
-                main.postDelayed(parkEnd, PARK_MS)
             }
         } else if (running != null && (!held || link == null || !same)) {
             main.removeCallbacks(parkEnd)
