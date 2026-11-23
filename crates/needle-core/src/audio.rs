@@ -319,6 +319,7 @@ pub struct Player {
 }
 impl Player {
     pub fn new(library: Library) -> Self {
+        crate::video_quality::load(&library);
         let (tx, rx) = crossbeam_channel::unbounded();
         let settings = library.settings().unwrap_or_default();
         let state = Arc::new(Mutex::new(PlaybackState {

@@ -626,6 +626,7 @@ pub(super) mod tests {
                     ..Default::default()
                 }),
                 muxed: None,
+                pictures: vec![],
             })
         }
     }
