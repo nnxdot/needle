@@ -22,61 +22,7 @@ struct VideoStage: View {
     /// Edge to edge is allowed here (the immersive cover's place): the screen's top is this far
     /// above. nil: always a card.
     var lift: CGFloat? = nil
-    /// The upright phone with "Immersive cover" on (PORT-1123 P6): the video takes exactly the
-    /// immersive cover's room (the same top, the same melt at its foot), scaled to fill it with
-    /// its sides cut; a tap shows the whole video in that room, a second tap fills again.
-    var fillRoom = false
-
-    var body: some View {
-        if fillRoom { filled } else { fitted }
-    }
-
-    private var filled: some View {
-        let show = VideoShow.shared
-        let p = store.playback
-        let live = show.live(p)
-        let under = show.under(song)
-        let reduce = systemReduceMotion || store.app.reduceMotion
-        let fill = !show.wholeVideo
-        return GeometryReader { g in
-            let top = lift ?? 0
-            let room = CGSize(width: g.size.width, height: g.size.height + top)
-            ZStack {
-                switch under {
-                case .frame(let image): Image(uiImage: image).resizable().aspectRatio(contentMode: fill ? .fill : .fit)
-                case .still(let link):
-                    if fill { Artwork(path: link, seed: seed, size: VideoShow.stillSize) }
-                    else { Artwork(path: link, seed: seed, size: VideoShow.stillSize).aspectRatio(show.aspect(p), contentMode: .fit) }
-                case .none: Color.clear
-                }
-                VideoLayer(fill: fill, reduceMotion: reduce).opacity(live ? 1 : 0)
-            }
-            .frame(width: room.width, height: room.height)
-            .clipped()
-            // The immersive cover's own melt at its foot.
-            .mask {
-                LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.5), .init(color: .clear, location: 1)],
-                               startPoint: .top, endPoint: .bottom)
-            }
-            .offset(y: -top)
-            .frame(width: g.size.width, height: g.size.height, alignment: .top)
-            #if DEBUG
-            .overlay(alignment: .bottomLeading) { VideoTestClock() }
-            #endif
-            // Why the picture cannot show, or that it waits for the network (DESIGN part 18).
-            .overlay {
-                if let line = show.line, p?.current?.isVideo == true { PictureLine(line: line) }
-            }
-            .animation(reduce ? .easeOut(duration: 0.12) : .easeOut(duration: 0.25), value: fill)
-            .animation(VideoShow.fade(reduce), value: live)
-            .contentShape(.rect)
-            .onTapGesture { show.wholeVideo.toggle() }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(live ? "The video's picture" : "The video's still")
-        .accessibilityHint(fill ? "Shows the whole video" : "Fills the room with the video")
-        .accessibilityAddTraits(.isButton)
-    }
+    var body: some View { fitted }
 
     private var fitted: some View {
         let show = VideoShow.shared
@@ -133,6 +79,97 @@ struct VideoStage: View {
             if !under.isNone { VideoTimes.shared.stillShown() }
             #endif
         }
+    }
+}
+
+/// The video behind the whole player (PORT-1123 P7, as Spotify does): an iPhone held upright (and
+/// an iPad's narrow views in the phone's layout), Video lit, "Immersive cover" on. Filled (the
+/// start state): the picture covers the whole player edge to edge, under the status bar and down
+/// to the foot, scaled to fill and centred; a light dark fade under the top row and a strong one
+/// from the "Video" chip down to the foot, so the parts read over a bright video. A tap on the
+/// picture gives the normal view (P6's whole state): the whole video across the width, centred in
+/// the immersive cover's room, melting at the room's foot into the backdrop or the glow. A second
+/// tap fills again; the choice holds while the app runs. Between the two: the picture's transform
+/// only (scale and place, 250 ms, ease-out), the same layer and player; with Reduce motion a short
+/// fade.
+struct WholePlayerVideo: View {
+    @Environment(Store.self) private var store
+    let song: Song?
+    let seed: String
+    /// The whole player, from the screen's top to its foot.
+    let size: CGSize
+    /// The immersive cover's room from the screen's top (the normal view's room); the title's
+    /// top is at its foot.
+    let room: CGFloat
+    let reduce: Bool
+
+    var body: some View {
+        let show = VideoShow.shared
+        let p = store.playback
+        let live = show.live(p)
+        let under = show.under(song)
+        let fill = !show.wholeVideo
+        let aspect = max(0.2, show.aspect(p))
+        let height = max(1, size.height)
+        // The picture's own frame, in its own shape, filling the whole player.
+        let filled = size.width / height > aspect
+            ? CGSize(width: size.width, height: size.width / aspect)
+            : CGSize(width: height * aspect, height: height)
+        // The normal view: the whole video across the width, centred in the room.
+        let scale = fill ? 1 : size.width / max(1, filled.width)
+        let centre = fill ? height / 2 : room / 2
+        // From the chip's top (40 over the title) down, the foot fade is strong.
+        let chip = min(0.92, max(0.2, (room - 40) / height))
+        ZStack(alignment: .topLeading) {
+            ZStack {
+                switch under {
+                case .frame(let image): Image(uiImage: image).resizable().aspectRatio(contentMode: .fill)
+                case .still(let link): Artwork(path: link, seed: seed, size: VideoShow.stillSize)
+                case .none: Color.clear
+                }
+                VideoLayer(fill: true, reduceMotion: reduce).opacity(live ? 1 : 0)
+            }
+            .frame(width: filled.width, height: filled.height)
+            .clipped()
+            .scaleEffect(scale)
+            .position(x: size.width / 2, y: centre)
+        }
+        .frame(width: size.width, height: height)
+        .clipped()
+        // Filled: the picture is the backdrop (no melt). Normal: the room's own melt at its foot.
+        .mask {
+            ZStack(alignment: .top) {
+                Color.black.opacity(fill ? 1 : 0)
+                LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.5), .init(color: .clear, location: 1)],
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: max(1, room))
+                    .opacity(fill ? 0 : 1)
+            }
+            .frame(width: size.width, height: height, alignment: .top)
+        }
+        // The parts read over the picture: light under the top row, strong from the chip down.
+        .overlay(alignment: .top) {
+            ZStack(alignment: .top) {
+                LinearGradient(colors: [.black.opacity(0.5), .clear], startPoint: .top, endPoint: .bottom)
+                    .frame(height: min(height * 0.25, 150))
+                LinearGradient(stops: [.init(color: .clear, location: max(0.05, min(0.45, chip - 0.18))),
+                                       .init(color: .black.opacity(0.62), location: chip),
+                                       .init(color: .black.opacity(0.88), location: 1)],
+                               startPoint: .top, endPoint: .bottom)
+            }
+            .frame(width: size.width, height: height, alignment: .top)
+            .opacity(fill ? 1 : 0)
+            .allowsHitTesting(false)
+        }
+        .overlay { Color.black.opacity(show.veil ? 1 : 0).allowsHitTesting(false) }
+        .animation(reduce ? nil : .easeOut(duration: 0.25), value: fill)
+        .animation(VideoShow.fade(reduce), value: live)
+        .contentShape(.rect)
+        .onTapGesture { show.toggleWhole(reduce: reduce) }
+        .accessibilityElement()
+        .accessibilityLabel(live ? "The video's picture" : "The video's still")
+        .accessibilityHint(fill ? "Shows the whole video" : "Fills the player with the video")
+        .accessibilityAddTraits(.isButton)
     }
 }
 
