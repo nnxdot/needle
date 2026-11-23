@@ -19,6 +19,10 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -398,7 +402,7 @@ private class FootMask(context: android.content.Context) : android.view.View(con
  * The place after it is the core's.
  */
 @Composable
-fun VersionSwitch(cover: Color, modifier: Modifier = Modifier) {
+fun VersionSwitch(cover: Color, modifier: Modifier = Modifier, comesLate: Boolean = false) {
     val playbackState = NeedleApp.instance.playback.collectAsState()
     val other by remember { derivedStateOf { playbackState.value?.otherVersion } }
     val state by remember { derivedStateOf { playbackState.value?.switchState ?: "none" } }
@@ -450,19 +454,58 @@ fun VersionSwitch(cover: Color, modifier: Modifier = Modifier) {
             core.switchVersion()
         }
     }
-    // The app's own row of choices (More's Look row: the same sliding pill), on one small
-    // capsule of Needle's glass; each part its small icon and word (A1 of PORT-1123).
-    Segments(
-        listOf("Song", "Video"),
-        if (lit) 1 else 0,
-        30.dp,
-        modifier.width(188.dp),
-        icons = listOf(Icons.Rounded.MusicNote, Icons.Outlined.SmartDisplay),
-        holder = Modifier.glass(CircleShape, cover = cover, shadow = 10.dp, solid = Color.White.copy(alpha = 0.13f), fill = Color.White.copy(alpha = 0.09f)),
-        after = { i -> if ((i == 1) == lit && busy) Breathing(MaterialTheme.colorScheme.onPrimary) },
-        // Test builds: a long press on "Video" copies the video's facts (P5b).
-        onLong = if (fyi.nnx.needle.BuildConfig.TEST_LOG) ({ i -> if (i == 1) copyVideoFacts(context) }) else null,
-    ) { i -> press(i == 1) }
+    // P8: one small "Video" chip (the owner chose way 1): Needle's small glass capsule while the
+    // song plays, filled with the lit colour of the old switch while the video shows. One press
+    // changes between the two (the same call and rules as before). 28 dp drawn, 48 dp to press.
+    val reduce = reduceMotion()
+    val ease = androidx.compose.animation.core.LinearOutSlowInEasing
+    val accent = MaterialTheme.colorScheme.primary
+    val onAccent = MaterialTheme.colorScheme.onPrimary
+    val fill by androidx.compose.animation.animateColorAsState(if (lit) accent else accent.copy(alpha = 0f), tween(150, easing = ease), label = "chip fill")
+    val ink by androidx.compose.animation.animateColorAsState(if (lit) onAccent else Color.White.copy(alpha = 0.85f), tween(150, easing = ease), label = "chip ink")
+    val interaction = remember { MutableInteractionSource() }
+    val down by interaction.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(if (down && !reduce) 0.97f else 1f, tween(100, easing = ease), label = "chip press")
+    // The pair known later than the item: the chip comes in (150 ms, fade and scale from 0.95).
+    val come = remember { androidx.compose.animation.core.Animatable(if (comesLate) 0f else 1f) }
+    LaunchedEffect(Unit) { if (come.value < 1f) come.animateTo(1f, tween(if (reduce) 120 else 150, easing = ease)) }
+    Box(
+        modifier
+            .heightIn(min = 48.dp)
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Switch,
+                // Test builds: a long press copies the video's facts (P5b).
+                onLongClick = if (fyi.nnx.needle.BuildConfig.TEST_LOG) ({ copyVideoFacts(context) }) else null,
+            ) { press(!lit) }
+            .semantics {
+                contentDescription = "Video"
+                stateDescription = if (lit) "On" else "Off"
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Row(
+            Modifier
+                .graphicsLayer {
+                    val s = (if (reduce) 1f else 0.95f + 0.05f * come.value) * pressScale
+                    scaleX = s; scaleY = s
+                    alpha = come.value
+                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f)
+                }
+                .height(28.dp)
+                .glass(CircleShape, cover = cover, shadow = 8.dp, solid = Color.White.copy(alpha = 0.13f), fill = Color.White.copy(alpha = 0.09f))
+                .background(fill, CircleShape)
+                .padding(start = 10.dp, end = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(Icons.Outlined.SmartDisplay, contentDescription = null, tint = ink, modifier = Modifier.size(16.dp))
+            Text("Video", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = ink, maxLines = 1)
+            // The other version gets ready: the old switch's quiet mark, at the chip's size.
+            if (busy) Breathing(ink)
+        }
+    }
 }
 
 /**
