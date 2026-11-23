@@ -125,7 +125,7 @@ struct AppearanceView: View {
             }
             .id("lists")
             Section("Lyrics") {
-                toggle("Live lyrics", "They move with the song, the line playing lit.", "text.quote", .orange, \.liveLyrics)
+                toggle("Live lyrics", "They move with the song, the line playing lit.", "quote.bubble", .orange, \.liveLyrics)
                 // The player's own switch keeps the screen on with the lyrics too.
                 if !app.keepScreenOnPlayer {
                     toggle("Keep the screen on", "While the lyrics show.", "sun.max.fill", .yellow, \.keepScreenOnLyrics)

@@ -4,19 +4,24 @@ import SwiftUI
 /// cover sits, the Song | Video switch, the small "Video" sign, full screen, and a source's
 /// videos as wide tiles. The picture comes from `VideoShow`; the sound is Needle's own engine's.
 
-/// The picture where the cover sits. One way for every layout, so nothing moves when a square
-/// cover and a wide picture change places: the picture keeps the cover's room and stands in its
-/// middle, as wide as the room lets it (`edge`: the immersive cover's room, from edge to edge;
-/// else the cover's square, with its round corners). Before the live frame: its last frame, else
-/// its still, else the song's cover in its square. The live frame fades in over them (0.25 s;
-/// none with Reduce motion), never through black. When the picture cannot show: its line under
-/// it, and the sound plays on.
+/// The picture where the cover sits (PORT-1123 A2 to A4). A video is never cropped: the whole
+/// frame shows in its own shape, as large as the free area lets it be. It runs edge to edge (from
+/// the screen's top, its foot melting softly into the backdrop) only where the immersive cover
+/// would (`lift`: how far the screen's top is above this place) AND the whole frame is as wide
+/// as the free area. Otherwise it is a card: the cover card's round corners and soft shadow,
+/// centred under the row of the top buttons. The song's cover is never drawn here: before the
+/// live frame, the frame it last showed (a paused one stays exactly that), else the video's
+/// still, else the dark backdrop. The live frame fades in over them (0.25 s; none with Reduce
+/// motion), never through black. When the picture cannot show: its line under it, and the sound
+/// plays on.
 struct VideoStage: View {
     @Environment(Store.self) private var store
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     let song: Song?
     let seed: String
-    var edge: Bool
+    /// Edge to edge is allowed here (the immersive cover's place): the screen's top is this far
+    /// above. nil: always a card.
+    var lift: CGFloat? = nil
 
     var body: some View {
         let show = VideoShow.shared
@@ -26,22 +31,17 @@ struct VideoStage: View {
         let reduce = systemReduceMotion || store.app.reduceMotion
         GeometryReader { g in
             let aspect = show.aspect(p)
-            let room = edge ? g.size : CGSize(width: min(g.size.width, g.size.height), height: min(g.size.width, g.size.height))
-            let fit = room.width / max(1, room.height) > aspect
-                ? CGSize(width: room.height * aspect, height: room.height)
-                : CGSize(width: room.width, height: room.width / aspect)
-            ZStack {
-                // Nothing of the video known yet: the song's cover stays in its square until the
-                // live frame comes.
-                if case .none = under, !edge {
-                    Artwork(path: song?.cover, seed: seed, size: 1000)
-                        .frame(width: room.width, height: room.height)
-                        .clipShape(.soft(Corner.player))
-                        .opacity(live ? 0 : 1)
-                }
+            let wideFit = CGSize(width: g.size.width, height: g.size.width / aspect)
+            let edge = lift.map { wideFit.height <= g.size.height + $0 } ?? false
+            // A card keeps the cover card's margins.
+            let card = CGSize(width: max(1, g.size.width - 52), height: max(1, g.size.height - 24))
+            let fit = edge ? wideFit : (card.width / card.height > aspect
+                ? CGSize(width: card.height * aspect, height: card.height)
+                : CGSize(width: card.width, height: card.width / aspect))
+            ZStack(alignment: edge ? .top : .center) {
                 ZStack {
                     switch under {
-                    case .frame(let image): Image(uiImage: image).resizable().scaledToFill()
+                    case .frame(let image): Image(uiImage: image).resizable().aspectRatio(contentMode: .fit)
                     case .still(let link): Artwork(path: link, seed: seed, size: VideoShow.stillSize)
                     case .none: Color.clear
                     }
@@ -49,7 +49,18 @@ struct VideoStage: View {
                 }
                 .frame(width: fit.width, height: fit.height)
                 .clipShape(edge ? AnyShape(.rect) : AnyShape(.soft(Corner.player)))
+                // Edge to edge: its foot melts into the backdrop (no hard edge).
+                .mask {
+                    if edge {
+                        LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.86), .init(color: .clear, location: 1)],
+                                       startPoint: .top, endPoint: .bottom)
+                    } else {
+                        Color.black
+                    }
+                }
                 .shadow(color: .black.opacity(edge ? 0 : 0.4), radius: 27, y: 26)
+                .shadow(color: .black.opacity(edge ? 0 : 0.26), radius: 6, y: 4)
+                .offset(y: edge ? -(lift ?? 0) : 0)
                 #if DEBUG
                 .overlay(alignment: .bottomLeading) { VideoTestClock() }
                 #endif
@@ -65,7 +76,7 @@ struct VideoStage: View {
                         .transition(.opacity)
                 }
             }
-            .frame(width: g.size.width, height: g.size.height)
+            .frame(width: g.size.width, height: g.size.height, alignment: edge ? .top : .center)
             .animation(VideoShow.fade(reduce), value: live)
         }
         .accessibilityElement(children: .contain)
@@ -99,22 +110,25 @@ struct VersionSwitch: View {
         let p = store.playback
         let lit = show.lit(p)
         let busy = show.busy(p)
-        ChoiceRow(choices: [.init(id: "song", name: "Song"), .init(id: "video", name: "Video")],
-                  chosen: lit ? "video" : "song", height: 32, label: "Song or video",
+        ChoiceRow(choices: [.init(id: "song", name: "Song", symbol: "music.note"), .init(id: "video", name: "Video", symbol: "play.rectangle")],
+                  chosen: lit ? "video" : "song", height: 30, label: "Song or video", glass: true,
                   mark: { id in (id == "video") == lit && busy }) { id in
             show.press(toVideo: id == "video")
         }
-        .frame(width: 196)
+        .frame(width: 204)
         .accessibilityValue(busy ? "Getting ready" : "")
     }
 }
 
-/// A row of choices on the player's glass: the chosen one filled with the accent, moving to the
-/// next at a press (More's Look row, and Song | Video).
+/// A row of choices on the player: the chosen one a filled pill in the accent that slides to the
+/// next at a press (0.2 s; none with Reduce motion). More's Look row (on the sheet's glass: a
+/// quiet fill, never glass on glass) and Song | Video (one small capsule of Needle's glass, each
+/// part with its small sign and its word) are this one part.
 struct ChoiceRow: View {
     struct Choice: Identifiable {
         let id: String
         let name: String
+        var symbol: String? = nil
     }
 
     @Environment(Store.self) private var store
@@ -122,6 +136,9 @@ struct ChoiceRow: View {
     let chosen: String
     var height: CGFloat = 36
     let label: String
+    /// On the player's own backdrop: Needle's glass in the cover's colour (else a quiet fill, on
+    /// a sheet that is glass already).
+    var glass = false
     /// A small quiet mark on a choice (Song | Video while the other version gets ready).
     var mark: (String) -> Bool = { _ in false }
     let choose: (String) -> Void
@@ -131,14 +148,17 @@ struct ChoiceRow: View {
         HStack(spacing: 0) {
             ForEach(choices) { choice in
                 let on = chosen == choice.id
-                Button { withMotion(.smooth(duration: 0.3)) { choose(choice.id) } } label: {
-                    HStack(spacing: 6) {
+                Button { withMotion(.smooth(duration: 0.2)) { choose(choice.id) } } label: {
+                    HStack(spacing: 5) {
+                        if let symbol = choice.symbol {
+                            Image(systemName: symbol).font(.system(size: 12, weight: .semibold))
+                        }
                         Text(choice.name)
-                            .font(.needle(.subheadline).weight(.medium))
+                            .font(.needle(choice.symbol == nil ? .subheadline : .footnote).weight(.medium))
                             .lineLimit(1).minimumScaleFactor(0.8)
                         if mark(choice.id) { Breathing(color: on ? store.colors.onAccent : .white) }
                     }
-                    .foregroundStyle(on ? store.colors.onAccent : .white.opacity(0.7))
+                    .foregroundStyle(on ? store.colors.onAccent : .white.opacity(0.72))
                     .frame(maxWidth: .infinity)
                     .frame(height: height)
                     .background { if on { Capsule().fill(store.colors.accent).matchedGeometryEffect(id: "lit", in: lit) } }
@@ -148,8 +168,14 @@ struct ChoiceRow: View {
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
-        .padding(4)
-        .background(.black.opacity(0.2), in: .capsule)
+        .padding(glass ? 3 : 4)
+        .background {
+            if glass {
+                Capsule().fill(.clear).glassEffect(.regular.tint((store.coverColor ?? .clear).opacity(0.22)), in: .capsule)
+            } else {
+                Capsule().fill(.black.opacity(0.2))
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(label)
     }
@@ -208,7 +234,7 @@ struct FullVideoView: View {
         ZStack {
             Color.black.ignoresSafeArea()
             if VideoShow.shared.showsVideo(store.playback) {
-                VideoStage(song: song, seed: seed, edge: true).ignoresSafeArea()
+                VideoStage(song: song, seed: seed, lift: 0).ignoresSafeArea()
             } else {
                 Artwork(path: song?.cover, seed: seed, size: 1000)
                     .frame(width: 240, height: 240).clipShape(.soft(Corner.player))

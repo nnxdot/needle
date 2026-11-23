@@ -85,12 +85,6 @@ struct NowPlayingView: View {
     /// The player's place for the picture shows the Video look.
     private var stageOn: Bool { VideoShow.shared.stageOn(store.playback) }
 
-    /// The immersive cover stays under a video until its still, its last frame, or its live
-    /// frame can take its place (nothing of the video known yet: no black, no empty room).
-    private func coverStays(_ song: Song?) -> Bool {
-        stageOn && store.app.immersiveCover && VideoShow.shared.under(song).isNone && !VideoShow.shared.live(store.playback)
-    }
-
     /// The phone lies on its side (an iPhone; an iPad keeps its layouts).
     private var sideways: Bool { !WideReader.isPad && playerSize.width > playerSize.height }
 
@@ -107,7 +101,8 @@ struct NowPlayingView: View {
         let song = store.playback?.current
         let seed = (song?.album ?? "") + (song?.artist ?? "")
         ZStack {
-            PlayerBackdrop(song: song, seed: seed)
+            // In the Video look the song's cover is not drawn: its colour only (PORT-1123 A4).
+            PlayerBackdrop(song: song, seed: seed, plain: stageOn)
             GeometryReader { geo in
                 let full = geo.size
                 let paneWidth: CGFloat = paneOpen ? min(380, max(300, full.width * 0.34)) : 0
@@ -140,7 +135,6 @@ struct NowPlayingView: View {
                 // Song ↔ Video: the cover and the picture change places with one fade (0.25 s;
                 // none with Reduce motion), never a black flash.
                 .animation(VideoShow.fade(reduceMotion), value: stageOn)
-                .animation(VideoShow.fade(reduceMotion), value: coverStays(song))
                 .onChange(of: beside, initial: true) { _, now in pillShown = !now }
             }
             // How far below the screen's top the player's parts start (the immersive cover
@@ -301,7 +295,7 @@ struct NowPlayingView: View {
     /// Taller than wide: the cover across the top (or a card), then the song and its controls.
     private func phoneLayout(_ song: Song?, seed: String, area: CGSize) -> some View {
         let immersive = store.app.immersiveCover && look == "cover" && !lyricsInPlace
-        let immersiveBehind = immersive || (!lyricsInPlace && coverStays(song))
+        let immersiveBehind = immersive
         // The cover from the very top (under the status bar) down to the song's name, its fade
         // ending there: the status bar, the round buttons' row, and the room above the name.
         let coverHeight = roomAbove > 0 ? safeTop + 50 + roomAbove : min(area.width * 1.22, (area.height + safeTop) * 0.62)
@@ -356,9 +350,11 @@ struct NowPlayingView: View {
                         Color.clear
                             .contentShape(.rect)
                             .gesture(store.app.swipeCover ? skipDrag : nil)
-                    } else if look == "video", store.app.immersiveCover {
-                        // The picture in the immersive cover's room, from edge to edge.
-                        VideoStage(song: song, seed: seed, edge: true)
+                    } else if look == "video" {
+                        // The whole frame in the left column, under the top buttons' row: edge to
+                        // edge only where the immersive cover is and the frame is as wide as the
+                        // column, else a card (PORT-1123 A2).
+                        VideoStage(song: song, seed: seed, lift: store.app.immersiveCover ? safeTop + 50 : nil)
                             .padding(.top, 50)
                             .contentShape(.rect)
                             .gesture(store.app.swipeCover ? skipDrag : nil)
@@ -390,7 +386,7 @@ struct NowPlayingView: View {
             }
         }
         .background(alignment: .topLeading) {
-            if immersive || (!lyricsInPlace && coverStays(song)) {
+            if immersive {
                 SharpCover(song: song, seed: seed, animated: store.app.animatedCovers && !reduceMotion, fadeRight: coverWidth * 0.32, fadeBottom: false)
                     .frame(width: coverWidth, height: tall)
                     .offset(x: swipe, y: -safeTop)
@@ -413,11 +409,6 @@ struct NowPlayingView: View {
                 .contentShape(.rect)
                 .offset(x: swipe)
                 .gesture(store.app.swipeCover ? skipDrag : nil)
-        case "video":
-            VideoStage(song: song, seed: seed, edge: false).frame(width: side, height: side)
-                .contentShape(.rect)
-                .offset(x: swipe)
-                .gesture(store.app.swipeCover ? skipDrag : nil)
         default:
             cover(song, seed: seed).frame(width: side, height: side)
         }
@@ -432,9 +423,10 @@ struct NowPlayingView: View {
                 .contentShape(.rect)
                 .gesture(store.app.swipeCover ? skipDrag : nil)
                 .accessibilityHidden(true)
-        } else if look == "video", store.app.immersiveCover {
-            // The picture in the immersive cover's room, from edge to edge.
-            VideoStage(song: song, seed: seed, edge: true)
+        } else if look == "video" {
+            // The whole frame: edge to edge from the screen's top where the immersive cover is
+            // and the frame is as wide as the room, else a card (PORT-1123 A2).
+            VideoStage(song: song, seed: seed, lift: store.app.immersiveCover ? safeTop + 50 : nil)
                 .contentShape(.rect)
                 .offset(x: swipe)
                 .gesture(store.app.swipeCover ? skipDrag : nil)
@@ -450,11 +442,6 @@ struct NowPlayingView: View {
                             .gesture(store.app.swipeCover ? skipDrag : nil)
                     case "visualizer":
                         VisualizerBars().frame(width: side, height: side * 0.7)
-                            .contentShape(.rect)
-                            .offset(x: swipe)
-                            .gesture(store.app.swipeCover ? skipDrag : nil)
-                    case "video":
-                        VideoStage(song: song, seed: seed, edge: false).frame(width: side, height: side)
                             .contentShape(.rect)
                             .offset(x: swipe)
                             .gesture(store.app.swipeCover ? skipDrag : nil)
@@ -618,7 +605,7 @@ struct NowPlayingView: View {
         // while it plays; still while paused or with Reduce motion), as 2.0.6 had it.
         let round = store.app.coverShape == "round"
         return RecordSpin(on: round && playing && !reduceMotion) {
-            Artwork(path: song?.cover, seed: seed, size: 1000)
+            Artwork(path: Covers.largest(song?.cover), seed: seed, size: 1800)
                 .aspectRatio(1, contentMode: .fit)
                 // The moving cover (Moving covers on) plays in the card too, cropped to it.
                 .overlay { MovingCoverLayer(song: song, on: store.app.animatedCovers && !reduceMotion) }
@@ -640,7 +627,20 @@ struct NowPlayingView: View {
     /// The artist's name, which opens the artist's page.
     @ViewBuilder
     private func artistButton(_ song: Song?) -> some View {
-        if let song, !song.onComputer, !isPlaceholderArtist(song.artist) {
+        if let song, !song.onComputer, song.artists.count > 1 {
+            // Several artists (the core's list): each name its own link (PORT-1123 A10).
+            HStack(spacing: 0) {
+                ForEach(Array(song.artists.enumerated()), id: \.offset) { i, artist in
+                    if i > 0 { Text(", ").foregroundStyle(.white.opacity(contrast.sign(0.72))) }
+                    Button { window.opening = store.streaming.route(of: artist, in: song) } label: {
+                        Text(artist.name).foregroundStyle(.white.opacity(contrast.sign(0.72))).lineLimit(1)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Opens the artist")
+                }
+            }
+            .lineLimit(1)
+        } else if let song, !song.onComputer, !isPlaceholderArtist(song.artist) {
             // A source's song not in the library opens the source's artist.
             Button { Task { if let route = await store.streaming.artistRoute(song) { window.opening = route } } } label: {
                 Text(song.artist).foregroundStyle(.white.opacity(contrast.sign(0.72))).lineLimit(1)
@@ -804,9 +804,13 @@ struct PlayerBackdrop: View {
     let seed: String
     @State private var tone: Color
 
-    init(song: Song?, seed: String) {
+    /// The cover's colour only, no cover (the Video look).
+    var plain = false
+
+    init(song: Song?, seed: String, plain: Bool = false) {
         self.song = song
         self.seed = seed
+        self.plain = plain
         // The colour already known, so it never starts from black.
         _tone = State(initialValue: PageColors.cached(song?.cover, seed: seed)?.page.darkened(to: 0.32) ?? .black)
     }
@@ -814,7 +818,7 @@ struct PlayerBackdrop: View {
     var body: some View {
         ZStack {
             tone
-            if store.app.coverBackdrop && !reduceTransparency {
+            if store.app.coverBackdrop && !reduceTransparency && !plain {
                 CoverBackdrop(path: song?.cover, seed: seed, blur: CGFloat(store.app.backdropBlur),
                               moving: store.app.movingBackdrop && !(systemReduceMotion || store.app.reduceMotion))
                     .brightness(-0.08)
@@ -835,8 +839,11 @@ struct PlayerBackdrop: View {
     }
 }
 
-/// The immersive cover: sharp at the top, edge to edge, going out of focus into the backdrop
-/// with no hard edge (and, beside a pane or side by side, fading out at its right too).
+/// The immersive cover (PORT-1123 A5): always whole and sharp, never cropped and never scaled
+/// above about 1.25 times its own pixels. A square as large as the room lets it be, at the top
+/// (the phone's layout) or at the left (side by side), its edges that do not reach the screen's
+/// melting into the backdrop (the soft copy behind runs to the edges, never this one). A
+/// source's sized cover link is asked at its largest.
 struct SharpCover: View {
     let song: Song?
     let seed: String
@@ -845,32 +852,49 @@ struct SharpCover: View {
     var fadeRight: CGFloat = 0
     /// The foot fades out (the phone's layout); side by side it runs to the foot.
     var fadeBottom = true
+    @Environment(\.displayScale) private var scale
+    @State private var pixels: CGFloat?
 
     var body: some View {
+        let path = Covers.largest(song?.cover)
         GeometryReader { geo in
-            Artwork(path: song?.cover, seed: seed, size: 1400)
+            let room = geo.size
+            // At most 1.25 times its own pixels (unknown yet: the room's size).
+            let most = pixels.map { $0 * 1.25 / max(1, scale) } ?? .infinity
+            let side = max(1, min(room.width, room.height, most))
+            let wholeWidth = side >= room.width - 1
+            let wholeHeight = side >= room.height - 1
+            Artwork(path: path, seed: seed, size: 1800)
                 .overlay { MovingCoverLayer(song: song, on: animated) }
-                .aspectRatio(1, contentMode: .fill)
-                .frame(width: geo.size.width, height: geo.size.height)
+                .frame(width: side, height: side)
                 .clipped()
                 // The status bar and the round buttons read over a bright cover.
                 .overlay(alignment: .top) {
                     LinearGradient(colors: [.black.opacity(0.3), .clear], startPoint: .top, endPoint: .bottom)
-                        .frame(height: geo.size.height * 0.22)
+                        .frame(height: side * 0.22)
                 }
-                .mask {
-                    let right = geo.size.width > 0 ? min(1, fadeRight / geo.size.width) : 0
-                    LinearGradient(stops: fadeBottom
-                                   ? [.init(color: .black, location: 0), .init(color: .black, location: 0.5), .init(color: .clear, location: 1)]
-                                   : [.init(color: .black, location: 0), .init(color: .black, location: 1)],
-                                   startPoint: .top, endPoint: .bottom)
-                        .mask {
-                            LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 1 - right), .init(color: .clear, location: 1)],
-                                           startPoint: .leading, endPoint: .trailing)
-                        }
-                }
+                .mask { edges(side: side, left: !wholeWidth && fadeBottom, right: fadeRight > 0 || !wholeWidth,
+                              top: !fadeBottom && !wholeHeight, bottom: fadeBottom || !wholeHeight) }
+                .frame(width: room.width, height: room.height, alignment: fadeBottom ? .top : .leading)
         }
         .accessibilityHidden(true)
+        .task(id: path ?? "") {
+            guard let path else { pixels = nil; return }
+            if let image = await Covers.load(path, size: 1800) { pixels = min(image.size.width, image.size.height) * image.scale }
+        }
+    }
+
+    /// The square's soft edges: each edge that does not reach the screen melts away.
+    private func edges(side: CGFloat, left: Bool, right: Bool, top: Bool, bottom: Bool) -> some View {
+        let r = right ? min(0.4, max(0.08, fadeRight / max(1, side))) : 0
+        return LinearGradient(stops: [.init(color: top ? .clear : .black, location: 0), .init(color: .black, location: top ? 0.1 : 0),
+                                      .init(color: .black, location: bottom ? 0.5 : 1), .init(color: bottom ? .clear : .black, location: 1)],
+                              startPoint: .top, endPoint: .bottom)
+            .mask {
+                LinearGradient(stops: [.init(color: left ? .clear : .black, location: 0), .init(color: .black, location: left ? 0.1 : 0),
+                                       .init(color: .black, location: 1 - r), .init(color: right ? .clear : .black, location: 1)],
+                               startPoint: .leading, endPoint: .trailing)
+            }
     }
 }
 
@@ -1394,10 +1418,31 @@ struct MoreSheet: View {
                 pill("square.stack", song.album.isEmpty ? "Album" : song.album, spoken: "Go to the album, \(song.album)") {
                     after { Task { window.opening = await store.streaming.albumRoute(song) } }
                 }
-                pill("music.microphone", song.artist, spoken: "Go to the artist, \(song.artist)") {
-                    after { Task { if let route = await store.streaming.artistRoute(song) { window.opening = route } } }
+                if song.artists.count > 1 {
+                    // Several artists: the pill opens a choice of them (PORT-1123 A10).
+                    Menu {
+                        ForEach(Array(song.artists.enumerated()), id: \.offset) { _, artist in
+                            Button(artist.name) { let route = store.streaming.route(of: artist, in: song); after { window.opening = route } }
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "music.microphone").font(.system(size: 17, weight: .medium)).opacity(0.86).frame(width: 22)
+                            Text(song.artist).font(.needle(.subheadline).weight(.medium)).lineLimit(1).truncationMode(.tail)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(.leading, 13).padding(.trailing, 14)
+                        .frame(height: 46)
+                        .background(.white.opacity(0.1), in: .capsule)
+                        .contentShape(.capsule)
+                    }
+                    .buttonStyle(Pressable())
+                    .accessibilityLabel("Go to an artist of \(song.artist)")
+                } else {
+                    pill("music.microphone", song.artist, spoken: "Go to the artist, \(song.artist)") {
+                        after { Task { if let route = await store.streaming.artistRoute(song) { window.opening = route } } }
+                    }
+                    .disabled(isPlaceholderArtist(song.artist))
                 }
-                .disabled(isPlaceholderArtist(song.artist))
             }
             .padding(.top, 18)
         }
@@ -1479,10 +1524,10 @@ struct MoreSheet: View {
             } else {
                 row("tag", "Edit tags") { after { window.sheet = .tags([song.id]) } }
             }
-            // A source's song not in the library has no row to keep the timing: not shown.
-            if !store.streaming.isSourceOnly(song) { RestingRow(tool: .timingEditor) {
+            // Every song's lyrics can be timed (PORT-1123 A8): the core keeps them for any song.
+            RestingRow(tool: .timingEditor) {
                 row("text.badge.checkmark", "Time the lyrics") { after { window.sheet = .timing(song) } }
-            } }
+            }
             // Plugin commands act on library songs only.
             ForEach(store.streaming.isSourceOnly(song) ? [] : store.songCommands) { command in
                 row("puzzlepiece.extension", command.command.title) { store.runCommand(command, on: [song]); close() }
