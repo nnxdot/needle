@@ -1,6 +1,7 @@
 import AVFoundation
 import AppKit
 import CoreAudio
+import Network
 import SwiftUI
 
 /// Which music video's picture shows on the Mac, and its one engine (main thread). As the iPhone
@@ -90,6 +91,22 @@ final class VideoShow {
             PictureEngine.warmContext()
         }
         OutputDelay.watch(core)
+        NetworkWatch.start(core)
+    }
+
+    /// The network came back or changed, or the Mac woke (DESIGN part 18): the picture's waiting
+    /// reads go at once (the same AVPlayer item, the same byte), and a picture that had given up
+    /// is made again at the clock's place (its last frame or still meanwhile).
+    func networkChanged() {
+        engine?.networkChanged()
+        if shown.failure != nil, failedURL != nil { again() }
+    }
+
+    /// A failed picture is tried again.
+    func again() {
+        failedURL = nil
+        shown.failure = nil
+        decide()
     }
 
     private func noDecoder() {
@@ -406,6 +423,10 @@ final class VideoShow {
             guard let self, self.shown.placed != at else { return }
             self.shown.placed = at
         }
+        events.longWait = {
+            // DESIGN part 18 point 5: the plain words; the picture still tries.
+            Store.shared.notify("No connection. Needle tries again when it is back.")
+        }
         events.failed = { [weak self] line, noDecoder in
             guard let self else { return }
             self.failedURL = link.url
@@ -627,4 +648,44 @@ struct VideoGlow: View {
 private struct GlowFrame: Identifiable {
     let id: Int
     let image: CGImage
+}
+
+// MARK: - The network (DESIGN part 18)
+
+/// Watches the Mac's network and its sleep: when the path comes back or changes (Wi-Fi to
+/// another network, a VPN on or off, a cable) and when the Mac wakes, the picture's reads are
+/// tried again at once. The sound side is the core's: when the core names its call for "the
+/// network is back / changed", it is the one line marked below.
+@MainActor
+enum NetworkWatch {
+    private static let monitor = NWPathMonitor()
+    private static var last: String?
+
+    static func start(_ core: Needle) {
+        monitor.pathUpdateHandler = { path in
+            // What the path is: up or not, and through which interfaces.
+            let now = path.status == .satisfied ? "up " + path.availableInterfaces.map(\.name).joined(separator: ",") : "down"
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    let before = last
+                    last = now
+                    // Back, or a different way out: tell the reads (not the first look at start).
+                    guard let before, before != now, now.hasPrefix("up") else { return }
+                    changed(core)
+                }
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "needle.network.watch", qos: .utility))
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { changed(core) }
+        }
+    }
+
+    private static func changed(_ core: Needle) {
+        VideoLog.note("network back or changed (or the Mac woke)")
+        VideoShow.shared.networkChanged()
+        // The core's call for the sound, when the core builder names it (one line):
+        // Task.detached { core.networkChanged() }
+        _ = core
+    }
 }
