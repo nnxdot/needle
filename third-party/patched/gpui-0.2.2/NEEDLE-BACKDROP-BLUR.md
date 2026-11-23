@@ -1,4 +1,4 @@
-# Needle patch: backdrop blur (glass trial, branch `win-glass-trial`, not merged)
+# Needle patch: backdrop blur (true glass on Windows; branch `win-glass`)
 
 What it adds to this GPUI 0.2.2: `Window::paint_backdrop_blur(bounds, corner_radii,
 blur_radius)`. Everything already painted under `bounds` is blurred there, inside the rounded
@@ -15,6 +15,12 @@ it is.
   runs 1 to 3 rounds of a separable 17-tap gaussian, and draws it back inside the rounded
   region and content mask. Timestamps on the graphics chip while the frame log is on.
 - `src/platform/windows/directx_renderer.rs`: runs each blur before the first batch above it.
+- `src/style.rs`, `src/styled.rs`: `Styled::backdrop_blur(radius)`, painted in `Style::paint`
+  before the element's shadow and background, so any glass element blurs what is under it.
+- `src/window.rs`: `backdrop_blur_available()` (the DirectX blur started; false elsewhere).
+- The pass keeps textures for up to 12 region sizes, and times each blur (frame log).
+- Test builds only: `NEEDLE_BLUR_FAIL` (the blur does not start), `NEEDLE_GPU_INDEX=<n>`
+  (draw on the n-th graphics chip).
 
 ## Where the idea comes from
 

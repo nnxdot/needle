@@ -5406,8 +5406,8 @@ pub(crate) fn frame_log_enabled() -> bool {
 
 /// Needle patch (glass trial): one frame's time on the graphics chip, and of its blurs (ms).
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) fn frame_log_gpu(frame_ms: f64, blur_ms: f64) {
-    frame_log::gpu(frame_ms, blur_ms);
+pub(crate) fn frame_log_gpu(frame_ms: f64, blur_ms: f64, blurs: usize) {
+    frame_log::gpu(frame_ms, blur_ms, blurs);
 }
 
 /// Needle patch: with `NEEDLE_FRAME_LOG` set to a file path, lines are added there with how
@@ -5438,6 +5438,7 @@ mod frame_log {
         /// Glass trial: each frame's time on the graphics chip, and of its blurs (ms).
         gpu: Vec<f64>,
         gpu_blur: Vec<f64>,
+        blurs: usize,
     }
 
     fn stats() -> Option<&'static Mutex<Stats>> {
@@ -5465,6 +5466,7 @@ mod frame_log {
                     wakes: std::collections::HashMap::new(),
                     gpu: Vec::new(),
                     gpu_blur: Vec::new(),
+                    blurs: 0,
                 }))
             })
             .as_ref()
@@ -5505,9 +5507,10 @@ mod frame_log {
             String::new()
         } else {
             format!(
-                " | gpu ms {} | blur gpu ms {}",
+                " | gpu ms {} | blur gpu ms {} | blurs a frame at most {}",
                 summary(&mut gpu),
-                summary(&mut gpu_blur)
+                summary(&mut gpu_blur),
+                std::mem::take(&mut s.blurs)
             )
         };
         let line = format!(
@@ -5585,13 +5588,14 @@ mod frame_log {
         stats().is_some()
     }
 
-    pub(super) fn gpu(frame_ms: f64, blur_ms: f64) {
+    pub(super) fn gpu(frame_ms: f64, blur_ms: f64, blurs: usize) {
         let Some(stats) = stats() else {
             return;
         };
         let mut s = stats.lock().unwrap_or_else(|p| p.into_inner());
         s.gpu.push(frame_ms);
         s.gpu_blur.push(blur_ms);
+        s.blurs = s.blurs.max(blurs);
     }
 
     pub(super) fn record(started: Instant, drawn: Instant, ended: Instant) {

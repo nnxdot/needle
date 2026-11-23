@@ -121,6 +121,26 @@ fn get_dxgi_factory(debug_layer_available: bool) -> Result<IDXGIFactory6> {
 
 #[inline]
 fn get_adapter(dxgi_factory: &IDXGIFactory6, debug_layer_available: bool) -> Result<IDXGIAdapter1> {
+    // Needle patch, test builds only: `NEEDLE_GPU_INDEX=<n>` draws on the n-th graphics chip
+    // Windows lists (a check on another chip without changing any system setting).
+    #[cfg(debug_assertions)]
+    if let Some(index) = std::env::var("NEEDLE_GPU_INDEX")
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        && let Ok(adapter) = unsafe { dxgi_factory.EnumAdapters(index) }
+        && let Ok(adapter) = adapter.cast::<IDXGIAdapter1>()
+        && get_device(&adapter, None, None, debug_layer_available)
+            .log_err()
+            .is_some()
+    {
+        if let Ok(desc) = unsafe { adapter.GetDesc1() } {
+            log::info!(
+                "Using GPU (NEEDLE_GPU_INDEX): {}",
+                String::from_utf16_lossy(&desc.Description).trim_matches(char::from(0))
+            );
+        }
+        return Ok(adapter);
+    }
     for adapter_index in 0.. {
         let adapter: IDXGIAdapter1 = unsafe { dxgi_factory.EnumAdapters(adapter_index)?.cast()? };
         if let Ok(desc) = unsafe { adapter.GetDesc1() } {

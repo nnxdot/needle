@@ -2434,7 +2434,10 @@ impl AppView {
             || shown_playback(&self.playback) != shown_before
             || self.lyric_line != line_before
             || self.toast.is_some() != toast_before
-            || self.polled_redraw.elapsed() >= Duration::from_secs(1)
+            // Once a second for what follows the clock: only while music plays or a sleep
+            // timer runs (a still screen draws nothing).
+            || ((self.playback.playing || self.playback.sleep.is_some())
+                && self.polled_redraw.elapsed() >= Duration::from_secs(1))
         {
             self.polled_redraw = Instant::now();
             // A stream's shape fills in while it downloads: ask again now and then until it

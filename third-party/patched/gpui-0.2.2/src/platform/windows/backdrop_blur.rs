@@ -37,8 +37,6 @@ struct Target {
     texture: ID3D11Texture2D,
     srv: [Option<ID3D11ShaderResourceView>; 1],
     rtv: [Option<ID3D11RenderTargetView>; 1],
-    width: u32,
-    height: u32,
 }
 
 impl Target {
@@ -72,8 +70,6 @@ impl Target {
             texture,
             srv: [srv],
             rtv: [rtv],
-            width,
-            height,
         })
     }
 }
@@ -88,11 +84,18 @@ struct TimerSlot {
     disjoint: ID3D11Query,
     start: ID3D11Query,
     end: ID3D11Query,
-    blur_start: ID3D11Query,
-    blur_end: ID3D11Query,
-    blurred: bool,
+    /// Each blur's start and end this frame (the first `TIMED_BLURS`).
+    blurs: Vec<(ID3D11Query, ID3D11Query)>,
+    /// Blurs begun and ended this frame.
+    begun: usize,
+    ended: usize,
     used: bool,
 }
+
+/// Blurs timed in one frame (more are drawn, not timed).
+const TIMED_BLURS: usize = 16;
+/// Sizes of textures kept (one set for each blurred region's size).
+const KEPT_SIZES: usize = 12;
 
 impl GpuTimer {
     fn new(device: &ID3D11Device) -> Result<Self> {
@@ -111,9 +114,11 @@ impl GpuTimer {
                 disjoint: query(D3D11_QUERY_TIMESTAMP_DISJOINT)?,
                 start: query(D3D11_QUERY_TIMESTAMP)?,
                 end: query(D3D11_QUERY_TIMESTAMP)?,
-                blur_start: query(D3D11_QUERY_TIMESTAMP)?,
-                blur_end: query(D3D11_QUERY_TIMESTAMP)?,
-                blurred: false,
+                blurs: (0..TIMED_BLURS)
+                    .map(|_| Ok((query(D3D11_QUERY_TIMESTAMP)?, query(D3D11_QUERY_TIMESTAMP)?)))
+                    .collect::<Result<Vec<_>>>()?,
+                begun: 0,
+                ended: 0,
                 used: false,
             });
         }
@@ -130,8 +135,9 @@ pub(super) struct BlurPass {
     sampler: [Option<ID3D11SamplerState>; 1],
     over: ID3D11BlendState,
     replace: ID3D11BlendState,
-    copy: Option<Target>,
-    small: Option<(Target, Target)>,
+    /// Textures for each region's size (the copy, and the two small ones), the newest last:
+    /// panes of several sizes on one screen keep theirs from frame to frame.
+    sizes: Vec<(u32, u32, Target, Target, Target)>,
     timer: Option<GpuTimer>,
 }
 
@@ -189,6 +195,11 @@ fn blend(device: &ID3D11Device, on: bool) -> Result<ID3D11BlendState> {
 
 impl BlurPass {
     pub(super) fn new(device: &ID3D11Device) -> Result<Self> {
+        // Test builds: `NEEDLE_BLUR_FAIL` makes the blur fail to start, to prove today's look.
+        #[cfg(debug_assertions)]
+        if std::env::var_os("NEEDLE_BLUR_FAIL").is_some() {
+            anyhow::bail!("NEEDLE_BLUR_FAIL: the blur is not started (test)");
+        }
         let vertex = {
             let bytes = compile("blur_vertex", "vs_4_1")?;
             let mut shader = None;
@@ -239,8 +250,7 @@ impl BlurPass {
             sampler,
             over: blend(device, true)?,
             replace: blend(device, false)?,
-            copy: None,
-            small: None,
+            sizes: Vec::new(),
             timer: None,
         })
     }
@@ -306,19 +316,59 @@ impl BlurPass {
         }
         let (copy_w, copy_h) = (right - left, bottom - top);
         let (small_w, small_h) = (copy_w.div_ceil(DOWN).max(1), copy_h.div_ceil(DOWN).max(1));
-        if self
-            .copy
-            .as_ref()
-            .is_none_or(|c| (c.width, c.height) != (copy_w, copy_h))
+        let index = match self
+            .sizes
+            .iter()
+            .position(|(w, h, ..)| (*w, *h) == (copy_w, copy_h))
         {
-            self.copy = Some(Target::new(device, copy_w, copy_h, false)?);
-            self.small = Some((
-                Target::new(device, small_w, small_h, true)?,
-                Target::new(device, small_w, small_h, true)?,
-            ));
-        }
-        let copy = self.copy.as_ref().unwrap();
-        let (a, b) = self.small.as_ref().unwrap();
+            Some(index) => index,
+            None => {
+                if self.sizes.len() >= KEPT_SIZES {
+                    self.sizes.remove(0);
+                }
+                self.sizes.push((
+                    copy_w,
+                    copy_h,
+                    Target::new(device, copy_w, copy_h, false)?,
+                    Target::new(device, small_w, small_h, true)?,
+                    Target::new(device, small_w, small_h, true)?,
+                ));
+                self.sizes.len() - 1
+            }
+        };
+        let sizes = std::mem::take(&mut self.sizes);
+        let result = self.blur_with(
+            context,
+            render_target,
+            render_target_view,
+            viewport,
+            blur,
+            (left, top, right, bottom),
+            (small_w, small_h),
+            (&sizes[index].2, &sizes[index].3, &sizes[index].4),
+        );
+        self.sizes = sizes;
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn blur_with(
+        &self,
+        context: &ID3D11DeviceContext,
+        render_target: &ID3D11Texture2D,
+        render_target_view: &[Option<ID3D11RenderTargetView>; 1],
+        viewport: &[D3D11_VIEWPORT; 1],
+        blur: &BackdropBlur,
+        (left, top, right, bottom): (u32, u32, u32, u32),
+        (small_w, small_h): (u32, u32),
+        (copy, a, b): (&Target, &Target, &Target),
+    ) -> Result<()> {
+        let (screen_w, screen_h) = (viewport[0].Width, viewport[0].Height);
+        let radius = blur.blur_radius.0.max(0.5);
+        let shape = blur.bounds;
+        let mask = blur.content_mask.bounds;
+        let drawn = shape.intersect(&mask);
+        let (copy_w, copy_h) = (right - left, bottom - top);
         unsafe {
             context.CopySubresourceRegion(
                 &copy.texture,
@@ -463,7 +513,8 @@ impl BlurPass {
             context.Begin(&slot.disjoint);
             context.End(&slot.start);
         }
-        slot.blurred = false;
+        slot.begun = 0;
+        slot.ended = 0;
         slot.used = true;
     }
 
@@ -476,14 +527,17 @@ impl BlurPass {
         if !slot.used {
             return;
         }
-        unsafe {
-            context.End(if start {
-                &slot.blur_start
-            } else {
-                &slot.blur_end
-            })
-        };
-        slot.blurred = true;
+        if start {
+            if let Some((begin, _)) = slot.blurs.get(slot.begun) {
+                unsafe { context.End(begin) };
+                slot.begun += 1;
+            }
+        } else if slot.ended < slot.begun
+            && let Some((_, end)) = slot.blurs.get(slot.ended)
+        {
+            unsafe { context.End(end) };
+            slot.ended += 1;
+        }
     }
 
     /// The frame ends: its timestamps are closed, and an older frame's are read if they are
@@ -515,7 +569,7 @@ impl BlurPass {
                 .is_ok()
         };
         let mut disjoint = D3D11_QUERY_DATA_TIMESTAMP_DISJOINT::default();
-        let (mut start, mut end, mut blur_start, mut blur_end) = (0u64, 0u64, 0u64, 0u64);
+        let (mut start, mut end) = (0u64, 0u64);
         // A result not there yet leaves the zeroes: nothing is counted.
         let ok = read(
             &slot.disjoint,
@@ -523,20 +577,22 @@ impl BlurPass {
             std::mem::size_of_val(&disjoint),
         ) && read(&slot.start, &mut start as *mut _ as *mut _, 8)
             && read(&slot.end, &mut end as *mut _ as *mut _, 8);
-        if slot.blurred {
-            read(&slot.blur_start, &mut blur_start as *mut _ as *mut _, 8);
-            read(&slot.blur_end, &mut blur_end as *mut _ as *mut _, 8);
+        let mut blur_ticks = 0u64;
+        for (begin, finish) in slot.blurs.iter().take(slot.ended) {
+            let (mut a, mut b) = (0u64, 0u64);
+            if read(begin, &mut a as *mut _ as *mut _, 8)
+                && read(finish, &mut b as *mut _ as *mut _, 8)
+                && b > a
+            {
+                blur_ticks += b - a;
+            }
         }
+        let blurs = slot.ended;
         slot.used = false;
         if !ok || disjoint.Frequency == 0 || disjoint.Disjoint.as_bool() || end <= start {
             return;
         }
         let ms = |ticks: u64| ticks as f64 * 1000. / disjoint.Frequency as f64;
-        let blur_ms = if blur_end > blur_start {
-            ms(blur_end - blur_start)
-        } else {
-            0.
-        };
-        crate::frame_log_gpu(ms(end - start), blur_ms);
+        crate::frame_log_gpu(ms(end - start), ms(blur_ticks), blurs);
     }
 }
