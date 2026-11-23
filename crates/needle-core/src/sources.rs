@@ -822,7 +822,12 @@ pub fn local_copy(track: &Track) -> Option<PathBuf> {
 /// The start of a source song's stream already on this device while it downloads: its `.part`
 /// file and how many bytes from its start have come (none when no download runs for it).
 pub fn partial_copy(track: &Track) -> Option<(PathBuf, u64)> {
-    let target = cache_path(track).ok()?;
+    partial_copy_in(&cache_dir().ok()?, track)
+}
+
+/// `partial_copy` in the cache folder `cache`.
+pub(crate) fn partial_copy_in(cache: &Path, track: &Track) -> Option<(PathBuf, u64)> {
+    let target = cache_path_in(cache, track).ok()?;
     let job = ACTIVE
         .lock()
         .unwrap_or_else(|e| e.into_inner())

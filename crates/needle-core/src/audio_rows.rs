@@ -44,7 +44,7 @@ struct Asking {
 
 /// What a request for a pair gave.
 enum Outcome {
-    Found(String, CatalogueIds),
+    Found(String, Box<CatalogueIds>),
     Failed(String),
 }
 
@@ -165,7 +165,7 @@ impl Worker {
                 .found
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .push(Outcome::Found(track.id.clone(), answer));
+                .push(Outcome::Found(track.id.clone(), Box::new(answer)));
             return;
         }
         // What the source's lists gave lately: no request.
@@ -177,7 +177,7 @@ impl Worker {
                     .found
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .push(Outcome::Found(track.id.clone(), ids_of(&seen)));
+                    .push(Outcome::Found(track.id.clone(), Box::new(ids_of(&seen))));
                 self.rows.asking.insert(
                     track.id.clone(),
                     Asking {
@@ -226,7 +226,7 @@ impl Worker {
                     ids.looked_up = true;
                     ids.looked_up_at = chrono::Utc::now().timestamp();
                     ids.looked_up_by = version;
-                    crate::logfile::info(&format!(
+                    crate::logfile::info(format!(
                         "Pair of {source}:{id}: answered in {} ms, {}",
                         started.elapsed().as_millis(),
                         if ids.video_id.is_empty() {
@@ -235,10 +235,10 @@ impl Worker {
                             "a music video"
                         }
                     ));
-                    Outcome::Found(library_id, ids)
+                    Outcome::Found(library_id, Box::new(ids))
                 }
                 None => {
-                    crate::logfile::info(&format!(
+                    crate::logfile::info(format!(
                         "Pair of {source}:{id}: no answer after {} ms",
                         started.elapsed().as_millis()
                     ));
@@ -260,7 +260,7 @@ impl Worker {
         let mut changed = false;
         for outcome in found {
             let (id, ids) = match outcome {
-                Outcome::Found(id, ids) => (id, ids),
+                Outcome::Found(id, ids) => (id, *ids),
                 Outcome::Failed(id) => {
                     if let Some(asking) = self.rows.asking.get_mut(&id) {
                         asking.in_flight = false;

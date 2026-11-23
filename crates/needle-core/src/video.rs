@@ -670,11 +670,12 @@ pub fn host_now_ns() -> u64 {
         }
         (ticks as i128 * 1_000_000_000 / frequency as i128) as u64
     }
+    // libc marks the Mach clock calls as moved to another crate; they are the same calls.
     #[cfg(target_vendor = "apple")]
+    #[allow(deprecated)]
     {
         let mut base = libc::mach_timebase_info { numer: 0, denom: 0 };
         // SAFETY: plain system calls that fill a struct / give a number.
-        #[allow(deprecated)]
         let ticks = unsafe {
             libc::mach_timebase_info(&mut base);
             libc::mach_absolute_time()
