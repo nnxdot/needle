@@ -60,13 +60,16 @@ final class SongsModel {
             Result { try core.viewPage(query: rule, playlist: playlist, filter: filter, offset: UInt32(offset), size: UInt32(Self.pageSize)) }
         }.value
         guard mine == generation else { return }
+        // A library album partly added from a source: its missing songs in place (DESIGN part 10).
+        let whole = await Streaming.shared.whole(result, route, rule: rule)
+        guard mine == generation else { return }
         loading = false
         switch result {
         case .success(let json):
             if let page = JSON.decode(TracksPage.self, json) {
-                tracks = page.tracks
+                tracks = whole ?? page.tracks
                 version += 1
-                total = page.total
+                total = max(page.total, tracks.count)
                 error = nil
             }
         case .failure(let failure):
@@ -97,6 +100,8 @@ struct SongsPage: View {
                 }
                 if !store.search.isEmpty { ServerSongs() }
                 content
+                // A source's album or playlist that has music videos: their row under the songs.
+                SourcePageVideos(route: route, model: model)
                 if model.total > SongsModel.pageSize { pager }
             }
             .padding(.trailing, panelInset)
