@@ -917,7 +917,17 @@ fn the_video_quality_is_kept_for_the_device() {
     // Another library starts at Auto, Low data mode off; this one keeps its choice.
     let fresh = self::needle(&other).video_quality();
     assert_eq!((fresh.choice, fresh.low_data), (0, false));
-    let again = self::needle(&here).video_quality();
+    // Written to the library beside the change (a busy library never holds it back): reopened
+    // once it is there.
+    let began = Instant::now();
+    let again = loop {
+        let again = self::needle(&here).video_quality();
+        if (again.choice, again.low_data) == (720, true) || began.elapsed() > Duration::from_secs(5)
+        {
+            break again;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
     assert_eq!((again.choice, again.low_data), (720, true));
     self::needle(&here).set_video_quality(0).unwrap();
     self::needle(&here).set_low_data_mode(false).unwrap();
