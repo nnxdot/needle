@@ -150,6 +150,8 @@ struct BigPlayer: View {
                 // The Video look: never the song's cover behind the frame (A4); a soft, even
                 // light of the song's colour on the dark.
                 store.colors.glow.opacity(0.16)
+                // Settings › Appearance › Video glow: the video itself, far out of focus.
+                VideoGlow()
             } else if let p, p.hasSong {
                 CoverBackdrop(path: p.artwork, seed: p.album + p.artist, moving: store.motion && store.isPlaying)
                 RadialGradient(stops: [.init(color: .clear, location: 0.35), .init(color: .black.opacity(0.4), location: 1)],

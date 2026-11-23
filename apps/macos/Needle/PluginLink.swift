@@ -94,6 +94,8 @@ struct PluginLinkSheet: View {
             }
             if let offer = offer ?? waiting {
                 offerPart(offer)
+                // Not from Needle's own site: the core's calm warning, above Add (Add still works).
+                if !offer.verified { UnverifiedWarning() }
             }
             HStack {
                 Spacer()
@@ -177,5 +179,30 @@ struct PluginLinkSheet: View {
             store.core.forgetPluginOffer(token: token)
         }
         offer = nil
+    }
+}
+
+/// The calm warning for a plugin that is not verified (not inside Needle as Needle has it, not
+/// from https://needle.nnx.fyi): the core's title and text, in a quiet raised box. Nothing is
+/// blocked.
+struct UnverifiedWarning: View {
+    private var store: Store { .shared }
+
+    var body: some View {
+        let words = pluginWarning()
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.shield")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(store.plainColors.ink2)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(words.title).font(.needle(.callout).weight(.semibold))
+                Text(words.text).font(.needle(.caption)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .background(store.plainColors.raised, in: RoundedRectangle(cornerRadius: Radius.medium, style: .continuous))
+        .accessibilityElement(children: .combine)
     }
 }
