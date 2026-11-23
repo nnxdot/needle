@@ -82,6 +82,9 @@ object VideoShow {
 
     fun attach(view: TextureView) {
         views.remove(view)
+        // A new place for the picture (a layout change, a pane, full screen): the frame on the
+        // old one is kept first, to stand in the new place until its first live frame.
+        if (views.isNotEmpty()) engine?.let(::keep)
         views += view
         PictureEngine.note("view attached (${views.size} now)")
         if (engine != null) _shown.value = _shown.value.copy(drawn = false)
@@ -99,8 +102,13 @@ object VideoShow {
     private fun waitsForMotion() = fyi.nnx.needle.ui.playerMoving()
 
     fun detach(view: TextureView) {
+        // Only the view the picture is drawn on matters (2026-11-25, the fold): an older view
+        // leaving (a layout's old copy fading out, a pane opening) marked the picture "not
+        // drawn" while its newest view had its frame already, and the picture faded out for good.
+        val drawnOn = views.lastOrNull() === view
         if (!views.remove(view)) return
-        PictureEngine.note("view detached (${views.size} now)")
+        PictureEngine.note("view detached (${views.size} now${if (drawnOn) ", the one drawn on" else ""})")
+        if (!drawnOn) return
         if (engine != null) _shown.value = _shown.value.copy(drawn = false)
         // The last view goes (the player closed, after its motion): its last frame is kept, to
         // stand in the picture's place when the player opens again, until a live frame is drawn.

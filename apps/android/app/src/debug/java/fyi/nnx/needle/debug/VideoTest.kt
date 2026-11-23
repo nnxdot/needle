@@ -36,7 +36,9 @@ object VideoTest {
                 Log.i(TAG, "video test: searching ${source.name} for \"$query\"")
                 val group = core.catalogueSearchSource(source.id, query, 0u)
                 group.error?.let { error("the search failed: $it") }
-                val video = group.videos.firstOrNull() ?: error("the search gave no video")
+                // Line 4: a word its title must hold (a video with a song pair), else the first.
+                val word = lines.getOrNull(3)
+                val video = (word?.let { w -> group.videos.firstOrNull { it.title.contains(w, ignoreCase = true) } } ?: group.videos.firstOrNull()) ?: error("the search gave no video")
                 Log.i(TAG, "video test: playing \"${video.title}\" (${group.videos.size} videos found)")
                 val started = android.os.SystemClock.elapsedRealtime()
                 main.post { core.playCatalogueVideos(listOf(video), 0u) }
@@ -46,6 +48,52 @@ object VideoTest {
                 main.post { runCatching { if (core.playback().playing) core.toggle() } }
                 Log.i(TAG, "video test: done after ${(android.os.SystemClock.elapsedRealtime() - started) / 1000} s\n" + fyi.nnx.needle.video.PictureEngine.Facts.text())
             }.onFailure { Log.i(TAG, "video test: stopped: ${it.message}") }
+        }
+    }
+}
+
+/**
+ * Debug builds only: the lyrics of source songs, asked of the core with no tap (the file
+ * `files/lyrics-test`), for a plugin's song and an Apple Music song, in the library and only in
+ * the queue. Pair it with `files/test-lyrics` (a fake LRCLIB, test cores only). The answers go to
+ * the log (`adb logcat -s NeedleVideo`).
+ */
+object LyricsTest {
+    fun maybe(app: Application) {
+        if (!File(app.filesDir, "lyrics-test").isFile) return
+        val core = NeedleApp.instance.core
+        thread(name = "needle-lyrics-test") {
+            Thread.sleep(4000)
+            fun ask(case: String, id: String?) {
+                if (id == null) { Log.i("NeedleVideo", "lyrics test: $case: no id"); return }
+                val answer = runCatching { core.lyrics(id) }
+                Log.i("NeedleVideo", "lyrics test: $case: id=$id → " + answer.fold(
+                    { l -> if (l == null) "none" else "lines=${l.lines.size} plain=${l.plain.length} timed=${l.timed} source=${l.source} belongs=${l.belongsTo} item=${l.itemId}" },
+                    { e -> "error: ${e.message}" },
+                ))
+            }
+            runCatching {
+                Log.i("NeedleVideo", "lyrics test: online lookups ${runCatching { core.playbackSettings().onlineMedia }.getOrNull()}")
+                val yt = fyi.nnx.needle.core.SongSource("youtube-music-unofficial", "YouTube Music (unofficial)", null, "catalogue")
+                val am = fyi.nnx.needle.core.SongSource("apple-music", "Apple Music", null, "built_in")
+                val ytIn = DemoSources.cat(yt, "ytA", "Supernova", "aespa", "Armageddon", 1, 1, 178.0)
+                val amIn = DemoSources.cat(am, "amA", "Drama", "aespa", "Drama", 2, 1, 214.0)
+                val rows = core.catalogueAddToLibrary(listOf(ytIn, amIn))
+                ask("plugin song in the library", rows.getOrNull(0))
+                ask("Apple Music song in the library", rows.getOrNull(1))
+                val ytOut = DemoSources.cat(yt, "ytB", "Whiplash", "aespa", "Whiplash", 3, 1, 183.0)
+                val amOut = DemoSources.cat(am, "amB", "Spicy", "aespa", "My World", 4, 1, 197.0)
+                // Playing, not in the library (Apple Music's made-up player is silent; the plugin
+                // is not there, so its song stops at once, but it is the item for a moment).
+                android.os.Handler(android.os.Looper.getMainLooper()).post { fyi.nnx.needle.ui.playSourceSongs(listOf(amOut, ytOut), 0) }
+                Thread.sleep(3000)
+                core.playback().current.let { ask("Apple Music song playing, not in the library (${it?.title})", it?.id) }
+                core.queueCatalogueSongs(listOf(ytOut), true)
+                core.next()
+                Thread.sleep(1500)
+                core.playback().current.let { ask("plugin song playing, not in the library (${it?.title})", it?.id) }
+                if (core.playback().playing) core.toggle()
+            }.onFailure { Log.i("NeedleVideo", "lyrics test: stopped: ${it.message}") }
         }
     }
 }

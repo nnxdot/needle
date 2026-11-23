@@ -48,6 +48,7 @@ object DemoSources {
     fun install(app: Application) {
         // A short live check of a video's picture, when asked for (VideoTest).
         VideoTest.maybe(app)
+        LyricsTest.maybe(app)
         // A fake LRCLIB for the lyrics checks (DESIGN part 14): its address in the file
         // `test-lyrics`. Only a core built with the `test-hooks` feature takes it; any other
         // refuses with a plain line, which the log shows.

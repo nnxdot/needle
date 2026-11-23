@@ -1150,7 +1150,7 @@ private fun AppearanceSettings(open: (Route) -> Unit) {
                 SwitchRow("On mobile data", "Downloads moving covers without Wi-Fi.", app.movingCoversOnMobileData) { on -> update { it.copy(movingCoversOnMobileData = on) } }
             }
         }
-        // Settings › Appearance › Player › Video glow (P4, the Windows words), off at the start;
+        // Settings › Appearance › Player › Video glow (P4, the Windows words), on at the start;
         // only where this device shows videos. Kept in the app's own choices.
         if (fyi.nnx.needle.video.VideoClock.offered()) {
             Divider()
