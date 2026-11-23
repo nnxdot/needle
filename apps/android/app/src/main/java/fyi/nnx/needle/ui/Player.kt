@@ -1861,7 +1861,7 @@ private fun ToolsPill(
         modifier
             .fillMaxWidth()
             .height(if (compact) 52.dp else 58.dp)
-            .glass(shape, cover = cover, shadow = 14.dp, solid = PlayerGlassSolid, fill = PlayerGlassFill, trial = TrialGlass.Clear),
+            .glass(shape, cover = cover, shadow = 14.dp, solid = PlayerGlassSolid, fill = PlayerGlassFill),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         PillCell(LyricsIcon, "Lyrics", lyrics, if (lyrics) "Showing" else "Hidden", onLyrics)
@@ -1914,7 +1914,8 @@ private fun PlayerPane(
     val tabs = listOf(SideKind.Queue, SideKind.Lyrics)
     Column(
         modifier
-            .glass(RoundedCornerShape(24.dp), cover = cover, large = true, shadow = 16.dp, solid = PlayerGlassSolid, fill = PlayerGlassFill)
+            // Its lists and lyrics: the glass for words, though it sits over the cover.
+            .glass(RoundedCornerShape(24.dp), cover = cover, large = true, shadow = 16.dp, solid = PlayerGlassSolid, fill = PlayerGlassFill, kind = GlassKind.Text)
             .padding(12.dp),
     ) {
         // Its own top line: the two tabs, and a small plain close at the right.

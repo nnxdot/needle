@@ -50,7 +50,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import dev.chrisbanes.haze.hazeSource
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
@@ -245,8 +244,6 @@ fun VideoStage(shape: StageShape, modifier: Modifier = Modifier, align: Alignmen
     // From the press until the first live frame: the video's still (part 17).
     val still = VideoUi.videoStill.value?.takeIf { VideoUi.stillOn.value && !frame }
     val waiting = (isVideo || VideoUi.pressedToVideo.value == true) && !frame
-    val trialHaze = LocalHaze.current
-    val trialHere = shape != StageShape.Full && trialHaze != null && trialGlassOn(TrialGlass.Clear)
     BoxWithConstraints(modifier.fillMaxSize(), contentAlignment = align) {
         val aspect = (shown.width.toFloat() / shown.height.coerceAtLeast(1)).takeIf { it > 0f } ?: (16f / 9f)
         val roomH = if (shown.failure != null && shape != StageShape.Full && shape != StageShape.Fill) (maxHeight - 40.dp).coerceAtLeast(0.dp) else maxHeight
@@ -277,9 +274,6 @@ fun VideoStage(shape: StageShape, modifier: Modifier = Modifier, align: Alignmen
                     // The cover card's soft shadow (a card only; an even shadow, never a box).
                     .then(if (shape == StageShape.Card) Modifier.shadow(22.dp, corner, ambientColor = Color.Black.copy(alpha = 0.45f), spotColor = Color.Black.copy(alpha = 0.45f)) else Modifier)
                     .clip(corner)
-                    // The glass trial: the picture is in the player's glass source too, so the
-                    // chip and the pill refract the video (today's glass blurs the backdrop only).
-                    .then(if (trialHere) Modifier.hazeSource(trialHaze!!, zIndex = 1f) else Modifier)
                     .graphicsLayer { alpha = fade.value }
                     // P6: a tap shows the whole video, a second fills again.
                     .then(
@@ -500,7 +494,7 @@ fun VersionSwitch(cover: Color, modifier: Modifier = Modifier, comesLate: Boolea
                     transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f)
                 }
                 .height(28.dp)
-                .glass(CircleShape, cover = cover, shadow = 8.dp, solid = Color.White.copy(alpha = 0.13f), fill = Color.White.copy(alpha = 0.09f), trial = TrialGlass.Clear)
+                .glass(CircleShape, cover = cover, shadow = 8.dp, solid = Color.White.copy(alpha = 0.13f), fill = Color.White.copy(alpha = 0.09f))
                 .background(fill, CircleShape)
                 .padding(start = 10.dp, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,

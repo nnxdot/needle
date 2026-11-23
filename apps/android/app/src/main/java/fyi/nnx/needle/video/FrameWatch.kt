@@ -43,6 +43,6 @@ object FrameWatch {
         val late = slow.count { it }
         val worst = (costs.maxOrNull() ?: 0L) / 1_000_000.0
         val share = if (n > 0) late * 100.0 / n else 0.0
-        "Frames, last 10 s: $n, slow $late (${"%.1f".format(share)} %), worst ${"%.1f".format(worst)} ms; glass trial ${if (glassTrial) "on" else "off"}"
+        "Frames, last 10 s: $n, slow $late (${"%.1f".format(share)} %), worst ${"%.1f".format(worst)} ms; new glass ${if (glassTrial) "on" else "off"}"
     }
 }

@@ -1209,16 +1209,17 @@ private fun AppearanceSettings(open: (Route) -> Unit) {
             onChange = { grain = it },
             onDone = { update { it.copy(grain = if (grain < 0.05f) 0f else grain) } },
         )
-        // The glass trial (GLASS-TRIAL.md): test builds only, no row in a release build.
+        // The owner's comparison of the glass (GLASS-TRIAL.md): test builds only, no row in a
+        // release build (there the true glass is always on, from Android 13).
         if (fyi.nnx.needle.BuildConfig.TEST_LOG) {
             Divider()
-            val trialOn by GlassTrial.on.collectAsState()
+            val trueOn by TrueGlass.on.collectAsState()
             SwitchRow(
                 "Glass trial",
-                if (GlassTrial.full) "Haze glass on the dock, the pill and the Video chip" else "Needs Android 13: today's glass here",
-                trialOn,
+                if (TrueGlass.full) "On: the new glass. Off: the glass of before" else "Needs Android 13: the glass of before here",
+                trueOn,
                 icon = Icons.Rounded.BlurOn,
-            ) { on -> GlassTrial.set(on) }
+            ) { on -> TrueGlass.set(on) }
         }
     }
     Group("Song lists") {
