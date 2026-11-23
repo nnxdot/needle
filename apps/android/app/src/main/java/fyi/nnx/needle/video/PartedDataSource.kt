@@ -68,21 +68,22 @@ class PartedDataSource(
         queue.clear()
         current = null
         total = synchronized(shared) { totals[dataSpec.uri.toString()] } ?: C.LENGTH_UNSET.toLong()
-        // The first part at once: it says the file's whole length.
-        fill()
+        // The first part alone: it says the file's whole length. Nothing more is asked until the
+        // reading goes on into the next part (a reopen for the file's head or index reads only a
+        // little and jumps: parts ahead of it were asked for nothing).
+        fill(1)
         val firstStart = queue.firstOrNull()?.first ?: return 0
         val first = take() ?: return 0
         current = first
         currentStart = firstStart
         if (end == C.LENGTH_UNSET.toLong() && total != C.LENGTH_UNSET.toLong()) end = total
-        fill()
         return if (end == C.LENGTH_UNSET.toLong()) C.LENGTH_UNSET.toLong() else end - at
     }
 
-    /** Asks parts until [ahead] + 1 are on their way (or the end is reached). */
-    private fun fill() {
+    /** Asks parts until `most` are on their way (or the end is reached). */
+    private fun fill(most: Int = ahead + 1) {
         val dataSpec = spec ?: return
-        while (!failed && queue.size < ahead + 1) {
+        while (!failed && queue.size < most) {
             val limit = if (end != C.LENGTH_UNSET.toLong()) end else if (total != C.LENGTH_UNSET.toLong()) total else Long.MAX_VALUE
             if (nextStart >= limit) return
             // Before the length is known, only one part is out.
@@ -196,6 +197,8 @@ class PartedDataSource(
         while (bytes == null || at >= currentStart + bytes.size) {
             // A short part (the file's end, its length not known): nothing more.
             if (bytes != null && bytes.size.toLong() < part && total == C.LENGTH_UNSET.toLong()) return C.RESULT_END_OF_INPUT
+            // The reading goes on: now the parts ahead are asked.
+            if (queue.isEmpty()) fill()
             val nextAt = queue.firstOrNull()?.first ?: return C.RESULT_END_OF_INPUT
             val next = take() ?: return C.RESULT_END_OF_INPUT
             currentStart = nextAt
