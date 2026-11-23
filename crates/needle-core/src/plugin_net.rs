@@ -210,8 +210,10 @@ pub fn send(request: &Request) -> Result<Response, String> {
     let asked_at = std::time::Instant::now();
     let response = builder.send().map_err(|e| {
         crate::request_cap::answered(number, "page", &request.url, "", None, 0, asked_at);
+        crate::network::note_failed(&e);
         crate::sources::http_error(&e)
     })?;
+    crate::network::note_worked();
     let status = response.status().as_u16();
     let host = response
         .url()

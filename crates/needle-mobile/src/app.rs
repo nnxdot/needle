@@ -29,7 +29,10 @@ pub struct UpdateProgress {
 #[uniffi::export]
 impl Needle {
     /// The app says whether its network is metered now (mobile data, a hotspot, Low Data Mode):
-    /// background lookups then wait, when Fewer lookups on metered connections is on.
+    /// background lookups then wait, when Fewer lookups on metered connections is on. Say it at
+    /// every change of network, and when a network comes back (Android `ConnectivityManager`,
+    /// Apple `NWPathMonitor`): it also tells the core that the network changed, so a stream that
+    /// waits for the network tries again at once (DESIGN part 18).
     pub fn set_metered(&self, on: bool) {
         needle_core::network::set_metered(on);
     }
