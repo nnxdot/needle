@@ -929,6 +929,10 @@ struct Marked<S> {
     channel: u16,
     look_in: u32,
     looking: bool,
+    /// Samples given since the last whole frame (its silence while held too): a hold or an
+    /// end is always a whole frame, else every later frame would come one side off (left as
+    /// right: the owner's "the track is wrong").
+    side: u16,
 }
 impl<S: Source> Marked<S> {
     fn new(
@@ -953,6 +957,15 @@ impl<S: Source> Marked<S> {
             channel: 0,
             look_in: 0,
             looking: false,
+            side: 0,
+        }
+    }
+
+    /// One more sample given out.
+    fn gave(&mut self) {
+        self.side += 1;
+        if self.side >= self.inner.channels().max(1) {
+            self.side = 0;
         }
     }
 }
@@ -978,9 +991,23 @@ impl<S: Source> Iterator for Marked<S> {
         }
         if !self.started && self.gate.hold.load(Relaxed) == self.serial {
             self.gate.hit.store(true, Relaxed);
+            self.gave();
+            return Some(0.);
+        }
+        // Held to the middle of a frame: silence to its end first.
+        if !self.started && self.side != 0 {
+            self.gave();
             return Some(0.);
         }
         let sample = self.inner.next();
+        if sample.is_none() && self.side != 0 {
+            // Ended in the middle of a frame: the next item starts on a whole one.
+            self.gave();
+            return Some(0.);
+        }
+        if sample.is_some() {
+            self.gave();
+        }
         if sample.is_some() && !self.started {
             self.started = true;
             let _ = self.tx.send((self.epoch, self.item.clone(), self.serial));
@@ -4699,6 +4726,10 @@ mod tests {
         /// Blocks never asked for: the output was closed and opened again.
         pub(super) missed: u64,
         last: Option<Instant>,
+        /// With `stamping`: each block's first frame (both sides, `None` for silence) and when
+        /// it left (the newest 400).
+        pub(super) stamping: bool,
+        pub(super) stamps: std::collections::VecDeque<(Instant, f32, Option<f32>)>,
     }
     /// Tests with a real-time output share a few places (all of them at once starve the
     /// outputs' threads); a test that measures the output takes every place.
@@ -4739,7 +4770,9 @@ mod tests {
         fn open(&mut self, _device: Option<&str>) -> Result<Option<OpenOutput>> {
             std::thread::sleep(Duration::from_millis(30));
             self.opened.fetch_add(1, Ordering::SeqCst);
-            let (sink, mut source) = Sink::new();
+            let (sink, queue) = Sink::new();
+            // As a device's mixer reads it: whole frames, at the device's rate.
+            let mut source = rodio::source::UniformSourceIterator::new(queue, 2, 48000);
             let running = Arc::new(AtomicBool::new(true));
             let (alive, heard) = (running.clone(), self.heard.clone());
             std::thread::spawn(move || {
@@ -4749,8 +4782,15 @@ mod tests {
                     let start = Instant::now();
                     let n = source.sample_rate() as usize * source.channels() as usize / 100;
                     let mut sound = false;
-                    for _ in 0..n {
-                        sound |= source.next().is_some_and(|x| x.abs() > 1e-4);
+                    let (mut first, mut second) = (None, None);
+                    for i in 0..n {
+                        let sample = source.next();
+                        if i == 0 {
+                            first = sample;
+                        } else if i == 1 {
+                            second = sample;
+                        }
+                        sound |= sample.is_some_and(|x| x.abs() > 1e-4);
                     }
                     let took = start.elapsed();
                     {
@@ -4763,6 +4803,14 @@ mod tests {
                             heard.blocks += 1;
                             heard.silent += u64::from(!sound);
                             heard.late += u64::from(took > BLOCK);
+                        }
+                        if heard.stamping
+                            && let Some(first) = first
+                        {
+                            if heard.stamps.len() >= 400 {
+                                heard.stamps.pop_front();
+                            }
+                            heard.stamps.push_back((start, first, second));
                         }
                         heard.last = Some(Instant::now());
                     }
