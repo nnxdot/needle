@@ -402,7 +402,10 @@ impl Worker {
             }
             Readiness::Ready => {
                 let paused = self.switch.paused.take().unwrap();
-                let start = if paused.prepared.same_place() {
+                let start = if paused.prepared.past_end() {
+                    // Past its end: just before its end (it ends at once when it plays).
+                    (paused.prepared.length().unwrap_or(0.) - END_TAIL).max(0.)
+                } else if paused.prepared.same_place() {
                     paused.prepared.start(paused.rate)
                 } else {
                     0.
@@ -490,6 +493,7 @@ impl Worker {
                 self.switch.switching = None;
                 self.switch_failed(&other, &error);
             }
+            Readiness::Ready if switching.prepared.past_end() => self.switched_past_end(),
             Readiness::Ready => {
                 switching.ready_at.get_or_insert_with(Instant::now);
                 // The sound goes in as soon as it is ready: the app shows the video's still at
@@ -500,6 +504,33 @@ impl Worker {
                 control.hand(&mut switching.prepared);
                 switching.handed = true;
             }
+        }
+    }
+
+    /// The place mapped to the other version is past its real end (the video's outro has no
+    /// place in its song): the version asked for has ended there, so the item ends as any item
+    /// does (the next song, Repeat, or the stop), with its real length as its total. Nothing
+    /// hangs: the output moves on as at Next.
+    fn switched_past_end(&mut self) {
+        let Some(switching) = self.switch.switching.take() else {
+            return;
+        };
+        let mut other = switching.other;
+        if let Some(length) = switching.prepared.length() {
+            other.track.duration = length;
+        }
+        crate::logfile::info(format!(
+            "A switch to {} landed past its end: the item ends",
+            other.track.title
+        ));
+        self.queue.active = Some(other);
+        self.queue.touch();
+        self.clock.dirty = true;
+        if let Some(ending) = self.active_ending.take() {
+            ending.skip();
+        }
+        if let Some(sink) = &self.sink {
+            sink.skip_one();
         }
     }
 
@@ -672,8 +703,14 @@ impl Worker {
         };
         self.switch.place = None;
         let _ = heard;
-        // The same second when the other version has it, else its beginning.
-        if position < real - 0.5 { position } else { 0. }
+        // The same second when the other version has it; past its end, just before its end (it
+        // has ended there: the item ends as any item; a place at its very end would give no
+        // sound at all, so the item would never start, and never end).
+        if position < real - 0.5 {
+            position
+        } else {
+            (real - END_TAIL).max(0.)
+        }
     }
 
     /// The switch's state and the version it goes to, for the apps.
@@ -728,6 +765,10 @@ impl Worker {
         });
     }
 }
+
+/// How far before its end a place past the end of a version is put: it then starts and ends
+/// as any item (at its very end it would give no sound, and so never start).
+pub(super) const END_TAIL: f64 = 0.05;
 
 #[cfg(test)]
 mod tests {
@@ -1230,8 +1271,8 @@ mod tests {
     #[test]
     fn paused_an_unknown_length_is_decided_when_it_opens() {
         // Another length keeps the same second too (not sure where); a video with no such
-        // second starts at its beginning.
-        for (n, video_seconds, keeps) in [("63", 30, true), ("64", 45, true), ("65", 1, false)] {
+        // second is at its end (it has ended there).
+        for (n, video_seconds, keeps) in [("63", 30, true), ("64", 45, true)] {
             let (mut s, _output) = real_time(setup());
             videos_last(&s, video_seconds);
             let (song, video) = pair_items_as(n, 0.);
@@ -1250,12 +1291,31 @@ mod tests {
             let position = s.rig.state().position;
             if keeps {
                 assert!((position - at).abs() < 0.6, "the place: {at} -> {position}");
-            } else {
-                assert!(position < 0.6, "its beginning: {position}");
             }
             let duration = s.rig.state().current.unwrap().track.duration;
             assert!((duration - video_seconds as f64).abs() < 0.1, "{duration}");
         }
+        // A video with no such second (1 s long, the place 1.5 s): it has ended there, so the
+        // item ends as any item (nothing next: it stops), with no hang and no restart of the song.
+        let (mut s, _output) = real_time(setup());
+        videos_last(&s, 1);
+        let (song, _) = pair_items_as("65", 0.);
+        s.rig.run(Command::PlayAt(vec![song.clone()], 0));
+        until_active(&mut s, &song.track.id);
+        s.rig.until("a second in", |w| w.position() > 1.5);
+        s.rig.run(Command::Toggle);
+        s.rig.run(Command::SwitchVersion);
+        s.rig.run(Command::Toggle);
+        s.rig.until("ended", |w| !w.playing);
+        assert!(
+            s.rig
+                .worker
+                .queue
+                .active
+                .as_ref()
+                .is_none_or(|i| i.track.id != song.track.id),
+            "the song did not start again"
+        );
     }
 
     /// The same for a library row whose pair has no length stored (an old row).
@@ -1607,6 +1667,72 @@ mod tests {
         });
         let sw = s.rig.worker.switch.switching.as_ref().unwrap();
         (sw.prepared.shift(), sw.prepared.searched().is_some())
+    }
+
+    /// A place mapped past the other version's real end, or before its start (the live case:
+    /// the song 177.983 s, its video 199.645 s, a kept shift of 13.474 s). From the video's outro
+    /// to the song: the song has ended there, so the item ends as any item (the next song plays)
+    /// and the song's total stays its real length. From the video's intro to the song: the song
+    /// starts at its beginning.
+    #[test]
+    fn a_place_past_the_end_ends_the_item() {
+        let song_sound = crate::sound_place::recording(177.983, 51);
+        let mut video_sound = crate::sound_place::recording(13.474, 52);
+        video_sound.extend_from_slice(&song_sound);
+        video_sound.extend(crate::sound_place::recording(8.188, 53));
+        let pair = |n: &str| {
+            let (mut song, mut video) = pair_items_as(n, 199.645);
+            song.track.duration = 177.983;
+            video.track.duration = 199.645;
+            let ids = song.track.catalogue.as_mut().unwrap();
+            ids.other_shift = Some(13.474);
+            ids.shift_lengths = Some((177.983, 199.645));
+            let ids = video.track.catalogue.as_mut().unwrap();
+            ids.other_length = 177.983;
+            ids.other_shift = Some(-13.474);
+            ids.shift_lengths = Some((199.645, 177.983));
+            (song, video)
+        };
+        for (n, at) in [("180", 195.), ("181", 4.)] {
+            let s0 = setup_with(Serve::new(
+                crate::sound_place::wav_of(&song_sound),
+                "audio/wav",
+            ));
+            videos_sound(&s0, crate::sound_place::wav_of(&video_sound));
+            let (mut s, _output) = real_time(s0);
+            let (song, video) = pair(n);
+            let mut list = vec![video.clone()];
+            list.extend(s.rig.items(&["next"]));
+            s.rig.run(Command::PlayAt(list, 0));
+            until_active(&mut s, &video.track.id);
+            s.rig.run(Command::Seek(at));
+            tick_for(&mut s, 300);
+            s.rig.run(Command::SwitchVersion);
+            if at > 190. {
+                // The outro: the song has ended there; the next song plays, nothing hangs.
+                let song_id = song.track.id.clone();
+                s.rig.until("the next song", |w| {
+                    if let Some(a) = w.queue.active.as_ref().filter(|a| a.track.id == song_id) {
+                        assert!(
+                            a.track.duration < 178.1,
+                            "the total stays: {}",
+                            a.track.duration
+                        );
+                    }
+                    w.queue
+                        .active
+                        .as_ref()
+                        .is_some_and(|i| i.track.id == "next")
+                });
+            } else {
+                // The intro: the song from its beginning.
+                until_active(&mut s, &song.track.id);
+                s.rig.worker.tick().unwrap();
+                let place = s.rig.state().position;
+                assert!(place < 2., "its beginning: {place}");
+                assert!((s.rig.state().current.unwrap().track.duration - 177.983).abs() < 0.1);
+            }
+        }
     }
 
     /// Lengths 8 s apart and a press right after a seek (too little heard to look for the place

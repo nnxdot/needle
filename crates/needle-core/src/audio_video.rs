@@ -246,6 +246,14 @@ impl Worker {
         start: f64,
         check: Option<(String, f64)>,
     ) -> Result<()> {
+        // Held inside the other version's length: past its end it starts at its end (it has
+        // ended there; the item ends as any item).
+        let start = if other.duration > 0. && start >= other.duration - super::switch_run::END_TAIL
+        {
+            (other.duration - super::switch_run::END_TAIL).max(0.)
+        } else {
+            start.max(0.)
+        };
         self.switch.place = check;
         let playing = self.playing || self.loading.is_some();
         // A song and its video are one play (of the song): it goes on across the switch.
