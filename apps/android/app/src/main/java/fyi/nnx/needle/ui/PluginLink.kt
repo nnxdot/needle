@@ -2,6 +2,15 @@ package fyi.nnx.needle.ui
 
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.border
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material3.Icon
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -140,6 +149,25 @@ fun PluginLinks(onChanged: () -> Unit, first: @Composable () -> Unit = {}) {
     }
 }
 
+/** The words for a plugin not from the Needle team (the core's, the same on every system). */
+val PluginWords: fyi.nnx.needle.core.PluginWarning by lazy { fyi.nnx.needle.core.pluginWarning() }
+
+/** The warning before Add for an unverified plugin: a quiet note in the app's own surface. */
+@Composable
+fun UnverifiedNote(modifier: Modifier = Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(scheme.surfaceContainerHighest).padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(Icons.Rounded.Info, contentDescription = null, tint = scheme.onSurfaceVariant, modifier = Modifier.padding(top = 1.dp).size(18.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(PluginWords.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Text(PluginWords.text, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+        }
+    }
+}
+
 /** What a link offers: name and version, where it is from, what it may do, Add and Cancel. */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
@@ -171,6 +199,9 @@ private fun OfferCard(offer: PluginOffer, update: Boolean, busy: Boolean, onYes:
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
         )
         if (offer.description.isNotBlank()) Text(offer.description, style = MaterialTheme.typography.bodyMedium)
+        // Not from the Needle team (any link but needle.nnx.fyi): the core's own words, calm and
+        // short, so Add stays in view. Nothing is blocked.
+        if (!offer.verified) UnverifiedNote()
         if (update && offer.newPermissions.isNotEmpty()) Text("This version asks for more:", style = MaterialTheme.typography.bodyMedium)
         if (texts.isNotEmpty()) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -186,7 +217,10 @@ private fun OfferCard(offer: PluginOffer, update: Boolean, busy: Boolean, onYes:
         }
         if (offer.permissions.isEmpty()) Text("Needs no permissions.", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
         if (offer.heavy) Text(offer.heavyText, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // The offer comes in below the link's field: Add is scrolled into view (a phone).
+        val addInView = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+        LaunchedEffect(offer.token) { kotlinx.coroutines.delay(150); runCatching { addInView.bringIntoView() } }
+        Row(Modifier.bringIntoViewRequester(addInView), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(enabled = !busy, onClick = onYes) { Text(if (update) "Update" else "Add") }
             TextButton(onClick = onNo) { Text(if (update) "Not now" else "Cancel") }
         }
