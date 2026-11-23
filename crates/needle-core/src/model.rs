@@ -44,6 +44,11 @@ pub struct Track {
     /// The file's sort names for the artist and album artist ("Bowie, David").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub artist_sort: Option<String>,
+    /// The song's artists one by one, in credit order, when its tags or its source give them
+    /// (a multi-value artist tag, a server's or a source's list): nothing is guessed then, and a
+    /// comma inside a name is safe. Empty when only the joined `artist` text is known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artists: Vec<ArtistCredit>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub album_artist_sort: Option<String>,
     /// The artist's and album artist's MusicBrainz ids, from the tags.
@@ -61,6 +66,37 @@ pub struct Track {
     /// artist and album, and its other version. `None` for files and for older rows.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub catalogue: Option<CatalogueIds>,
+}
+
+/// One artist of a song's credit, as its tags or its source name them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ArtistCredit {
+    /// The source's id for the artist ("" when not known: a file's tag).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    pub name: String,
+}
+
+/// An artist list from a source's JSON (`[{ id, name }]`; ones without a name left out).
+pub fn artist_credits(value: &serde_json::Value) -> Vec<ArtistCredit> {
+    value
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(|v| {
+                    let name = v["name"].as_str()?.trim();
+                    (!name.is_empty()).then(|| ArtistCredit {
+                        id: match &v["id"] {
+                            serde_json::Value::String(s) => s.trim().to_string(),
+                            serde_json::Value::Number(n) => n.to_string(),
+                            _ => String::new(),
+                        },
+                        name: name.to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// A catalogue source's own ids that go with a song or a music video (see `Track::catalogue`).

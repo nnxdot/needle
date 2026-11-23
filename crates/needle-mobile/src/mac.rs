@@ -163,6 +163,10 @@ pub struct MacPlayback {
     /// The quality badge's level: "hi-res-lossless", "lossless", or "" (lossy).
     #[uniffi(default = "")]
     pub quality_level: String,
+    /// The playing song's artists one by one, when it names more than one (see the phones'
+    /// `Song::artists`); empty: show `artist` as today.
+    #[uniffi(default = [])]
+    pub artists: Vec<crate::SongArtist>,
 }
 
 /// One song up next.
@@ -195,6 +199,9 @@ pub struct QueueEntry {
     /// The link of the small cover, for a song with no `artwork` file: load it as it is.
     #[uniffi(default = "")]
     pub cover_url: String,
+    /// Its artists one by one, when it names more than one (see the phones' `Song::artists`).
+    #[uniffi(default = [])]
+    pub artists: Vec<crate::SongArtist>,
 }
 
 /// A song up next, for the Mac.
@@ -217,6 +224,7 @@ pub(crate) fn queue_entry(q: &QueueItem) -> QueueEntry {
         source_artist_id,
         source_album_id,
         cover_url: needle_core::video::small_cover_link(&q.track).unwrap_or_default(),
+        artists: crate::song_artists(&q.track),
     }
 }
 
@@ -928,6 +936,14 @@ impl Needle {
                 .or_else(|| track.and_then(needle_core::video::small_cover_link))
                 .unwrap_or_default(),
             quality_level: track.map_or("", |t| t.quality_level()).into(),
+            // The queue's copy first: it carries the source's list.
+            artists: s
+                .current
+                .as_ref()
+                .map(|c| &c.track)
+                .or(track)
+                .map(crate::song_artists)
+                .unwrap_or_default(),
         }
     }
 

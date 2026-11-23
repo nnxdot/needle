@@ -240,6 +240,39 @@ static SWEEP: OnceLock<PictureSweep> = OnceLock::new();
 
 #[uniffi::export]
 impl Needle {
+    /// The listener's choice for a joined artist name ("Simon & Garfunkel", "A, B & C"): "one"
+    /// (one artist), "separate" (separate artists), or "" (no choice: Needle decides).
+    pub fn artist_credit_choice(&self, name: String) -> String {
+        self.library
+            .artist_credit_choice(&name)
+            .map_or("", |c| c.name())
+            .into()
+    }
+
+    /// Set the listener's choice for a joined artist name: "one", "separate", or "" to take it
+    /// back (Needle decides again). It wins over everything else, survives a library refresh
+    /// and is in the backup. Read the artist list again after it.
+    pub fn set_artist_credit_choice(&self, name: String, choice: String) -> Result<()> {
+        let choice = match choice.as_str() {
+            "" => None,
+            other => Some(
+                needle_core::artists::CreditChoice::from_name(other)
+                    .ok_or_else(|| NeedleError::Failed(format!("not a choice: {other}")))?,
+            ),
+        };
+        Ok(self.library.set_artist_credit_choice(&name, choice)?)
+    }
+
+    /// The artists an artist text names, one by one, as the artist list splits it ("LE
+    /// SSERAFIM, ILLIT, KATSEYE" → three; "Simon & Garfunkel" → one): for a song in a JSON list
+    /// with no `artists` of its own.
+    pub fn artist_names(&self, artist: String) -> Vec<String> {
+        needle_core::artists::names_of(&needle_core::model::Track {
+            artist,
+            ..Default::default()
+        })
+    }
+
     pub fn library_choices(&self) -> Result<LibraryChoices> {
         let s = self.library.settings()?;
         Ok(LibraryChoices {

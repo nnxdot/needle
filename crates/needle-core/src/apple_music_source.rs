@@ -648,6 +648,7 @@ fn source_song(song: &AmSong) -> sources::Song {
         id: service_id(song),
         title: song.title.clone(),
         artist: song.artist.clone(),
+        artists: song.artists.clone(),
         album: song.album.clone(),
         album_artist: song.album_artist.clone(),
         genre: song.genres.first().cloned().unwrap_or_default(),
@@ -702,6 +703,7 @@ fn song(s: &AmSong) -> CatalogueSong {
         web_url: crate::catalogue::web_url(&s.url),
         // A song not out yet (a pre-release track) stays in its list, greyed.
         playable: s.playable,
+        artists: s.artists.clone(),
         ..Default::default()
     }
 }
@@ -729,6 +731,7 @@ fn album(a: &AmAlbum) -> CatalogueAlbum {
         count: a.track_count,
         web_url: crate::catalogue::web_url(&a.url),
         release: release_of(a),
+        artists: vec![],
     }
 }
 
