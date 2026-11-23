@@ -42,20 +42,50 @@ object NetworkWatch {
         runCatching {
             manager.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 private var current: Network? = null
+                /** The current network's addresses, as last seen ("another address" is a change). */
+                private var addresses: Set<String> = emptySet()
+                private var first = true
 
                 override fun onAvailable(network: Network) {
                     val other = current != null && current != network
                     current = network
+                    addresses = manager.getLinkProperties(network)?.linkAddresses?.map { it.address.hostAddress ?: "" }?.toSet() ?: emptySet()
+                    // The first network at start is no change: its metered value only (a network
+                    // that comes after none at start is "back").
+                    val atStart = first && online
+                    first = false
+                    if (atStart) {
+                        online = true
+                        offlineSince = 0L
+                        metered(manager.isActiveNetworkMetered)
+                        PictureEngine.note("network there at start")
+                        return
+                    }
                     told(true, if (other) "changed" else "back")
                 }
 
                 override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                    // Validated now (a captive or a slow start): try again at once.
-                    if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) && !online) told(true, "back")
+                    // Signal, speed estimate and the other capabilities change often on mobile
+                    // data: never a change of the network (DESIGN part 18, late). Only a network
+                    // that was lost and is validated again is "back" (once: told sets online).
+                    if (network == current && !online && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) told(true, "back")
+                }
+
+                override fun onLinkPropertiesChanged(network: Network, link: android.net.LinkProperties) {
+                    if (network != current) return
+                    val now = link.linkAddresses.map { it.address.hostAddress ?: "" }.toSet()
+                    if (now == addresses) return
+                    val before = addresses
+                    addresses = now
+                    // Another address on the same network (a new one, not only one more or less
+                    // of the same kind kept): a real change.
+                    if (before.isNotEmpty() && (now - before).isNotEmpty()) told(true, "changed address")
                 }
 
                 override fun onLost(network: Network) {
-                    if (current == network) current = null
+                    if (current != network) return
+                    current = null
+                    addresses = emptySet()
                     told(false, "lost")
                 }
             })
@@ -68,14 +98,42 @@ object NetworkWatch {
         PictureEngine.note("network $what (online=$up)")
         // The core (part 18, the sound's side): a network back or changed is told with its
         // metered value, and the core tries the waiting sound again at once.
-        if (up) runCatching {
+        if (up) {
             val manager = fyi.nnx.needle.NeedleApp.instance.getSystemService(ConnectivityManager::class.java)
-            fyi.nnx.needle.NeedleApp.instance.core.setMetered(manager?.isActiveNetworkMetered ?: false)
+            tell(manager?.isActiveNetworkMetered ?: false)
         }
         lock.withLock {
             generation++
             changed.signalAll()
         }
+    }
+
+    /** Debug builds' test only (src/debug VideoTest): tell at each capability change, as before. */
+    @Volatile
+    var tellEachForTest = false
+
+    /** The metered value last told to the core (null: none yet). */
+    private var toldMetered: Boolean? = null
+    /** How many times the core was told, since start (Video facts). */
+    @Volatile
+    var tellings = 0
+        private set
+
+    /**
+     * A metered value seen on the same network (each capability change): told to the core only
+     * when it is another one than the last told (rare). True when it was told.
+     */
+    fun metered(value: Boolean): Boolean {
+        synchronized(this) { if (toldMetered == value && !tellEachForTest) return false }
+        tell(value)
+        return true
+    }
+
+    /** Tells the core: "the network changed", with its metered value. */
+    private fun tell(value: Boolean) {
+        synchronized(this) { toldMetered = value; tellings++ }
+        PictureEngine.note("core told: network changed (metered=$value)")
+        runCatching { fyi.nnx.needle.NeedleApp.instance.core.setMetered(value) }
     }
 
     /**

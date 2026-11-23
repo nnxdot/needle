@@ -564,8 +564,16 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
         VideoUi.videoStill.value = link
         coil3.SingletonImageLoader.get(context).enqueue(coil3.request.ImageRequest.Builder(context).data(link).build())
     }
-    // The same object while the song is the same: what takes it can then skip a redraw.
-    val song = remember(current) { current } ?: return
+    // The same object while the song is the same: what takes it can then skip a redraw. The last
+    // song stays while the playback has none for a moment (a switch between a song and its
+    // video, a new list): without it the whole player left and was built anew, its motion with
+    // it ("it goes out the player and back into it", the owner on mobile data). Nothing playing
+    // for longer shuts the player (Root, hasSong).
+    var last by remember { mutableStateOf<Song?>(null) }
+    val song = remember(current) { current } ?: last ?: return
+    androidx.compose.runtime.SideEffect { if (current != null) last = current }
+    // Test builds: each time the player is built anew (a refresh), in the notes.
+    if (fyi.nnx.needle.BuildConfig.TEST_LOG) LaunchedEffect(Unit) { fyi.nnx.needle.video.PictureEngine.note("full player built for ${song.id}") }
     val position = { playbackState.value?.position ?: 0.0 }
     var panel by rememberSaveable { mutableStateOf(Panel.Cover) }
     val haptics = rememberHaptics()
@@ -868,6 +876,16 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
             pictureOn -> Behind.Left
             else -> Behind.Backdrop
         }
+        // P7: a phone upright, Immersive cover on, the video lit and its frame shown, filled (not
+        // the whole video): the picture covers the whole player. Once its motion is over (and
+        // back at once), what it hides is not drawn.
+        val shownNow = fyi.nnx.needle.video.VideoShow.shown.collectAsState()
+        val framed by remember { derivedStateOf { shownNow.value.let { it.frame && it.placed && it.drawn } } }
+        val coversAll = immersive && stageOn && wideWidth < 600.dp && framed && !VideoUi.wholeVideo.value
+        var coveredAll by remember { mutableStateOf(false) }
+        LaunchedEffect(coversAll) {
+            if (coversAll) { kotlinx.coroutines.delay(320); coveredAll = true } else coveredAll = false
+        }
         // The immersive cover follows a sideways swipe over its room, as the cover does.
         val coverSwipe = rememberSkipSwipe(haptics)
         LaunchedEffect(song.id) { coverSwipe.arrived() }
@@ -881,7 +899,8 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                     Behind.AreaTop -> ImmersiveCover(song, animated = moving, swipe = coverSwipe, width = areaWidth + 20.dp + 96.dp, height = pictureTall, fadeEnd = 116.dp)
                     Behind.Left -> ImmersiveCover(song, animated = moving, swipe = coverSwipe, width = pictureWidth, sideways = true)
                     // Under a video, the darker backdrop: the title and the seek bar read on any video.
-                    Behind.Backdrop -> Box(Modifier.fillMaxSize()) {
+                    // P7: not while the picture covers the whole player (nothing it hides is drawn).
+                    Behind.Backdrop -> if (!coveredAll) Box(Modifier.fillMaxSize()) {
                         PlayerBackdrop(song, reading = panel != Panel.Cover || stageOn)
                         // Settings › Appearance › Player › Video glow (P4): only while the picture shows.
                         if (glowOn && stageOn && panel == Panel.Cover) VideoGlow()
@@ -1063,10 +1082,11 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                         }
                     }
                     val edge = edgeNow || (edgeHeld && edgeFits)
-                    // P6: the immersive cover's room on a phone upright (Immersive.kt: as wide as
-                    // the player, as tall as wide), the parts where they are (P1).
+                    // P7 (a phone upright): the picture's view is the whole player, from the top of
+                    // the screen to its foot, filled or (a tap) the whole video in the immersive
+                    // cover's room at its top; the parts where they are (P1), over it.
                     val filled = fill && edge
-                    val roomTall = if (filled) areaW else edgeTall
+                    val roomTall = if (filled) wideHeight else edgeTall
                     androidx.compose.ui.layout.Layout(
                         content = {
                             // Always one child here (an AnimatedVisibility that is gone has none).
@@ -1346,7 +1366,10 @@ fun SidePane(kind: SideKind, open: (Route) -> Unit, modifier: Modifier = Modifie
     val playbackState = NeedleApp.instance.playback.collectAsState()
     val current by remember { derivedStateOf { playbackState.value?.current } }
     val queueVersion by remember { derivedStateOf { playbackState.value?.queueVersion ?: 0uL } }
-    val song = remember(current) { current } ?: return
+    // The last song stays while the playback has none for a moment, as in the full player.
+    var last by remember { mutableStateOf<Song?>(null) }
+    val song = remember(current) { current } ?: last ?: return
+    androidx.compose.runtime.SideEffect { if (current != null) last = current }
     val position = { playbackState.value?.position ?: 0.0 }
     val shape = RoundedCornerShape(22.dp)
     // Glass over the page where it can blur it (Glass.kt); elsewhere the player's backdrop, solid.
