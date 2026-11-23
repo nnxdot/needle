@@ -12,10 +12,12 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 pub const PILL: f32 = 34.;
 /// The card's corners and its padding; a row's corners inside it.
 pub const CARD_RADIUS: f32 = 18.;
-pub const CARD_PAD: f32 = 6.;
+pub const CARD_PAD: f32 = 4.;
+/// The card's inset from the page's sides (the page title's).
+pub const CARD_INSET: f32 = 24.;
 pub const ROW_RADIUS: f32 = 12.;
 /// A row's own side padding inside the card.
-pub const ROW_PAD: f32 = 10.;
+pub const ROW_PAD: f32 = 8.;
 /// A row's cover in the list.
 pub const ROW_COVER: f32 = 42.;
 
@@ -26,6 +28,20 @@ pub struct Capsules {
     slide: RefCell<HashMap<&'static str, (usize, usize, usize)>>,
     spots: Spots,
 }
+
+/// What the list pages measured when last drawn: the track list's and the grid's sizes on
+/// screen (for the room under the floating player, and the columns), the row's width when the
+/// columns do not fit (the rows then scroll sideways inside the card), and which columns have
+/// no value in any row of the page.
+#[derive(Default)]
+pub struct Measure {
+    pub list: Rc<std::cell::Cell<(f32, f32)>>,
+    pub wide: std::cell::Cell<Option<f32>>,
+    pub empty: RefCell<Option<EmptyColumns>>,
+}
+
+/// The columns with no value, and the list they were worked out for.
+pub type EmptyColumns = ((usize, usize, usize), std::collections::HashSet<String>);
 
 /// Where each part of each capsule was last drawn.
 type Spots = Rc<RefCell<HashMap<(&'static str, usize), Bounds<Pixels>>>>;

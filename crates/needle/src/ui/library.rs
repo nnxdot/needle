@@ -1249,8 +1249,22 @@ impl AppView {
                     ..
                 }
         );
+        // The page's width from the list as last drawn (the card's inner width plus its
+        // padding, outline and insets), so the columns fit what is really there.
+        let m = &self.list_measure;
+        let (drawn_w, drawn_h) = m.list.get();
+        let width = if drawn_w > 0. {
+            drawn_w + CARD_PAD * 2. + 2. + super::lists::CARD_INSET * 2.
+        } else {
+            width
+        };
         let columns = self.visible_columns(width, album_view);
         let spare = super::columns::spare(width, &columns);
+        // Columns that do not fit: the rows keep their width and scroll sideways in the card.
+        let need = super::columns::row_width(&columns, album_view);
+        let wide = (drawn_w > 0. && need > drawn_w + 0.5).then_some(need);
+        m.wide.set(wide);
+        let scroll_x = f32::from(self.list_scroll.0.borrow().base_handle.offset().x);
         // The favorite heart sits just before Time.
         let (time, before_heart): (Vec<_>, Vec<_>) =
             columns.iter().cloned().partition(|c| c.key == "time");
@@ -1262,8 +1276,15 @@ impl AppView {
         } else {
             self.matched_total.max(self.tracks.len())
         };
-        // The card holds its rows: a short list's card ends under its last row.
-        let content = rows as f32 * self.list_row_height() + 32. + CARD_PAD * 2. + 2. + 4.;
+        // The room under the last row for the floating player, only when the rows do not
+        // all fit above it: a list that fits does not scroll.
+        let foot = f32::from(self.foot_room());
+        let rows_high = rows as f32 * self.list_row_height();
+        let room_under = if drawn_h > 0. && rows_high > drawn_h - foot {
+            foot
+        } else {
+            0.
+        };
         // The quiet header row inside the card: no lines; a column's grip shows while the
         // pointer is on the header (to resize it; its name drags it to a new place).
         let head = div()
@@ -1278,6 +1299,7 @@ impl AppView {
             .text_size(px(11.5))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(p.ink_3)
+            .when_some(wide, |el, w| el.w(px(w)).ml(px(scroll_x)))
             .child(
                 div().w(px(28.)).flex_shrink_0().flex().justify_end().child(
                     div()
@@ -1359,10 +1381,15 @@ impl AppView {
                 }),
             )
             .track_scroll(self.list_scroll.clone())
+            .when(wide.is_some(), |el| {
+                el.with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+            })
             .flex_1()
-            .pb(px(4.)),
+            .pb(px(room_under)),
             &self.list_scroll,
         );
+        // Draw again once the list's size on screen is known or changed.
+        let list_size = self.list_measure_probe();
         div()
             .on_drop(
                 cx.listener(|this, _: &super::columns::ResizingColumn, _, cx| {
@@ -1375,23 +1402,63 @@ impl AppView {
             .flex()
             .flex_col()
             .children(self.server_songs_block(cx))
+            // The card is the page's surface: from under the header to the foot of the
+            // page's area, whatever the number of rows (the floating player lies over its
+            // lower edge, as over the page).
             .child(
                 list_card(cx)
                     .flex_1()
                     .min_h_0()
-                    .max_h(px(content))
-                    .mx_4()
-                    .mb(px(12.) + self.foot_room())
+                    .min_w_0()
+                    .overflow_hidden()
+                    .mx(px(super::lists::CARD_INSET))
+                    .mb(px(12.))
                     .flex()
                     .flex_col()
-                    .child(head)
-                    .child(list),
+                    .child(div().w_full().flex_shrink_0().overflow_hidden().child(head))
+                    .child(div().relative().flex_1().min_h_0().flex().flex_col().child(list).child(list_size)),
             )
     }
 
-    /// A row's height in the list (the chosen height, a little taller in the card).
+    /// Records the track list's size on screen, and asks for a new frame when it changed.
+    fn list_measure_probe(&self) -> impl IntoElement {
+        let cell = self.list_measure.list.clone();
+        canvas(
+            move |bounds, window, _| {
+                let now = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+                let was = cell.get();
+                if (now.0 - was.0).abs() > 0.5 || (now.1 - was.1).abs() > 0.5 {
+                    cell.set(now);
+                    window.request_animation_frame();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+    }
+
+    /// The room under the grid's last row for the floating player, only when the rows do not
+    /// all fit above it (the grid's height as last drawn, its rows' height as last measured).
+    fn grid_room_under(&self, rows: usize) -> f32 {
+        let foot = f32::from(self.foot_room());
+        let shown = self.letter_room.get();
+        let row = self
+            .grid_scroll
+            .0
+            .borrow()
+            .last_item_size
+            .map_or(0., |s| f32::from(s.item.height));
+        if shown > 0. && row > 0. && rows as f32 * row > shown - foot {
+            foot
+        } else {
+            0.
+        }
+    }
+
+    /// A row's height in the list: the listener's row height.
     pub(super) fn list_row_height(&self) -> f32 {
-        self.settings.layout.row_height.clamp(32., 76.) + 4.
+        self.settings.layout.row_height.clamp(32., 76.)
     }
 
     /// A row of the list whose song is still coming in: a plain bar where its title goes.
@@ -1698,7 +1765,10 @@ impl AppView {
                     this.open_menu(index, event.position, cx)
                 }),
             );
-        div().w_full().child(row)
+        match self.list_measure.wide.get() {
+            Some(w) => div().w(px(w)).child(row),
+            None => div().w_full().child(row),
+        }
     }
 
     fn grid(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -1747,7 +1817,7 @@ impl AppView {
         )
         .track_scroll(self.grid_scroll.clone())
         .flex_1()
-        .pb(self.foot_room());
+        .pb(px(self.grid_room_under(rows)));
         div()
             .flex_1()
             .min_h_0()

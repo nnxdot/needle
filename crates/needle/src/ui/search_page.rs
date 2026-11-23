@@ -89,11 +89,12 @@ const GENRES: usize = 8;
 /// How long the tiles fade in after the switch changes, in ms.
 const BROWSE_FADE: u64 = 180;
 /// Content narrower than this is one column.
-const WIDE: f32 = 640.;
+const WIDE: f32 = 720.;
 /// The top result card's width (wide), and its cover, wide and narrow.
-const CARD: f32 = 292.;
-const CARD_COVER: f32 = 116.;
-const CARD_COVER_NARROW: f32 = 96.;
+/// The top result's card: its width beside the songs, its height, and its padding.
+const CARD: f32 = 380.;
+const CARD_HIGH: f32 = 124.;
+const CARD_PAD: f32 = 12.;
 /// A shelf or grid tile.
 const TILE: f32 = 150.;
 const ARTIST_TILE: f32 = 104.;
@@ -1461,9 +1462,11 @@ impl AppView {
         }
     }
 
-    /// The top result: its cover (an artist's photo is round), what it is, its name, a detail
-    /// line, and two buttons. The card takes the cover's colour under a veil: GPUI cannot blur
-    /// it, so the colour is measured from the cover. Wide: the cover above the text.
+    /// The top result: one low card. The cover at the left (an artist's photo is round) fills
+    /// its height; beside it, a quiet label, the name, a detail line (with the source's mark),
+    /// and Needle's pills: Play in the accent, Play next (Shuffle for an album or artist) in
+    /// glass. The card takes the cover's colour under a veil: GPUI cannot blur it, so the
+    /// colour is measured from the cover.
     fn best_card(
         &self,
         best: &Best,
@@ -1472,16 +1475,16 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = pal(cx);
-        let size = if wide { CARD_COVER } else { CARD_COVER_NARROW };
+        let size = CARD_HIGH - CARD_PAD * 2.;
         let (kind, name, detail, picture): (&str, String, Vec<String>, AnyElement) = match best {
             Best::Song(t) => (
-                "SONG",
+                "Song",
                 t.title.clone(),
                 vec![t.artist.clone(), t.album.clone()],
-                artwork(Some(&**t), size, cx),
+                super::widgets::artwork_rounded(Some(&**t), size, 12., cx),
             ),
             Best::Album(a) => (
-                "ALBUM",
+                "Album",
                 a.album.clone(),
                 vec![
                     a.artist.clone(),
@@ -1492,16 +1495,16 @@ impl AppView {
                     },
                     plural(a.tracks, "song", "songs"),
                 ],
-                cover(a.artwork.as_deref(), &a.key, size, cx),
+                super::widgets::cover_rounded(a.artwork.as_deref(), &a.key, size, 12., cx),
             ),
             Best::Artist(a) => (
-                "ARTIST",
+                "Artist",
                 a.name.clone(),
                 vec![
                     plural(a.tracks, "song", "songs"),
                     plural(a.albums, "album", "albums"),
                 ],
-                self.artist_photo(&a.name, size, cx),
+                self.artist_photo_or(&a.name, a.artwork.as_deref(), size, cx),
             ),
         };
         let detail = detail
@@ -1509,6 +1512,10 @@ impl AppView {
             .filter(|d| !d.trim().is_empty())
             .collect::<Vec<_>>()
             .join(" · ");
+        let mark = match best {
+            Best::Song(t) if self.settings.server_mark => super::marks::track_mark(t, 11., cx),
+            _ => None,
+        };
         let round = matches!(best, Best::Artist(_));
         // The cover's colour (or the accent until it is measured), under a veil: dark in the
         // dark look, light in the day look, so the text reads on any cover.
@@ -1517,13 +1524,13 @@ impl AppView {
             .map_or(p.accent, |l| l.vivid);
         let (from, to, edge) = if p.dark {
             (
-                hsla(tint.h, tint.s.min(0.55), 0.25, 1.),
-                hsla(tint.h, tint.s.min(0.4), 0.14, 1.),
-                white().opacity(0.1),
+                hsla(tint.h, tint.s.min(0.55), 0.24, 1.),
+                hsla(tint.h, tint.s.min(0.4), 0.15, 1.),
+                white().opacity(0.09),
             )
         } else {
             (
-                hsla(tint.h, tint.s.min(0.55), 0.85, 1.),
+                hsla(tint.h, tint.s.min(0.55), 0.86, 1.),
                 hsla(tint.h, tint.s.min(0.4), 0.93, 1.),
                 white().opacity(0.75),
             )
@@ -1533,21 +1540,17 @@ impl AppView {
         let buttons = div()
             .flex()
             .gap_2()
-            .pt(px(if wide { 14. } else { 10. }))
+            .pt(px(8.))
             .child(
-                Button::new("search-best-play")
-                    .primary()
-                    .icon(icon("play"))
-                    .label("Play")
+                self.pill("search-best-play", "play", "Play", true, true, cx)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.play_best(&play, false);
                     })),
             )
             .child(match best {
-                Best::Song(_) => Button::new("search-best-next")
-                    .icon(icon("queue"))
-                    .label("Play next")
+                Best::Song(_) => self
+                    .pill("search-best-next", "queue", "Play next", false, true, cx)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         if let Best::Song(t) = &second {
@@ -1555,9 +1558,8 @@ impl AppView {
                             this.play_next(vec![(**t).clone()]);
                         }
                     })),
-                _ => Button::new("search-best-shuffle")
-                    .icon(icon("shuffle"))
-                    .label("Shuffle")
+                _ => self
+                    .pill("search-best-shuffle", "shuffle", "Shuffle", false, true, cx)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.play_best(&second, true);
@@ -1570,71 +1572,63 @@ impl AppView {
             .flex_col()
             .child(
                 div()
-                    .text_size(px(10.5))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(p.accent)
-                    .child(format!("TOP RESULT · {kind}")),
+                    .text_size(px(11.5))
+                    .text_color(p.ink)
+                    .opacity(0.62)
+                    .child(format!("Top result · {kind}")),
             )
             .child(
                 div()
                     .w_full()
-                    .pt(px(2.))
                     .font_family(display_font())
-                    .text_size(px(if wide { 23. } else { 20. }))
-                    .line_height(px(if wide { 27. } else { 24. }))
+                    .text_size(px(18.))
+                    .line_height(px(23.))
                     .font_weight(FontWeight::EXTRA_BOLD)
                     .text_color(p.ink)
-                    .line_clamp(2)
+                    .truncate()
                     .child(lit(&name, words, p.accent)),
             )
             .child(
                 div()
                     .w_full()
-                    .pt(px(2.))
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_1()
                     .text_size(px(12.5))
                     .text_color(p.ink)
                     .opacity(0.78)
-                    .truncate()
-                    .child(detail),
+                    .children(mark)
+                    .child(div().min_w_0().truncate().child(detail)),
             )
             .child(buttons);
         let picture = div()
             .flex_shrink_0()
-            .rounded(if round { px(size) } else { px(10.) })
-            .shadow_lg()
+            .rounded(if round { px(size) } else { px(12.) })
+            .shadow_md()
             .child(picture);
         div()
             .id("search-best")
             .flex_shrink_0()
-            .rounded(px(22.))
+            .h(px(CARD_HIGH))
+            .p(px(CARD_PAD))
+            .flex()
+            .items_center()
+            .gap(px(14.))
+            .rounded(px(18.))
             .bg(linear_gradient(
-                180.,
+                90.,
                 linear_color_stop(from, 0.),
                 linear_color_stop(to, 1.),
             ))
             .border_1()
             .border_color(edge)
-            .shadow_lg()
+            .shadow_md()
             .cursor_pointer()
             .hover(|s| s.border_color(p.accent.opacity(0.45)))
-            .map(|el| {
-                if wide {
-                    el.w(px(CARD))
-                        .p(px(18.))
-                        .flex()
-                        .flex_col()
-                        .child(div().pb(px(14.)).child(picture))
-                        .child(words_col)
-                } else {
-                    el.w_full()
-                        .p(px(14.))
-                        .flex()
-                        .items_center()
-                        .gap(px(14.))
-                        .child(picture)
-                        .child(words_col)
-                }
-            })
+            .map(|el| if wide { el.w(px(CARD)) } else { el.w_full() })
+            .child(picture)
+            .child(words_col)
             .on_click(cx.listener(move |this, _, window, cx| match &open {
                 Best::Song(_) => this.play_best(&open, false),
                 Best::Album(a) => {
