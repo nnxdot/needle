@@ -848,18 +848,29 @@ pub fn cache_path(track: &Track) -> Result<PathBuf> {
     cache_path_in(&cache_dir()?, track)
 }
 
+/// The file name of a source song's stream: its id's hash, and the song's file type. A
+/// catalogue source's song (and a music video's sound) is always `.audio`: its type comes with
+/// its link, and the player then writes that type on the song for the chip (`note_format`), so
+/// a name made from it would change while the song downloads, and the stream would no longer
+/// be found (its shape, the whole file, the next play).
 fn file_name(track: &Track) -> Result<(String, String)> {
     let (plugin, id) = track.source().context("Not a streamed song")?;
-    let extension = Some(track.format.to_lowercase())
+    let extension = if crate::catalogue::is_catalogue_track(track) {
+        "audio".to_string()
+    } else {
+        named_type(track).unwrap_or_else(|| "audio".into())
+    };
+    Ok((plugin.to_string(), format!("{}.{extension}", hash_of(&id))))
+}
+
+fn hash_of(id: &str) -> String {
+    blake3::hash(id.as_bytes()).to_hex()[..32].to_string()
+}
+
+/// The song's own file type, as a file name's end.
+fn named_type(track: &Track) -> Option<String> {
+    Some(track.format.to_lowercase())
         .filter(|f| !f.is_empty() && f.chars().all(|c| c.is_ascii_alphanumeric()))
-        .unwrap_or_else(|| "audio".into());
-    Ok((
-        plugin.to_string(),
-        format!(
-            "{}.{extension}",
-            &blake3::hash(id.as_bytes()).to_hex()[..32]
-        ),
-    ))
 }
 
 pub(crate) fn cache_path_in(cache: &Path, track: &Track) -> Result<PathBuf> {
@@ -869,7 +880,21 @@ pub(crate) fn cache_path_in(cache: &Path, track: &Track) -> Result<PathBuf> {
 
 fn kept_path_in(cache: &Path, track: &Track) -> Result<PathBuf> {
     let (plugin, name) = file_name(track)?;
-    Ok(kept_dir(cache).join(plugin).join(name))
+    let path = kept_dir(cache).join(&plugin).join(name);
+    // Kept before catalogue songs were always `.audio`: under its type's name.
+    if !path.is_file()
+        && crate::catalogue::is_catalogue_track(track)
+        && let Some(extension) = named_type(track)
+        && let Some((_, id)) = track.source()
+    {
+        let old = kept_dir(cache)
+            .join(&plugin)
+            .join(format!("{}.{extension}", hash_of(&id)));
+        if old.is_file() {
+            return Ok(old);
+        }
+    }
+    Ok(path)
 }
 
 /// Whether the song's stream holds its player still: a reader waits for a part that has not

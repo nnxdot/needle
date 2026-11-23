@@ -56,27 +56,34 @@ class PartedDataSource(
     }
 
     override fun open(dataSpec: DataSpec): Long {
+        reading++
         spec = dataSpec
         failed = false
         at = dataSpec.position
         end = if (dataSpec.length != C.LENGTH_UNSET.toLong()) dataSpec.position + dataSpec.length else C.LENGTH_UNSET.toLong()
-        nextStart = at
+        // Parts on one grid of whole parts, shared by every read of this link: a reopen (the
+        // file's head, its index, the place to start) takes the parts already here or on their
+        // way, never asks the same bytes again.
+        nextStart = at / part * part
         queue.clear()
         current = null
-        // The first part at once: it says the file's whole length.
-        fill()
+        total = synchronized(shared) { totals[dataSpec.uri.toString()] } ?: C.LENGTH_UNSET.toLong()
+        // The first part alone: it says the file's whole length. Nothing more is asked until the
+        // reading goes on into the next part (a reopen for the file's head or index reads only a
+        // little and jumps: parts ahead of it were asked for nothing).
+        fill(1)
+        val firstStart = queue.firstOrNull()?.first ?: return 0
         val first = take() ?: return 0
         current = first
-        currentStart = at
+        currentStart = firstStart
         if (end == C.LENGTH_UNSET.toLong() && total != C.LENGTH_UNSET.toLong()) end = total
-        fill()
         return if (end == C.LENGTH_UNSET.toLong()) C.LENGTH_UNSET.toLong() else end - at
     }
 
-    /** Asks parts until [ahead] + 1 are on their way (or the end is reached). */
-    private fun fill() {
+    /** Asks parts until `most` are on their way (or the end is reached). */
+    private fun fill(most: Int = ahead + 1) {
         val dataSpec = spec ?: return
-        while (!failed && queue.size < ahead + 1) {
+        while (!failed && queue.size < most) {
             val limit = if (end != C.LENGTH_UNSET.toLong()) end else if (total != C.LENGTH_UNSET.toLong()) total else Long.MAX_VALUE
             if (nextStart >= limit) return
             // Before the length is known, only one part is out.
@@ -84,11 +91,63 @@ class PartedDataSource(
             val start = nextStart
             val length = minOf(part, limit - start)
             nextStart = start + length
-            queue.addLast(start to pool.submit<ByteArray> { readPart(dataSpec, start, length) })
+            queue.addLast(start to partOf(dataSpec, start, length, reading))
         }
     }
 
-    private fun readPart(dataSpec: DataSpec, start: Long, length: Long): ByteArray {
+    /** A part of this link: kept, on its way for another read, or asked now. */
+    private fun partOf(dataSpec: DataSpec, start: Long, length: Long, token: Long): Future<ByteArray> {
+        val key = "${dataSpec.uri}@$start"
+        synchronized(shared) {
+            shared[key]?.let { bytes -> return java.util.concurrent.CompletableFuture.completedFuture(bytes) }
+            onTheWay[key]?.let { return it }
+            val future = pool.submit<ByteArray> {
+                try {
+                    readPart(dataSpec, start, length, token).also { bytes ->
+                        // Only a whole part is kept (a short one is the file's end, kept too).
+                        synchronized(shared) { shared[key] = bytes }
+                    }
+                } finally {
+                    synchronized(shared) { onTheWay.remove(key) }
+                }
+            }
+            onTheWay[key] = future
+            return future
+        }
+    }
+
+    /** Grows at each open and close: a part of an older read stops trying. */
+    @Volatile
+    private var reading = 0L
+
+    /**
+     * One part, tried again until it comes (DESIGN part 18): a lost or stalled network waits
+     * about 1, 2, 4, 8 s, then every 15 s, and tries at once when the network is back or has
+     * changed. A refusal (401, 403, 404, 410, 416) is not tried again here: it goes up, and the
+     * engine asks the core for a fresh link and reads on from the same place.
+     */
+    private fun readPart(dataSpec: DataSpec, start: Long, length: Long, mine: Long): ByteArray {
+        var tries = 0
+        // A part is shared by every read of the link: it is tried for up to 3 minutes, whoever
+        // asked it first (part 18: at least 2 minutes), then its read fails and the engine reads
+        // again from the sound's place.
+        val until = android.os.SystemClock.elapsedRealtime() + 180_000
+        while (true) {
+            val seen = NetworkWatch.generation
+            try {
+                return readPartOnce(dataSpec, start, length)
+            } catch (e: IOException) {
+                val refused = (e as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode in setOf(401, 403, 404, 410, 416)
+                if (refused || e is java.io.InterruptedIOException || android.os.SystemClock.elapsedRealtime() > until) throw e
+                val wait = NetworkWatch.backoff(tries++)
+                PictureEngine.note("part at $start failed (${e.javaClass.simpleName}: ${e.message}); again in ${wait / 1000} s or when the network changes")
+                val woke = try { NetworkWatch.waitChange(seen, wait) } catch (_: InterruptedException) { throw java.io.InterruptedIOException() }
+                if (woke) PictureEngine.note("part at $start: the network changed, trying again now")
+            }
+        }
+    }
+
+    private fun readPartOnce(dataSpec: DataSpec, start: Long, length: Long): ByteArray {
         val source = upstream.createDataSource()
         try {
             val asked = dataSpec.buildUpon().setPosition(start).setLength(length).build()
@@ -96,7 +155,10 @@ class PartedDataSource(
             if (total == C.LENGTH_UNSET.toLong()) {
                 val heads = source.responseHeaders
                 synchronized(this) { if (headers.isEmpty()) headers = heads }
-                totalFrom(heads)?.let { synchronized(this) { if (total == C.LENGTH_UNSET.toLong()) total = it } }
+                totalFrom(heads)?.let {
+                    synchronized(this) { if (total == C.LENGTH_UNSET.toLong()) total = it }
+                    synchronized(shared) { totals[dataSpec.uri.toString()] = it }
+                }
             }
             val size = if (opened != C.LENGTH_UNSET.toLong()) minOf(opened, length) else length
             val out = java.io.ByteArrayOutputStream(size.toInt().coerceAtLeast(0))
@@ -119,7 +181,7 @@ class PartedDataSource(
             future.get()
         } catch (e: ExecutionException) {
             failed = true
-            queue.forEach { it.second.cancel(false) }
+            // Parts on their way are shared with other reads: left to finish.
             queue.clear()
             throw (e.cause as? IOException) ?: IOException(e.cause)
         } catch (e: InterruptedException) {
@@ -135,6 +197,8 @@ class PartedDataSource(
         while (bytes == null || at >= currentStart + bytes.size) {
             // A short part (the file's end, its length not known): nothing more.
             if (bytes != null && bytes.size.toLong() < part && total == C.LENGTH_UNSET.toLong()) return C.RESULT_END_OF_INPUT
+            // The reading goes on: now the parts ahead are asked.
+            if (queue.isEmpty()) fill()
             val nextAt = queue.firstOrNull()?.first ?: return C.RESULT_END_OF_INPUT
             val next = take() ?: return C.RESULT_END_OF_INPUT
             currentStart = nextAt
@@ -155,8 +219,9 @@ class PartedDataSource(
     override fun getResponseHeaders(): Map<String, List<String>> = headers
 
     override fun close() {
-        // Parts still on their way finish on their own (a bounded part, never a run of them).
-        queue.forEach { it.second.cancel(false) }
+        // Parts still on their way finish on their own (a bounded part, never a run of them);
+        // one that waits to try again stops.
+        reading++
         queue.clear()
         current = null
         spec = null
@@ -167,6 +232,13 @@ class PartedDataSource(
         const val PART = 1L shl 20
         /** Parts on their way beside the one read now (Windows: two readers ahead). */
         const val AHEAD = 2
+
+        /** Parts already read, by link and start (about 12 MB at most), and those on their way. */
+        private val shared = object : LinkedHashMap<String, ByteArray>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?) = size > 12
+        }
+        private val onTheWay = HashMap<String, Future<ByteArray>>()
+        private val totals = HashMap<String, Long>()
 
         /** The few threads the parts are read on. */
         private val pool = Executors.newFixedThreadPool(AHEAD + 1) { r -> Thread(r, "needle-picture-part").apply { isDaemon = true } }

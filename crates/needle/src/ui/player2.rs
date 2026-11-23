@@ -453,6 +453,16 @@ impl AppView {
                                         .children(sign.map(|s| s.flex_shrink_0())),
                                 )
                                 .child(match sung {
+                                    // The song waits for the network: one quiet line in its
+                                    // place (DESIGN part 18), gone when the song plays again.
+                                    _ if self.playback.waiting_for_network => div()
+                                        .id("now-network-line")
+                                        .max_w_full()
+                                        .text_size(px(11.5))
+                                        .text_color(p.ink_2)
+                                        .truncate()
+                                        .child(super::video_ui::NO_NETWORK)
+                                        .into_any_element(),
                                     Some(line) => super::motion::fade(
                                         div()
                                             .max_w_full()

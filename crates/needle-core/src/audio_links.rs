@@ -230,9 +230,11 @@ impl Worker {
     /// "Playing" with no item playing and none on its way, for more than 2 s: said once in the
     /// log, with what is known, so a report shows the cause (a moment between songs is no fault).
     pub(super) fn note_nothing_playing(&mut self) {
+        // A video's start held for its picture is on its way (see `video_run`).
         let idle = self.playing
             && self.queue.active.is_none()
             && self.loading.is_none()
+            && self.clock.hold.is_none()
             && self.outside.run.is_none()
             && self.switch.switching.is_none();
         if !idle {
@@ -747,5 +749,93 @@ mod tests {
         crate::network::change_for_tests();
         s.watch(|w| w.playing && w.queue.active.as_ref().is_some_and(|i| i.track.id == "n1"));
         assert!(!s.rig.state().waiting_for_network);
+    }
+
+    /// A catalogue song plays from a source's real kind of stream (a fragmented MP4 as the
+    /// service sends it: ftyp "dash", moov, sidx, then moof + mdat pairs; made up here), and
+    /// its song names no file type. The player writes the link's type on it for the chip
+    /// ("AAC"); its shape is still found: part of it while it downloads, all of it once whole
+    /// (the stream's file name does not change with the type). A music video's sound too.
+    #[test]
+    fn a_playing_streams_shape_is_found_after_its_type_is_known() {
+        let source = "links-shape-test";
+        crate::catalogue::describe_sources([crate::catalogue::ItemSource {
+            id: source.into(),
+            name: "Pretend Music".into(),
+            mark: None,
+            kind: crate::catalogue::SourceKind::Catalogue,
+        }]);
+        let mut data = crate::sources::link_tests::fragmented();
+        data[8..12].copy_from_slice(b"dash");
+        let mut how = Serve::new(data, "audio/mp4");
+        how.speed = Some(6 * 1024);
+        let (base, _) = serve(how);
+        let links = links_for(source, move |id, _| {
+            Ok(Link {
+                url: format!("{base}/{id}"),
+                format: Some("m4a".into()),
+                ..Default::default()
+            })
+        });
+        let cache = tempfile::tempdir().unwrap();
+        let folder = cache.path().to_path_buf();
+        let opened = folder.clone();
+        let mut rig = rig(
+            FakeOpener::with(&["Speakers"], Some("Speakers")),
+            Settings::default(),
+        );
+        let no_server = |_: &str, _: &str| -> Result<String> { bail!("not a server song") };
+        rig.worker.stream_opener = Some(Arc::new(move |track| {
+            crate::sources::open_with_links(track, &opened, &no_server, Some(&links))
+        }));
+        let mut track = catalogue_track(source, "shape", "");
+        track.duration = 8.;
+        rig.run(Command::PlayAt(
+            vec![QueueItem {
+                track: track.clone(),
+                reason: "test".into(),
+            }],
+            0,
+        ));
+        rig.until("the link's type on the song", |w| {
+            w.queue
+                .active
+                .as_ref()
+                .is_some_and(|i| i.track.format == "AAC")
+        });
+        let playing = rig.state().current.unwrap().track;
+        let library = rig.worker.library.clone();
+        let began = Instant::now();
+        let part = loop {
+            let shape =
+                library.part_shape(&playing, crate::sources::partial_copy_in(&folder, &playing));
+            if shape.known == Some(crate::waveform::ShapeKnown::Partly) {
+                break shape;
+            }
+            assert!(
+                began.elapsed() < Duration::from_secs(10),
+                "the shape of the stream that downloads is found"
+            );
+            rig.worker.tick().unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        assert!(part.until > 0. && part.waveform.loudness.iter().any(|&v| v > 0));
+        let whole = crate::sources::cache_path_in(&folder, &playing).unwrap();
+        rig.until("the whole stream", |_| whole.is_file());
+        let shape = library.streamed_waveform(&playing, Some(whole)).unwrap();
+        assert!(shape.loudness.iter().filter(|&&v| v > 0).count() > 200);
+        // A music video's sound: its file's name does not change with its type either.
+        let mut video = crate::catalogue::video_track(&crate::catalogue::CatalogueVideo {
+            source: crate::catalogue::ItemSource::plain(source),
+            id: "v-shape".into(),
+            title: "Video".into(),
+            ..Default::default()
+        });
+        let before = crate::sources::cache_path_in(&folder, &video).unwrap();
+        video.format = "AAC".into();
+        assert_eq!(
+            crate::sources::cache_path_in(&folder, &video).unwrap(),
+            before
+        );
     }
 }

@@ -541,7 +541,21 @@ impl AppView {
                                 this.big = false;
                                 cx.notify();
                             })),
-                    ),
+                    )
+                    // The song waits for the network: one quiet line under its name (DESIGN
+                    // part 18), gone when it plays again.
+                    .when(self.playback.waiting_for_network, |el| {
+                        el.child(
+                            div()
+                                .id("big-network-line")
+                                .mt_1()
+                                .min_w_0()
+                                .text_size(px(13.))
+                                .text_color(p.ink_2)
+                                .truncate()
+                                .child(super::video_ui::NO_NETWORK),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -1401,6 +1415,25 @@ impl AppView {
         // The player's rows.
         let looping = self.playback.loop_range.is_some();
         let speed = self.settings.tempo().speed;
+        // Video quality, while a video's picture shows and it offers more than one (DESIGN
+        // part 19): its choices open as the song's menu does its playlists.
+        if let Some(value) = self.quality_value()
+            && let Some(track) = track.clone()
+        {
+            body = body.child(
+                row(
+                    "big-more-quality",
+                    "video",
+                    "Video quality".into(),
+                    Some(value),
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.close_big_more();
+                    this.open_quality_menu(track.clone(), window.mouse_position(), cx);
+                })),
+            );
+        }
         body = body
             .child(
                 row(

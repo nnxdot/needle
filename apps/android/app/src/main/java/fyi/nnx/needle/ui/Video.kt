@@ -48,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
@@ -227,7 +228,9 @@ fun VideoStage(shape: StageShape, modifier: Modifier = Modifier, align: Alignmen
     LaunchedEffect(wholeOn) { if (reduce && shape == StageShape.Fill) { fade.snapTo(0.4f); fade.animateTo(1f, tween(150)) } }
     // The last frame kept (the player closed, the engine rested or went, the background), of
     // this picture only.
-    val kept = VideoShow.kept?.takeIf { (shown.url == null || it.url == shown.url) && shown.failure == null && isVideo }
+    // The same video with another link (a quality change, part 19; a fresh link) keeps it too.
+    val itemNow = playbackState.value?.current?.id
+    val kept = VideoShow.kept?.takeIf { (shown.url == null || it.url == shown.url || (it.item != null && it.item == itemNow)) && shown.failure == null && isVideo }
     // Paused where it was kept: that exact frame, over whatever the engine draws (A3).
     val keptHere = kept?.takeIf { paused && kotlin.math.abs(it.at - VideoClock.heard()) < 0.06 }
     val live = shown.url != null
@@ -243,6 +246,10 @@ fun VideoStage(shape: StageShape, modifier: Modifier = Modifier, align: Alignmen
         else if (maxWidth / roomH.coerceAtLeast(1.dp) > aspect) { h = roomH; w = roomH * aspect } else { w = maxWidth; h = maxWidth / aspect }
         val corner = if (shape == StageShape.Card) RoundedCornerShape(12.dp) else RectangleShape
         val place = placing(shape, w / h.coerceAtLeast(1.dp), aspect, whole)
+        // The drawn picture's shorter side in pixels, for the core's Auto quality (part 19).
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val lines = with(density) { minOf(w.toPx() * place.sx, h.toPx() * place.sy) }.toInt()
+        LaunchedEffect(lines, shape) { VideoShow.pictureView(lines, shape == StageShape.Full) }
         // The melt, on the pictures Compose draws (the texture has its own), and their scale.
         val melts = shape == StageShape.Edge || shape == StageShape.Fill
         val pictures = Modifier
@@ -460,7 +467,9 @@ fun VideoGlow(modifier: Modifier = Modifier) {
         }
     }
     androidx.compose.animation.Crossfade(frame, modifier.fillMaxSize(), animationSpec = tween(if (reduce) 0 else 1000), label = "video glow") { shown ->
-        if (shown != null) Box(Modifier.fillMaxSize()) {
+        // Clipped to the player (the fold held as a book: the zoomed glow ran over the hinge and
+        // the library beside it).
+        if (shown != null) Box(Modifier.fillMaxSize().clipToBounds()) {
             Image(
                 shown,
                 contentDescription = null,

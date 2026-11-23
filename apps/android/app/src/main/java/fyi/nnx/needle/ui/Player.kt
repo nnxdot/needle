@@ -26,6 +26,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import kotlinx.coroutines.launch
 import dev.chrisbanes.haze.hazeSource
@@ -77,6 +78,8 @@ import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Extension
@@ -540,7 +543,11 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
             errorSeen = errorNow
         } else if (errorNow == null) errorSeen = null
     }
-    val stopped = errorNow?.takeIf { it != errorSeen || playbackState.value?.playing != true }
+    // DESIGN part 18, point 5: while the sound waits for the network (the core's
+    // `waiting_for_network`), one quiet line; it goes when the sound goes on.
+    val noConnection by remember { derivedStateOf { playbackState.value?.waitingForNetwork == true } }
+    val stopped = (if (noConnection) "No connection. Needle tries again when it is back." else null)
+        ?: errorNow?.takeIf { it != errorSeen || playbackState.value?.playing != true }
     LaunchedEffect(stopped) { stopped?.let { fyi.nnx.needle.video.PictureEngine.note("line shows: $it") } }
     // A music video (DESIGN part 11): its picture shows in the Video look, chosen by itself while
     // it plays (the look setting never changes), unless the listener chose another look for it;
@@ -679,6 +686,9 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
     // Let go short of closing, the player springs back up.
     // Read only where it is drawn (graphicsLayer): the player is not redrawn at each move.
     val shown = remember { androidx.compose.animation.core.Animatable(0f) }
+    val playerTop = remember { floatArrayOf(0f) }
+    // How far the cover's room starts under the player's top, as laid out (px; -1: not yet).
+    var slotTopPx by remember { mutableFloatStateOf(-1f) }
     var tall by remember { mutableFloatStateOf(1f) }
     val closer = androidx.compose.runtime.rememberCoroutineScope()
     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -742,6 +752,12 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
             .fillMaxSize()
             .onSizeChanged { tall = it.height.toFloat().coerceAtLeast(1f) }
             .graphicsLayer { translationY = if (dragging) pulled(pull) else shown.value }
+            // Where the player's top is on the screen (for the video's room: measured, not
+            // reckoned from the status bar, which a fold's right pane may not report).
+            .onGloballyPositioned { playerTop[0] = it.positionInWindow().y }
+            // Nothing of the player is drawn outside its own room (a fold held as a book: the
+            // backdrop and the glow stopped at the hinge, never over the library).
+            .clipToBounds()
             .clickable(enabled = false) {}
             .pointerInput(Unit) {
                 detectFlick(
@@ -1027,6 +1043,8 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                 var partsH by remember { androidx.compose.runtime.mutableIntStateOf(0) }
                 var headH by remember { androidx.compose.runtime.mutableIntStateOf(0) }
                 val videoHere = stageOn && panel == Panel.Cover
+                // The room's real top (the round buttons' row may differ from the reckoning).
+                val slotTop = if (slotTopPx >= 0f) with(density) { slotTopPx.toDp() } else slotTop
                 BoxWithConstraints(modifier.padding(horizontal = 24.dp)) {
                     val room = maxHeight - with(density) { (partsH + headH).toDp() }
                     // The frame across the whole area, and the part of it under the round buttons.
@@ -1059,6 +1077,10 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                                 Modifier
                                     .fillMaxSize()
                                     .then(if (measure) Modifier.onGloballyPositioned { roomFoot = it.positionInParent().y + it.size.height } else Modifier)
+                                    .onGloballyPositioned {
+                                        val top = it.positionInWindow().y - playerTop[0]
+                                        if (kotlin.math.abs(top - slotTopPx) > 0.5f) slotTopPx = top
+                                    }
                                     .then(
                                         if (edge) Modifier.layout { m, c ->
                                             // Edge to edge: from the player's top, across the area.
@@ -2145,6 +2167,9 @@ private fun PlayerMoreSheet(
         MoreRow({ Text("A-B", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }, "A-B loop", loopText, rest = restNote(Tool.AbLoop)) { act(work = onLoop) }
         if (mine) MoreRow({ Icon(Icons.Rounded.Speed, contentDescription = null) }, "Speed and pitch", speed, rest = restNote(Tool.Speed)) { act(then = true) { Ui.sheet.value = Sheet.SpeedPitch } }
         MoreRow({ Icon(Icons.Rounded.Fullscreen, contentDescription = null) }, "Full screen") { act(work = onFull) }
+        // DESIGN part 19: the video's quality, only while its picture shows and it offers two
+        // heights or more (a TV plays a video as its sound: no row there).
+        if (videoOffered) VideoQualityRows { act(work = it) }
         // Nothing is lost: where the pill of tools is not on the screen, its rows stay here.
         if (!tools) {
             MoreRow({ Icon(Icons.Rounded.Bedtime, contentDescription = null) }, "Sleep timer", sleepText) { act(then = true, work = onSleep) }
@@ -2167,6 +2192,54 @@ private fun PlayerMoreSheet(
                 songPart()
                 playerPart(16.dp)
                 rarePart()
+            }
+        }
+    }
+}
+
+/**
+ * "Video quality" (DESIGN part 19, QUALITY-APPS.md): the row with its value, and under it, once
+ * pressed, the choices: Auto first, then each height largest first, the chosen one marked; after a
+ * divider the switch "Low data mode". A choice is taken and the menu closes (`close`); the switch
+ * leaves the list open. The words are the same on every app.
+ */
+@Composable
+private fun VideoQualityRows(close: (() -> Unit) -> Unit) {
+    var quality by remember { mutableStateOf(runCatching { core.videoQuality() }.getOrNull()) }
+    // The height that plays can change while the menu is open (Auto steps down): read it again.
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(1000)
+            quality = runCatching { core.videoQuality() }.getOrNull()
+        }
+    }
+    val q = quality ?: return
+    if (q.heights.size < 2) return
+    var open by remember { mutableStateOf(false) }
+    val value = when {
+        q.choice != 0u -> "${q.choice}p"
+        q.lowDataLimits -> "Auto · ${if (q.playingHeight > 0u) q.playingHeight else 480u}p · Low data"
+        q.playingHeight > 0u -> "Auto · ${q.playingHeight}p"
+        else -> "Auto"
+    }
+    MoreRow({ Icon(Icons.Rounded.HighQuality, contentDescription = null) }, "Video quality", value) { open = !open }
+    androidx.compose.animation.AnimatedVisibility(open) {
+        Column(Modifier.padding(start = 12.dp)) {
+            val choose: (UInt) -> Unit = { height ->
+                close {
+                    fyi.nnx.needle.video.PictureEngine.note("video quality set to ${if (height == 0u) "Auto" else "${height}p"}")
+                    runCatching { core.setVideoQuality(height) }
+                }
+            }
+            val mark: @Composable (Boolean) -> Unit = { on ->
+                if (on) Icon(Icons.Rounded.Check, contentDescription = "Chosen", tint = MaterialTheme.colorScheme.primary) else Spacer(Modifier.size(24.dp))
+            }
+            MoreRow({ mark(q.choice == 0u) }, "Auto") { choose(0u) }
+            q.heights.forEach { h -> MoreRow({ mark(q.choice == h) }, "${h}p") { choose(h) } }
+            Box(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 2.dp).height(1.dp).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.13f)))
+            SwitchRow("Low data mode", "Smaller video pictures, to use less data.", q.lowData) { on ->
+                runCatching { core.setLowDataMode(on) }
+                quality = runCatching { core.videoQuality() }.getOrNull()
             }
         }
     }

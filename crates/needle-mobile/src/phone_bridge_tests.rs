@@ -896,6 +896,43 @@ fn the_verified_flag_reaches_the_apps() {
     assert_eq!(words.text, needle_core::plugins::UNVERIFIED_TEXT);
 }
 
+/// The video quality calls (DESIGN part 19): the choice and Low data mode are kept in the
+/// library (read again when the app starts), and read back wait-free; with no video playing
+/// there is nothing to choose.
+#[test]
+fn the_video_quality_is_kept_for_the_device() {
+    let (here, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let needle = needle(&here);
+    needle.set_video_quality(720).unwrap();
+    needle.set_low_data_mode(true).unwrap();
+    needle.picture_view(1080, false, 2_000_000);
+    needle.picture_stalled();
+    let now = needle.video_quality();
+    assert_eq!((now.choice, now.low_data), (720, true));
+    assert!(
+        now.heights.is_empty() && now.playing_height == 0,
+        "nothing plays"
+    );
+    drop(needle);
+    // Another library starts at Auto, Low data mode off; this one keeps its choice.
+    let fresh = self::needle(&other).video_quality();
+    assert_eq!((fresh.choice, fresh.low_data), (0, false));
+    // Written to the library beside the change (a busy library never holds it back): reopened
+    // once it is there.
+    let began = Instant::now();
+    let again = loop {
+        let again = self::needle(&here).video_quality();
+        if (again.choice, again.low_data) == (720, true) || began.elapsed() > Duration::from_secs(5)
+        {
+            break again;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!((again.choice, again.low_data), (720, true));
+    self::needle(&here).set_video_quality(0).unwrap();
+    self::needle(&here).set_low_data_mode(false).unwrap();
+}
+
 /// A video's picture after network changes (DESIGN part 18): a request that cannot reach the
 /// source (the network is not back yet) counts nothing; each refusal after a change gets a
 /// fresh link, more than once for one video; two fresh links refused at once in a row, on the

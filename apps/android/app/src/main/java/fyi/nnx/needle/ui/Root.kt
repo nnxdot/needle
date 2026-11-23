@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -579,6 +580,17 @@ fun NeedleRoot() {
                     androidx.compose.runtime.snapshotFlow { motion.isIdle }.collect { idle ->
                         if (idle) fyi.nnx.needle.video.VideoShow.settled()
                     }
+                }
+                // Held as a book: the room at the hinge has one steady fill (the library's), in
+                // every frame, whatever the player shows.
+                if (book && hinge != null && hinge.right > hinge.left) {
+                    Box(
+                        Modifier
+                            .offset(x = hinge.left)
+                            .width(hinge.right - hinge.left)
+                            .fillMaxHeight()
+                            .background(MaterialTheme.colorScheme.background),
+                    )
                 }
                 AnimatedVisibility(
                     visibleState = motion,

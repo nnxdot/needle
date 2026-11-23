@@ -220,6 +220,15 @@ impl Worker {
         std::thread::spawn(move || {
             let started = Instant::now();
             let outcome = match crate::plugins::first_in_line(|| finder(&source, &id)) {
+                // The source could not look for the video now: a failed request (tried again),
+                // not an answer of "no video".
+                Some(song) if song.video_id.is_empty() && song.video_checked == Some(false) => {
+                    crate::logfile::info(format!(
+                        "Pair of {source}:{id}: the source could not look now ({} ms)",
+                        started.elapsed().as_millis()
+                    ));
+                    Outcome::Failed(library_id)
+                }
                 Some(song) => {
                     let mut ids = ids_of(&song);
                     // Answered: a song with no video is not asked again for a while.
@@ -641,6 +650,77 @@ mod tests {
         s.rig.until("tried again at the next start", |_| {
             asked.load(Ordering::SeqCst) == 5
         });
+    }
+
+    /// What the source says of its looking (`video_checked`): "looked, no video" is kept;
+    /// (Song numbers of its own: other tests put theirs in the list of songs seen lately.)
+    /// "could not look" is a failed request, tried again until it looks; not said is as before
+    /// (kept).
+    #[test]
+    fn a_source_that_could_not_look_is_asked_again() {
+        let answer = |checked: Option<bool>| {
+            move |id: &str, n: usize| {
+                let mut found = song(id.trim_start_matches('s'), false);
+                found.video_checked = checked;
+                // Could not look, two times; then it looks and finds the video.
+                if checked == Some(false) && n >= 3 {
+                    found = song(id.trim_start_matches('s'), true);
+                    found.video_checked = Some(true);
+                }
+                Some(found)
+            }
+        };
+        let kept = |s: &super::super::video_run::tests::Setup, id: &str| {
+            s.rig
+                .worker
+                .library
+                .track(id)
+                .ok()
+                .flatten()
+                .and_then(|t| t.catalogue)
+                .is_some_and(|c| c.looked_up)
+        };
+        // Looked, no video: kept, not asked again.
+        let mut s = setup();
+        let asked = counting(&mut s, answer(Some(true)));
+        let looked = unpaired("170");
+        s.rig.worker.library.upsert(&looked).unwrap();
+        play(&mut s, looked.clone());
+        let id = looked.id.clone();
+        let until = Instant::now() + Duration::from_secs(5);
+        while !kept(&s, &id) {
+            assert!(Instant::now() < until, "kept as no video");
+            s.rig.worker.tick().unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        tick_for(&mut s, Duration::from_millis(400));
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        // Could not look: asked again (not kept), until it looks and finds the video.
+        drop(s);
+        let mut s = setup();
+        let asked = counting(&mut s, answer(Some(false)));
+        let unsure = unpaired("171");
+        s.rig.worker.library.upsert(&unsure).unwrap();
+        play(&mut s, unsure.clone());
+        s.rig.until("the pair after it could look", has_pair);
+        assert_eq!(asked.load(Ordering::SeqCst), 3);
+        assert_eq!(row_of(&s, &unsure.id).catalogue.unwrap().video_id, "v171");
+        // Not said (an older plugin, another source): as before, kept.
+        drop(s);
+        let mut s = setup();
+        let asked = counting(&mut s, answer(None));
+        let older = unpaired("172");
+        s.rig.worker.library.upsert(&older).unwrap();
+        play(&mut s, older.clone());
+        let id = older.id.clone();
+        let until = Instant::now() + Duration::from_secs(5);
+        while !kept(&s, &id) {
+            assert!(Instant::now() < until, "kept as before");
+            s.rig.worker.tick().unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        tick_for(&mut s, Duration::from_millis(400));
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
     }
 
     /// "No video" is an answer: not asked again while fresh (ticks, plays, a restart); asked
@@ -1142,5 +1222,108 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A catalogue video whose stream is already here (it played before, as after a restart)
+    /// opens at once, and its sound waits at its start for its picture (an app that shows
+    /// pictures): it starts, and plays; the item is never dropped and the old one never comes
+    /// back. Played again after a restart with it paused in the kept session: it plays again
+    /// (from its start: a press of an item is a new play of it). Its song after it: plays too.
+    #[test]
+    fn a_video_already_here_plays_again_after_a_restart() {
+        let _shape = crate::video::shape_lock();
+        crate::video::set_shape(crate::video::Shape::Apart);
+        crate::video::set_hold_for_picture(true);
+        let source = "replay-here-test";
+        crate::catalogue::describe_sources([crate::catalogue::ItemSource {
+            id: source.into(),
+            name: "Pretend Music".into(),
+            mark: None,
+            kind: crate::catalogue::SourceKind::Catalogue,
+        }]);
+        let cache = tempfile::tempdir().unwrap();
+        crate::sources::set_cache_dir(cache.path().join("stream-cache"));
+        crate::sources::set_resolver(|_: &str, _: &str| -> Result<String> {
+            anyhow::bail!("not asked: the streams are here")
+        });
+        let video = QueueItem {
+            track: catalogue::video_track(&CatalogueVideo {
+                source: catalogue::ItemSource {
+                    id: source.into(),
+                    name: "Pretend Music".into(),
+                    mark: None,
+                    kind: catalogue::SourceKind::Catalogue,
+                },
+                id: "lemonade".into(),
+                title: "Video".into(),
+                duration: 120.,
+                ..Default::default()
+            }),
+            reason: "From a music source".into(),
+        };
+        let mut song = catalogue::song_track(&CatalogueSong {
+            source: catalogue::ItemSource {
+                id: source.into(),
+                name: "Pretend Music".into(),
+                mark: None,
+                kind: catalogue::SourceKind::Catalogue,
+            },
+            ..song("lemonade", true)
+        });
+        song.duration = 120.;
+        let song = QueueItem {
+            track: song,
+            reason: "Songs".into(),
+        };
+        // Both streams are here (kept from an earlier play).
+        for item in [&video, &song] {
+            let file = crate::sources::cache_path(&item.track).unwrap();
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, super::super::video_run::tests::wav(120)).unwrap();
+        }
+        let mut s = setup();
+        let plays = |s: &mut super::super::video_run::tests::Setup, item: &QueueItem| {
+            s.rig.run(Command::PlayAt(vec![item.clone()], 0));
+            let id = item.track.id.clone();
+            s.rig.until("it plays", |w| {
+                w.playing
+                    && w.queue.active.as_ref().is_some_and(|i| i.track.id == id)
+                    && w.position() > 1.
+            });
+            // Never dropped: it goes on.
+            tick_for(s, Duration::from_millis(2500));
+            let state = s.rig.state();
+            assert_eq!(state.current.map(|c| c.track.id), Some(id), "still it");
+            assert!(state.playing);
+        };
+        plays(&mut s, &video);
+        // Paused, the app stops, and starts again with the kept session.
+        s.rig.run(Command::Toggle);
+        assert!(!s.rig.worker.handle(Command::Shutdown).unwrap());
+        let restart = |s: &mut super::super::video_run::tests::Setup| {
+            let library = s.rig.worker.library.clone();
+            let opener = s.rig.worker.stream_opener.clone();
+            let mut again = Worker::new(
+                library,
+                Arc::new(Mutex::new(PlaybackState::default())),
+                Settings::default(),
+                Box::new(super::super::tests::FakeOpener::with(
+                    &["Speakers"],
+                    Some("Speakers"),
+                )),
+            );
+            again.stream_opener = opener;
+            s.rig.worker = again;
+        };
+        restart(&mut s);
+        assert!(!s.rig.worker.playing);
+        plays(&mut s, &video);
+        // Its song, after another restart with the video paused.
+        s.rig.run(Command::Toggle);
+        assert!(!s.rig.worker.handle(Command::Shutdown).unwrap());
+        restart(&mut s);
+        plays(&mut s, &song);
+        crate::video::set_hold_for_picture(false);
+        crate::video::set_shape(crate::video::Shape::None);
     }
 }

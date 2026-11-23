@@ -71,6 +71,48 @@ const TAIL_ROOM: usize = 128 * 1024;
 const AHEAD_READERS: usize = 2;
 /// Requests for picture parts since the app started (for the test run's count).
 pub static REQUESTS: AtomicU64 = AtomicU64::new(0);
+/// The speed the picture's parts came at, bytes a second (0: not measured yet), smoothed over
+/// the last parts: for Auto's pick (DESIGN part 19, `video_quality::set_view`).
+static SPEED: AtomicU64 = AtomicU64::new(0);
+/// Answers smaller than this say more of the server's wait than of the line: not measured.
+const MEASURED_FROM: usize = 256 * 1024;
+
+/// The measured speed of the picture's parts, bytes a second (0: not measured yet).
+pub fn measured_speed() -> u64 {
+    SPEED.load(Ordering::Relaxed)
+}
+
+fn measure(bytes: usize, took: Duration) {
+    if bytes < MEASURED_FROM || took.is_zero() {
+        return;
+    }
+    let now = (bytes as f64 / took.as_secs_f64()) as u64;
+    let before = SPEED.load(Ordering::Relaxed);
+    SPEED.store(
+        if before == 0 {
+            now
+        } else {
+            (before * 3 + now) / 4
+        },
+        Ordering::Relaxed,
+    );
+}
+
+/// A picture's height as its choice names it (a standing video counts its shorter side; the
+/// core's own rule), 0 when the link does not say.
+pub fn lines_of(link: &PictureLink) -> u32 {
+    if link.width > 0 && link.height > 0 {
+        link.width.min(link.height)
+    } else {
+        link.height
+    }
+}
+
+/// The key a picture's parts are kept under: the video and its height (another height of the
+/// same video is another file, DESIGN part 19).
+pub fn parts_key(id: &str, link: &PictureLink) -> String {
+    format!("{id}#{}", lines_of(link))
+}
 /// Parts read ahead of the one Media Foundation asks for.
 const AHEAD: u64 = 1;
 /// Decoded frames waiting for their time.
@@ -380,9 +422,9 @@ fn network_turn() -> u64 {
     *NETWORK_TURN.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Windows tells of each change of a network interface, from the first picture on (for the
-/// app's life).
-fn watch_network() {
+/// Windows tells of each change of a network interface, from the app's start (for its life);
+/// after each change the core is told the network's cost (`tell_core`).
+pub(super) fn watch_network() {
     use windows::Win32::{
         Foundation::HANDLE,
         NetworkManagement::IpHelper::{
@@ -410,7 +452,65 @@ fn watch_network() {
                 done.0
             ));
         }
+        tell_core();
     });
+}
+
+/// After a change of network (or a part that came after a failure, or Play while there is
+/// none): once the changes settle and a network is there, the core is told its cost
+/// (`network::set_metered`, said at each change); a song waiting for the network then tries
+/// again at once (DESIGN part 18).
+fn tell_core() {
+    let _ = std::thread::Builder::new()
+        .name("network-change".into())
+        .spawn(|| {
+            let mut seen = network_turn();
+            loop {
+                {
+                    let mut turn = NETWORK_TURN.lock().unwrap_or_else(|e| e.into_inner());
+                    while *turn == seen {
+                        turn = NETWORK_TURNED.wait(turn).unwrap_or_else(|e| e.into_inner());
+                    }
+                    seen = *turn;
+                }
+                // One change of network brings several: wait until they stop (4 s at most).
+                let began = Instant::now();
+                loop {
+                    std::thread::sleep(Duration::from_millis(700));
+                    let now = network_turn();
+                    let settled = now == seen || began.elapsed() > Duration::from_secs(4);
+                    seen = now;
+                    if settled {
+                        break;
+                    }
+                }
+                // A network that has just come up may not reach the internet yet: asked again
+                // for a few seconds; none at all, nothing is said (the next change tells).
+                for _ in 0..5 {
+                    if let Some(on) = metered_now() {
+                        needle_core::network::set_metered(on);
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+            }
+        });
+}
+
+/// The cost of the connection to the internet now, as Windows sees it (as the core asks it):
+/// `None` when there is no connection to the internet.
+fn metered_now() -> Option<bool> {
+    use windows::Networking::Connectivity::{NetworkCostType, NetworkInformation};
+    let profile = NetworkInformation::GetInternetConnectionProfile().ok()?;
+    let cost = profile.GetConnectionCost().ok()?;
+    let kind = cost.NetworkCostType().ok()?;
+    let costly = kind == NetworkCostType::Fixed || kind == NetworkCostType::Variable;
+    Some(
+        costly
+            || cost.Roaming().unwrap_or(false)
+            || cost.OverDataLimit().unwrap_or(false)
+            || cost.ApproachingDataLimit().unwrap_or(false),
+    )
 }
 
 /// Test runs wait this many times less.
@@ -905,6 +1005,9 @@ impl Ranged {
                 answer.len() as u64,
                 asked_at,
             );
+            if !broke {
+                measure(answer.len(), asked_at.elapsed());
+            }
             needle_core::request_cap::note(&format!(
                 "   picture answer: type {kind}, content-range total {}",
                 total.map_or("none".to_string(), |t| t.to_string())

@@ -40,6 +40,9 @@ const EARLY: f64 = 0.008;
 /// Seconds behind the sound at which the picture jumps ahead instead.
 #[cfg(windows)]
 const CATCH_UP: f64 = 0.6;
+/// No new frame for this long while the sound's clock goes on: the picture stalled.
+#[cfg(windows)]
+const STALL_AFTER: f64 = 0.5;
 
 /// Each video's wide picture link, by its source and id, as the source gave it: a video built
 /// by the switch from its song carries none.
@@ -259,6 +262,10 @@ fn heard() -> f64 {
     clock.at(video::host_now_ns()) - clock.output_latency
 }
 
+/// What the player says while the song or the picture waits for the network (DESIGN part 18;
+/// the core's words).
+pub(super) const NO_NETWORK: &str = "No connection. Needle tries again when it is back.";
+
 /// A playing video's state in the window.
 #[derive(Default)]
 pub struct VideoState {
@@ -284,6 +291,17 @@ pub struct VideoState {
     /// Whether it played at the last poll (Play while there is no network tries again at once).
     #[cfg(windows)]
     was_playing: bool,
+    /// The height of the picture the decoder reads (the core's pick, DESIGN part 19).
+    #[cfg(windows)]
+    engine_lines: u32,
+    /// What the core was last told of the drawn picture: its lines, full screen, the speed.
+    #[cfg(windows)]
+    told_view: (u32, bool, u64),
+    /// The time and seek of the frame shown, and whether a stall was told for this wait.
+    #[cfg(windows)]
+    shown_at: Option<(f64, u64)>,
+    #[cfg(windows)]
+    stalling: bool,
     /// The test dump (debug builds, `NEEDLE_VIDEO_DUMP`).
     #[cfg(all(debug_assertions, windows))]
     dump: Option<Dump>,
@@ -602,7 +620,7 @@ impl AppView {
                 }
                 self.video.glow_at = None;
             }
-            if let Some(track) = want
+            if let Some(track) = want.clone()
                 && let Some(link) = video::picture_for(&track)
             {
                 let refresh = self.picture_refresh(&track);
@@ -616,7 +634,9 @@ impl AppView {
                 if self.video.told_ready.as_deref() != Some(track.id.as_str()) {
                     video::set_picture_state(&track.id, false);
                 }
-                let engine = Engine::start(link, refresh, at, seek, track.id.clone());
+                self.video.engine_lines = super::video_engine::lines_of(&link);
+                let key = super::video_engine::parts_key(&track.id, &link);
+                let engine = Engine::start(link, refresh, at, seek, key);
                 self.video.frames_shown = 0;
                 self.video.offline = None;
                 *SEEKER.lock().unwrap_or_else(|e| e.into_inner()) = Some(engine.seeker());
@@ -624,6 +644,41 @@ impl AppView {
                 #[cfg(debug_assertions)]
                 self.dump_line(format!("start id={} at={at:.3}", track.id));
             }
+        }
+        // The core picked another picture of the same video (a choice, Low data mode, a new
+        // full-screen state, two stalls; DESIGN part 19): the decoder reads the new one from
+        // the sound's second, as with a fresh link. The last frame and the glow stand in, the
+        // sound does not wait, and nothing else moves.
+        if let Some(track) = want.as_ref()
+            && self.playback.switch == SwitchState::None
+            && self
+                .video
+                .engine
+                .as_ref()
+                .is_some_and(|(id, _)| *id == track.id)
+            && let Some(link) = video::picture_for(track)
+            && super::video_engine::lines_of(&link) != self.video.engine_lines
+        {
+            let lines = super::video_engine::lines_of(&link);
+            #[cfg(debug_assertions)]
+            self.dump_line(format!(
+                "quality {} -> {lines} at={:.3}",
+                self.video.engine_lines,
+                heard()
+            ));
+            self.video.engine_lines = lines;
+            self.video.link_size =
+                Some((link.width, link.height)).filter(|(w, h)| *w > 0 && *h > 0);
+            let refresh = self.picture_refresh(track);
+            let seek = SEEKS.load(Ordering::SeqCst);
+            // A little ahead while it plays: its first frame comes about when its time does.
+            let at = heard().max(0.) + if self.playback.playing { 0.5 } else { 0. };
+            let key = super::video_engine::parts_key(&track.id, &link);
+            let engine = Engine::start(link, refresh, at, seek, key);
+            self.video.pending.clear();
+            self.video.frames_shown = 0;
+            *SEEKER.lock().unwrap_or_else(|e| e.into_inner()) = Some(engine.seeker());
+            self.video.engine = Some((track.id.clone(), engine));
         }
         let Some((id, engine)) = &self.video.engine else {
             return;
@@ -797,6 +852,27 @@ impl AppView {
             {
                 self.take_glow(glow);
             }
+            // A stall (DESIGN part 19): the sound's clock went on, and the picture had no frame
+            // for it (not while it opens, after a seek, or in a switch). Told once for one wait.
+            if let Some(frame) = chosen.as_ref() {
+                self.video.shown_at = Some((frame.pts, frame.generation));
+            }
+            let late = self.playback.playing
+                && self.playback.switch == SwitchState::None
+                && self.video.frames_shown > 0
+                && self.video.pending.is_empty()
+                && self
+                    .video
+                    .shown_at
+                    .is_some_and(|(pts, generation)| generation == seek && now - pts > STALL_AFTER);
+            if late && !self.video.stalling {
+                self.video.stalling = true;
+                needle_core::video_quality::stalled();
+                #[cfg(debug_assertions)]
+                self.dump_line(format!("stalled at={now:.3}"));
+            } else if !late && chosen.is_some() {
+                self.video.stalling = false;
+            }
             if let Some(frame) = chosen {
                 self.video.frames_shown += 1;
                 #[cfg(debug_assertions)]
@@ -852,10 +928,12 @@ impl AppView {
                 .filter(|(id, _)| *id == t.id)
                 .map(|(_, line)| line.clone())
                 // No network for long (DESIGN part 18, point 5): the frame stays, these words
-                // under it, and the picture comes back by itself.
+                // under it, and the picture comes back by itself (once: when the sound waits
+                // too, the line is under the song's name).
                 .or_else(|| {
-                    (self.video.offline.as_deref() == Some(t.id.as_str()))
-                        .then(|| "No connection. Needle tries again when it is back.".to_string())
+                    (self.video.offline.as_deref() == Some(t.id.as_str())
+                        && !self.playback.waiting_for_network)
+                        .then(|| NO_NETWORK.to_string())
                 })
         });
         // The fade into the video begins with its first frame of the core's place (until then
@@ -882,17 +960,30 @@ impl AppView {
         }
         let (vw, vh) = self.video.size.or(self.video.link_size).unwrap_or((16, 9));
         let aspect = vw as f32 / vh.max(1) as f32;
-        let room_h = if failure.is_some() {
-            room_h - 40.
-        } else {
-            room_h
-        };
+        let failure_room = failure.is_some();
+        let room_h = if failure_room { room_h - 40. } else { room_h };
         // The whole frame in its own shape, as large as the room lets it be.
         let (w, h) = if room_w / room_h > aspect {
             (room_h * aspect, room_h)
         } else {
             (room_w, room_w / aspect)
         };
+        // What the core's Auto needs (DESIGN part 19): the drawn picture's shorter side in the
+        // screen's pixels, full screen, and the measured speed; said when one of them changes.
+        #[cfg(windows)]
+        {
+            let view = (
+                (w.min(h) * window.scale_factor()).round() as u32,
+                self.immersive,
+                super::video_engine::measured_speed(),
+            );
+            let (lines, full, speed) = self.video.told_view;
+            let speed_moved = (speed == 0 && view.2 > 0) || view.2.abs_diff(speed) * 4 > speed;
+            if view.0 != lines || view.1 != full || speed_moved {
+                self.video.told_view = view;
+                needle_core::video_quality::set_view(view.0, view.1, view.2);
+            }
+        }
         #[cfg(all(debug_assertions, windows))]
         if let Some(f) = &fade {
             self.dump_line(format!(
@@ -1017,6 +1108,60 @@ impl AppView {
             .child(stage)
             .children(failure.map(|line| div().text_size(px(13.)).text_color(p.ink_2).child(line)))
             .into_any_element()
+    }
+
+    /// The More row "Video quality": its value while a video's picture shows and the video offers
+    /// more than one picture (DESIGN part 19; none where a video plays as its sound).
+    pub(super) fn quality_value(&self) -> Option<String> {
+        use needle_core::video_quality as quality;
+        if !offered() || !self.video_look() {
+            return None;
+        }
+        let track = self.playing_video()?;
+        if quality::heights(track).len() < 2 {
+            return None;
+        }
+        let playing = quality::playing_height(track);
+        Some(match quality::choice() {
+            quality::AUTO if playing > 0 && quality::low_data_limits(track) => {
+                format!("Auto · {playing}p · Low data")
+            }
+            quality::AUTO if playing > 0 => format!("Auto · {playing}p"),
+            quality::AUTO => "Auto".into(),
+            // A height the video lacks plays the nearest below it: what plays is said.
+            chosen => format!("{}p", if playing > 0 { playing } else { chosen }),
+        })
+    }
+
+    /// The choices of "Video quality": Auto, then each height the video offers (the chosen one
+    /// marked), and after a divider the switch "Low data mode" (it keeps the list open).
+    pub(super) fn quality_entries(&self, track: &Track) -> Vec<super::menus::Entry> {
+        use super::menus::Entry;
+        use needle_core::video_quality as quality;
+        let heights = quality::heights(track);
+        let choice = quality::choice();
+        // A chosen height the video lacks: the one that plays for it is marked.
+        let marked = if choice == quality::AUTO || heights.contains(&choice) {
+            choice
+        } else {
+            quality::playing_height(track)
+        };
+        let choose = |height: u32, label: String| {
+            Entry::item(
+                if marked == height { "check" } else { "blank" },
+                label,
+                None,
+                move |this: &mut AppView, _, _| {
+                    if let Err(error) = quality::set_choice(&this.library, height) {
+                        this.fail(error.to_string());
+                    }
+                },
+            )
+        };
+        let mut entries = vec![choose(quality::AUTO, "Auto".into())];
+        entries.extend(heights.iter().map(|&h| choose(h, format!("{h}p"))));
+        // "Low data mode" lives in Settings › Playback only (the owner, 2026-11-23).
+        entries
     }
 
     /// The video a switch goes to (from the press until its blend ends), when its picture
@@ -1199,7 +1344,8 @@ impl AppView {
         {
             self.video.prepared = Some(item.id.clone());
             let refresh = self.picture_refresh(&other);
-            super::video_engine::prepare(link, refresh, other.id.clone());
+            let key = super::video_engine::parts_key(&other.id, &link);
+            super::video_engine::prepare(link, refresh, key);
             #[cfg(debug_assertions)]
             self.dump_line(format!("read ahead the first part of {}", other.id));
         }

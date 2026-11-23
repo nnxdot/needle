@@ -60,6 +60,9 @@ pub struct VideoLinks {
     pub picture: Option<PictureLink>,
     /// Picture and sound in one file (for a player that plays both together).
     pub muxed: Option<PictureLink>,
+    /// Every picture the source has for the video (largest first; DESIGN part 19): the core
+    /// picks one (`video_quality`). Empty: one picture (`picture`), no choice.
+    pub pictures: Vec<PictureLink>,
 }
 
 fn text(value: &Value, key: &str) -> String {
@@ -133,6 +136,10 @@ pub fn parse_video(value: &Value) -> Result<VideoLinks> {
         sound,
         picture: picture_from(&value["picture"], value),
         muxed: picture_from(&value["muxed"], value),
+        pictures: value["pictures"]
+            .as_array()
+            .map(|all| all.iter().filter_map(|p| picture_from(p, value)).collect())
+            .unwrap_or_default(),
     };
     if links.sound.is_none() && links.picture.is_none() && links.muxed.is_none() {
         bail!("The source gave no link for this video");
@@ -235,6 +242,8 @@ pub fn keep(source: &str, id: &str, links: &VideoLinks) {
     let kept = all.entry((source.to_string(), id.to_string())).or_default();
     kept.picture = links.picture.clone();
     kept.muxed = links.muxed.clone();
+    drop(all);
+    crate::video_quality::offer(source, id, &links.pictures);
 }
 
 /// The picture link for a playing video, for the app to read (none for a song, or when the app
@@ -244,6 +253,10 @@ pub fn picture_for(track: &Track) -> Option<PictureLink> {
         return None;
     }
     let key = video_of(track)?;
+    // The picked one of every picture the source offers (DESIGN part 19), else its one.
+    if let Some(picked) = crate::video_quality::picked(&key) {
+        return Some(picked);
+    }
     PICTURES
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -304,8 +317,9 @@ pub fn fresh_picture(
         }
     }
     keep(&key.0, &key.1, &links);
-    links
-        .picture
+    // The height that plays (DESIGN part 19), else the source's one picture.
+    crate::video_quality::picked(&key)
+        .or(links.picture)
         .ok_or_else(|| anyhow::anyhow!("The source gave no picture for this video"))
 }
 

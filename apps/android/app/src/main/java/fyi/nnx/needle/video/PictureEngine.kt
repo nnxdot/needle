@@ -302,6 +302,7 @@ class PictureEngine(
         surface?.let { p.setVideoSurface(it) }
         p.addListener(object : Player.Listener {
             override fun onRenderedFirstFrame() {
+                errorTries = 0
                 listener.drawn()
                 if (!firstShown) {
                     firstShown = true
@@ -316,6 +317,13 @@ class PictureEngine(
             }
 
             override fun onPlaybackStateChanged(state: Int) {
+                // The picture waits for its data while the sound goes on (part 19: two in 30 s
+                // step Auto down): one call for one stall, not at a seek, a hold or a rest.
+                if (state == Player.STATE_BUFFERING && wasReady && seekStarted == 0L && !holding && !parked && VideoClock.clock.playing) {
+                    note("picture stalled")
+                    runCatching { NeedleApp.instance.core.pictureStalled() }
+                }
+                wasReady = state == Player.STATE_READY
                 if (state == Player.STATE_READY && seekStarted > 0) {
                     listener.placed(true)
                     val took = (SystemClock.elapsedRealtime() - seekStarted) / 1000.0
@@ -437,13 +445,26 @@ class PictureEngine(
         }
     }
 
+    /** When a fresh link was last asked for this engine (part 18: never faster than one in 10 s). */
+    private var lastFresh = 0L
+    /** The player was ready (a stall is a ready picture that waits again). */
+    private var wasReady = false
+    /** Failed reads in a row (their waits grow); none again once a frame is drawn. */
+    private var errorTries = 0
+
     private fun failedWith(error: PlaybackException) {
         val http = generateSequence(error as Throwable) { it.cause }
             .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
         note("error ${error.errorCodeName} http=${http?.responseCode}")
         val at = VideoClock.heard()
         when {
-            http != null && http.responseCode in Refusals -> fresh(true, at)
+            // A refused link (a changed network: part 18): a fresh one from the core, at most one
+            // in 10 s for this item, and the read goes on from the sound's place.
+            http != null && http.responseCode in Refusals -> {
+                val wait = (lastFresh + 10_000 - SystemClock.elapsedRealtime()).coerceAtLeast(0)
+                note("refused (${http.responseCode}): a fresh link${if (wait > 0) " in ${wait} ms" else ""}")
+                work.postDelayed({ if (!released) { lastFresh = SystemClock.elapsedRealtime(); fresh(true, VideoClock.heard()) } }, wait)
+            }
             error.errorCode in DecoderErrors && !software -> {
                 // Once: the software decoder.
                 software = true
@@ -451,7 +472,17 @@ class PictureEngine(
                 build(at)
             }
             error.errorCode in DecoderErrors -> listener.failed("This phone cannot show this video. The sound plays.", true)
-            error.errorCode in NetworkErrors -> listener.failed("No network: the video's picture cannot load. The sound plays.", false)
+            // No network (part 18): never the end of the picture; it is read again when the
+            // network is back or has changed (the last frame stands in meanwhile).
+            error.errorCode in NetworkErrors || error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED -> {
+                val seen = NetworkWatch.generation
+                note("no network for the picture: read again when the network changes")
+                val wait = NetworkWatch.backoff(errorTries++)
+                kotlin.concurrent.thread(name = "needle-picture-wait") {
+                    NetworkWatch.waitChange(seen, wait)
+                    work.post { if (!released) build(VideoClock.heard()) }
+                }
+            }
             else -> listener.failed("The video's picture cannot be shown now; its sound plays on.", false)
         }
     }
@@ -538,6 +569,12 @@ class PictureEngine(
             val done = open.remove(source) ?: return
             val ms = (SystemClock.elapsedRealtime() - done[0]).coerceAtLeast(1)
             note("request done: ${done[1] / 1024} KB in $ms ms (${done[1] * 1000 / ms / 1024} KB/s)")
+            // A whole part's speed, for the core's Auto quality (part 19); a small read says little.
+            if (done[1] >= 256 * 1024) {
+                val now = done[1] * 1000 / ms
+                speed = if (speed == 0L) now else (speed * 2 + now) / 3
+                VideoShow.pictureSpeed(speed)
+            }
         }
     }
 
@@ -657,6 +694,9 @@ class PictureEngine(
 
         /** The one thread every picture engine runs on. */
         private val workThread by lazy { android.os.HandlerThread("needle-picture").apply { start() } }
+        /** The parts' speed lately, bytes a second (0 before a measure). */
+        @Volatile var speed = 0L
+
         /** Requests for picture parts since the app started, and their bytes. */
         val requests = AtomicLong()
         val bytes = AtomicLong()
