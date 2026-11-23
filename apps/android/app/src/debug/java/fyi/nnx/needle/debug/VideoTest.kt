@@ -62,9 +62,10 @@ object VideoTest {
                             pairSeen = true
                             Log.i(TAG, "video test: other_version there at ${android.os.SystemClock.elapsedRealtime()} (${android.os.SystemClock.elapsedRealtime() - started} ms after the press)")
                         }
-                        if (id != null && n++ % 10 == 0) {
-                            val s = runCatching { core.waveformShape(id, 90u) }.getOrNull()
-                            Log.i(TAG, "video test: shape of $id at ${"%.0f".format(p.position)} s: ${s?.state} until ${"%.2f".format(s?.knownUntil ?: 0.0)} (${s?.heights?.count { it > 0f } ?: 0} bars)")
+                        if (n++ % 10 == 0 && p != null) {
+                            // The sound, each second (part 18's proof): place, playing, loading, error.
+                            val t = (android.os.SystemClock.elapsedRealtime() - started) / 1000
+                            Log.i(TAG, "video test: t=${t}s item=${p.current?.title} video=${p.current?.isVideo} at ${"%.1f".format(p.position)} playing=${p.playing} loading=${p.loading} error=${p.error ?: "-"}")
                         }
                         Thread.sleep(100)
                     }

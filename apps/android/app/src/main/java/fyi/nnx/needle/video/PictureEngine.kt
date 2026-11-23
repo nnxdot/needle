@@ -302,6 +302,7 @@ class PictureEngine(
         surface?.let { p.setVideoSurface(it) }
         p.addListener(object : Player.Listener {
             override fun onRenderedFirstFrame() {
+                errorTries = 0
                 listener.drawn()
                 if (!firstShown) {
                     firstShown = true
@@ -437,13 +438,24 @@ class PictureEngine(
         }
     }
 
+    /** When a fresh link was last asked for this engine (part 18: never faster than one in 10 s). */
+    private var lastFresh = 0L
+    /** Failed reads in a row (their waits grow); none again once a frame is drawn. */
+    private var errorTries = 0
+
     private fun failedWith(error: PlaybackException) {
         val http = generateSequence(error as Throwable) { it.cause }
             .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
         note("error ${error.errorCodeName} http=${http?.responseCode}")
         val at = VideoClock.heard()
         when {
-            http != null && http.responseCode in Refusals -> fresh(true, at)
+            // A refused link (a changed network: part 18): a fresh one from the core, at most one
+            // in 10 s for this item, and the read goes on from the sound's place.
+            http != null && http.responseCode in Refusals -> {
+                val wait = (lastFresh + 10_000 - SystemClock.elapsedRealtime()).coerceAtLeast(0)
+                note("refused (${http.responseCode}): a fresh link${if (wait > 0) " in ${wait} ms" else ""}")
+                work.postDelayed({ if (!released) { lastFresh = SystemClock.elapsedRealtime(); fresh(true, VideoClock.heard()) } }, wait)
+            }
             error.errorCode in DecoderErrors && !software -> {
                 // Once: the software decoder.
                 software = true
@@ -451,7 +463,17 @@ class PictureEngine(
                 build(at)
             }
             error.errorCode in DecoderErrors -> listener.failed("This phone cannot show this video. The sound plays.", true)
-            error.errorCode in NetworkErrors -> listener.failed("No network: the video's picture cannot load. The sound plays.", false)
+            // No network (part 18): never the end of the picture; it is read again when the
+            // network is back or has changed (the last frame stands in meanwhile).
+            error.errorCode in NetworkErrors || error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED -> {
+                val seen = NetworkWatch.generation
+                note("no network for the picture: read again when the network changes")
+                val wait = NetworkWatch.backoff(errorTries++)
+                kotlin.concurrent.thread(name = "needle-picture-wait") {
+                    NetworkWatch.waitChange(seen, wait)
+                    work.post { if (!released) build(VideoClock.heard()) }
+                }
+            }
             else -> listener.failed("The video's picture cannot be shown now; its sound plays on.", false)
         }
     }
