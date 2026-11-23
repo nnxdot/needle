@@ -127,9 +127,9 @@ impl AppView {
                 .child(content)
                 .into_any_element();
         }
-        // Over the big player: the window's own buttons in one pill of glass (choice A).
-        let pill =
-            (over_big && Self::draws_window_buttons(window)).then(|| self.window_pill(window, cx));
+        // The window's own buttons in one pill of glass, as in the big player (choice A), in
+        // the main window too (owner's point 19); Windows keeps its snap menu and the rest.
+        let pill = Self::draws_window_buttons(window).then(|| self.window_pill(window, cx));
         let bar = TitleBar::new();
         let bar = match pill {
             Some(pill) => bar.controls(pill),
@@ -1685,44 +1685,60 @@ impl AppView {
             .flex_shrink_0()
             .h_full()
             .when(rail && !mac, |el| el.justify_center())
-            .when(!rail || mac, |el| el.pl_4().pr_2())
+            // The mark sits over the sidebar's rows' icons; the fold button's right edge lines
+            // up with the search field under it.
+            .when(!rail || mac, |el| el.pl(px(18.)).pr(px(10.)))
             // Room for macOS's window buttons, left of the logo.
             .when(mac, |el| el.pl(px(MAC_BUTTONS)))
             .flex()
             .items_center()
-            .gap_2()
+            .gap(px(9.))
             // On macOS a folded sidebar's corner holds only the window buttons.
             .when(!(mac && hidden), |el| {
-                el.child(glyph("logo").size(px(20.)).text_color(p.accent))
+                el.child(glyph("logo").size(px(21.)).text_color(p.accent))
             })
             // Not on macOS, where the window buttons take the room (the menu bar names it).
             .when(!hidden && !mac, |el| {
                 el.child(
-                    div()
+                    super::widgets::display("Needle", 16.5)
                         .flex_1()
-                        .text_size(px(15.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Needle"),
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(p.ink),
                 )
             })
             .when(!hidden && mac, |el| el.child(div().flex_1()))
-            // Not over the big player, where the sidebar is not shown.
+            // Not over the big player, where the sidebar is not shown. A round glass button of
+            // the player's family, as tall as the search field's row (owner's point 18).
             .when(!rail && !self.big, |el| {
+                const FOLD: f32 = 32.;
                 el.child(
-                    icon_button(
-                        "toggle-sidebar",
-                        "panel",
-                        if hidden {
-                            "Show the sidebar (Ctrl+B)"
-                        } else {
-                            "Fold the sidebar (Ctrl+B)"
-                        },
-                    )
-                    .small()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_sidebar();
-                        cx.notify();
-                    })),
+                    super::big_card::big_glass(div(), FOLD / 2., cx)
+                        .id("toggle-sidebar")
+                        .size(px(FOLD))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        // Its own press, not the title bar's (Windows would take it as a drag).
+                        .occlude()
+                        .hover(|s| s.opacity(0.86))
+                        .active(|s| super::glass::press_round(s, FOLD))
+                        .child(glyph("panel").size(px(15.)).text_color(p.ink))
+                        .tooltip(move |window, cx| {
+                            gpui_component::tooltip::Tooltip::new(if hidden {
+                                "Show the sidebar (Ctrl+B)"
+                            } else {
+                                "Fold the sidebar (Ctrl+B)"
+                            })
+                            .build(window, cx)
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_sidebar();
+                            cx.notify();
+                        })),
                 )
             })
     }
@@ -2092,7 +2108,8 @@ pub(super) fn full_text(el: Stateful<Div>, text: impl Into<SharedString>) -> Sta
 pub(super) const RAIL: f32 = 60.;
 
 /// The room Needle's own window buttons take at the title bar's right, on Windows and Linux.
-const WINDOW_BUTTONS: f32 = 102.;
+/// (the glass pill: three 42 px buttons and its 12 px margin).
+const WINDOW_BUTTONS: f32 = 138.;
 
 /// macOS: the room its window buttons take at the title bar's left (they end near 70 px; see
 /// `traffic_light_position`), with a clear gap after them.
