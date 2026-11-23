@@ -2,6 +2,7 @@
     <nav class="doc-toc" aria-label="On this page">
       <p>On this page</p>
       <a href="#start">Your first plugin</a>
+      <a href="#javascript">JavaScript</a>
       <a href="#manifest">plugin.toml</a>
       <a href="#events">Events</a>
       <a href="#commands">Commands</a>
@@ -9,7 +10,9 @@
       <a href="#dsp">DSP code</a>
       <a href="#functions">Functions</a>
       <a href="#data">Songs and listens</a>
-      <a href="#sources">Music sources</a>
+      <a href="#sources">Music servers</a>
+      <a href="#catalogue">Music services</a>
+      <a href="#link">Sharing by link</a>
       <a href="#lyrics">Lyrics</a>
       <a href="#limits">Limits and safety</a>
       <a href="#examples">Examples</a>
@@ -19,12 +22,12 @@
     <article class="doc-body">
       <header class="doc-head">
         <h1>Teach Needle <em>new tricks.</em></h1>
-        <p class="lede">A plugin is a small script in its own folder. It can react to what you play, add commands to menus, add sound effects, and use your library, but only in the ways it asks for. Nothing runs until you turn it on.</p>
+        <p class="lede">A plugin is a small script in its own folder. It can react to what you play, add commands to menus, add sound effects, use your library, and bring a whole music service into Needle, but only in the ways it asks for. Nothing runs until you turn it on.</p>
       </header>
 
       <section id="start">
         <h2>Your first plugin</h2>
-        <p>Plugins are written in <a href="https://rhai.rs/book/">Rhai</a>, a small scripting language that looks like JavaScript or Rust. You need a text editor and nothing else.</p>
+        <p>Plugins are written in <a href="https://rhai.rs/book/">Rhai</a>, a small scripting language that looks like JavaScript or Rust, or in <a href="#javascript">JavaScript</a>. You need a text editor and nothing else.</p>
         <ol class="steps">
           <li>In Needle, open <b>Settings</b>, then <b>Plugins</b>, and press <b>Open plugins folder</b>.</li>
           <li>Make a new folder in it, for example <code>hello</code>.</li>
@@ -43,6 +46,19 @@ author = "you"</code></pre></li>
         <p>Every time you change a file, press <b>Reload</b> to load it again. To see finished plugins, press <b>Add example plugins</b>. Needle then copies seven examples into the folder (see <a href="#examples">Examples</a>).</p>
       </section>
 
+      <section id="javascript">
+        <h2>JavaScript</h2>
+        <p>A plugin can be written in JavaScript instead of Rhai: set <code>entry = "main.js"</code> in <code>plugin.toml</code>. It gets the same functions, under the same names, with the same permissions. Define your functions with <code>function name() {}</code> or <code>const name = () =&gt; {}</code>; they may return a Promise. <code>console.log</code> writes to Needle's log.</p>
+<pre><code>function on_track_start(track) {
+  notify(`Now playing ${track.title} by ${track.artist}`);
+}</code></pre>
+        <ul class="points">
+          <li>Your script's top level runs when the plugin is turned on. A plugin that has not been used for ten minutes rests until it is needed, and then its top level runs again. Keep what must last with <code>set_setting</code> or <code>cache_set</code>, not in variables.</li>
+          <li>Each call may run for 5 seconds (time spent waiting for the web does not count) and use 64 MB of memory. A plugin that goes over is stopped with a message, and Needle goes on.</li>
+          <li><b>Heavy work.</b> A plugin that must do one large job can ask for <code>heavy = true</code> in <code>plugin.toml</code>. It may then call <code>run_heavy(code, input)</code>: Needle runs <code>code</code> in a separate space of up to 256 MB for up to 15 seconds, with <code>input</code> as a variable, and gives back its value. That space has no other functions and closes afterwards. Needle tells people about it when they turn the plugin on, and refuses it on devices with less than 3 GB of memory.</li>
+        </ul>
+      </section>
+
       <section id="manifest">
         <h2>plugin.toml</h2>
         <p>This file tells Needle what the plugin is and what it may do.</p>
@@ -55,8 +71,10 @@ author = "you"</code></pre></li>
               <tr><td><code>version</code></td><td>No</td><td>Your version, such as <code>"1.0.0"</code>.</td></tr>
               <tr><td><code>description</code></td><td>No</td><td>One or two sentences about what it does.</td></tr>
               <tr><td><code>author</code></td><td>No</td><td>Your name.</td></tr>
-              <tr><td><code>entry</code></td><td>No</td><td>The script file. The default is <code>"main.rhai"</code>. It must be inside the plugin folder.</td></tr>
+              <tr><td><code>entry</code></td><td>No</td><td>The script file. The default is <code>"main.rhai"</code>; use <code>"main.js"</code> for <a href="#javascript">JavaScript</a>. It must be inside the plugin folder.</td></tr>
               <tr><td><code>permissions</code></td><td>No</td><td>A list of what the plugin may do. The default is none.</td></tr>
+              <tr><td><code>heavy</code></td><td>No</td><td><code>true</code> lets the plugin use <a href="#javascript"><code>run_heavy</code></a>. People see it before they turn the plugin on.</td></tr>
+              <tr><td><code>mark</code></td><td>No</td><td>A small one-colour mark for a <a href="#catalogue">music service</a>, as SVG path data, such as <code>"M2 2h12v12H2z"</code>. See <a href="#catalogue">Your mark</a>.</td></tr>
               <tr><td><code>opens</code></td><td>No</td><td>File types the plugin opens when they are dropped on Needle's window, such as <code>["json", "lrc"]</code>. It gets them through <a href="#events"><code>on_file_dropped(file)</code></a>. Theme files (<code>.toml</code>) always go to Needle's themes.</td></tr>
             </tbody>
           </table>
@@ -268,6 +286,15 @@ fn run(command, ids) {
           <dt><code>http_post_json(url, value)</code></dt><dd>Sends <code>value</code> as JSON and gives the reply's text.</dd>
         </dl>
         <p>A request stops after 15 seconds. A reply is cut at 1 MB. A reply that is not a success fails with the server's status.</p>
+        <dl class="api">
+          <dt><code>http_request(#{ method, url, headers, body, timeout })</code></dt><dd>Sends any request and gives back <code>#{ status, headers, body }</code>. The method is GET, POST, PUT, PATCH, DELETE, HEAD, or OPTIONS; a map as the body goes as JSON; <code>timeout</code> is 1 to 30 seconds (15 if left out). Header names come back in lower case. A status such as 403 or 429 is yours to handle, not an error. Replies over 8 MB are refused.</dd>
+        </dl>
+        <p>Each plugin may make 60 requests a minute and 2,000 a day. Past that, requests fail with a message until time passes. This counts every <code>http_request</code>, and every request of a JavaScript plugin or a <a href="#catalogue">music service</a>.</p>
+
+        <h3>Always allowed: a cache</h3>
+        <dl class="api">
+          <dt><code>cache_set(key, value, max_age)</code>, <code>cache_get(key)</code></dt><dd>Keeps a value for at most <code>max_age</code> seconds, and gives it back, or nothing once it is too old. The cache lives in the plugin's own folder and holds up to 64 MB, at most 8 MB a value; the oldest go first.</dd>
+        </dl>
 
         <h3>files</h3>
         <dl class="api">
@@ -308,9 +335,9 @@ fn run(command, ids) {
       </section>
 
       <section id="sources">
-        <h2>Music sources</h2>
-        <p>A source plugin brings songs from a server: its songs show in Needle next to your own files, stream when they play, and can be queued, cast, rated, scrobbled, and added to playlists. Navidrome and other Subsonic servers are built into Needle (<b>Settings › Library › Music servers</b>), so a source plugin is for other kinds of server.</p>
-        <p>A source needs the <code>"network"</code> permission, because Needle downloads the links it gives. Sources are for music you own, bought, or that is free to stream. Do not write one for services with copy protection or terms that forbid other players, such as Spotify, Apple Music, Tidal, or YouTube Music.</p>
+        <h2>Music servers</h2>
+        <p>A source plugin brings songs from a server: its songs show in Needle next to your own files, stream when they play, and can be queued, cast, rated, scrobbled, and added to playlists. Navidrome and other Subsonic servers are built into Needle (<b>Settings › Library › Music servers</b>), so a source plugin is for other kinds of server. Needle copies the server's whole list of songs. For a service too large for that, which answers searches and pages as they are asked, write a <a href="#catalogue">music service</a> instead.</p>
+        <p>A source needs the <code>"network"</code> permission, because Needle downloads the links it gives. A plugin should be one or the other: a server source or a music service.</p>
         <div class="table">
           <table>
             <thead><tr><th>Function</th><th>Needed</th><th>What it does</th></tr></thead>
@@ -349,6 +376,74 @@ fn run(command, ids) {
         </dl>
       </section>
 
+      <section id="catalogue">
+        <h2>Music services</h2>
+        <p>A plugin that defines <code>catalogue()</code> and asks for <code>"network"</code> brings a music service. It answers searches, albums, artists, playlists, a home page, and radios when Needle asks, and Needle shows them in its own pages. Its results show in Search, under the library's own. Its songs are not copied into the library until the listener adds them with <b>Add to library</b>; then they are rows like a server's songs, with ratings, plays, playlists, and scrobbles. Needle asks only while the plugin is turned on. Maps are Rhai <code>#{ }</code> maps or JavaScript objects.</p>
+        <p>A plugin's writer is responsible for what the plugin reaches, and for keeping to the rules of that service.</p>
+        <div class="table">
+          <table>
+            <thead><tr><th>Function</th><th>Needed</th><th>Gives</th></tr></thead>
+            <tbody>
+              <tr><td><code>catalogue()</code></td><td>Yes</td><td><code>#{ name, capabilities, stream_only }</code>. <code>capabilities</code> lists what it can do, from <code>"search"</code>, <code>"album"</code>, <code>"artist"</code>, <code>"playlist"</code>, <code>"home"</code>, <code>"radio"</code>, <code>"song"</code>, <code>"library"</code>, and <code>"video"</code>. Needle refuses to ask for anything not on the list.</td></tr>
+              <tr><td><code>find(query, kinds, page)</code></td><td>For <code>"search"</code></td><td><code>#{ songs, albums, artists, playlists, videos, more }</code>. <code>kinds</code> holds some of <code>"song"</code>, <code>"album"</code>, <code>"artist"</code>, <code>"playlist"</code>; <code>page</code> counts from 0; <code>more</code> is <code>true</code> when there is a next page.</td></tr>
+              <tr><td><code>album(id)</code></td><td>For <code>"album"</code></td><td>An album, with its <code>songs</code>.</td></tr>
+              <tr><td><code>artist(id)</code></td><td>For <code>"artist"</code></td><td>An artist, with <code>songs</code> (the top ones), <code>albums</code>, <code>singles</code>, and <code>related</code> artists. It may also give <code>description</code>, <code>banner</code> (a wide https picture), <code>playlists</code>, <code>appears_on</code>, and <code>videos</code>.</td></tr>
+              <tr><td><code>playlist(id, page)</code></td><td>For <code>"playlist"</code></td><td>A playlist, with one page of <code>songs</code> and <code>more</code>.</td></tr>
+              <tr><td><code>home()</code></td><td>For <code>"home"</code></td><td>A list of shelves, each <code>#{ title, songs, albums, artists, playlists }</code>.</td></tr>
+              <tr><td><code>radio(seed)</code></td><td>For <code>"radio"</code></td><td>A list of songs. <code>seed</code> is <code>#{ kind, id }</code>, where <code>kind</code> is <code>"song"</code>, <code>"artist"</code>, or <code>"album"</code>.</td></tr>
+              <tr><td><code>song(id)</code></td><td>For <code>"song"</code></td><td>One song.</td></tr>
+              <tr><td><code>library(page)</code></td><td>For <code>"library"</code></td><td>The listener's own saved music on the service: <code>#{ songs, albums, playlists, more }</code>.</td></tr>
+              <tr><td><code>video(id)</code></td><td>For videos</td><td>A music video's links: <code>#{ sound, picture, muxed }</code>. <code>sound</code> is the video's own sound (<code>#{ url, format }</code>), <code>picture</code> the picture alone (<code>#{ url, mime, codec, width, height }</code>), or <code>muxed</code> one link with both.</td></tr>
+              <tr><td><code>stream(id)</code></td><td>Yes</td><td>The song's sound: an <code>http://</code> or <code>https://</code> link, or <code>#{ url, expires_at, format, headers }</code>. <code>expires_at</code> is in seconds since 1970; <code>headers</code> are sent with every request for it.</td></tr>
+              <tr><td><code>stream_failed(id, status)</code></td><td>No</td><td>A link was refused while playing, before Needle asks <code>stream(id)</code> once more.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <h3>What the items hold</h3>
+        <dl class="fields">
+          <dt>Song</dt><dd><code>id</code>, <code>title</code>, <code>artist</code>, <code>artist_id</code>, <code>album</code>, <code>album_id</code>, <code>duration</code>, <code>cover</code>, <code>year</code>, <code>track</code>, <code>disc</code>, <code>format</code>, <code>explicit</code>. Also <code>video_id</code> and <code>video_duration</code> when the song has a music video, and <code>playable: false</code> for a song that is not out yet.</dd>
+          <dt>Album</dt><dd><code>id</code>, <code>title</code>, <code>artist</code>, <code>artist_id</code>, <code>cover</code>, <code>year</code>, <code>count</code>, and <code>release</code>: <code>"album"</code>, <code>"single"</code>, <code>"ep"</code>, or <code>"compilation"</code>.</dd>
+          <dt>Artist</dt><dd><code>id</code>, <code>name</code>, <code>cover</code>.</dd>
+          <dt>Playlist</dt><dd><code>id</code>, <code>title</code>, <code>owner</code>, <code>cover</code>, <code>count</code>.</dd>
+          <dt>Video</dt><dd><code>id</code>, <code>title</code>, <code>artist</code>, <code>artist_id</code>, <code>duration</code>, <code>thumbnail</code>, and <code>song_id</code> and <code>song_duration</code> when it is a song's video.</dd>
+          <dt>Any item</dt><dd><code>web_url</code>: its own page on the service, for <b>Open in …</b> in its menu.</dd>
+        </dl>
+        <p>Only <code>id</code> and <code>title</code> (<code>name</code> for an artist) are needed; numbers may be text. Lists are cut at 500 items, and a home page at 30 shelves. A song list never holds a music video: give videos in <code>videos</code>. To say "not now", give <code>#{ error: "A sentence", retry_after: 300 }</code> or throw an error; Needle shows the sentence as it is.</p>
+        <h3>Stream only</h3>
+        <p>If the service's rules do not let its songs be kept, say <code>stream_only: true</code> in <code>catalogue()</code>. Needle then offers no <b>Keep</b>, no <b>Save to my music</b>, and no export for them, and keeps them in its stream cache only to play them. Music videos are always stream only.</p>
+        <p>A link can run out. When its <code>expires_at</code> has passed, or a link is refused while playing, Needle asks <code>stream(id)</code> once more and goes on from the same place. A second failure is shown to the listener.</p>
+        <h3>Your mark</h3>
+        <p><code>mark</code> in <code>plugin.toml</code> is a small one-colour SVG path that Needle shows beside your songs, albums, and playlists, where it shows the server mark. Path data only (no <code>&lt;svg&gt;</code>, no colours), starting with <code>M</code> or <code>m</code>, at most 2,048 characters; drawn in a 16 × 16 box is a good start. Without one, Needle shows a plain plugin mark. Do not use another company's logo unless its rules allow it.</p>
+      </section>
+
+      <section id="link">
+        <h2>Sharing by link</h2>
+        <p>Put your plugin's files on any web server, with a list file beside them. People then add it in <b>Settings › Plugins › Add from a link…</b>. Needle shows its name, where it comes from, and what it may do, and installs it only after they say yes, turned off.</p>
+<pre><code>{
+  "needle_plugin": 1,
+  "id": "example-catalogue",
+  "name": "Example catalogue",
+  "version": "1.2.0",
+  "description": "What it does",
+  "author": "Who made it",
+  "permissions": ["network"],
+  "heavy": false,
+  "files": [
+    { "path": "plugin.toml", "sha256": "&lt;64 hex digits&gt;" },
+    { "path": "main.js", "url": "https://example.org/v1.2.0/main.js", "sha256": "&lt;64 hex digits&gt;" }
+  ]
+}</code></pre>
+        <ul class="points">
+          <li>Every file needs its SHA-256. If one does not match, nothing is installed. <code>url</code> is optional: without it, the file is next to the list.</li>
+          <li>The list's <code>id</code>, <code>version</code>, <code>permissions</code>, and <code>heavy</code> must be the same as in <code>plugin.toml</code>, and the entry script must be in <code>files</code>.</li>
+          <li>The list may be up to 1 MB, each file up to 8 MB, and all files together up to 32 MB, with 1 to 64 files. Paths stay inside the plugin's folder, and none may start with a dot.</li>
+          <li>Refused: the id of a plugin that comes with Needle, and a folder with that id that did not come from the same link.</li>
+          <li><b>Updates.</b> Needle checks the link once a day, and when someone presses <b>Update now</b>. A newer version that asks for nothing new is installed at once, with a notice. One that asks for more permissions, or for <code>heavy</code>, waits until they say yes. An update keeps whether the plugin was on. Files the new version does not have are removed; the cache stays.</li>
+        </ul>
+        <h3>Unverified plugins</h3>
+        <p>A plugin is verified when it comes with Needle, or when it comes from Needle's own site, <code>needle.nnx.fyi</code>. Every other plugin shows <b>Unverified</b> beside its name. Before it is added, Needle shows <b>Unverified plugin</b>: the Needle team did not check the plugin or its developer, and is not responsible for it. Nothing is blocked; people decide for themselves.</p>
+      </section>
+
       <section id="lyrics">
         <h2>Lyrics</h2>
         <p>A plugin can find lyrics by defining <code>lyrics(song)</code>. Needle asks it only when a song has no lyrics beside it or in its tags, LRCLIB has no timed ones, and online lookups are on in Settings. Plugins that find lyrics are asked in turn: the first timed lyrics win, and plain ones are kept in case nothing better turns up. Needle keeps what they find for a month, and a miss for a day.</p>
@@ -379,7 +474,8 @@ fn run(command, ids) {
         <ul class="points">
           <li>Plugins start turned off. A new or changed plugin does nothing until someone turns it on.</li>
           <li>Plugins run on their own thread. A slow plugin cannot freeze Needle's window or make the music skip.</li>
-          <li>Each call can do about 2 million steps. After that, Needle stops it and shows a message, so a loop that never ends cannot hang Needle.</li>
+          <li>Each call can do about 2 million steps. After that, Needle stops it and shows a message, so a loop that never ends cannot hang Needle. A <a href="#javascript">JavaScript</a> call may run for 5 seconds and use 64 MB.</li>
+          <li>Each plugin may make 60 web requests a minute and 2,000 a day (see <a href="#functions">network</a>), so no plugin can flood a service.</li>
           <li>Other limits: calls 48 deep, text up to 1 MB, lists up to 50,000 items, maps up to 200,000 keys (counting everything inside them). <code>eval</code> is not available.</li>
           <li>An error in one plugin stays in that plugin. Needle shows it under the plugin's name in Settings, and the other plugins keep working.</li>
         </ul>
