@@ -87,6 +87,10 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
     /// The most one request "to the end" asks for: AVFoundation asks again for the rest (it
     /// also lets go of a request once it holds enough ahead).
     private static let piece: Int64 = 8 * 1024 * 1024
+    /// Each request asks at most this much: a service slows a long request to about the
+    /// video's own rate (proved on Android: 382 KB/s for one long request against 1.4 to 5.9 MB/s
+    /// for 1 MB parts), so every ask is read as bounded 1 MB parts, one after another.
+    private static let part: Int64 = 1024 * 1024
 
     let queue = DispatchQueue(label: "needle.picture.loader", qos: .userInitiated)
     private let core: Needle
@@ -179,7 +183,9 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
         guard let url = URL(string: link.url) else { return fail(load, line: nil, network: false) }
         var asked = URLRequest(url: url)
         for header in link.headers { asked.setValue(header.value, forHTTPHeaderField: header.name) }
-        asked.setValue("bytes=\(load.from)-\(load.to)", forHTTPHeaderField: "Range")
+        // One bounded 1 MB part of the ask (never open-ended, never the whole ask at once).
+        let end = min(load.to, load.from + Self.part - 1)
+        asked.setValue("bytes=\(load.from)-\(end)", forHTTPHeaderField: "Range")
         let task = session.dataTask(with: asked)
         // A piece asked again (after a refusal, a retry) is this request's now: its end counts.
         load.dropping = false
@@ -256,6 +262,12 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
             if (error as NSError).code == NSURLErrorCancelled { return }
             VideoLog.note("read failed: \((error as NSError).code)")
             again(load, network: true)
+            return
+        }
+        // The ask's next part, until all of it is read (or AVFoundation let go of it).
+        if load.from <= load.to, !load.request.isCancelled, !load.request.isFinished {
+            load.tries = 0
+            start(load)
             return
         }
         load.request.finishLoading()
