@@ -519,8 +519,9 @@ struct MainWindow: View {
     private var navigation: some ToolbarContent {
         // The sidebar's button leads Back and Forward, in one place whether the sidebar is open,
         // folded, or a strip of icons.
+        // The fold button its own round glass item; Back and Forward one capsule.
+        ToolbarItem(placement: .navigation) { SidebarButton() }
         ToolbarItemGroup(placement: .navigation) {
-            SidebarButton()
             Button { store.goBack() } label: { Image(systemName: "chevron.left") }
                 .help("Back · ⌘[")
                 .accessibilityLabel("Back")

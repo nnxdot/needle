@@ -443,7 +443,7 @@ final class Store {
     private func follow(_ now: MacPlayback) {
         // A source's song with no cover file: its cover link, everywhere a cover shows.
         var now = now
-        if now.artwork == nil, !now.coverUrl.isEmpty { now.artwork = now.coverUrl }
+        if now.artwork == nil, !now.coverUrl.isEmpty { now.artwork = Covers.largest(now.coverUrl) }
         // A music video of a song shows (and gives the system) its song's title.
         if !now.shownTitle.isEmpty { now.title = now.shownTitle }
         VideoShow.shared.follow(now)
@@ -472,7 +472,7 @@ final class Store {
             queueVersion = now.queueVersion
             let next = core.queueEntries(offset: 0, limit: 400).map { entry in
                 var e = entry
-                if e.artwork == nil, !e.coverUrl.isEmpty { e.artwork = e.coverUrl }
+                if e.artwork == nil, !e.coverUrl.isEmpty { e.artwork = Covers.largest(e.coverUrl) }
                 if !e.shownTitle.isEmpty { e.title = e.shownTitle }
                 return e
             }

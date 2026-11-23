@@ -508,12 +508,21 @@ struct TimingPage: View {
         guard let timer, let id = song else { return }
         let result = timer.finished()
         guard !result.isEmpty else { store.fail("Tap at least one line before saving."); return }
+        // Every song can be timed: a song with a file of its own gets the .lrc beside it; any
+        // other (a server's, a source's, Apple Music's, a CUE sheet's) keeps them in Needle,
+        // for the song the lyrics belong to.
+        let streamed = store.current?.id == id && store.current?.streamed == true
+        let owner = store.lyricsFor == id ? (store.lyrics?.belongsTo).flatMap { $0.isEmpty ? nil : $0 } ?? id : id
         Task {
-            if let name = await store.ask({ try $0.saveLyricsFile(id: id, lines: result) }) {
+            if !streamed, let name = await store.load({ try $0.saveLyricsFile(id: id, lines: result) }) {
                 store.notify("Saved as \(name), beside the song.")
-                dirty = false
-                store.reloadLyrics()
+            } else if await store.ask({ try $0.saveTimedLyrics(id: owner, lines: result) }) != nil {
+                store.notify("Saved in Needle, for this song.")
+            } else {
+                return
             }
+            dirty = false
+            store.reloadLyrics()
         }
     }
 }
