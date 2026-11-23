@@ -3062,10 +3062,12 @@ impl Worker {
         };
         // Never a clock past the total: a song that plays on past every length known grows its
         // length with it (and its listen's, which counts by it).
+        // (Only as it plays on: a place that jumped past the end never changes the total.)
         if self.loading.is_none()
             && let Some(active) = self.queue.active.as_mut()
             && active.track.duration > 0.
             && position > active.track.duration
+            && position < active.track.duration + 1.
         {
             active.track.duration = position;
             let key = crate::video::listen_key(&active.track);

@@ -194,6 +194,9 @@ struct Shared {
     kept_wrong: AtomicBool,
     /// Its stream opened (the source gave a link, and the link answered).
     opened: AtomicBool,
+    /// The place mapped to it is at or past its real end (a video's outro has no place in its
+    /// song): it has ended there.
+    past_end: AtomicBool,
 }
 
 /// Where the other version starts.
@@ -310,6 +313,11 @@ impl Prepared {
         (us > 0).then(|| us as f64 / 1e6)
     }
 
+    /// Once ready: the place mapped to it is past its real end (it has ended there).
+    pub fn past_end(&self) -> bool {
+        self.shared.past_end.load(Ordering::SeqCst)
+    }
+
     /// Whether the other version is ready to blend in (or why it cannot start). A stream that
     /// has not opened within `limit` cannot start.
     pub fn ready_within(&self, limit: Duration) -> Readiness {
@@ -385,6 +393,7 @@ pub fn prepare_listening(
         searched: Mutex::new(None),
         kept_wrong: AtomicBool::new(false),
         opened: AtomicBool::new(false),
+        past_end: AtomicBool::new(false),
     });
     // Settled by the helper once open (see `SwitchControl::hand`).
     let incoming = Incoming {
@@ -490,6 +499,22 @@ pub fn prepare_listening(
             }
         };
         mark("place settled");
+        // A place is always held inside the other version's REAL length: at or past its end it
+        // has ended there (nothing is decoded; the item ends as any item); before its start it
+        // starts at its beginning (see `Start::Kept` and the same-second rule).
+        if same_place
+            && let Some(real) = length
+            && start >= real - 0.05
+        {
+            mark("past its end");
+            if shift != 0. {
+                *helper.found.lock().unwrap_or_else(|e| e.into_inner()) = Some(shift);
+            }
+            helper.past_end.store(true, Ordering::SeqCst);
+            helper.finished.store(true, Ordering::SeqCst);
+            *helper.status.lock().unwrap_or_else(|e| e.into_inner()) = Status::Ready;
+            return;
+        }
         if shift != 0. {
             *helper.found.lock().unwrap_or_else(|e| e.into_inner()) = Some(shift);
         }
