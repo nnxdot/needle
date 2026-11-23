@@ -9,6 +9,7 @@ mod artist;
 mod artist_photos;
 mod artists_ui;
 mod assets;
+mod badge;
 mod bench;
 mod big_card;
 mod big_looks;

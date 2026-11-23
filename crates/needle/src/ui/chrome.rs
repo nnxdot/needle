@@ -1073,7 +1073,33 @@ impl AppView {
                                                 if exclusive { p.accent } else { p.ink_2 },
                                             ),
                                         )
-                                        .child(div().truncate().child(path.clone()))
+                                        // The quality badge, then where the sound goes
+                                        // (the hover keeps the exact format and the path).
+                                        .child(
+                                            match current
+                                                .as_ref()
+                                                .and_then(super::badge::level)
+                                            {
+                                                Some(level) => div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(4.))
+                                                    .min_w_0()
+                                                    .child(super::badge::content(
+                                                        &level,
+                                                        11.,
+                                                        if exclusive { p.accent } else { p.ink_2 },
+                                                    ))
+                                                    .children(path.split_once(" → ").map(
+                                                        |(_, to)| {
+                                                            div()
+                                                                .truncate()
+                                                                .child(format!("→ {to}"))
+                                                        },
+                                                    )),
+                                                None => div().truncate().child(path.clone()),
+                                            },
+                                        )
                                         .tooltip(move |window, cx| {
                                             gpui_component::tooltip::Tooltip::new(
                                                 path_detail.clone(),
