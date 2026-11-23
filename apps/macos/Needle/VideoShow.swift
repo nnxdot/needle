@@ -375,7 +375,7 @@ final class VideoShow {
                 told = nil
                 letGo(after: 0.5)
                 return
-            } else if let want, !want.holding, let key = key(p?.current), key == engineKey, let core {
+            } else if let want, !want.holding, let key = key(p?.current), key == engineKey {
                 // The same video, another picture (Video quality, DESIGN part 19): the same
                 // player, its item read anew at the sound's second; the last frame stands in.
                 if let frame = running.lastFrame() {
