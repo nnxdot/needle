@@ -268,14 +268,26 @@ pub fn cover(path: Option<&str>, seed: &str, size: f32, cx: &App) -> AnyElement 
 }
 
 /// A cover with corners of `radius` (the list pages' rounder covers).
-pub fn cover_rounded(path: Option<&str>, seed: &str, size: f32, radius: f32, cx: &App) -> AnyElement {
+pub fn cover_rounded(
+    path: Option<&str>,
+    seed: &str,
+    size: f32,
+    radius: f32,
+    cx: &App,
+) -> AnyElement {
     cover_with(path, seed, size, false, Some(radius), cx)
 }
 
 /// A track's cover with corners of `radius`.
 pub fn artwork_rounded(track: Option<&Track>, size: f32, radius: f32, cx: &App) -> AnyElement {
     let seed = track.map(track_seed).unwrap_or_default();
-    cover_rounded(track.and_then(|t| t.artwork.as_deref()), &seed, size, radius, cx)
+    cover_rounded(
+        track.and_then(|t| t.artwork.as_deref()),
+        &seed,
+        size,
+        radius,
+        cx,
+    )
 }
 
 /// A cover that fades in on its own plain tile once its picture is there (Search's arrivals),

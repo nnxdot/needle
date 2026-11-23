@@ -2192,6 +2192,61 @@ async fn live5_run(
     let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
 }
 
+/// One pass through the pages for a glance (the run's script pictures the windows on a clock,
+/// "STEP" lines say what shows): Songs, an album page, Artists, the big player on a streamed
+/// song, its lyrics editor.
+async fn glance_run(
+    view: &View,
+    cx: &mut AsyncWindowContext,
+    dir: &std::path::Path,
+    songs: &[CatalogueSong],
+) {
+    let step = |name: &str| format!("STEP {name}");
+    let _ = view.update(cx, |v, cx| {
+        v.big = false;
+        cx.notify();
+    });
+    for (name, page) in [("songs", Page::Songs), ("artists", Page::Artists)] {
+        let _ = view.update_in(cx, |v, window, cx| v.navigate(page, window, cx));
+        log(dir, step(name));
+        sleep(cx, 2.5).await;
+    }
+    let album = view
+        .update(cx, |v, _| {
+            v.library
+                .find("", 50)
+                .ok()
+                .and_then(|f| f.songs.into_iter().find(|t| !t.album.is_empty()))
+        })
+        .ok()
+        .flatten();
+    if let Some(t) = album {
+        let page = Page::Album {
+            album: t.album.clone(),
+            artist: t.artist.clone(),
+            query: format!("album = \"{}\"", t.album.replace('"', "")),
+        };
+        let _ = view.update_in(cx, |v, window, cx| v.navigate(page, window, cx));
+        log(dir, step(&format!("album {}", t.album)));
+        sleep(cx, 2.5).await;
+    }
+    if let Some(song) = songs.first().cloned() {
+        let _ = view.update(cx, |v, cx| {
+            v.play_catalogue(std::slice::from_ref(&song), 0, "From the test");
+            v.big = true;
+            cx.notify();
+        });
+        sleep(cx, 3.).await;
+        log(dir, step("big player"));
+        sleep(cx, 2.5).await;
+        let _ = view.update_in(cx, |v, window, cx| v.open_timing(window, cx));
+        log(dir, step("lyrics editor"));
+        sleep(cx, 2.5).await;
+    }
+    log(dir, step("done"));
+    let _ = view.update(cx, |v, _| v.player.send(Command::Stop));
+}
+
 /// The owner's points of 2026-11-23 for the big player: a picture of each, and a hit test of
 /// the top strip ("HIT" lines: the run's script asks Windows what is under each spot).
 async fn batch_a_run(
@@ -2786,7 +2841,7 @@ async fn switch_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::P
         "colours" => "o".into(),
         p if p.starts_with("glow") => "o".into(),
         "time-text" => "low lantern".into(),
-        "switch-fast" | "batch-a" => "harbour lights again".into(),
+        "switch-fast" | "batch-a" | "glance" => "harbour lights again".into(),
         _ => "field choir".into(),
     });
     let (tx, rx) = std::sync::mpsc::channel();
@@ -2892,6 +2947,10 @@ async fn switch_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::P
     }
     if plan == "batch-a" {
         batch_a_run(view, cx, dir, &songs).await;
+        return;
+    }
+    if plan == "glance" {
+        glance_run(view, cx, dir, &songs).await;
         return;
     }
     if plan == "switch-fast" {

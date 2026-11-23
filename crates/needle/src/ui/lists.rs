@@ -41,12 +41,15 @@ pub fn badge_text(track: &Track, narrow: bool) -> String {
     }
 }
 
-/// The quality badge: a small outlined pill, the exact format on hover. The ONE place the
-/// list pages draw it (helper B's badge component replaces this body when it is merged).
-pub fn quality_badge(id: impl Into<ElementId>, track: &Track, narrow: bool, cx: &App) -> Option<Stateful<Div>> {
-    if track.format.is_empty() {
-        return None;
-    }
+/// The quality badge: a small outlined pill with helper B's mark and words
+/// (`badge::content`), the exact format on hover. The ONE place the list pages draw it.
+pub fn quality_badge(
+    id: impl Into<ElementId>,
+    track: &Track,
+    narrow: bool,
+    cx: &App,
+) -> Option<Stateful<Div>> {
+    let level = super::badge::level(track)?;
     let p = pal(cx);
     let exact: SharedString = super::widgets::quality(track).into();
     Some(
@@ -64,7 +67,13 @@ pub fn quality_badge(id: impl Into<ElementId>, track: &Track, narrow: bool, cx: 
             .font_weight(FontWeight::BOLD)
             .text_color(p.ink_2)
             .whitespace_nowrap()
-            .child(badge_text(track, narrow))
+            .map(|el| {
+                if narrow {
+                    el.child(badge_text(track, narrow))
+                } else {
+                    el.child(super::badge::content(&level, 10.5, p.ink_2))
+                }
+            })
             .tooltip(move |window, cx| {
                 gpui_component::tooltip::Tooltip::new(exact.clone()).build(window, cx)
             }),
@@ -73,9 +82,9 @@ pub fn quality_badge(id: impl Into<ElementId>, track: &Track, narrow: bool, cx: 
 
 /// Digits of one width (times, counts), so a column of them lines up.
 pub fn even_digits<E: Styled>(mut el: E) -> E {
-    el.text_style().get_or_insert_with(Default::default).font_features = Some(FontFeatures(
-        std::sync::Arc::new(vec![("tnum".into(), 1)]),
-    ));
+    el.text_style()
+        .get_or_insert_with(Default::default)
+        .font_features = Some(FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])));
     el
 }
 
