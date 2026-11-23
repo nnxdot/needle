@@ -939,6 +939,145 @@ mod tests {
         );
     }
 
+    /// From the press to the end of the blend (or of the failure) the state always holds an
+    /// item: the playing version, then the other; never none, never a third, never an output
+    /// opened anew (an app takes its player away for a moment then). Six kinds of switch: ready,
+    /// slow to get ready, refused, a second press, a told network change in the middle, and a
+    /// press while the song still connects with its video already here.
+    #[test]
+    fn a_switch_always_holds_an_item() {
+        // Tick and read the state each time until `done`, at most `secs` seconds.
+        fn watch(
+            s: &mut Setup,
+            pair: (&str, &str),
+            opened: usize,
+            clocked: &ClockedOpener,
+            secs: u64,
+            mut also: impl FnMut(&mut Setup, Duration),
+            done: impl Fn(&Setup) -> bool,
+        ) {
+            let pressed = Instant::now();
+            while !done(s) {
+                assert!(pressed.elapsed() < Duration::from_secs(secs), "never done");
+                s.rig.worker.tick().unwrap();
+                also(s, pressed.elapsed());
+                let state = s.rig.state();
+                let current = state
+                    .current
+                    .as_ref()
+                    .map(|c| c.track.id.clone())
+                    .unwrap_or_else(|| panic!("no item at {:?}", pressed.elapsed()));
+                assert!(
+                    current == pair.0 || current == pair.1,
+                    "a third item: {current}"
+                );
+                assert_eq!(
+                    clocked.opened.load(Ordering::SeqCst),
+                    opened,
+                    "the output opened anew"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let started = |s: &mut Setup, n: &str| {
+            let (song, video) = pair_items_as(n, 30.);
+            s.rig.run(Command::PlayAt(vec![song.clone()], 0));
+            until_active(s, &song.track.id);
+            (song.track.id, video.track.id)
+        };
+        let none = |_: &mut Setup, _: Duration| {};
+        // Ready, and slow to get ready (2 s for the link).
+        for (n, slow) in [("40", 0), ("41", 2000)] {
+            let (mut s, clocked) = real_time(setup());
+            *s.pair.slow.lock().unwrap() = Duration::from_millis(slow);
+            let (song, video) = started(&mut s, n);
+            let opened = clocked.opened.load(Ordering::SeqCst);
+            s.rig.run(Command::SwitchVersion);
+            watch(&mut s, (&song, &video), opened, &clocked, 15, none, |s| {
+                active(s) == video && s.rig.worker.switch.switching.is_none()
+            });
+        }
+        // Refused: the song goes on, with the sentence.
+        let (mut s, clocked) = real_time(setup());
+        *s.pair.refuse.lock().unwrap() = Some(String::new());
+        let (song, video) = started(&mut s, "42");
+        let opened = clocked.opened.load(Ordering::SeqCst);
+        s.rig.run(Command::SwitchVersion);
+        watch(&mut s, (&song, &video), opened, &clocked, 15, none, |s| {
+            s.rig.worker.switch.switching.is_none() && s.rig.state().error.is_some()
+        });
+        assert_eq!(active(&s), song);
+        drop(s);
+        // A second press while it gets ready: it lets go; the song goes on.
+        let (mut s, clocked) = real_time(setup());
+        *s.pair.slow.lock().unwrap() = Duration::from_millis(1000);
+        let (song, video) = started(&mut s, "43");
+        let opened = clocked.opened.load(Ordering::SeqCst);
+        s.rig.run(Command::SwitchVersion);
+        tick_for(&mut s, 200);
+        s.rig.run(Command::SwitchVersion);
+        let at = Instant::now();
+        watch(&mut s, (&song, &video), opened, &clocked, 15, none, |_| {
+            at.elapsed() > Duration::from_millis(1500)
+        });
+        assert_eq!(active(&s), song);
+        drop(s);
+        // A told network change while it gets ready: it goes on to the blend.
+        let (mut s, clocked) = real_time(setup());
+        *s.pair.slow.lock().unwrap() = Duration::from_millis(1000);
+        let (song, video) = started(&mut s, "44");
+        let opened = clocked.opened.load(Ordering::SeqCst);
+        s.rig.run(Command::SwitchVersion);
+        let mut told = false;
+        watch(
+            &mut s,
+            (&song, &video),
+            opened,
+            &clocked,
+            15,
+            |_, since| {
+                if !told && since > Duration::from_millis(300) {
+                    crate::network::change_for_tests();
+                    told = true;
+                }
+            },
+            |s| active(s) == video && s.rig.worker.switch.switching.is_none(),
+        );
+        drop(s);
+        // Pressed while the song still connects (a slow line), its video already here (it played
+        // before): the video takes the song's place at once, waiting for its picture first on
+        // the output. The state holds an item all that time.
+        let _shape = crate::video::shape_lock();
+        crate::video::set_shape(crate::video::Shape::Apart);
+        crate::video::set_hold_for_picture(true);
+        let (mut s, clocked) = real_time(setup());
+        crate::sources::set_cache_dir(s.cache.path().to_path_buf());
+        crate::sources::set_resolver(|_: &str, _: &str| -> Result<String> {
+            anyhow::bail!("not asked: the video is here")
+        });
+        let (song, video) = pair_items_as("46", 30.);
+        let file = crate::sources::cache_path(&video.track).unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, wav(30)).unwrap();
+        *s.pair.slow.lock().unwrap() = Duration::from_millis(3000);
+        s.rig.run(Command::PlayAt(vec![song.clone()], 0));
+        s.rig.until("the song connects", |w| w.loading.is_some());
+        let opened = clocked.opened.load(Ordering::SeqCst);
+        s.rig.run(Command::SwitchVersion);
+        let (song_id, video_id) = (song.track.id.clone(), video.track.id.clone());
+        watch(
+            &mut s,
+            (&song_id, &video_id),
+            opened + 1,
+            &clocked,
+            15,
+            none,
+            |s| active(s) == video_id && s.rig.worker.position() > 0.5,
+        );
+        crate::video::set_hold_for_picture(false);
+        crate::video::set_shape(crate::video::Shape::None);
+    }
+
     /// A press while it gets ready lets it go: the song never stopped; nothing restarts.
     #[test]
     fn a_second_press_before_ready_lets_it_go() {

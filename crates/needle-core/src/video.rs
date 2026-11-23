@@ -216,7 +216,15 @@ struct Kept {
     asked_at: Option<std::time::Instant>,
     /// Fresh links refused at once (see [`REFUSED_AT_ONCE`]), in a row: two is the end.
     refused_at_once: u32,
+    /// When the last fresh links after a refusal were given (at most [`MOST_FRESH`] in
+    /// [`FRESH_WINDOW`]).
+    refusals: Vec<std::time::Instant>,
 }
+
+/// The most fresh picture links for one video's refusals in [`FRESH_WINDOW`]: a guard that holds
+/// even when an app tells of network changes too often (each would count as a new refusal).
+const MOST_FRESH: usize = 4;
+const FRESH_WINDOW: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// A fresh picture link refused this soon after it was given, on the same network, did not
 /// work at all; one refused later did work for a while (a new refusal: the network changed).
@@ -292,7 +300,10 @@ pub fn fresh_picture(
             && kept
                 .fresh_at
                 .is_some_and(|at| at.elapsed() < REFUSED_AT_ONCE && kept.fresh_epoch == epoch);
-        if at_once && kept.refused_at_once + 1 >= 2 {
+        kept.refusals.retain(|at| at.elapsed() < FRESH_WINDOW);
+        if (at_once && kept.refused_at_once + 1 >= 2)
+            || (refused && kept.refusals.len() >= MOST_FRESH)
+        {
             bail!("The video's picture cannot be shown now; its sound plays on.");
         }
         let gap = std::time::Duration::from_millis(
@@ -317,6 +328,7 @@ pub fn fresh_picture(
         kept.fresh_epoch = crate::network::epoch();
         if refused {
             kept.refused_at_once = if at_once { kept.refused_at_once + 1 } else { 0 };
+            kept.refusals.push(std::time::Instant::now());
         }
     }
     keep(&key.0, &key.1, &links);

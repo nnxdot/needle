@@ -856,3 +856,44 @@ fn a_dropped_line_waits_and_goes_on_when_the_network_is_back() {
         "whole, without a gap"
     );
 }
+
+/// An app that tells of network changes every 200 ms (a phone on mobile data, each change of
+/// signal): a dropped line still asks again with growing waits, not at each tell.
+#[test]
+fn told_changes_do_not_hurry_a_dropped_line() {
+    let data = bytes(4 * CHUNK as usize);
+    let down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut how = Serve::new(data, "audio/mp4");
+    let away = down.clone();
+    how.hang_up = Arc::new(move |_, n| {
+        if n == 1 {
+            away.store(true, Ordering::SeqCst);
+        }
+        away.load(Ordering::SeqCst)
+    });
+    let (base, log) = serve(how);
+    let links = links_for("told-test", move |_, _| {
+        Ok(Link {
+            url: format!("{base}/song"),
+            ..Default::default()
+        })
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let track = catalogue_track("told-test", "a", "m4a");
+    let target = cache_path_in(dir.path(), &track).unwrap();
+    let job = download_with(&track, &target, dir.path(), &no_server, Some(&links)).unwrap();
+    job.lock().want_all = true;
+    job.changed.notify_all();
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_secs(7) {
+        crate::network::set_metered(false);
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let asked = log.lock().unwrap().len();
+    // Two answers, then waits of 1, 2 and 4 s (and at most one cut short): about 5 requests,
+    // never one for each of the 35 tells.
+    assert!(asked <= 7, "{asked} requests in 7 s");
+    down.store(false, Ordering::SeqCst);
+    job.finish(Duration::from_secs(30)).unwrap();
+    job.release();
+}

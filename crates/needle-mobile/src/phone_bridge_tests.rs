@@ -940,6 +940,8 @@ fn the_video_quality_is_kept_for_the_device() {
 #[test]
 fn a_picture_comes_back_after_each_network_change() {
     needle_core::video::set_picture_gap_for_tests(Duration::from_millis(50));
+    // Each told change counts here (the core's own gap between counted changes is 10 s).
+    needle_core::network::set_told_gap_for_tests(Duration::ZERO);
     let source = Pictures {
         asked: Default::default(),
         down: std::sync::atomic::AtomicBool::new(true),
@@ -968,4 +970,30 @@ fn a_picture_comes_back_after_each_network_change() {
     assert!(fresh(true).is_ok());
     let end = fresh(true).unwrap_err();
     assert!(end.to_string().contains("sound plays on"), "{end}");
+}
+
+/// An app that tells of a network change before every refusal (too often: each would be a new
+/// refusal): a video still gets at most 4 fresh picture links in 2 minutes, then the plain end.
+#[test]
+fn told_changes_do_not_defeat_the_picture_guard() {
+    needle_core::video::set_picture_gap_for_tests(Duration::from_millis(20));
+    needle_core::network::set_told_gap_for_tests(Duration::ZERO);
+    let source = Pictures {
+        asked: Default::default(),
+        down: Default::default(),
+    };
+    let video = core::video_track(&CatalogueVideo {
+        source: tag("bridge-picture-test"),
+        id: "told-often".into(),
+        title: "Video".into(),
+        ..Default::default()
+    });
+    for _ in 0..4 {
+        needle_core::network::set_metered(false);
+        assert!(needle_core::video::fresh_picture(&source, &video, true).is_ok());
+    }
+    needle_core::network::set_metered(false);
+    let end = needle_core::video::fresh_picture(&source, &video, true).unwrap_err();
+    assert!(end.to_string().contains("sound plays on"), "{end}");
+    assert_eq!(source.asked.load(std::sync::atomic::Ordering::SeqCst), 4);
 }
