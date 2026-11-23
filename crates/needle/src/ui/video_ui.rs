@@ -309,7 +309,8 @@ pub struct VideoState {
     /// The test dump's last colour line.
     #[cfg(all(debug_assertions, windows))]
     last_colour: Option<String>,
-    /// Settings › Appearance › Video glow (kept in the app's own settings, `GLOW_KEY`).
+    /// Settings › Appearance › Video glow (kept in the app's own settings, `GLOW_KEY`; on
+    /// until the listener turns it off).
     pub glow_on: bool,
     glow_loaded: bool,
     /// The glow's newest small picture, the one before it (it blends over that), when the
@@ -503,7 +504,7 @@ impl AppView {
                 .get_json::<bool>(GLOW_KEY)
                 .ok()
                 .flatten()
-                // On at the start; a listener who turned it off keeps that.
+                // On until the listener turns it off (a stored choice is kept).
                 .unwrap_or(true);
             #[cfg(windows)]
             super::video_engine::GLOW.store(self.video.glow_on, Ordering::Relaxed);
