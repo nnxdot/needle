@@ -604,7 +604,9 @@ impl AppView {
             .flex_col()
             .items_center()
             .gap(px(18.))
-            .children(switch)
+            .children(
+                switch.map(|chip| div().w(px(col)).h(px(44.)).mb(px(-10.)).flex().child(chip)),
+            )
             .child(self.big_title(col, if h < 700. { 26. } else { 32. }, cx))
             .children(lyric)
             .child(self.big_seek(col, cx))
