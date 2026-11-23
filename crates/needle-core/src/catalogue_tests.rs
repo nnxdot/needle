@@ -566,7 +566,8 @@ fn a_javascript_catalogue_source_searches_streams_and_stays_stream_only() {
         "the plugin was told the link failed"
     );
 
-    // A link that fails again after asking once: the failure is shown.
+    // A link that stays refused: a fresh link for the refusal, and one more; two fresh links
+    // refused at once in a row are the end (DESIGN part 18), and the failure is shown.
     let dead = CatalogueSong {
         source: origin.clone(),
         id: "s4".into(),
@@ -587,7 +588,7 @@ fn a_javascript_catalogue_source_searches_streams_and_stays_stream_only() {
         .iter()
         .filter(|h| h.path == "/link/s4")
         .count();
-    assert_eq!(tries, 2, "asked once more, not again and again");
+    assert_eq!(tries, 3, "two fresh links, not again and again");
 
     // A song only an outside player can play: a clear result, no decoding.
     let outside = CatalogueSong {
