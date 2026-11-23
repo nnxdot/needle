@@ -466,7 +466,7 @@ impl AppView {
             // Song | Video, for the item that plays.
             .when(
                 self.playback.current.as_ref().is_some_and(|c| c.track.id == track.id),
-                |el| el.children(self.version_switch("details-version", cx).map(|s| div().flex().child(s))),
+                |el| el.children(self.version_switch("details-version", cx).map(|s| div().flex().mt(px(-10.)).child(s))),
             )
             .child(
                 div()

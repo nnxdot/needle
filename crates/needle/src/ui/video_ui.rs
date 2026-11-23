@@ -1489,92 +1489,122 @@ impl AppView {
         }
     }
 
-    /// Song | Video: shown when the playing item's source knows its other version. One small
-    /// capsule of Needle's glass; each side its icon and word; the chosen side a pill in the
-    /// accent that slides to the other side at a change (0.2 s; none with Reduce motion, none
-    /// when it first shows). While the other version gets ready, a small quiet mark breathes on
-    /// the chosen side.
-    pub(super) fn version_switch(&self, id: &'static str, cx: &mut Context<Self>) -> Option<Div> {
+    /// The "Video" chip (PORT-1123 P8; it replaced the two-part Song | Video switch): shown when
+    /// the playing item's source knows its other version. One small capsule with the video icon
+    /// and the word: the app's small glass while the song plays, filled with the accent while
+    /// the video shows (the fill blends in 150 ms). One press changes between them, as the
+    /// switch did. While the other version gets ready, a small quiet mark breathes in it. It
+    /// fades in when it comes (GPUI scales no box, so no scale from 0.95; a press dims it). What
+    /// is given is the place a press takes: 44 high, the chip drawn at its foot, so the caller
+    /// lays it out at the switch's old height (34) and the chip's left edge on the title's.
+    pub(super) fn version_switch(
+        &self,
+        id: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
         if !offered() {
             return None;
         }
-        let track = &self.playback.current.as_ref()?.track;
+        // The item playing; for a moment with none, the last one (the chip does not blink).
+        let track = match self.playback.current.as_ref() {
+            Some(c) => &c.track,
+            None => {
+                &self
+                    .last_item
+                    .as_ref()
+                    .filter(|(_, at)| at.elapsed() < std::time::Duration::from_millis(1500))?
+                    .0
+                    .track
+            }
+        };
         if video::other_version(track).is_none() && self.playback.switch == SwitchState::None {
             return None;
         }
         let p = pal(cx);
         let lit = self.switch_side();
         let busy = self.video.pressed.is_some() && self.playback.switch != SwitchState::Blending;
-        // A change of side since the last frame: the pill slides (counted, for its motion).
+        // A change of side since the last frame: the fill blends (counted, for its motion).
         let serial = match self.video.slide.get() {
             Some((side, serial)) if side == lit => serial,
             Some((_, serial)) => serial + 1,
             None => 0,
         };
         self.video.slide.set(Some((lit, serial)));
-        const SIDE: f32 = 84.;
-        const PAD: f32 = 3.;
-        let pill = div()
-            .absolute()
-            .top(px(PAD))
-            .bottom(px(PAD))
-            .w(px(SIDE))
-            .rounded_full()
-            .bg(p.accent);
-        let at = move |t: f32| px(PAD + SIDE * if lit { t } else { 1. - t });
-        let pill = if serial == 0 || !super::motion::enabled(cx) {
-            pill.left(at(1.)).into_any_element()
+        const HIGH: f32 = 28.;
+        let ink = if lit {
+            p.accent_ink
         } else {
-            super::motion::animate(pill, (id, serial), 200, cx, move |el, t| el.left(at(t)))
+            p.ink.opacity(0.85)
         };
-        let side =
-            |index: usize, icon: &'static str, name: &'static str, cx: &mut Context<Self>| {
-                let active = (index == 1) == lit;
-                let ink = if active { p.accent_ink } else { p.ink_2 };
+        // The accent over the glass: in when the video shows, out when the song does.
+        let fill = div().absolute().inset_0().rounded_full().bg(p.accent);
+        let fill = if serial == 0 {
+            fill.opacity(if lit { 1. } else { 0. }).into_any_element()
+        } else {
+            super::motion::animate(fill, (id, serial as usize), 150, cx, move |el, t| {
+                el.opacity(if lit { t } else { 1. - t })
+            })
+        };
+        let chip = super::big_card::big_glass(div(), HIGH / 2., cx)
+            .relative()
+            .h(px(HIGH))
+            .px(px(11.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(fill)
+            .child(
                 div()
-                    .id((id, index))
                     .relative()
-                    .w(px(SIDE))
-                    .h(px(28.))
-                    .rounded_full()
                     .flex()
                     .items_center()
-                    .justify_center()
                     .gap(px(6.))
-                    .text_size(px(13.))
-                    .cursor_pointer()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(ink)
-                    .when(active, |el| el.font_weight(FontWeight::MEDIUM))
-                    .when(!active, |el| {
-                        el.hover(|s| s.text_color(p.ink).bg(super::glass::hover_fill(&p)))
-                            .active(|s| s.bg(super::glass::active_fill(&p)))
-                    })
-                    .when(active, |el| el.active(|s| s.opacity(0.85)))
-                    .child(super::widgets::glyph(icon).size(px(14.)).text_color(ink))
-                    .child(name)
+                    .child(super::widgets::glyph("video").size(px(14.)).text_color(ink))
+                    .child("Video")
                     // Getting ready: a small mark that breathes (still with Reduce motion).
-                    .when(active && busy, |el| {
+                    .when(busy, |el| {
                         el.child(super::motion::slow_repeat(
-                            div().size(px(5.)).rounded_full().bg(p.accent_ink),
+                            div().size(px(5.)).rounded_full().bg(ink),
                             900,
                             1.,
                             cx,
                             |el, t| el.opacity(0.35 + 0.65 * t),
                         ))
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.press_switch(index == 1);
-                        cx.notify();
-                    }))
-            };
+                    }),
+            );
+        let tip = if lit {
+            "Show the song"
+        } else {
+            "Show the video"
+        };
+        // It comes in with a short fade (once for each item).
+        let chip = super::motion::animate(
+            chip,
+            SharedString::from(format!("{id}-in-{}", track.id)),
+            150,
+            cx,
+            |el, t| el.opacity(t),
+        );
         Some(
-            super::big_card::big_glass(div(), (28. + 2. * PAD) / 2., cx)
-                .relative()
+            div()
+                .id(id)
+                .min_w(px(44.))
+                .h(px(44.))
+                .pt(px(44. - HIGH))
                 .flex()
-                .p(px(PAD))
-                .child(pill)
-                .child(side(0, "music-note", "Song", cx))
-                .child(side(1, "video", "Video", cx)),
+                .cursor_pointer()
+                .active(|s| s.opacity(0.85))
+                .child(chip)
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(tip).build(window, cx)
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.press_switch(!lit);
+                    cx.notify();
+                })),
         )
     }
 
