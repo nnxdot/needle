@@ -28,16 +28,58 @@ pub fn on_change(listener: impl Fn() + Send + Sync + 'static) {
         .push(Box::new(listener));
 }
 
+/// A told change counts at most once in this time (DESIGN part 18, late): a phone may tell of
+/// its network every few seconds on mobile data (a change of signal or of speed estimate),
+/// and each counted change cuts waits short and starts listeners.
+pub const TOLD_GAP: std::time::Duration = std::time::Duration::from_secs(10);
+static TOLD_GAP_MS: AtomicU64 = AtomicU64::new(10_000);
+/// When the last told change counted.
+static LAST_TOLD: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+/// Tests (also the bridge's): another gap between told changes that count.
+#[doc(hidden)]
+pub fn set_told_gap_for_tests(gap: std::time::Duration) {
+    TOLD_GAP_MS.store(gap.as_millis() as u64, Ordering::SeqCst);
+}
+
+/// Whether a change told now counts, after the last one that counted (`last`).
+fn told_counts(last: Option<std::time::Instant>, now: std::time::Instant, gap: Duration) -> bool {
+    last.is_none_or(|at| now.saturating_duration_since(at) >= gap)
+}
+
+/// An app told the network changed. It may only cut a wait short: it counts at most once in
+/// [`TOLD_GAP`], and it does not say the network is there (`DOWN` stays until a request works:
+/// a phone tells of its network also while it has none).
 fn changed() {
-    DOWN.store(false, Ordering::SeqCst);
+    count_when_due();
+}
+
+/// A change (told, or a request that worked again) counts when the last one that counted is
+/// [`TOLD_GAP`] ago: waits cut short, listeners started.
+fn count_when_due() {
+    let now = std::time::Instant::now();
+    {
+        let mut last = LAST_TOLD.lock().unwrap_or_else(|e| e.into_inner());
+        let gap = Duration::from_millis(TOLD_GAP_MS.load(Ordering::SeqCst));
+        if !told_counts(*last, now, gap) {
+            return;
+        }
+        *last = Some(now);
+    }
+    count_change();
+}
+
+/// A change that counts: waits cut short, listeners started.
+fn count_change() {
     EPOCH.fetch_add(1, Ordering::SeqCst);
     for listener in LISTENERS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
         listener();
     }
 }
 
-/// The app says whether the network it uses now is metered. Apps say it at each change of
-/// network, so it also tells that a network is there.
+/// The app says whether the network it uses now is metered. Apps say it at each real change of
+/// network (DESIGN part 18, late), so it also tells the network changed (counted at most once in
+/// [`TOLD_GAP`]).
 pub fn set_metered(on: bool) {
     METERED.store(on, Ordering::SeqCst);
     changed();
@@ -50,7 +92,7 @@ pub fn epoch() -> u64 {
 }
 
 /// Whether the network seems to be away: the last request could not reach its server, and no
-/// request worked since, and no app said the network changed since.
+/// request worked since.
 pub fn seems_down() -> bool {
     DOWN.load(Ordering::SeqCst)
 }
@@ -66,15 +108,18 @@ pub(crate) fn note_failed(error: &reqwest::Error) {
 /// A request reached its server: the network is there. After a time away, this counts as a
 /// change (whatever waits for the network goes at once).
 pub(crate) fn note_worked() {
+    // Counted at most once in `TOLD_GAP`: while one server fails and another answers, each
+    // answer would cut the failing one's wait short (its back-off would never grow).
     if DOWN.swap(false, Ordering::SeqCst) {
-        EPOCH.fetch_add(1, Ordering::SeqCst);
+        count_when_due();
     }
 }
 
-/// Tests: an app said the network changed (without touching "metered").
+/// Tests: a real change of network (it always counts, and the network is there).
 #[cfg(test)]
 pub(crate) fn change_for_tests() {
-    changed();
+    DOWN.store(false, Ordering::SeqCst);
+    count_change();
 }
 
 /// Whether the network in use now is metered, as far as Needle knows.
@@ -176,6 +221,24 @@ mod tests {
     #[test]
     fn windows_can_be_asked() {
         println!("metered here: {:?}", system_metered());
+    }
+
+    /// Told changes on mobile data come every few seconds: one counts in each `TOLD_GAP`.
+    #[test]
+    fn a_told_change_counts_at_most_once_in_the_gap() {
+        let start = std::time::Instant::now();
+        assert!(told_counts(None, start, TOLD_GAP));
+        let mut last = Some(start);
+        let mut counted = 1;
+        // A tell every 2 s for a minute.
+        for n in 1..=30 {
+            let now = start + Duration::from_secs(2 * n);
+            if told_counts(last, now, TOLD_GAP) {
+                counted += 1;
+                last = Some(now);
+            }
+        }
+        assert_eq!(counted, 7, "one each 10 s, not 31");
     }
 
     #[test]

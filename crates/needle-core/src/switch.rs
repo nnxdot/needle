@@ -259,11 +259,11 @@ pub(crate) fn mark(_: &str) {}
 
 /// How long a switch waits for the other version's stream to open before it gives up (the
 /// playing version goes on meanwhile). Opening is the source's answer for the link and the
-/// link's first answer: well under 3 s on a working network, a phone's slow one too. A server
-/// that is off would otherwise be asked again for as long as a dropped song would be (made for
-/// a phone's Wi-Fi asleep in the middle of a song), which a switch does not need: the listener
-/// can press again, and the second press joins what is on its way.
-pub const OPEN_LIMIT: Duration = Duration::from_secs(6);
+/// link's first answer: under 3 s on a steady network, but a fast phone line that is not steady
+/// has requests of 3 to 10 s, and the link may wait for a call under way. A server that is off
+/// would otherwise be asked again for as long as a dropped song would be (made for a phone's
+/// Wi-Fi asleep in the middle of a song), which a switch does not need.
+pub const OPEN_LIMIT: Duration = Duration::from_secs(15);
 
 /// What a preparation came to.
 pub enum Readiness {
