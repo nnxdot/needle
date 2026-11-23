@@ -1449,8 +1449,11 @@ impl AppView {
             history_range: 1,
             history_loading: false,
             picture_sweep: {
-                // Whether the network is metered, asked of the system now and then.
+                // Whether the network is metered, asked of the system now and then; each change
+                // of network is told to the core at once (DESIGN part 18).
                 needle_core::network::watch();
+                #[cfg(windows)]
+                video_engine::watch_network();
                 needle_core::media::pictures::PictureSweep::start(library.clone())
             },
             on_this_day: vec![],
@@ -1913,6 +1916,9 @@ impl AppView {
         let playback = self.player.state();
         if playback.error != self.playback.error
             && let Some(error) = &playback.error
+            // Waiting for the network is one quiet line in the player, not an error.
+            && !playback.waiting_for_network
+            && error.as_str() != video_ui::NO_NETWORK
         {
             // A source's error is its own sentence alone (`error_kind`), shown as it comes.
             self.fail(error.clone());
