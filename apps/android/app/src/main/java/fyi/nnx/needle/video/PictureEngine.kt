@@ -125,6 +125,8 @@ class PictureEngine(
     /** The seek on its way was made while it plays (only those measure the lead). */
     private var seekMoving = false
     private var shownRate = 1f
+    /** The speed is nudged now (it goes back to the clock's once the picture is close). */
+    private var nudging = false
     /** The clock's own rate, last told (a nudge is not undone by the next message). */
     private var clockRate = 1f
     private var stopFollowing: (() -> Unit)? = null
@@ -206,6 +208,7 @@ class PictureEngine(
 
     /** Start reading at `at` seconds (where the sound is heard). */
     fun start(at: Double) {
+        Facts.started(holding, link)
         stopFollowing = VideoClock.follow { c -> work.post { follow(c) } }
         work.post {
             val expires = link.expiresAt
@@ -231,7 +234,26 @@ class PictureEngine(
     }
 
     /** What the last frame drawn looked like (kept while the picture is away). */
-    fun lastFrame(): android.graphics.Bitmap? = runCatching { view?.bitmap }.getOrNull()
+    fun lastFrame(exact: Boolean = true): android.graphics.Bitmap? = runCatching {
+        val v = view ?: return@runCatching null
+        // Playing on, the kept frame stands in only a moment: a smaller copy, which costs the
+        // thread that draws less (P5). Paused, the exact frame (A3).
+        if (exact || v.width < 4) v.bitmap else v.getBitmap(v.width / 2, v.height / 2)
+    }.getOrNull()
+
+    /**
+     * A small copy of the frame shown now (`width` px wide), for the video glow: copied from
+     * the picture's surface by the system (PixelCopy), never on the thread that draws; null when
+     * there is none.
+     */
+    fun smallFrame(width: Int, height: Int, done: (android.graphics.Bitmap?) -> Unit) {
+        val s = surface
+        if (s == null || !s.isValid || released) return done(null)
+        val bitmap = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
+        runCatching {
+            android.view.PixelCopy.request(s, bitmap, { result -> done(if (result == android.view.PixelCopy.SUCCESS) bitmap else null) }, work)
+        }.onFailure { done(null) }
+    }
 
     private fun build(at: Double) {
         if (released) return
@@ -274,11 +296,13 @@ class PictureEngine(
                 listener.drawn()
                 if (!firstShown) {
                     firstShown = true
+                    Facts.firstFrame(SystemClock.elapsedRealtime() - began)
                     listener.firstFrame(SystemClock.elapsedRealtime() - began, hardware)
                 }
             }
 
             override fun onVideoSizeChanged(size: VideoSize) {
+                if (size.width > 0 && size.height > 0) Facts.size(size.width, size.height)
                 if (size.width > 0 && size.height > 0) listener.size(size.width, size.height)
             }
 
@@ -288,7 +312,7 @@ class PictureEngine(
                     val took = (SystemClock.elapsedRealtime() - seekStarted) / 1000.0
                     note("seek ready in ${(took * 1000).toInt()} ms")
                     // The next lead: what a seek while playing took here lately (at most 0.7 s).
-                    if (seekMoving) seekTook = (seekTook * 0.5 + took.coerceIn(0.1, 0.7) * 0.5)
+                    if (seekMoving) seekTook = (seekTook * 0.5 + took.coerceIn(0.1, 1.5) * 0.5)
                     seekStarted = 0
                 }
             }
@@ -298,10 +322,12 @@ class PictureEngine(
         p.addAnalyticsListener(object : AnalyticsListener {
             override fun onDroppedVideoFrames(eventTime: AnalyticsListener.EventTime, droppedFrames: Int, elapsedMs: Long) {
                 note("dropped $droppedFrames frames")
+                Facts.dropped(droppedFrames)
             }
 
             override fun onVideoDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) {
                 hardware = !(decoderName.startsWith("c2.android.") || decoderName.startsWith("OMX.google."))
+                Facts.decoder(decoderName, hardware)
                 note("decoder $decoderName hardware=$hardware")
             }
         })
@@ -339,8 +365,9 @@ class PictureEngine(
         p.playWhenReady = moving
     }
 
-    private fun seek(target: Double, moving: Boolean) {
+    private fun seek(target: Double, moving: Boolean, correcting: Boolean = false) {
         val p = player ?: return
+        if (correcting) Facts.seek()
         val lead = if (moving) seekTook else 0.0
         lastSeekAt = SystemClock.elapsedRealtime()
         seekStarted = lastSeekAt
@@ -367,6 +394,7 @@ class PictureEngine(
         val moving = c.playing && !c.waiting
         val now = SystemClock.elapsedRealtime()
         Drift.add(drift, moving)
+        if (moving) Facts.drift(drift)
         note("drift ${"%+.3f".format(drift)} at ${"%.3f".format(target)} rate ${c.rate} ${if (moving) "playing" else "still"}")
         if (!moving) {
             // Still: the right frame, once it is more than a frame off.
@@ -374,19 +402,27 @@ class PictureEngine(
             return
         }
         val rate = c.rate.toFloat().coerceIn(0.25f, 4f)
+        // P5 (a real phone): each seek stalls the picture, and a seek that takes longer than its
+        // lead leaves it off again, so seeks could follow each other. Now speed does the work: a
+        // seek only when the picture is more than a second off, and never more than one in 5 s;
+        // the speed changes only from 40 ms off, and goes back to the clock's under 15 ms.
         when {
-            abs(drift) > 0.25 && now - lastSeekAt > 1500 && !(now - holdEndedAt < 6000 && abs(drift) < 1.5) -> seek(target, true)
-            abs(drift) > 0.02 -> {
+            abs(drift) > 1.0 && now - lastSeekAt > 5000 && !(now - holdEndedAt < 6000 && abs(drift) < 1.5) -> seek(target, true, correcting = true)
+            abs(drift) > 0.04 || (nudging && abs(drift) > 0.015) -> {
                 // Back in about a second: ahead, a little slower; behind, a little faster (at
-                // most a quarter, after a seek that took longer than its lead).
+                // most a quarter).
                 val nudged = (rate * (1.0 - drift.coerceIn(-0.25, 0.25))).toFloat()
+                if (!nudging) Facts.speed()
+                nudging = true
                 shownRate = nudged
                 p.setPlaybackSpeed(nudged)
             }
             shownRate != rate -> {
+                nudging = false
                 shownRate = rate
                 p.setPlaybackSpeed(rate)
             }
+            else -> nudging = false
         }
     }
 
@@ -481,6 +517,66 @@ class PictureEngine(
         }
         override fun onBytesTransferred(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean, bytesTransferred: Int) {}
         override fun onTransferEnd(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {}
+    }
+
+    /**
+     * The video's facts for the owner (P5b; shown only in test builds): the decoder, the size and
+     * frame rate, frames dropped, the corrections of the last minute, the distance from the clock,
+     * the output delay in use, and the first frames of the last start and the last switch.
+     */
+    object Facts {
+        @Volatile private var decoderName = "not known yet"
+        @Volatile private var hardware = true
+        @Volatile private var width = 0
+        @Volatile private var height = 0
+        @Volatile private var fps = 0.0
+        @Volatile private var linkSize = ""
+        @Volatile private var droppedTotal = 0L
+        @Volatile private var driftNow = 0.0
+        @Volatile private var lastStartFirst = -1L
+        @Volatile private var lastSwitchFirst = -1L
+        @Volatile private var startIsSwitch = false
+        private val seeks = ArrayDeque<Long>()
+        private val speeds = ArrayDeque<Long>()
+        private val drifts = ArrayDeque<Pair<Long, Double>>()
+
+        fun started(holding: Boolean, link: PictureLink) {
+            startIsSwitch = holding
+            fps = link.fps
+            linkSize = "${link.width}x${link.height}"
+        }
+        fun firstFrame(ms: Long) { if (startIsSwitch) lastSwitchFirst = ms else lastStartFirst = ms }
+        fun size(w: Int, h: Int) { width = w; height = h }
+        fun dropped(n: Int) { droppedTotal += n }
+        fun decoder(name: String, onChip: Boolean) { decoderName = name; hardware = onChip }
+        fun seek() = synchronized(this) { seeks.addLast(SystemClock.elapsedRealtime()); trim() }
+        fun speed() = synchronized(this) { speeds.addLast(SystemClock.elapsedRealtime()); trim() }
+        fun drift(d: Double) = synchronized(this) { driftNow = d; drifts.addLast(SystemClock.elapsedRealtime() to d); trim() }
+
+        private fun trim() {
+            val since = SystemClock.elapsedRealtime() - 60_000
+            while (seeks.firstOrNull()?.let { it < since } == true) seeks.removeFirst()
+            while (speeds.firstOrNull()?.let { it < since } == true) speeds.removeFirst()
+            while (drifts.firstOrNull()?.let { it.first < since } == true) drifts.removeFirst()
+        }
+
+        fun text(): String = synchronized(this) {
+            trim()
+            val worst = drifts.maxOfOrNull { abs(it.second) } ?: 0.0
+            val delay = OutputDelay.told
+            fun ms(v: Long) = if (v < 0) "none yet" else "$v ms"
+            listOf(
+                "Needle ${BuildConfig.VERSION_NAME} (${BuildConfig.BUILD_TYPE}), Android ${android.os.Build.VERSION.RELEASE}, ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}",
+                "Decoder: $decoderName (${if (hardware) "hardware" else "software"})",
+                "Video: ${width}x$height (link $linkSize) at ${"%.2f".format(fps)} fps",
+                "Frames dropped: $droppedTotal",
+                "Corrections in the last minute: ${seeks.size} by seek, ${speeds.size} by speed",
+                "Picture from the clock: now ${"%+.3f".format(driftNow)} s, worst ${"%.3f".format(worst)} s (last minute)",
+                "Output delay: ${delay?.let { (route, s) -> "$route ${s?.let { v -> "%.3f s".format(v) } ?: "not measured (the core's own)"}" } ?: "not measured yet"}",
+                "First frame: last start ${ms(lastStartFirst)}, last switch ${ms(lastSwitchFirst)}",
+                "Picture requests since start: ${requests.get()}",
+            ).joinToString("\n")
+        }
     }
 
     /** How far the picture was from the sound (debug builds: for the test run's numbers). */

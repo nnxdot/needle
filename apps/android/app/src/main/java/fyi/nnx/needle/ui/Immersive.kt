@@ -92,8 +92,62 @@ fun ImmersiveCover(
         // The free area it is centred in: under a pane (fadeEnd) only a cover that fills the area
         // runs on under it.
         val free = if (fadeEnd > 0.dp && side < across - fadeEnd) across - fadeEnd else across
-        val narrower = side < free - 1.dp
         val swiped = swipe
+        // A wide layout (an unfolded phone, a tablet: `width` or `sideways` given): the cover as
+        // the released 2.0.7 has it (PORT-1123 P2): it fills its room from the top to its foot,
+        // cut to fill, and fades to nothing toward the song's column. Only the request for the
+        // largest cover is new there.
+        if (sideways || width.isSpecified) {
+            Box(
+                Modifier
+                    .width(across)
+                    .height(tall)
+                    .then(if (swiped == null) Modifier else Modifier.onSizeChanged { swiped.width = it.width.toFloat().coerceAtLeast(1f) })
+                    .graphicsLayer {
+                        compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+                        if (swiped != null) {
+                            val shift = swiped.shift
+                            translationX = shift
+                            alpha = 1f - (kotlin.math.abs(shift) / swiped.width).coerceIn(0f, 1f) * 0.9f
+                        }
+                    }
+                    .drawWithContent {
+                        drawContent()
+                        drawRect(
+                            if (sideways) Brush.horizontalGradient(0.5f to Color.Black, 1f to Color.Transparent)
+                            else Brush.verticalGradient(0.5f to Color.Black, 1f to Color.Transparent),
+                            blendMode = androidx.compose.ui.graphics.BlendMode.DstIn,
+                        )
+                        if (fadeEnd > 0.dp && size.width > 0f) {
+                            val from = (1f - fadeEnd.toPx() / size.width).coerceIn(0f, 1f)
+                            drawRect(
+                                Brush.horizontalGradient(from to Color.Black, 1f to Color.Transparent),
+                                blendMode = androidx.compose.ui.graphics.BlendMode.DstIn,
+                            )
+                        }
+                    }
+                    .clipToBounds(),
+            ) {
+                if (path != null) {
+                    AsyncImage(model = coverRequest(fileUri(path)), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    if (large != null) AsyncImage(model = coverRequest(fileUri(large)), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                } else {
+                    MadeUpCover(song.album + song.artist)
+                }
+                video?.let {
+                    val end = if (across > 0.dp) (fadeEnd / across).coerceIn(0f, 1f) else 0f
+                    val shade = if (sideways) Shade(Color.Transparent, right = 0f, foot = 0f, maskRight = 0.5f) else Shade(Color.Transparent, right = 0f, foot = 0f, mask = 0.5f, maskRight = end)
+                    MovingCover(it, shade, Modifier.fillMaxSize())
+                }
+                Box(
+                    Modifier.fillMaxWidth().height(if (sideways) 160.dp else tall * 0.24f)
+                        .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.32f), Color.Transparent))),
+                )
+            }
+            return@BoxWithConstraints
+        }
+        // A phone held upright: the whole square (A5).
+        val narrower = side < free - 1.dp
         Box(Modifier.width(across).height(tall)) {
             Box(
                 Modifier

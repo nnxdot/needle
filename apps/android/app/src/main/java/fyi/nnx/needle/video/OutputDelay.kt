@@ -66,6 +66,13 @@ object OutputDelay {
     }
 
     private fun measure(audio: AudioManager) {
+        // Never measured again while a video plays (P5: the picture would chase a new clock in
+        // the middle); a route change waits for the video's end or a pause.
+        val now = NeedleApp.instance.playback.value
+        if (now?.playing == true && now.current?.isVideo == true && told != null) {
+            main.postAtTime({ measure(audio) }, this, android.os.SystemClock.uptimeMillis() + 5_000)
+            return
+        }
         val route = routeName(audio)
         // Needle's own USB driver gives the core its own delay (it wins while that output
         // plays): nothing from here.
@@ -131,7 +138,10 @@ object OutputDelay {
             val steady = found.drop(found.size / 2).sorted()
             PictureEngine.note("output delay: ${found.size} stamps, steady ${steady.firstOrNull()?.let { "%.3f".format(it) }} to ${steady.lastOrNull()?.let { "%.3f".format(it) }} s")
             val middle = steady.getOrNull(steady.size / 2) ?: return null
-            return middle.takeIf { it in 0.0..1.0 }
+            // Bounded (P5): a phone's route is 0 to 0.5 s; a spread of more than 0.1 s is no steady
+            // report. Else nothing, and the core's own value stands.
+            val spread = (steady.lastOrNull() ?: middle) - (steady.firstOrNull() ?: middle)
+            return middle.takeIf { it in 0.0..0.5 && spread <= 0.1 }
         } finally {
             runCatching { track.stop() }
             track.release()

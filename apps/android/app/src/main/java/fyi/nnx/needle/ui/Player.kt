@@ -768,6 +768,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
         // A press answers at once (part 17): to the video, the still in the picture's room; to
         // the song, its cover, before the core's switch is done.
         val pressed by VideoUi.pressedToVideo
+        val glowOn by VideoUi.glow.collectAsState()
         // The playing (or coming) video's shape, for its room (A2).
         val aspect = videoAspect()
         val stageOn = when (pressed) {
@@ -864,7 +865,11 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                     Behind.AreaTop -> ImmersiveCover(song, animated = moving, swipe = coverSwipe, width = areaWidth + 20.dp + 96.dp, height = pictureTall, fadeEnd = 116.dp)
                     Behind.Left -> ImmersiveCover(song, animated = moving, swipe = coverSwipe, width = pictureWidth, sideways = true)
                     // Under a video, the darker backdrop: the title and the seek bar read on any video.
-                    Behind.Backdrop -> PlayerBackdrop(song, reading = panel != Panel.Cover || stageOn)
+                    Behind.Backdrop -> Box(Modifier.fillMaxSize()) {
+                        PlayerBackdrop(song, reading = panel != Panel.Cover || stageOn)
+                        // Settings › Appearance › Player › Video glow (P4): only while the picture shows.
+                        if (glowOn && stageOn && panel == Panel.Cover) VideoGlow()
+                    }
                 }
             }
         }
@@ -1010,11 +1015,11 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
             // `slotTop`: how far the cover's room starts under the player's top (the status bar
             // and the round buttons); `areaW`: the free area's width (the player's, less a pane).
             //
-            // A video (PORT-1123 A2): the whole frame, never cut. With Immersive cover on, where the
-            // frame at the area's whole width fits above the parts, it goes edge to edge from the
-            // top (under the round buttons) with a short melt at its foot, and the parts follow it
-            // directly (they slide up; the room left is at the foot). Else a card right above the
-            // parts, under the round buttons, centred: no empty band between it and the parts.
+            // A video (PORT-1123 A2, P1): the whole frame, never cut, and the parts stay exactly where
+            // they are in the Cover look. With Immersive cover on, where the frame at the area's
+            // whole width fits above the parts, it goes edge to edge from the top (under the round
+            // buttons); the room under it is its soft melt into the backdrop (and the glow, when
+            // on). Else a card under the round buttons, centred.
             val tallParts: @Composable (Modifier, Boolean, Dp, Dp) -> Unit = { modifier, measure, slotTop, areaW ->
                 val partsScroll = rememberScrollState()
                 var partsH by remember { androidx.compose.runtime.mutableIntStateOf(0) }
@@ -1037,11 +1042,6 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                         }
                     }
                     val edge = edgeNow || (edgeHeld && edgeFits)
-                    val lift by animateDpAsState(
-                        if (edge) (room - under).coerceAtLeast(0.dp) else 0.dp,
-                        if (still) snap() else spring(dampingRatio = 1f, stiffness = 400f),
-                        label = "parts follow the video",
-                    )
                     androidx.compose.ui.layout.Layout(
                         content = {
                             // Always one child here (an AnimatedVisibility that is gone has none).
@@ -1059,7 +1059,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                                             this.layout(c.maxWidth, c.maxHeight) { p.place(-24.dp.roundToPx(), -slotTop.roundToPx()) }
                                         } else Modifier.padding(top = 6.dp, bottom = 14.dp),
                                     ),
-                            ) { stage(if (videoHere) Alignment.BottomCenter else Alignment.TopCenter, if (edge) StageShape.Edge else StageShape.Card) }
+                            ) { stage(Alignment.TopCenter, if (edge) StageShape.Edge else StageShape.Card) }
                             // Where the song and its controls are taller than the room (the largest
                             // text in a small window), they scroll: the pill of tools is never cut off.
                             Column(Modifier.widthIn(max = 560.dp).fillMaxWidth().onSizeChanged { partsH = it.height }.verticalScroll(partsScroll, enabled = partsScroll.maxValue > 0)) {
@@ -1080,8 +1080,8 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                         this.layout(c.maxWidth, c.maxHeight) {
                             headP.place((c.maxWidth - headP.width) / 2, 0)
                             slotP.place(0, headP.height)
-                            // Read here only: the slide moves the parts, nothing is composed again.
-                            partsP.place((c.maxWidth - partsP.width) / 2, headP.height + slotH - lift.roundToPx())
+                            // The parts never move between Song and Video (P1): at the foot, as always.
+                            partsP.place((c.maxWidth - partsP.width) / 2, headP.height + slotH)
                         }
                     }
                 }
@@ -1208,7 +1208,8 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                                     )
                                     val left = if (pictureOn) (pictureWidth - leftInset).coerceAtLeast(0.dp) else cardSide + 48.dp
                                     Row(Modifier.fillMaxSize()) {
-                                        Box(Modifier.width(left).fillMaxHeight().padding(start = if (pictureOn && !stageOn) 0.dp else 48.dp), contentAlignment = Alignment.Center) {
+                                        // A video takes the cover's side (P3): the whole frame, as large as the side lets it be.
+                                        Box(Modifier.width(left).fillMaxHeight().padding(start = when { pictureOn && !stageOn -> 0.dp; pictureOn -> 24.dp; else -> 48.dp }), contentAlignment = Alignment.Center) {
                                             if (pictureOn) stage(Alignment.Center, StageShape.Card)
                                             else Box(Modifier.width(cardSide).fillMaxHeight()) { stage(Alignment.Center, StageShape.Card) }
                                         }
@@ -1875,6 +1876,7 @@ internal fun Segments(
     icons: List<ImageVector>? = null,
     holder: Modifier? = null,
     after: @Composable (Int) -> Unit = {},
+    onLong: ((Int) -> Unit)? = null,
     onSelect: (Int) -> Unit,
 ) {
     val count = options.size.coerceAtLeast(1)
@@ -1916,7 +1918,12 @@ internal fun Segments(
                     .weight(1f)
                     .heightIn(min = height)
                     .clip(CircleShape)
-                    .selectable(selected = on, role = androidx.compose.ui.semantics.Role.Tab) { onSelect(i) },
+                    .then(
+                        if (onLong == null) Modifier.selectable(selected = on, role = androidx.compose.ui.semantics.Role.Tab) { onSelect(i) }
+                        else Modifier
+                            .semantics { this.selected = on }
+                            .combinedClickable(role = androidx.compose.ui.semantics.Role.Tab, onLongClick = { onLong(i) }) { onSelect(i) },
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {

@@ -48,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
@@ -100,6 +101,16 @@ object VideoUi {
     /** The still shows: from a press into the video until its first live frame (part 17; A3). */
     val stillOn = mutableStateOf(false)
 
+    private val prefs get() = NeedleApp.instance.getSharedPreferences("player", android.content.Context.MODE_PRIVATE)
+
+    /** Settings › Appearance › Player › Video glow (P4): off at the start, kept on the phone. */
+    val glow = MutableStateFlow(runCatching { prefs.getBoolean("video_glow", false) }.getOrDefault(false))
+
+    fun setGlow(on: Boolean) {
+        glow.value = on
+        prefs.edit().putBoolean("video_glow", on).apply()
+    }
+
     /** Debug builds: a longer fade, for a picture in the middle of it (the file `fade-ms`). */
     private val debugFade: Int? by lazy {
         if (!fyi.nnx.needle.BuildConfig.DEBUG) null
@@ -133,8 +144,11 @@ enum class StageShape { Card, Edge, Full }
 /** The playing (or coming) video's shape, width over height: its frames', else its link's, else 16:9. */
 @Composable
 fun videoAspect(): Float {
-    val shown by VideoShow.shown.collectAsState()
-    return (shown.width.toFloat() / shown.height.coerceAtLeast(1)).takeIf { it > 0f } ?: (16f / 9f)
+    // Only the shape: the player is not drawn again at each other change of the picture's
+    // state (a seek's place, a frame drawn: P5).
+    val shown = VideoShow.shown.collectAsState()
+    val aspect by remember { derivedStateOf { shown.value.let { (it.width.toFloat() / it.height.coerceAtLeast(1)).takeIf { a -> a > 0f } ?: (16f / 9f) } } }
+    return aspect
 }
 
 /** The share of an edge-to-edge frame's height that melts into the backdrop at its foot. */
@@ -276,6 +290,7 @@ fun VersionSwitch(cover: Color, modifier: Modifier = Modifier) {
     val state by remember { derivedStateOf { playbackState.value?.switchState ?: "none" } }
     val isVideo by remember { derivedStateOf { playbackState.value?.current?.isVideo == true } }
     if (!VideoClock.offered() || (other == null && state == "none")) return
+    val context = androidx.compose.ui.platform.LocalContext.current
     // The side pressed, until the core's switch is done (or turned round, or failed).
     var pressed by remember { mutableStateOf<Boolean?>(null) }
     var seen by remember { mutableStateOf(false) }
@@ -326,7 +341,61 @@ fun VersionSwitch(cover: Color, modifier: Modifier = Modifier) {
         icons = listOf(Icons.Rounded.MusicNote, Icons.Outlined.SmartDisplay),
         holder = Modifier.glass(CircleShape, cover = cover, shadow = 10.dp, solid = Color.White.copy(alpha = 0.13f), fill = Color.White.copy(alpha = 0.09f)),
         after = { i -> if ((i == 1) == lit && busy) Breathing(MaterialTheme.colorScheme.onPrimary) },
+        // Test builds: a long press on "Video" copies the video's facts (P5b).
+        onLong = if (fyi.nnx.needle.BuildConfig.TEST_LOG) ({ i -> if (i == 1) copyVideoFacts(context) }) else null,
     ) { i -> press(i == 1) }
+}
+
+/**
+ * "Video glow" (DESIGN part 15, P4): the playing video far out of focus and a little zoomed,
+ * filling the player behind its parts, under a dark veil. Made from small frames (96 px wide,
+ * copied off the main thread, about one a second), each blending softly over the last; it stands
+ * still with Reduce motion (one frame for each video). Android 12 and newer (a real blur).
+ */
+@Composable
+fun VideoGlow(modifier: Modifier = Modifier) {
+    if (android.os.Build.VERSION.SDK_INT < 31) return
+    val reduce = reduceMotion()
+    val playbackState = NeedleApp.instance.playback.collectAsState()
+    val item by remember { derivedStateOf { playbackState.value?.current?.id } }
+    var frame by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    LaunchedEffect(item, reduce) {
+        while (true) {
+            val small = VideoShow.smallFrame()
+            if (small != null) {
+                frame = small.asImageBitmap()
+                if (reduce) break
+            }
+            delay(if (small == null) 500 else 1200)
+        }
+    }
+    androidx.compose.animation.Crossfade(frame, modifier.fillMaxSize(), animationSpec = tween(if (reduce) 0 else 1000), label = "video glow") { shown ->
+        if (shown != null) Box(Modifier.fillMaxSize()) {
+            Image(
+                shown,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { scaleX = 1.2f; scaleY = 1.2f }
+                    .blur(64.dp, androidx.compose.ui.draw.BlurredEdgeTreatment.Rectangle),
+            )
+            // The veil: the parts read on any video.
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.38f)))
+        }
+    }
+}
+
+/**
+ * Test builds only (`preview`, `debug`: `BuildConfig.TEST_LOG`; never a release): the video's
+ * facts as a short text on the clipboard, for the owner to send (P5b).
+ */
+fun copyVideoFacts(context: android.content.Context) {
+    if (!fyi.nnx.needle.BuildConfig.TEST_LOG) return
+    val text = fyi.nnx.needle.video.PictureEngine.Facts.text()
+    val clip = context.getSystemService(android.content.ClipboardManager::class.java) ?: return
+    clip.setPrimaryClip(android.content.ClipData.newPlainText("Video facts", text))
+    showMessage("Video facts copied")
 }
 
 /** The switch's quiet mark while the other version gets ready: a small dot that breathes. */
@@ -387,7 +456,11 @@ fun FullVideo(onClose: () -> Unit) {
         Modifier.fillMaxSize().background(Color.Black)
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { chrome = !chrome },
     ) {
-        if (playbackState.value.showsVideo()) VideoStage(StageShape.Full)
+        val glow by VideoUi.glow.collectAsState()
+        if (playbackState.value.showsVideo()) {
+            if (glow) VideoGlow()
+            VideoStage(StageShape.Full)
+        }
         else Cover(song.shownCover, Modifier.align(Alignment.Center).size(240.dp), RoundedCornerShape(12.dp), seed = song.album + song.artist)
         if (chrome) {
             Column(Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(24.dp)) {
