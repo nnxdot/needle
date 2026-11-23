@@ -276,10 +276,19 @@ class PictureEngine(
         // Every request goes to the link now (a fresh one after a refusal or its end). The file's
         // head and index may already be in the small cache (read before the press, `warm`):
         // read from there, never written by playing.
-        val resolving = ResolvingDataSource.Factory(http) { spec -> spec.withUri(link.url.toUri()) }
+        val resolving = ResolvingDataSource.Factory(http) { spec ->
+            // Debug and test builds: a hard stop for a live check (the file `picture-cap`).
+            pictureCap?.let { cap -> if (requests.get() >= cap) throw java.io.IOException("REQUEST CAP reached ($cap): a picture part was not asked") }
+            spec.withUri(link.url.toUri())
+        }
+        // The picture in BOUNDED parts (PartedDataSource): an open-ended range is slowed by the
+        // service. Debug builds only: the file `picture-open-ended` reads it the old way, for the
+        // numbers before.
+        val openEnded = BuildConfig.DEBUG && java.io.File(context.filesDir, "picture-open-ended").exists()
+        note("picture read ${if (openEnded) "open-ended (the old way)" else "in parts of ${PartedDataSource.PART / 1024} KB, ${PartedDataSource.AHEAD} ahead"}")
         val source = androidx.media3.datasource.cache.CacheDataSource.Factory()
             .setCache(heads(context))
-            .setUpstreamDataSourceFactory(resolving)
+            .setUpstreamDataSourceFactory(if (openEnded) resolving else PartedDataSource.Factory(resolving))
             .setCacheWriteDataSinkFactory(null)
         val media = ProgressiveMediaSource.Factory(source, androidx.media3.extractor.ExtractorsFactory { arrayOf(FragmentedMp4Extractor()) })
             .setLoadErrorHandlingPolicy(Policy)
@@ -377,9 +386,11 @@ class PictureEngine(
     }
 
     /** Every 0.5 s: where the picture is against the sound. */
+    private var ticks = 0
     private val tick = object : Runnable {
         override fun run() {
             if (released) return
+            if (++ticks % 20 == 0) note("picture so far: ${requests.get()} requests, ${bytes.get() / 1024} KB, ${(SystemClock.elapsedRealtime() - began) / 1000} s since the start")
             correct()
             work.postDelayed(this, 500)
         }
@@ -509,14 +520,25 @@ class PictureEngine(
 
     /** Each request for the picture (each connection opened), for the test run's count. */
     private object Counter : TransferListener {
+        /** Each open request: when it started and its bytes so far. */
+        private val open = java.util.Collections.synchronizedMap(java.util.IdentityHashMap<DataSource, LongArray>())
         override fun onTransferInitializing(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {}
         override fun onTransferStart(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
             if (!isNetwork) return
             val n = requests.incrementAndGet()
+            open[source] = longArrayOf(SystemClock.elapsedRealtime(), 0)
             note("request $n from ${dataSpec.position} length ${dataSpec.length}")
         }
-        override fun onBytesTransferred(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean, bytesTransferred: Int) {}
-        override fun onTransferEnd(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {}
+        override fun onBytesTransferred(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean, bytesTransferred: Int) {
+            if (!isNetwork) return
+            bytes.addAndGet(bytesTransferred.toLong())
+            open[source]?.let { it[1] += bytesTransferred }
+        }
+        override fun onTransferEnd(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
+            val done = open.remove(source) ?: return
+            val ms = (SystemClock.elapsedRealtime() - done[0]).coerceAtLeast(1)
+            note("request done: ${done[1] / 1024} KB in $ms ms (${done[1] * 1000 / ms / 1024} KB/s)")
+        }
     }
 
     /**
@@ -574,7 +596,7 @@ class PictureEngine(
                 "Picture from the clock: now ${"%+.3f".format(driftNow)} s, worst ${"%.3f".format(worst)} s (last minute)",
                 "Output delay: ${delay?.let { (route, s) -> "$route ${s?.let { v -> "%.3f s".format(v) } ?: "not measured (the core's own)"}" } ?: "not measured yet"}",
                 "First frame: last start ${ms(lastStartFirst)}, last switch ${ms(lastSwitchFirst)}",
-                "Picture requests since start: ${requests.get()}",
+                "Picture requests since start: ${requests.get()} (${bytes.get() / 1024} KB)",
             ).joinToString("\n")
         }
     }
@@ -635,8 +657,15 @@ class PictureEngine(
 
         /** The one thread every picture engine runs on. */
         private val workThread by lazy { android.os.HandlerThread("needle-picture").apply { start() } }
-        /** Requests for picture parts since the app started. */
+        /** Requests for picture parts since the app started, and their bytes. */
         val requests = AtomicLong()
+        val bytes = AtomicLong()
+
+        /** Debug and test builds: at most this many picture requests (the file `picture-cap`). */
+        private val pictureCap: Long? by lazy {
+            if (!BuildConfig.TEST_LOG) null
+            else runCatching { java.io.File(NeedleApp.instance.filesDir, "picture-cap").readText().trim().toLong() }.getOrNull()
+        }
         private val Refusals = setOf(401, 403, 410)
         private val DecoderErrors = setOf(
             PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,

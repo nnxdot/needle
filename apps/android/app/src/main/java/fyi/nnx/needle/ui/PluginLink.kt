@@ -157,16 +157,19 @@ private fun OfferCard(offer: PluginOffer, update: Boolean, busy: Boolean, onYes:
                 if (update && installed != null) "${offer.name} ${offer.version} (you have $installed)" else "${offer.name}  ${offer.version}",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f, fill = false),
             )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                if (offer.secure) "From ${offer.from}" else "From ${offer.from} · not over https",
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (offer.secure) scheme.onSurfaceVariant else scheme.error,
-            )
-            if (offer.author.isNotBlank()) Text("By ${offer.author}", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
-        }
+        // Each on its own line (the owner's fault, 2026-11-25): side by side, a long link or a
+        // file's path took the whole width and squeezed the author into a strip, one letter a line.
+        if (offer.author.isNotBlank()) Text("By ${offer.author}", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+        Text(
+            if (offer.secure) "From ${offer.from}" else "From ${offer.from} · not over https",
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (offer.secure) scheme.onSurfaceVariant else scheme.error,
+            maxLines = 3,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        )
         if (offer.description.isNotBlank()) Text(offer.description, style = MaterialTheme.typography.bodyMedium)
         if (update && offer.newPermissions.isNotEmpty()) Text("This version asks for more:", style = MaterialTheme.typography.bodyMedium)
         if (texts.isNotEmpty()) {
