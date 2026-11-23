@@ -56,6 +56,7 @@ class PartedDataSource(
     }
 
     override fun open(dataSpec: DataSpec): Long {
+        reading++
         spec = dataSpec
         failed = false
         at = dataSpec.position
@@ -84,11 +85,40 @@ class PartedDataSource(
             val start = nextStart
             val length = minOf(part, limit - start)
             nextStart = start + length
-            queue.addLast(start to pool.submit<ByteArray> { readPart(dataSpec, start, length) })
+            val token = reading
+            queue.addLast(start to pool.submit<ByteArray> { readPart(dataSpec, start, length, token) })
         }
     }
 
-    private fun readPart(dataSpec: DataSpec, start: Long, length: Long): ByteArray {
+    /** Grows at each open and close: a part of an older read stops trying. */
+    @Volatile
+    private var reading = 0L
+
+    /**
+     * One part, tried again until it comes (DESIGN part 18): a lost or stalled network waits
+     * about 1, 2, 4, 8 s, then every 15 s, and tries at once when the network is back or has
+     * changed. A refusal (401, 403, 404, 410, 416) is not tried again here: it goes up, and the
+     * engine asks the core for a fresh link and reads on from the same place.
+     */
+    private fun readPart(dataSpec: DataSpec, start: Long, length: Long, mine: Long): ByteArray {
+        var tries = 0
+        while (true) {
+            val seen = NetworkWatch.generation
+            try {
+                return readPartOnce(dataSpec, start, length)
+            } catch (e: IOException) {
+                val refused = (e as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode in setOf(401, 403, 404, 410, 416)
+                if (refused || reading != mine || e is java.io.InterruptedIOException) throw e
+                val wait = NetworkWatch.backoff(tries++)
+                PictureEngine.note("part at $start failed (${e.javaClass.simpleName}: ${e.message}); again in ${wait / 1000} s or when the network changes")
+                val woke = try { NetworkWatch.waitChange(seen, wait) } catch (_: InterruptedException) { throw java.io.InterruptedIOException() }
+                if (reading != mine) throw java.io.InterruptedIOException("the read was closed")
+                if (woke) PictureEngine.note("part at $start: the network changed, trying again now")
+            }
+        }
+    }
+
+    private fun readPartOnce(dataSpec: DataSpec, start: Long, length: Long): ByteArray {
         val source = upstream.createDataSource()
         try {
             val asked = dataSpec.buildUpon().setPosition(start).setLength(length).build()
@@ -155,7 +185,9 @@ class PartedDataSource(
     override fun getResponseHeaders(): Map<String, List<String>> = headers
 
     override fun close() {
-        // Parts still on their way finish on their own (a bounded part, never a run of them).
+        // Parts still on their way finish on their own (a bounded part, never a run of them);
+        // one that waits to try again stops.
+        reading++
         queue.forEach { it.second.cancel(false) }
         queue.clear()
         current = null

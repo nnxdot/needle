@@ -541,7 +541,21 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
             errorSeen = errorNow
         } else if (errorNow == null) errorSeen = null
     }
-    val stopped = errorNow?.takeIf { it != errorSeen || playbackState.value?.playing != true }
+    // DESIGN part 18, point 5: a streamed item that waits for a network gone for more than the
+    // long limit (2 minutes) says so in plain words; the item stays, Play tries again, and a
+    // returned network starts it by itself (the core's).
+    var noConnection by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            val since = fyi.nnx.needle.video.NetworkWatch.offlineSince
+            val p = playbackState.value
+            val streamed = p?.current?.let { it.source != null || it.isVideo } == true
+            noConnection = since > 0 && android.os.SystemClock.elapsedRealtime() - since >= 120_000 && streamed && (p?.loading == true || p?.playing != true)
+            kotlinx.coroutines.delay(2000)
+        }
+    }
+    val stopped = (if (noConnection) "No connection. Needle tries again when it is back." else null)
+        ?: errorNow?.takeIf { it != errorSeen || playbackState.value?.playing != true }
     LaunchedEffect(stopped) { stopped?.let { fyi.nnx.needle.video.PictureEngine.note("line shows: $it") } }
     // A music video (DESIGN part 11): its picture shows in the Video look, chosen by itself while
     // it plays (the look setting never changes), unless the listener chose another look for it;
