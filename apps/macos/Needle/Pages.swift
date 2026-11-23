@@ -402,8 +402,9 @@ struct AlbumTile: View {
             VStack(alignment: .leading, spacing: 5) {
                 Cover(path: album.artwork, seed: album.album + album.artist, side: side, corner: 8)
                     .modifier(TravelingCover(id: album.query, on: store.travelingTile == me))
-                    // Under the pointer the cover lifts a little, with a soft light in its own colour.
-                    .shadow(color: hover ? (glow ?? .black).opacity(0.55) : .black.opacity(0.15), radius: hover ? 16 : 6, y: hover ? 6 : 4)
+                    // Under the pointer the cover lifts a little, with a plain shadow (a coloured
+                    // glow was cut by the rows and pages round it).
+                    .shadow(color: .black.opacity(hover ? 0.3 : 0.15), radius: hover ? 10 : 6, y: hover ? 7 : 4)
                     .offset(y: hover && store.motion ? -2 : 0)
                 Text(words.isEmpty ? AttributedString(album.title) : litText(album.title, words)).font(.needle(.callout).weight(.medium)).lineLimit(1)
                 Text(album.year > 0 ? "\(album.artist) · \(album.year)" : album.artist)
@@ -464,6 +465,7 @@ struct ArtistTile: View {
     var words: [String] = []
     /// Search: told when the artist is opened, to remember it.
     var opened: (() -> Void)?
+    @State private var hover = false
 
     var body: some View {
         // A real button, so the keyboard reaches it.
@@ -472,8 +474,10 @@ struct ArtistTile: View {
             store.navigate(.artist(artist.name))
         } label: {
             VStack(spacing: 6) {
+                // Lifts a little under the pointer, as an album's tile does.
                 ArtistPhoto(name: artist.name, side: side)
-                    .shadow(color: .black.opacity(0.15), radius: 6, y: 3)
+                    .shadow(color: .black.opacity(hover ? 0.3 : 0.15), radius: hover ? 10 : 6, y: hover ? 7 : 3)
+                    .offset(y: hover && store.motion ? -2 : 0)
                 Text(words.isEmpty ? AttributedString(artist.title) : litText(artist.title, words)).font(.needle(.callout).weight(.medium)).lineLimit(1)
                 Text(artist.albums == 1 ? count(artist.tracks, "track") : "\(artist.albums) albums · \(count(artist.tracks, "track"))")
                     .font(.needle(.caption)).foregroundStyle(store.colors.ink2).lineLimit(1)
@@ -482,6 +486,7 @@ struct ArtistTile: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { h in withAnimation(store.motion ? .snappy(duration: 0.15) : nil) { hover = h } }
         .contextMenu { GroupMenu(route: .artist(artist.name), title: artist.title) }
     }
 }

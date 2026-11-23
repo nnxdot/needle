@@ -83,12 +83,10 @@ struct PlayerButton: View {
     @State private var shuffles = 0
     /// Clicks on Repeat, for its bounce: ⌘R changes it with no bounce.
     @State private var repeats = 0
-    /// The last click on Play: only a click morphs its sign, never Space or a media key.
     @State private var playClicked = Date.distantPast
 
     var body: some View {
         let colors = store.colors
-        let playing = store.playback?.playing == true
         let repeatMode = store.playback?.repeat ?? "off"
         switch name {
         case "shuffle":
@@ -103,16 +101,9 @@ struct PlayerButton: View {
                 .help("Previous · ⌘←")
                 .accessibilityLabel("Previous")
         case "play":
-            Button { playClicked = .now; store.toggle() } label: {
-                Image(systemName: playing ? "pause.fill" : "play.fill")
-                    .font(.system(size: play * 0.7))
-                    .frame(width: play, height: play)
-                    .contentShape(Rectangle())
-                    .contentTransition(playMorph(clicked: playClicked))
-            }
-            .buttonStyle(.borderless)
-            .help(playing ? "Pause · Space" : "Play · Space")
-            .accessibilityLabel(playing ? "Pause" : "Play")
+            // Play has its shape, in the listener's Play style and the accent, as in the big
+            // player (the bars' polish, 2026-11-23).
+            BarPlay(size: play + 8)
         case "next":
             Button { store.next() } label: { Image(systemName: "forward.fill") }
                 .buttonStyle(.borderless)

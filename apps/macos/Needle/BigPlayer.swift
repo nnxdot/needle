@@ -8,6 +8,7 @@ import SwiftUI
 /// a pill of glass, and the lyrics, Up next, and the stems in one glass pane at the right.
 struct BigPlayer: View {
     private var store: Store { .shared }
+    @Environment(\.openWindow) private var openWindow
     @State private var resting = false
     @State private var moved = Date()
     /// Where the window's own three buttons are (from the window's top left), for their pill.
@@ -54,7 +55,7 @@ struct BigPlayer: View {
             let area = beside ? size.width - paneWidth - paneEdge : size.width
             let middle = lights.map { $0.midY } ?? Self.barMiddle
             ZStack(alignment: .topLeading) {
-                backdrop(p, immersive: immersive, width: size.width)
+                backdrop(p, immersive: immersive, width: size.width, area: area)
                 if let p, p.hasSong {
                     HStack(spacing: 0) {
                         column(p, look: look, immersive: immersive, scale: scale, inPlace: store.bigPane != nil && !beside,
@@ -137,17 +138,19 @@ struct BigPlayer: View {
     /// Behind all: the cover far out of focus (as before), a little darker at the edges; with
     /// Immersive cover, the cover sharp at the top, edge to edge, melting into it.
     @ViewBuilder
-    private func backdrop(_ p: MacPlayback?, immersive: Bool, width: CGFloat) -> some View {
-        ZStack(alignment: .top) {
+    private func backdrop(_ p: MacPlayback?, immersive: Bool, width: CGFloat, area: CGFloat) -> some View {
+        ZStack(alignment: .topLeading) {
             Color.black
             if let p, p.hasSong {
                 CoverBackdrop(path: p.artwork, seed: p.album + p.artist, moving: store.motion && store.isPlaying)
                 RadialGradient(stops: [.init(color: .clear, location: 0.35), .init(color: .black.opacity(0.4), location: 1)],
                                center: UnitPoint(x: 0.5, y: 0.38), startRadius: 0, endRadius: max(width, 700) * 0.75)
                 if immersive {
+                    // In the player's own area: never under the pane, so never cut at it.
                     TopCover(path: p.artwork, seed: p.album + p.artist, songID: store.current?.id,
                              animated: store.settings.animatedCovers && store.motion,
                              height: max(nameTop + 40, 200))
+                        .frame(width: area)
                         .transition(.opacity)
                 }
             } else {
@@ -178,8 +181,8 @@ struct BigPlayer: View {
                         .transition(.opacity)
                 }
                 VStack(spacing: 0) {
-                    SeekBar(light: true, foot: true, format: songFormat ? store.current?.quality : nil,
-                            formatDetail: store.current.map { SignalPath.describe(p, $0).1 })
+                    SeekBar(light: true, foot: true, format: songFormat ? (store.current?.formatName ?? "") : nil,
+                            formatDetail: store.current.map { SignalPath.describe(p, $0).1 }, level: p.qualityLevel)
                         .padding(.top, 14 * scale)
                     MainButtons(order: PlayerButtons.mainRow(store.settings.playerButtons), scale: scale)
                         .padding(.top, 8 * scale)
@@ -204,7 +207,9 @@ struct BigPlayer: View {
             pane.padding(.bottom, 4).transition(.opacity)
         } else {
             GeometryReader { geo in
-                let side = max(120, min(geo.size.width, geo.size.height, 520))
+                // Never larger than about 1.25 times the cover's own pixels: a small cover stays
+                // sharp (the soft backdrop is what fills the window).
+                let side = max(120, min(geo.size.width, geo.size.height, 520, Covers.sharpSide(p.artwork) ?? 520))
                 Group {
                     switch look {
                     case "record":
@@ -259,12 +264,8 @@ struct BigPlayer: View {
                     .truncationMode(.tail)
                     .foregroundStyle(.white)
                     .help(p.title)
-                Button(p.artist) { store.big = false; store.setImmersive(false); store.navigate(.artist(store.current?.artist ?? p.artist)) }
-                    .buttonStyle(.plain)
-                    .font(.needle(.title3))
-                    .foregroundStyle(.white.opacity(0.68))
-                    .lineLimit(1)
-                    .help("Go to the artist")
+                // Each artist its own link (the core splits a joined name).
+                ArtistLinks(names: store.playingArtists) { store.big = false; store.setImmersive(false) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if let c = store.current {
@@ -308,14 +309,16 @@ struct BigPlayer: View {
                     .allowsHitTesting(false)
                     Spacer(minLength: 12)
                 }
-                if look == "visualizer" {
-                    RoundGlass(symbol: store.immersive ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                               label: store.immersive ? "Leave full screen" : "Full screen",
-                               help: store.immersive ? "Leave full screen · Esc" : "Full screen · ⌃⌘F") { store.setImmersive(!store.immersive) }
+                // The top right, as on Windows: the mini player and full screen (More is in
+                // the pill of tools).
+                RoundGlass(symbol: "pip", label: "Mini player", help: "Mini player · ⌥⌘M") {
+                    openWindow(id: "mini")
+                    store.big = false
+                    store.setImmersive(false)
                 }
-                RoundGlass(symbol: "ellipsis", label: "More", on: store.bigMore == .top) {
-                    withAnimation(store.motion ? .easeOut(duration: 0.2) : nil) { store.bigMore = store.bigMore == nil ? .top : nil }
-                }
+                RoundGlass(symbol: store.immersive ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                           label: store.immersive ? "Leave full screen" : "Full screen",
+                           help: store.immersive ? "Leave full screen · Esc" : "Full screen · ⌃⌘F") { store.setImmersive(!store.immersive) }
             }
             // After the window's buttons, with the same gap as between the others.
             .padding(.leading, pill.map { $0.maxX + 10 } ?? 16)
@@ -561,20 +564,19 @@ struct TopCover: View {
 
     var body: some View {
         GeometryReader { geo in
-            // A window much wider than tall: the cover spans up to 1.35 times its height, and
-            // its sides fade into the backdrop (as the old immersive cover did), so a square
-            // cover is not cut to a thin band.
-            let side = min(geo.size.width, height * 1.35)
+            // The cover is always whole (never cut to a band) and never larger than about 1.25
+            // times its own pixels: edge to edge only when the whole square is as wide as the
+            // area; else its sides melt into the backdrop.
+            let side = min(geo.size.width, height, Covers.sharpSide(path) ?? .infinity)
             let fade = side < geo.size.width - 1 ? 0.3 : 0
             Artwork(path: path, seed: seed, size: 1800)
                 .overlay { MovingCoverLayer(songID: songID, on: animated) }
-                .aspectRatio(1, contentMode: .fill)
-                .frame(width: side, height: height)
+                .frame(width: side, height: side)
                 .clipped()
                 // The round buttons read over a bright cover.
                 .overlay(alignment: .top) {
                     LinearGradient(colors: [.black.opacity(0.32), .clear], startPoint: .top, endPoint: .bottom)
-                        .frame(height: min(130, height * 0.25))
+                        .frame(height: min(130, side * 0.25))
                 }
                 .mask {
                     LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.5),
@@ -589,7 +591,7 @@ struct TopCover: View {
                                            startPoint: .leading, endPoint: .trailing)
                         }
                 }
-                .frame(width: geo.size.width, height: height)
+                .frame(width: geo.size.width, height: height, alignment: .top)
         }
         .frame(height: height)
         .accessibilityHidden(true)
@@ -800,6 +802,7 @@ struct MiniPlayer: View {
     @Environment(\.dismissWindow) private var dismissWindow
     @AppStorage("mini-on-top") private var onTop = true
     @AppStorage("mini-view") private var view = "cover"
+    @AppStorage(SongFormat.key) private var songFormat = true
     @State private var hovering = false
     private let side: CGFloat = 300
     #if DEBUG
@@ -858,41 +861,46 @@ struct MiniPlayer: View {
     /// controls at the foot.
     private func controls(_ p: MacPlayback?) -> some View {
         VStack(spacing: 0) {
-            HStack(spacing: 14) {
-                Button { dismissWindow(id: "mini") } label: {
-                    Image(systemName: "xmark")
-                        .frame(width: 22, height: 22)
-                        .background(.black.opacity(0.35), in: Circle())
-                }
-                .help("Close the mini player")
-                .accessibilityLabel("Close the mini player")
+            // Round glass buttons, as the big player's (each its own, no bar round them).
+            HStack(spacing: 8) {
+                Button { dismissWindow(id: "mini") } label: { miniRound("xmark") }
+                    .help("Close the mini player")
+                    .accessibilityLabel("Close the mini player")
                 Spacer()
-                Button { onTop.toggle() } label: {
-                    Image(systemName: onTop ? "pin.fill" : "pin").rotationEffect(.degrees(45))
-                }
-                .help(onTop ? "Unpin: other windows can cover the mini player" : "Pin: keep the mini player above other windows")
-                .accessibilityLabel(onTop ? "Unpin the mini player" : "Pin the mini player")
+                Button { onTop.toggle() } label: { miniRound(onTop ? "pin.fill" : "pin", turned: true) }
+                    .help(onTop ? "Unpin: other windows can cover the mini player" : "Pin: keep the mini player above other windows")
+                    .accessibilityLabel(onTop ? "Unpin the mini player" : "Pin the mini player")
                 menu
+                    .frame(width: 28, height: 28)
+                    .playerGlass(Circle(), interactive: true)
             }
-            .font(.system(size: 14, weight: .semibold))
-            .padding(.horizontal, 12)
-            .frame(height: 34)
-            .miniGlass(Capsule())
+            .font(.system(size: 12, weight: .semibold))
             .padding(.horizontal, 10)
             .padding(.top, 10)
             Spacer(minLength: 0)
-            VStack(spacing: 8) {
-                VStack(spacing: 1) {
-                    Text(p?.hasSong == true ? p!.title : "Nothing playing").font(.needle(.headline)).lineLimit(1)
+            VStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(p?.hasSong == true ? p!.title : "Nothing playing").font(.needle(.headline).bold()).lineLimit(1)
                     if let p, p.hasSong {
-                        Text(p.artist).font(.needle(.callout)).foregroundStyle(.white.opacity(0.75)).lineLimit(1)
+                        ArtistLinks(names: store.playingArtists, font: .needle(.callout), color: .white.opacity(0.75))
                     }
                 }
-                SeekBar(small: true, light: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                // The seek bar in the listener's style, with both times and the badge.
+                SeekBar(light: true, foot: true, format: songFormat ? (store.current?.formatName ?? "") : nil,
+                        formatDetail: p.flatMap { p in store.current.map { SignalPath.describe(p, $0).1 } },
+                        level: p?.qualityLevel ?? "")
                 HStack {
                     fold("lyrics", icon: "quote.bubble", help: "Lyrics")
                     Spacer()
-                    Transport(play: 38, compact: true, light: true)
+                    Button { store.previous() } label: { Image(systemName: "backward.fill").frame(width: 30, height: 30).contentShape(Rectangle()) }
+                        .help("Previous · ⌘←")
+                        .accessibilityLabel("Previous")
+                    // Play in the listener's style.
+                    BarPlay(size: 38, overCover: true)
+                    Button { store.next() } label: { Image(systemName: "forward.fill").frame(width: 30, height: 30).contentShape(Rectangle()) }
+                        .help("Next · ⌘→")
+                        .accessibilityLabel("Next")
                     Spacer()
                     fold("queue", icon: "list.bullet", help: "Playing next")
                 }
@@ -906,6 +914,15 @@ struct MiniPlayer: View {
         }
         .foregroundStyle(.white)
         .buttonStyle(.plain)
+    }
+
+    /// A small round glass button's face (28), as the big player's round buttons.
+    private func miniRound(_ symbol: String, turned: Bool = false) -> some View {
+        Image(systemName: symbol)
+            .rotationEffect(.degrees(turned ? 45 : 0))
+            .frame(width: 28, height: 28)
+            .playerGlass(Circle(), interactive: true)
+            .contentShape(Circle())
     }
 
     /// A button that folds a view out beneath the cover, or folds it away.

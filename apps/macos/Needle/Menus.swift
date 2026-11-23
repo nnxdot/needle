@@ -145,6 +145,7 @@ struct GroupMenu: View {
         case .artist(let name):
             Button("Open Artist") { store.navigate(route) }
             Button("Artist Radio") { store.artistRadio(name) }
+            ArtistCreditRows(name: name)
         default: EmptyView()
         }
     }
@@ -169,6 +170,36 @@ struct GroupMenu: View {
         Task {
             guard let ids = await ids() else { return }
             next ? store.playNext(ids) : store.enqueue(ids)
+        }
+    }
+}
+
+/// An artist's menu, for a joined name ("Simon & Garfunkel", "A, B & C"): split it into
+/// separate artists, keep it one artist, or let Needle decide (the core keeps the choice and
+/// decides how names split). Only for a name that is, or could be, several.
+struct ArtistCreditRows: View {
+    private var store: Store { .shared }
+    let name: String
+
+    var body: some View {
+        let choice = store.core.artistCreditChoice(name: name)
+        let joined = choice != "" || store.core.artistNames(artist: name).count > 1
+            || name.range(of: #"\s(&|and|x|×|feat\.?|ft\.?|with)\s|,|/|;"#, options: [.regularExpression, .caseInsensitive]) != nil
+        if joined {
+            Divider()
+            Button("Split into Separate Artists", systemImage: choice == "separate" ? "checkmark" : "person.2") { set("separate") }
+            Button("This Is One Artist: \(name)", systemImage: choice == "one" ? "checkmark" : "person") { set("one") }
+            Button("Let Needle Decide", systemImage: choice.isEmpty ? "checkmark" : "wand.and.stars") { set("") }
+        }
+    }
+
+    private func set(_ choice: String) {
+        let name = name
+        Task {
+            if await store.ask({ try $0.setArtistCreditChoice(name: name, choice: choice) }) != nil {
+                // The artists are read again: the lists, the pages, the links.
+                store.libraryChanged()
+            }
         }
     }
 }

@@ -31,6 +31,9 @@ struct SongTable: View {
     private var store: Store { .shared }
     let model: SongsModel
     let route: Route
+    /// Told the height of all its rows (and the header), so its glass card ends after the last
+    /// row and a list that fits does not scroll.
+    var contentHeight: (CGFloat) -> Void = { _ in }
     @State private var selection: Set<Int> = []
     @State private var sortOrder: [KeyPathComparator<SongRow>] = []
     @AppStorage("song-columns") private var savedColumns = Data()
@@ -59,7 +62,7 @@ struct SongTable: View {
 
     var body: some View {
         let rows = rows
-        Table(of: SongRow.self, selection: $selection, sortOrder: $sortOrder, columnCustomization: $columns) {
+        Table(of: SongRow.self, selection: $selection, sortOrder: $sortOrder, columnCustomization: shownColumns(rows)) {
             mainColumns
             moreColumns
         } rows: {
@@ -84,6 +87,11 @@ struct SongTable: View {
             store.headerFolded ? geometry.contentOffset.y >= 8 : geometry.contentOffset.y > 48
         } action: { _, folded in
             if store.headerFolded != folded { store.headerFolded = folded }
+        }
+        .onScrollGeometryChange(for: CGFloat.self) { geometry in
+            geometry.contentSize.height + geometry.contentInsets.top + geometry.contentInsets.bottom
+        } action: { _, height in
+            contentHeight(height)
         }
         .scrollContentBackground(.hidden)
         .environment(\.defaultMinListRowHeight, compact ? 26 : 44)
@@ -129,6 +137,34 @@ struct SongTable: View {
         }
     }
 
+    /// The columns as chosen, with any column that has no value in any row left out (only for
+    /// showing: the choice kept stays the listener's own).
+    private func shownColumns(_ rows: [SongRow]) -> Binding<TableColumnCustomization<SongRow>> {
+        let empty = Self.emptyColumns(rows)
+        return Binding(get: {
+            var shown = columns
+            for id in empty { shown[visibility: id] = .hidden }
+            return shown
+        }, set: { new in
+            var kept = new
+            for id in empty { kept[visibility: id] = columns[visibility: id] }
+            columns = kept
+        })
+    }
+
+    /// The columns with no value in any row.
+    private static func emptyColumns(_ rows: [SongRow]) -> [String] {
+        guard !rows.isEmpty else { return [] }
+        let checks: [(String, (SongRow) -> Bool)] = [
+            ("artist", { !$0.artist.isEmpty }), ("album", { !$0.album.isEmpty }), ("album_artist", { !$0.albumArtist.isEmpty }),
+            ("genre", { !$0.genre.isEmpty }), ("year", { $0.year > 0 }), ("quality", { !$0.track.quality.isEmpty }),
+            ("bitrate", { $0.bitrate > 0 }), ("sample_rate", { $0.sampleRate > 0 }), ("bpm", { $0.bpm > 0 }),
+            ("plays", { $0.plays > 0 }), ("last_played", { $0.lastPlayed > 0 }), ("added", { $0.added > 0 }),
+            ("rating", { $0.rating > 0 }),
+        ]
+        return checks.filter { _, has in !rows.contains(where: has) }.map(\.0)
+    }
+
     private var playing: String? { store.playingID }
 
     private var colors: Palette { store.colors }
@@ -170,8 +206,11 @@ struct SongTable: View {
             .width(min: 40, ideal: 56)
             .customizationID("year")
             .defaultVisibility(.hidden)
-        TableColumn("Quality", value: \.format) { row in Text(row.track.quality).font(.needle(.callout)).foregroundStyle(colors.ink3) }
-            .width(min: 60, ideal: 92)
+        TableColumn("Quality", value: \.format) { row in
+            // The quality badge, the exact format under the pointer.
+            QualityBadge(level: row.track.qualityLevel, format: row.track.formatName, detail: row.track.quality, small: true)
+        }
+            .width(min: 60, ideal: 108, max: 130)
             .customizationID("quality")
     }
 

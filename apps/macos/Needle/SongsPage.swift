@@ -79,6 +79,8 @@ struct SongsPage: View {
     @Environment(\.panelInset) private var panelInset
     let route: Route
     @State private var model = SongsModel()
+    /// The height of the table's rows and header, for its card.
+    @State private var tableHeight: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -124,8 +126,26 @@ struct SongsPage: View {
         } else if model.tracks.isEmpty {
             empty
         } else {
-            SongTable(model: model, route: route)
+            // The songs as ONE card of glass that ends after its last row: a list that fits
+            // does not scroll, and no room is made up under it.
+            VStack(spacing: 18) {
+                SongTable(model: model, route: route) { height in
+                    if abs(height - tableHeight) > 0.5 { tableHeight = height }
+                }
+                .frame(maxHeight: tableHeight > 0 ? tableHeight : .infinity)
+                .clipShape(RoundedRectangle(cornerRadius: Radius.large, style: .continuous))
+                .pane(RoundedRectangle(cornerRadius: Radius.large, style: .continuous))
+                .padding(.horizontal, 16)
+                if short { ShortListShelf(route: route, tracks: model.tracks).padding(.horizontal, 24) }
+            }
+            .padding(.bottom, 12)
+            .frame(maxHeight: .infinity, alignment: .top)
         }
+    }
+
+    /// A short list (all of it here, a few rows): a shelf may follow it.
+    private var short: Bool {
+        model.total == model.tracks.count && model.tracks.count <= 12 && store.search.isEmpty
     }
 
     @ViewBuilder
@@ -205,7 +225,10 @@ struct SongsHeader: View {
                     .font(.needle(.title2).weight(.medium))
                     .foregroundStyle(colors.ink2)
                 if !store.headerFolded {
-                    Text(summary(album)).font(.needle(.callout)).foregroundStyle(colors.ink3)
+                    HStack(spacing: 8) {
+                        Text(summary(album, quality: false)).font(.needle(.callout)).foregroundStyle(colors.ink3)
+                        QualityBadge(level: album.qualityLevel, format: album.formatName, detail: album.quality)
+                    }
                     buttons.padding(.top, 12)
                 }
             }
@@ -237,6 +260,9 @@ struct SongsHeader: View {
             } else if let album {
                 Cover(path: album.artwork, seed: album.album + album.displayAlbumArtist, side: 180, corner: 10)
                     .shadow(color: colors.glow.opacity(0.35), radius: 26, y: 10)
+            } else if collection, !model.tracks.isEmpty {
+                // Songs, Favorites, Recently added: a small square of four of its covers.
+                CoverSquare(tracks: model.tracks, side: 64)
             }
             VStack(alignment: .leading, spacing: 4) {
                 if case .folder(let path) = route { Breadcrumbs(path: path) }
@@ -284,6 +310,12 @@ struct SongsHeader: View {
         }
     }
 
+    /// Songs, Favorites, or Recently added (not search results): the header's cover square and
+    /// its artists count.
+    private var collection: Bool {
+        (route == .songs || route == .favorites || route == .recent) && store.search.isEmpty
+    }
+
     private var title: String {
         if case .playlist = route { return store.pagePlaylist?.name ?? "Playlist" }
         if route == .songs && !store.search.isEmpty { return "Results" }
@@ -302,14 +334,18 @@ struct SongsHeader: View {
         return nil
     }
 
-    private func summary(_ album: Track?) -> String {
+    private func summary(_ album: Track?, quality: Bool = true) -> String {
         if model.loading && model.tracks.isEmpty { return "Loading…" }
         var text = model.total == 1 ? "1 track" : "\(model.total.formatted()) tracks"
         if model.total > 0 && model.total <= model.tracks.count {
             text += " · " + longTime(model.tracks.reduce(0) { $0 + $1.duration })
+            if collection {
+                let artists = Set(model.tracks.map(\.displayArtist)).count
+                text += " · " + (artists == 1 ? "1 artist" : "\(artists.formatted()) artists")
+            }
         }
         guard let album else { return text }
-        return [album.year > 0 ? String(album.year) : nil, text, album.quality].compactMap { $0 }.joined(separator: " · ")
+        return [album.year > 0 ? String(album.year) : nil, text, quality ? album.quality : nil].compactMap { $0 }.joined(separator: " · ")
     }
 
     private var ruleLine: String? {
@@ -617,6 +653,44 @@ struct Skeleton: View {
         .onAppear {
             guard store.motion else { return }
             withAnimation(.easeInOut(duration: 0.7).repeatForever()) { on = true }
+        }
+    }
+}
+
+/// The shelf under a SHORT list only: "Recently played" on Songs, Favorites and Recently
+/// added; "More by <artist>" on an album's page; none elsewhere (a playlist has none).
+struct ShortListShelf: View {
+    private var store: Store { .shared }
+    let route: Route
+    let tracks: [Track]
+    @State private var albums: [AlbumSummary] = []
+
+    var body: some View {
+        Group {
+            if !albums.isEmpty {
+                Shelf(title: title, detail: "", albums: albums)
+            }
+        }
+        .task(id: "\(route)|\(tracks.first?.id ?? "")|\(store.libraryVersion)") { albums = await load() }
+    }
+
+    private var title: String {
+        if case .album = route, let first = tracks.first { return "More by \(first.displayAlbumArtist)" }
+        return "Recently played"
+    }
+
+    private func load() async -> [AlbumSummary] {
+        switch route {
+        case .songs, .favorites, .recent:
+            let home = JSON.decode(HomeData.self, await store.load { try $0.homeJson() })
+            return Array((home?.recent ?? []).prefix(12))
+        case .album:
+            guard let first = tracks.first else { return [] }
+            let artist = first.displayAlbumArtist, album = first.album
+            let all = JSON.decode([AlbumSummary].self, await store.load { try $0.albumsJson(query: "") }) ?? []
+            return Array(all.filter { $0.artist == artist && $0.album != album }.prefix(12))
+        default:
+            return []
         }
     }
 }
