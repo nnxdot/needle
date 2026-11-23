@@ -96,6 +96,16 @@ final class SourceSearch {
         }
     }
 
+    /// The sources have nothing to show for `text`: none is asked, or every one asked has
+    /// answered with nothing. While one is still asked (or about to be, while typing pauses),
+    /// this is false: Search then never shows its empty state above a source's coming answer.
+    func quiet(_ text: String) -> Bool {
+        let words = text.trimmingCharacters(in: .whitespaces)
+        guard !Streaming.shared.searching.isEmpty else { return true }
+        guard arrivals.query == words, arrivals.waiting.isEmpty else { return false }
+        return arrivals.groups.allSatisfy { $0.error == nil && SourceGroupView.empty($0) }
+    }
+
     /// One source's answer: in, with one short fade when its group is new (none with Reduce
     /// motion); for an older text, dropped.
     func arrive(_ group: CatalogueGroup, for text: String) {

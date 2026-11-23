@@ -287,7 +287,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             found = [a for a in ALBUMS if a["id"] == path[7:]]
             if not found:
                 return self.plain(404)
-            return self.send(dict(found[0], songs=[s for s in SONGS if s["album_id"] == found[0]["id"]]))
+            # Night Ferry's answer carries its songs' videos too (a source's album page shows them).
+            videos = VIDEOS[:2] if found[0]["id"] == "nf" else []
+            return self.send(dict(found[0], songs=[s for s in SONGS if s["album_id"] == found[0]["id"]], videos=videos))
         if path.startswith("/artist/"):
             return self.send(dict(ARTIST, songs=SONGS[:3], albums=ALBUMS[:1], singles=ALBUMS[1:], videos=VIDEOS))
         if path.startswith("/playlist/"):

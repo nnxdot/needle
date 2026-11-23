@@ -222,8 +222,8 @@ struct SearchPage: View {
             rules
         } else if let found {
             if found.isEmpty {
-                nothing(query)
-                SourceResults(search: sources, words: words)
+                // The empty state only when the library AND every source asked have nothing.
+                if sources.quiet(query) { nothing(query) } else { SourceResults(search: sources, words: words) }
             } else {
                 switch chip {
                 case .all:

@@ -284,8 +284,8 @@ struct TitleCell: View {
                     .foregroundStyle(playing ? colors.accent : track.missing || Streaming.shared.notOut(track) ? colors.ink3 : colors.ink)
                     .lineLimit(1)
                 // A song from Apple Music or a plugin: its source's mark (DESIGN part 7).
-                if store.settings.serverMark, let source = Streaming.shared.mark(of: track) {
-                    SourceMark(source: source, size: 10).foregroundStyle(colors.ink3).help("From \(source.name)")
+                if let source = Streaming.shared.mark(of: track), store.settings.serverMark || Streaming.shared.isSourceOnly(track) {
+                    SourceRowSigns(track: track, source: source)
                 } else if track.streamed && store.settings.serverMark {
                     Image(systemName: "server.rack")
                         .font(.needle(.caption2))

@@ -66,6 +66,21 @@ enum StreamingTest {
             store.showBig(false)
             store.navigate(.search)
             store.search = arg
+        case "searchbottom":
+            // Search, then its scroll at the very end: is the last row above the floating bar?
+            store.showBig(false)
+            store.navigate(.search)
+            store.search = arg
+            try? await Task.sleep(for: .seconds(4))
+            scrollToEnd()
+        case "libalbum":
+            // The library's own album of the song added at the start (Night Ferry).
+            store.showBig(false)
+            let rule = "album = \(Rule.quote(arg))"
+            if let first = await store.load({ try $0.searchSongsPage(query: rule, offset: 0, size: 1) })?.first,
+               let track = JSON.decode(Track.self, await store.load({ try $0.trackJson(id: first.id) }) ?? nil) {
+                store.navigate(track.albumRoute)
+            }
         case "album":
             store.showBig(false)
             store.navigate(.sourceAlbum(SourceRef(source, id: arg), title: "Night Ferry", artist: ""))
@@ -80,6 +95,24 @@ enum StreamingTest {
         default:
             break
         }
+    }
+
+    /// The main window's tallest scroll view, scrolled to its end.
+    private static func scrollToEnd() {
+        guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }),
+              let root = window.contentView else { return }
+        var all: [NSScrollView] = []
+        func walk(_ view: NSView) {
+            if let s = view as? NSScrollView { all.append(s) }
+            view.subviews.forEach(walk)
+        }
+        walk(root)
+        guard let scroll = all.max(by: { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) }),
+              let doc = scroll.documentView else { return }
+        let clip = scroll.contentView
+        let y = doc.isFlipped ? max(0, doc.frame.height - clip.bounds.height + scroll.contentInsets.bottom) : -scroll.contentInsets.bottom
+        clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: y))
+        scroll.reflectScrolledClipView(clip)
     }
 }
 #endif

@@ -38,6 +38,9 @@ final class Streaming {
     @ObservationIgnored var playlistPages: [String: CataloguePlaylistPage] = [:]
     /// The songs a source page lists, by the page's rule (`pageRule`), for Play and Shuffle.
     @ObservationIgnored private var pageSongs: [String: [CatalogueSong]] = [:]
+    /// Library albums made whole from their source (`whole`), by the album page's rule: the
+    /// songs as the list shows them, for Play, Shuffle and a click on a row.
+    @ObservationIgnored var wholeAlbums: [String: [CatalogueSong]] = [:]
 
     struct HomeShelf: Identifiable {
         let source: CatalogueSource
@@ -275,6 +278,11 @@ final class Streaming {
 
     /// Play or Shuffle of a source page; true when `rule` is a source page's.
     func playPage(rule: String, start: Int, shuffle: Bool) -> Bool {
+        // A library album made whole from its source: the list as shown, through the source.
+        if let songs = wholeAlbums[rule], !songs.isEmpty {
+            play(songs, from: min(max(0, start), songs.count - 1), shuffled: shuffle)
+            return true
+        }
         guard rule.hasPrefix("source-page:") else { return false }
         guard let songs = pageSongs[rule], !songs.isEmpty else { return true }
         play(songs, from: min(max(0, start), songs.count - 1), shuffled: shuffle)

@@ -177,3 +177,119 @@ extension Streaming {
         }
     }
 }
+
+// MARK: - A library album made whole (DESIGN part 10)
+
+extension Streaming {
+    /// A library album page's songs, whole: when its rows come from one catalogue source's
+    /// album, that album's songs the library does not have yet stand in their places (each with
+    /// "+"). The source is asked at most 1.5 s before the list is drawn (once, whole); a slower
+    /// answer is kept for the next time. Nil: the library's rows as they are.
+    func whole(_ result: Result<String, any Error>, _ route: Route, rule: String) async -> [Track]? {
+        guard case .album = route, case .success(let json) = result, !sources.isEmpty,
+              let rows = JSON.decode(TracksPage.self, json)?.tracks, !rows.isEmpty,
+              let row = rows.first(where: { catalogueSource(of: $0) != nil && !($0.catalogue?.albumId ?? "").isEmpty }),
+              let source = catalogueSource(of: row), source.canAlbum, mayAsk(source),
+              let albumID = row.catalogue?.albumId else {
+            wholeAlbums[rule] = nil
+            return nil
+        }
+        let ref = SourceRef(source.source, id: albumID)
+        var page = albumPages[ref.key]
+        if page == nil {
+            let (s, id, key) = (source.id, albumID, ref.key)
+            let ask = Task { () -> CatalogueAlbumPage? in
+                guard case .success(let p) = await Store.shared.read({ try $0.catalogueAlbum(source: s, id: id) }) else { return nil }
+                Streaming.shared.albumPages[key] = p
+                return p
+            }
+            page = await withTaskGroup(of: CatalogueAlbumPage?.self) { group in
+                group.addTask { await ask.value }
+                group.addTask { try? await Task.sleep(for: .seconds(1.5)); return nil }
+                let first = await group.next() ?? nil
+                group.cancelAll()
+                return first
+            }
+        }
+        guard let page, !page.songs.isEmpty else { wholeAlbums[rule] = nil; return nil }
+        // The source's order; every library row must be one of its songs (else the library's
+        // list stays as it is).
+        var left = rows
+        var out: [Track] = []
+        var songs: [CatalogueSong] = []
+        var missing = 0
+        for c in page.songs {
+            let id = c.libraryId ?? SourceIDs.trackID(source: c.source.id, id: c.id)
+            if let i = left.firstIndex(where: { $0.id == id }) {
+                out.append(left.remove(at: i))
+            } else {
+                out.append(track(c))
+                missing += 1
+            }
+            songs.append(c)
+        }
+        guard left.isEmpty, missing > 0 else { wholeAlbums[rule] = nil; return nil }
+        wholeAlbums[rule] = songs
+        return out
+    }
+}
+
+/// A row's signs after its title: its source's mark (with "Mark where songs are from" on), and
+/// "+" for a source's song that is not in the library (a click adds it).
+struct SourceRowSigns: View {
+    private var store: Store { .shared }
+    let track: Track
+    let source: SongSource
+
+    var body: some View {
+        let streaming = Streaming.shared
+        HStack(spacing: 6) {
+            if store.settings.serverMark {
+                SourceMark(source: source, size: 10).foregroundStyle(store.colors.ink3).help("From \(source.name)")
+            }
+            if streaming.isSourceOnly(track), !streaming.notOut(track), let song = streaming.sourceSong(track) {
+                Button { streaming.add([song]) } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(store.colors.ink2)
+                        .frame(width: 18, height: 18)
+                        .background(store.colors.raised, in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help("Add to Library")
+                .accessibilityLabel("Add \(track.title) to Library")
+            }
+        }
+    }
+}
+
+/// "Videos" under a source's album or playlist page, when its answer has them: the app's own
+/// video tiles in a row.
+struct SourcePageVideos: View {
+    private var store: Store { .shared }
+    let route: Route
+    let model: SongsModel
+
+    var body: some View {
+        if let ref = route.sourceRef, VideoShow.shared.offered, !model.tracks.isEmpty {
+            let streaming = Streaming.shared
+            let videos = (ref.playlist ? streaming.playlistPages[ref.key]?.videos : streaming.albumPages[ref.key]?.videos) ?? []
+            if !videos.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Videos").font(.needle(.title3).weight(.semibold))
+                    PagedRow(tile: VideoTile.width, spacing: 18, middle: VideoTile.width * 9 / 32) {
+                        HStack(alignment: .top, spacing: 18) {
+                            ForEach(Array(videos.enumerated()), id: \.element.key) { i, _ in VideoTile(videos: videos, index: i) }
+                        }
+                        .padding(.horizontal, 2).padding(.bottom, 6)
+                    }
+                }
+                .padding(.horizontal, 24)
+                .padding(.top, 10)
+                .padding(.bottom, 8)
+                .overlay(alignment: .top) { Divider() }
+            }
+        }
+    }
+}
