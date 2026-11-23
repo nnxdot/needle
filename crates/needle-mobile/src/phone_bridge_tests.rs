@@ -606,6 +606,7 @@ fn the_still_for_a_press_reaches_the_app() {
         playable: true,
         sound_of_video: false,
         video_cover: "https://pictures.example/vst1.jpg".into(),
+        artists: vec![],
     };
     let core_song = song.to_core();
     assert_eq!(core_song.video_cover, "https://pictures.example/vst1.jpg");
@@ -776,4 +777,46 @@ fn frequent_reads_do_not_wait() {
         assert!(time < Duration::from_millis(50), "{name} waited {time:?}");
     }
     needle.shutdown();
+}
+
+/// A source's artists one by one (`[{ id, name }]`, id "" for a name with no link) reach the
+/// song in the queue and the phones' `Song`, ids kept; one artist gives an empty list.
+#[test]
+fn a_sources_artist_list_reaches_the_song() {
+    let artists = needle_core::model::artist_credits(&serde_json::json!([
+        { "id": "a1", "name": "LE SSERAFIM" },
+        { "id": "", "name": "ILLIT" },
+        { "id": "a3", "name": "KATSEYE" },
+    ]));
+    let song = core::CatalogueSong {
+        source: core::ItemSource::plain("bridge-artists-test"),
+        id: "s1".into(),
+        title: "Together".into(),
+        artist: "LE SSERAFIM, ILLIT, KATSEYE".into(),
+        artist_id: "a1".into(),
+        duration: 200.,
+        artists,
+        ..Default::default()
+    };
+    let shown = crate::Song::from(&core::song_track(&song));
+    assert_eq!(
+        shown.artists,
+        [("a1", "LE SSERAFIM"), ("", "ILLIT"), ("a3", "KATSEYE")].map(|(id, name)| {
+            crate::SongArtist {
+                id: id.into(),
+                name: name.into(),
+            }
+        })
+    );
+    let alone = core::CatalogueSong {
+        id: "s2".into(),
+        artist: "LE SSERAFIM".into(),
+        artists: vec![],
+        ..song
+    };
+    assert!(
+        crate::Song::from(&core::song_track(&alone))
+            .artists
+            .is_empty()
+    );
 }

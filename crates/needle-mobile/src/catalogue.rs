@@ -204,6 +204,20 @@ pub struct CatalogueSong {
     /// Its music video's still (wide picture), when the source gave it with the pair.
     #[uniffi(default = "")]
     pub video_cover: String,
+    /// The artists one by one, in credit order, when the source gives them (`artist` and
+    /// `artist_id` are the first); empty: one artist, or a source that does not say.
+    #[uniffi(default = [])]
+    pub artists: Vec<crate::SongArtist>,
+}
+
+/// An app's artist list, back as the core's.
+pub(crate) fn core_artists(list: &[crate::SongArtist]) -> Vec<needle_core::model::ArtistCredit> {
+    list.iter()
+        .map(|a| needle_core::model::ArtistCredit {
+            id: a.id.clone(),
+            name: a.name.clone(),
+        })
+        .collect()
 }
 
 impl CatalogueSong {
@@ -229,6 +243,7 @@ impl CatalogueSong {
             playable: self.playable,
             sound_of_video: self.sound_of_video,
             video_cover: self.video_cover.clone(),
+            artists: core_artists(&self.artists),
         }
     }
 }
@@ -485,6 +500,7 @@ impl Needle {
             playable: song.playable,
             sound_of_video: song.sound_of_video,
             video_cover: song.video_cover,
+            artists: song.artists.iter().map(Into::into).collect(),
         }
     }
 

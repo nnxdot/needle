@@ -542,6 +542,29 @@ fn read_track(library: &Library, db: &rusqlite::Connection, path: &Path) -> Resu
             track.title = title.into();
         }
         track.artist = tag.artist().unwrap_or_default().into();
+        // Several artist values (multi-value ARTIST, or ARTISTS): the exact list.
+        let mut values: Vec<String> = tag
+            .get_strings(ItemKey::TrackArtists)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .collect();
+        if values.len() < 2 {
+            values = tag
+                .get_strings(ItemKey::TrackArtist)
+                .flat_map(|v| v.split('\u{0}').map(|p| p.trim().to_string()).collect::<Vec<_>>())
+                .filter(|v| !v.is_empty())
+                .collect();
+        }
+        values.dedup();
+        if values.len() > 1 {
+            track.artists = values
+                .into_iter()
+                .map(|name| crate::model::ArtistCredit {
+                    id: String::new(),
+                    name,
+                })
+                .collect();
+        }
         track.album = tag.album().unwrap_or_default().into();
         track.album_artist_tag = tag
             .get_string(ItemKey::AlbumArtist)
