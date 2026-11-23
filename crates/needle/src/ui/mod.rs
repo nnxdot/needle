@@ -677,6 +677,8 @@ pub struct AppView {
     /// The player's ••• menu: where, its serial, and whether the bar was narrow.
     player_menu: Option<(Point<Pixels>, usize, bool)>,
     header_menu: Option<columns::HeaderMenu>,
+    /// A menu field's choices (Needle's own menu), over dialogs.
+    pick_menu: Option<lists::PickMenu>,
     blend_menu: Option<radio::BlendMenu>,
     speaker_menu: Option<speakers::SpeakerMenu>,
     /// The sleep timer's or speed and pitch's pane, while open.
@@ -1506,6 +1508,7 @@ impl AppView {
             collections_menu: None,
             player_menu: None,
             header_menu: None,
+            pick_menu: None,
             blend_menu: None,
             speaker_menu: None,
             tool_pane: None,
@@ -4585,6 +4588,7 @@ impl Render for AppView {
             .children(self.player_menu_view(cx))
             .children(self.big.then(|| self.big_more_view(window, cx)).flatten())
             .children(self.header_menu_view(cx))
+            .children(self.pick_menu_view(cx))
             .children(self.blend_menu_view(cx))
             .children(self.speaker_menu_view(cx))
             .children(self.tool_pane_view(cx))

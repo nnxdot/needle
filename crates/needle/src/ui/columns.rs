@@ -150,12 +150,8 @@ pub fn spare(width: f32, columns: &[ColumnSetting]) -> f32 {
     (width - FIXED - columns.iter().map(|c| c.width + 12.).sum::<f32>() - TITLE_ROOM).max(0.)
 }
 
-/// The width a row needs inside the card for these columns (its title at its least).
-pub fn row_width(columns: &[ColumnSetting], album_view: bool) -> f32 {
-    fixed(album_view) - super::lists::CARD_INSET * 2. - super::lists::CARD_PAD * 2. - 2.
-        + columns.iter().map(|c| c.width + 12.).sum::<f32>()
-        + TITLE_ROOM
-}
+/// The title's least room in a row: past it, the row scrolls sideways in the card.
+pub const TITLE_LEAST: f32 = TITLE_ROOM;
 
 /// The room a column's name takes in the header (with its sort arrow).
 fn name_width(key: &str) -> f32 {
@@ -165,6 +161,31 @@ fn name_width(key: &str) -> f32 {
 /// Whether a column was resized by hand (it then keeps its width).
 fn by_hand(column: &ColumnSetting) -> bool {
     (column.width - width_of(&column.key)).abs() > 0.5
+}
+
+/// The most room a column takes by itself (it can be resized wider by hand).
+fn cap(key: &str) -> f32 {
+    match key {
+        "album" => 300.,
+        "album_artist" => 240.,
+        "genre" => 180.,
+        "quality" => 150.,
+        "last_played" | "added" => 112.,
+        _ => 120.,
+    }
+}
+
+/// The room a column's value for this track takes (a measure from its letters; the album's
+/// text is a little larger).
+fn text_width(key: &str, track: &Track) -> f32 {
+    match key {
+        "quality" => {
+            super::lists::badge_text(track, false).chars().count() as f32 * 6.4 + 34.
+        }
+        "rating" => 84.,
+        "album" => cell_text(key, track).chars().count() as f32 * 7.1 + 10.,
+        _ => cell_text(key, track).chars().count() as f32 * 6.8 + 8.,
+    }
 }
 
 /// Whether the column shows something for this track.
@@ -205,38 +226,50 @@ pub struct HeaderMenu {
 }
 
 impl AppView {
-    /// The columns with no value in any row of the page (worked out once for each list).
-    fn empty_columns(&self) -> std::collections::HashSet<String> {
+    /// For each column with a value in some row of the page, the room its longest value
+    /// needs (worked out once for each list). A column that is not in it shows nothing on
+    /// this page.
+    pub(super) fn column_needs(&self) -> std::collections::HashMap<String, f32> {
         let key = (
             self.generation as usize,
             self.tracks.len(),
             self.tracks.first().map_or(0, |t| t.track_number as usize),
         );
-        if let Some((known, empty)) = self.list_measure.empty.borrow().as_ref()
+        if let Some((known, needs)) = self.list_measure.empty.borrow().as_ref()
             && *known == key
         {
-            return empty.clone();
+            return needs.clone();
         }
-        let empty: std::collections::HashSet<String> = COLUMNS
-            .iter()
-            .filter(|(k, ..)| !self.tracks.iter().any(|t| has_value(k, t)))
-            .map(|(k, ..)| k.to_string())
-            .collect();
-        *self.list_measure.empty.borrow_mut() = Some((key, empty.clone()));
-        empty
+        let mut needs = std::collections::HashMap::new();
+        for (k, ..) in COLUMNS {
+            let longest = self
+                .tracks
+                .iter()
+                .filter(|t| has_value(k, t))
+                .map(|t| text_width(k, t))
+                .fold(None, |most: Option<f32>, w| Some(most.map_or(w, |m| m.max(w))));
+            if let Some(longest) = longest {
+                needs.insert(k.to_string(), longest);
+            }
+        }
+        *self.list_measure.empty.borrow_mut() = Some((key, needs.clone()));
+        needs
     }
 
-    /// The columns to draw at this width. A column no row has a value in takes only its
-    /// name's room (unless it was resized by hand); the title takes the room left. When the
-    /// title would get too narrow, the text columns squeeze first (to 100 px), then every
-    /// column not resized by hand (to its name's room); what still does not fit scrolls
-    /// sideways inside the card. The album column hides on album pages.
+    /// The columns to draw. A column no row of the page has a value in is not drawn (it stays
+    /// chosen, and comes back when a row has one). Each other column gets the room its longest
+    /// value needs (within a cap), or the width it was resized to by hand; the title takes the
+    /// room left. When the title would get too narrow, the text columns squeeze (to 100 px);
+    /// what still does not fit scrolls sideways inside the card. The album column hides on
+    /// album pages.
     pub(super) fn visible_columns(&self, width: f32, album_view: bool) -> Vec<ColumnSetting> {
+        let needs = self.column_needs();
         let mut columns: Vec<ColumnSetting> = self
             .settings
             .columns
             .iter()
             .filter(|c| info(&c.key).is_some() && !(album_view && c.key == "album"))
+            .filter(|c| c.key == "rating" || needs.contains_key(&c.key))
             .cloned()
             .collect();
         // Songs in order of their rating show their stars, to rate them at a glance.
@@ -253,40 +286,35 @@ impl AppView {
                 },
             );
         }
-        let empty = self.empty_columns();
         for c in columns.iter_mut() {
-            if empty.contains(&c.key) && !by_hand(c) {
-                c.width = name_width(&c.key);
+            if !by_hand(c) && c.key != "rating" {
+                let need = needs.get(&c.key).copied().unwrap_or(0.);
+                c.width = need.max(name_width(&c.key)).min(cap(&c.key));
             }
         }
         let fixed = fixed(album_view);
         let room = |cols: &[ColumnSetting]| {
             width - fixed - cols.iter().map(|c| c.width + 12.).sum::<f32>()
         };
-        let squeeze = |columns: &mut Vec<ColumnSetting>,
-                       least: &dyn Fn(&ColumnSetting) -> Option<f32>| {
-            let deficit = TITLE_ROOM - room(columns);
-            if deficit <= 0. {
-                return;
-            }
+        let deficit = TITLE_ROOM - room(&columns);
+        if deficit > 0. {
+            let text = ["album", "album_artist", "genre"];
+            let least = |c: &ColumnSetting| name_width(&c.key).max(100.);
             let spare: f32 = columns
                 .iter()
-                .filter_map(|c| least(c).map(|l| (c.width - l).max(0.)))
+                .filter(|c| text.contains(&c.key.as_str()) && !by_hand(c))
+                .map(|c| (c.width - least(c)).max(0.))
                 .sum();
             if spare > 0. {
                 let share = (deficit / spare).min(1.);
-                for c in columns.iter_mut() {
-                    if let Some(l) = least(c) {
-                        c.width -= (c.width - l).max(0.) * share;
-                    }
+                for c in columns
+                    .iter_mut()
+                    .filter(|c| text.contains(&c.key.as_str()) && !by_hand(c))
+                {
+                    c.width -= (c.width - least(c)).max(0.) * share;
                 }
             }
-        };
-        let text = ["album", "album_artist", "genre"];
-        squeeze(&mut columns, &|c| {
-            (text.contains(&c.key.as_str()) && !by_hand(c)).then_some(100.)
-        });
-        squeeze(&mut columns, &|c| (!by_hand(c)).then(|| name_width(&c.key)));
+        }
         columns
     }
 
@@ -556,13 +584,16 @@ impl AppView {
 
     pub(super) fn header_menu_entries(&self) -> Vec<Entry> {
         let mut entries = vec![Entry::Label("Columns".into())];
+        let needs = self.column_needs();
         entries.extend(COLUMNS.iter().map(|(key, label, _, _)| {
             let shown = self.settings.columns.iter().any(|c| c.key == *key);
+            // Chosen, but no song of this page has a value for it: not drawn here.
+            let nothing = shown && *key != "rating" && !needs.contains_key(*key);
             let key = key.to_string();
             Entry::item_keep(
                 if shown { "check" } else { "blank" },
                 *label,
-                None,
+                nothing.then_some("Nothing to show here"),
                 move |this, _, _| this.toggle_column(&key),
             )
         }));

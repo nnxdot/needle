@@ -725,6 +725,25 @@ impl AppView {
                                     .as_ref()
                                     .map(|s| s.artist_page.clone())
                                     .unwrap_or_else(|| Some(Page::Artist(artist_name.clone())));
+                                // A credit of several artists: each name its own link.
+                                let mut credit = track.clone();
+                                if !track.album_artist.is_empty() {
+                                    credit.artist = track.album_artist.clone();
+                                    credit.artists.clear();
+                                }
+                                if needle_core::artists::names_of(&credit).len() > 1 {
+                                    return el.child(
+                                        self.artist_links(
+                                            "album-artist-names",
+                                            &credit,
+                                            artist_name,
+                                            p.accent,
+                                            cx,
+                                        )
+                                        .text_size(px(14.))
+                                        .font_weight(FontWeight::SEMIBOLD),
+                                    );
+                                }
                                 el.child(
                                     div()
                                         .id("album-artist")
@@ -1260,11 +1279,21 @@ impl AppView {
         };
         let columns = self.visible_columns(width, album_view);
         let spare = super::columns::spare(width, &columns);
-        // Columns that do not fit: the rows keep their width and scroll sideways in the card.
-        let need = super::columns::row_width(&columns, album_view);
-        let wide = (drawn_w > 0. && need > drawn_w + 0.5).then_some(need);
-        m.wide.set(wide);
-        let scroll_x = f32::from(self.list_scroll.0.borrow().base_handle.offset().x);
+        // Columns that do not fit: the rows keep the width they need (the title at its
+        // least) and scroll sideways in the card, the header with them. The list measures
+        // that width itself (its rows' least width), so nothing is cut at the card's edge.
+        let (scroll_x, laid) = {
+            let state = self.list_scroll.0.borrow();
+            (
+                f32::from(state.base_handle.offset().x),
+                state.last_item_size.map_or(0., |s| f32::from(s.contents.width)),
+            )
+        };
+        let wide = (drawn_w > 0. && laid > drawn_w + 0.5).then_some(laid);
+        if m.wide.get() != wide {
+            m.wide.set(wide);
+            _window.request_animation_frame();
+        }
         // The favorite heart sits just before Time.
         let (time, before_heart): (Vec<_>, Vec<_>) =
             columns.iter().cloned().partition(|c| c.key == "time");
@@ -1276,12 +1305,21 @@ impl AppView {
         } else {
             self.matched_total.max(self.tracks.len())
         };
-        // The room under the last row for the floating player, only when the rows do not
-        // all fit above it: a list that fits does not scroll.
+        // The room under the last row, so it can rise just above the floating player: how
+        // far the player reaches over the list's lower part (the card ends 12 px above the
+        // page's foot, inside its padding and outline), and a small gap. Only when the rows
+        // do not all fit above the player: a list that fits does not scroll.
         let foot = f32::from(self.foot_room());
+        let over = if foot > 0. {
+            (foot - 12. - CARD_PAD - 1.).max(0.) + 6.
+        } else {
+            0.
+        };
         let rows_high = rows as f32 * self.list_row_height();
-        let room_under = if drawn_h > 0. && rows_high > drawn_h - foot {
-            foot
+        // GPUI's list takes its bottom padding off what it shows AND adds it to what it
+        // holds, so it counts twice: half of the room goes in.
+        let room_under = if drawn_h > 0. && rows_high > drawn_h - over {
+            over / 2.
         } else {
             0.
         };
@@ -1323,7 +1361,7 @@ impl AppView {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(super::columns::TITLE_LEAST))
                     .flex()
                     .gap_1()
                     .child(self.sort_label("sort-title", "Title", "title", cx))
@@ -1381,9 +1419,7 @@ impl AppView {
                 }),
             )
             .track_scroll(self.list_scroll.clone())
-            .when(wide.is_some(), |el| {
-                el.with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
-            })
+            .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
             .flex_1()
             .pb(px(room_under)),
             &self.list_scroll,
@@ -1416,6 +1452,16 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .child(div().w_full().flex_shrink_0().overflow_hidden().child(head))
+                    // Sideways: a bar under the header shows there is more and drags it
+                    // (the card's foot lies under the floating player).
+                    .when(wide.is_some(), |el| {
+                        el.child(
+                            div().relative().h(px(10.)).flex_shrink_0().child(
+                                gpui_component::scroll::Scrollbar::horizontal(&self.list_scroll)
+                                    .scrollbar_show(gpui_component::scroll::ScrollbarShow::Always),
+                            ),
+                        )
+                    })
                     .child(
                         div()
                             .relative()
@@ -1458,8 +1504,9 @@ impl AppView {
             .borrow()
             .last_item_size
             .map_or(0., |s| f32::from(s.item.height));
+        // Half: GPUI's list counts its bottom padding twice (see the track list).
         if shown > 0. && row > 0. && rows as f32 * row > shown - foot {
-            foot
+            foot / 2.
         } else {
             0.
         }
@@ -1600,7 +1647,7 @@ impl AppView {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(super::columns::TITLE_LEAST))
                     .overflow_hidden()
                     .flex()
                     .flex_col()
@@ -1774,10 +1821,7 @@ impl AppView {
                     this.open_menu(index, event.position, cx)
                 }),
             );
-        match self.list_measure.wide.get() {
-            Some(w) => div().w(px(w)).child(row),
-            None => div().w_full().child(row),
-        }
+        div().w_full().child(row)
     }
 
     fn grid(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {

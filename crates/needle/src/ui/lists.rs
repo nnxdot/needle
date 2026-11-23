@@ -3,7 +3,7 @@
 //! of glass; the rows, the header and the pills inside it are flat fills (no glass on glass).
 //! Over the page: Play filled in the accent, the other pills and round buttons in Needle's
 //! glass (the big player's), and a choice capsule whose chosen part slides.
-use super::{AppView, big_card::big_glass, motion, pal, widgets::glyph};
+use super::{AppView, Page, big_card::big_glass, motion, pal, widgets::glyph};
 use gpui::{prelude::*, *};
 use needle_core::model::Track;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
@@ -40,8 +40,9 @@ pub struct Measure {
     pub empty: RefCell<Option<EmptyColumns>>,
 }
 
-/// The columns with no value, and the list they were worked out for.
-pub type EmptyColumns = ((usize, usize, usize), std::collections::HashSet<String>);
+/// For each column that has a value in some row of the page, the room its longest value
+/// needs; and the list that was worked out for. A column not in it has no value anywhere.
+pub type EmptyColumns = ((usize, usize, usize), HashMap<String, f32>);
 
 /// Where each part of each capsule was last drawn.
 type Spots = Rc<RefCell<HashMap<(&'static str, usize), Bounds<Pixels>>>>;
@@ -161,7 +162,9 @@ impl AppView {
             .font_weight(FontWeight::SEMIBOLD)
             .whitespace_nowrap()
             .text_color(ink)
-            .child(glyph(icon).size(px(13.)).text_color(ink))
+            .when(!icon.is_empty(), |el| {
+                el.child(glyph(icon).size(px(13.)).text_color(ink))
+            })
             .child(label.into());
         let base = if accent {
             base.rounded_full().bg(p.accent)
@@ -346,5 +349,288 @@ impl AppView {
                 let position = window.mouse_position() + point(px(-200.), px(22.));
                 this.open_header_menu(position, cx)
             }))
+    }
+}
+
+/// Whether an artist's name reads as several joined ("A, B & C"), only to decide whether its
+/// menu offers "Split into separate artists". A stand-in for the core's `parts_of` (not
+/// public yet): the split itself is always the core's.
+pub fn looks_joined(name: &str) -> bool {
+    [", ", " & ", " and ", " x ", " X ", " + "]
+        .iter()
+        .any(|join| name.contains(join))
+}
+
+impl AppView {
+    /// A song's artists as links, each name its own (the core's names for the credit,
+    /// `artists::names_of`); the separators plain text. One artist: one link, as before
+    /// (`artist_target`). A name with a source's id opens the source's artist page for a song
+    /// from a source; else the library's artist page by its name.
+    pub(super) fn artist_links(
+        &self,
+        id: &'static str,
+        track: &Track,
+        shown: String,
+        color: Hsla,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let names = needle_core::artists::names_of(track);
+        let link = |key: usize, text: String, page: Page, cx: &mut Context<Self>| {
+            div()
+                .id((id, key))
+                .min_w_0()
+                .truncate()
+                .text_color(color)
+                .cursor_pointer()
+                .hover(|s| s.underline())
+                .child(text)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.navigate(page.clone(), window, cx)
+                }))
+        };
+        if names.len() <= 1 {
+            return div()
+                .min_w_0()
+                .flex()
+                .child(link(0, shown, self.artist_target(track), cx));
+        }
+        let outside = self.artist_target(track);
+        let last = names.len() - 1;
+        div().min_w_0().flex().overflow_hidden().children(names.into_iter().enumerate().map(
+            |(i, name)| {
+                let source_id = track
+                    .artists
+                    .iter()
+                    .find(|a| a.name == name)
+                    .map(|a| a.id.clone())
+                    .filter(|id| !id.is_empty());
+                let page = match (&outside, source_id) {
+                    (
+                        Page::Catalogue {
+                            source,
+                            kind: super::catalogue_ui::CatKind::Artist,
+                            ..
+                        },
+                        Some(artist),
+                    ) => Page::Catalogue {
+                        source: source.clone(),
+                        kind: super::catalogue_ui::CatKind::Artist,
+                        id: artist,
+                        title: name.clone(),
+                    },
+                    _ => Page::Artist(name.clone()),
+                };
+                let el = link(i, name, page, cx);
+                let el = if i < last { el.flex_shrink_0() } else { el };
+                div()
+                    .min_w_0()
+                    .flex()
+                    .when(i < last, |d| d.flex_shrink_0())
+                    .child(el)
+                    .when(i < last, |d| {
+                        d.child(div().flex_shrink_0().text_color(color).opacity(0.8).child(", "))
+                    })
+            },
+        ))
+    }
+
+    /// The joined credit a library artist came from (a part of "A, B & C"), as the last
+    /// artist list split it: from their songs' credits.
+    pub(super) fn joined_credit_of(&self, name: &str) -> Option<String> {
+        let tracks = self
+            .library
+            .search(&format!("artist contains {}", super::quote(name)))
+            .ok()?;
+        tracks.iter().take(200).find_map(|t| {
+            needle_core::artists::credits(&t.artist).into_iter().find(|credit| {
+                if credit.eq_ignore_ascii_case(name) {
+                    return false;
+                }
+                let probe = Track {
+                    artist: credit.clone(),
+                    ..Default::default()
+                };
+                needle_core::artists::names_of(&probe)
+                    .iter()
+                    .any(|n| n.eq_ignore_ascii_case(name))
+            })
+        })
+    }
+}
+
+/// The fill and line of Needle's own fields and menu fields (flat, for use on glass).
+fn field_colors(p: &super::theme::Palette) -> (Hsla, Hsla) {
+    if p.dark {
+        (gpui::hsla(0., 0., 1., 0.06), gpui::hsla(0., 0., 1., 0.09))
+    } else {
+        (gpui::hsla(0., 0., 0., 0.04), gpui::hsla(0., 0., 0., 0.09))
+    }
+}
+
+/// A text field in Needle's look: a soft rounded fill with a faint line, the accent's line
+/// while it is typed in.
+pub fn text_field(
+    state: &Entity<gpui_component::input::InputState>,
+    height: f32,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    let p = pal(cx);
+    let (fill, line) = field_colors(&p);
+    let focused = state.read(cx).focus_handle(cx).is_focused(window);
+    div()
+        .h(px(height))
+        .px(px(12.))
+        .rounded(px(10.))
+        .bg(fill)
+        .border_1()
+        .border_color(if focused { p.accent.opacity(0.6) } else { line })
+        .flex()
+        .items_center()
+        .child(gpui_component::input::Input::new(state).appearance(false))
+}
+
+/// A quiet pill: a flat soft fill (for use on glass), its icon and words.
+pub fn quiet_pill(id: impl Into<ElementId>, icon: &str, label: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
+    let p = pal(cx);
+    let (fill, _) = field_colors(&p);
+    div()
+        .id(id)
+        .h(px(30.))
+        .flex_shrink_0()
+        .px(px(12.))
+        .rounded_full()
+        .bg(fill)
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .text_size(px(12.5))
+        .font_weight(FontWeight::MEDIUM)
+        .whitespace_nowrap()
+        .text_color(p.ink_2)
+        .cursor_pointer()
+        .hover(|s| s.bg(super::glass::hover_fill(&p)).text_color(p.ink))
+        .active(|s| s.opacity(0.8))
+        .when(!icon.is_empty(), |el| {
+            el.child(glyph(icon).size(px(13.)).text_color(p.ink_2))
+        })
+        .child(label.into())
+}
+
+/// A menu field in Needle's look: the chosen value and a small chevron; a click opens
+/// Needle's own menu of the choices (`open_pick`).
+pub fn menu_field(id: impl Into<ElementId>, value: impl Into<SharedString>, height: f32, cx: &App) -> Stateful<Div> {
+    let p = pal(cx);
+    let (fill, line) = field_colors(&p);
+    div()
+        .id(id)
+        .h(px(height))
+        .w_full()
+        .px(px(12.))
+        .rounded(px(10.))
+        .bg(fill)
+        .border_1()
+        .border_color(line)
+        .flex()
+        .items_center()
+        .gap_2()
+        .text_size(px(13.))
+        .text_color(p.ink)
+        .cursor_pointer()
+        .hover(|s| s.bg(super::glass::hover_fill(&p)))
+        .child(div().flex_1().min_w_0().truncate().child(value.into()))
+        .child(glyph("chevron-down").size(px(13.)).text_color(p.ink_3))
+}
+
+/// Needle's menu of a menu field's choices.
+pub struct PickMenu {
+    pub position: Point<Pixels>,
+    pub serial: usize,
+    pub items: Vec<&'static str>,
+    pub chosen: usize,
+    pub then: PickThen,
+}
+
+/// What a menu field does with the choice made.
+pub type PickThen = Rc<dyn Fn(&mut AppView, usize, &mut Window, &mut Context<AppView>)>;
+
+impl AppView {
+    /// Open a menu field's choices under the pointer; `then` takes the one chosen.
+    pub(super) fn open_pick(
+        &mut self,
+        position: Point<Pixels>,
+        items: Vec<&'static str>,
+        chosen: usize,
+        then: impl Fn(&mut AppView, usize, &mut Window, &mut Context<AppView>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.menu_serial += 1;
+        self.pick_menu = Some(PickMenu {
+            position,
+            serial: self.menu_serial,
+            items,
+            chosen,
+            then: Rc::new(then),
+        });
+        cx.notify();
+    }
+
+    pub(super) fn pick_menu_view(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        use super::menus::Entry;
+        let menu = self.pick_menu.as_ref()?;
+        let entries: Vec<Entry> = menu
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, label)| {
+                let then = menu.then.clone();
+                Entry::item(
+                    if i == menu.chosen { "check" } else { "blank" },
+                    *label,
+                    None,
+                    move |this, window, cx| {
+                        this.pick_menu = None;
+                        then(this, i, window, cx);
+                        cx.notify();
+                    },
+                )
+            })
+            .collect();
+        let rows = Self::menu_rows(&entries, None, cx);
+        let body = div()
+            .id("pick-menu")
+            .occlude()
+            .min_w(px(200.))
+            .max_h(px(360.))
+            .overflow_y_scroll()
+            .p_1()
+            .map(|el| {
+                use gpui_component::ActiveTheme as _;
+                let fill = cx.theme().popover;
+                super::glass::pane(el, 9., 14., fill, cx)
+            })
+            .flex()
+            .flex_col()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.pick_menu = None;
+                cx.notify();
+            }))
+            .children(rows);
+        let body = motion::fade(
+            body,
+            ("pick-menu-in", menu.serial),
+            140,
+            cx,
+            |el, f, m| el.opacity(f).mt(px(6. * (1. - m))),
+        );
+        Some(
+            deferred(
+                anchored()
+                    .position(menu.position)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(body),
+            )
+            .with_priority(3),
+        )
     }
 }

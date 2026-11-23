@@ -405,7 +405,6 @@ impl AppView {
                 .into_any_element();
         };
         let album_page = self.album_target(&track);
-        let artist_page = self.artist_target(&track);
         let rating = track.rating;
         let id = track.id.clone();
         let (play, queue) = (track.clone(), track.clone());
@@ -450,13 +449,8 @@ impl AppView {
                         el.child(div().flex().child(super::video_ui::video_sign(cx)))
                     })
                     .child(
-                        div()
-                            .id("details-artist")
-                            .text_size(px(13.5))
-                            .cursor_pointer()
-                            .hover(|s| s.underline())
-                            .child(track.display_artist().to_string())
-                            .on_click(cx.listener(move |this, _, window, cx| this.navigate(artist_page.clone(), window, cx))),
+                        self.artist_links("details-artist", &track, track.display_artist().to_string(), p.ink, cx)
+                            .text_size(px(13.5)),
                     )
                     .when(!needle_core::video::is_video(&track), |el| el.child(
                         div()
