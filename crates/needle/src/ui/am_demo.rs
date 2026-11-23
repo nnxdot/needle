@@ -136,6 +136,7 @@ fn song(n: usize) -> CatalogueSong {
     let (album, artist, year) = ALBUMS[n % ALBUMS.len()];
     CatalogueSong {
         artists: vec![],
+        video_checked: None,
         playable: true,
         sound_of_video: false,
         web_url: String::new(),
