@@ -416,6 +416,7 @@ fun VersionSwitch(cover: Color, modifier: Modifier = Modifier) {
     val busy = pressed != null && state != "blending"
     val press: (Boolean) -> Unit = { toVideo ->
         fyi.nnx.needle.video.PictureEngine.note("switch pressed: to ${if (toVideo) "video" else "song"} (state $state)")
+        if (toVideo) fyi.nnx.needle.video.PictureEngine.Facts.switchPressed()
         if (pressed != null || state != "none") {
             pressed = !lit
             seen = state != "none"

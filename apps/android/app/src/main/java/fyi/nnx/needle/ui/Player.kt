@@ -2199,9 +2199,8 @@ private fun PlayerMoreSheet(
 
 /**
  * "Video quality" (DESIGN part 19, QUALITY-APPS.md): the row with its value, and under it, once
- * pressed, the choices: Auto first, then each height largest first, the chosen one marked; after a
- * divider the switch "Low data mode". A choice is taken and the menu closes (`close`); the switch
- * leaves the list open. The words are the same on every app.
+ * pressed, the choices: Auto first, then each height largest first, the chosen one marked. A
+ * choice is taken and the menu closes (`close`). The words are the same on every app.
  */
 @Composable
 private fun VideoQualityRows(close: (() -> Unit) -> Unit) {
@@ -2236,11 +2235,8 @@ private fun VideoQualityRows(close: (() -> Unit) -> Unit) {
             }
             MoreRow({ mark(q.choice == 0u) }, "Auto") { choose(0u) }
             q.heights.forEach { h -> MoreRow({ mark(q.choice == h) }, "${h}p") { choose(h) } }
-            Box(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 2.dp).height(1.dp).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.13f)))
-            SwitchRow("Low data mode", "Smaller video pictures, to use less data.", q.lowData) { on ->
-                runCatching { core.setLowDataMode(on) }
-                quality = runCatching { core.videoQuality() }.getOrNull()
-            }
+            // "Low data mode" lives in Settings › Playback only (QUALITY-APPS.md, changed
+            // 2026-11-23); the row's value still says "Low data" when it limits Auto.
         }
     }
 }
