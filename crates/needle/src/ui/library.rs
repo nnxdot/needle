@@ -1416,7 +1416,16 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .child(div().w_full().flex_shrink_0().overflow_hidden().child(head))
-                    .child(div().relative().flex_1().min_h_0().flex().flex_col().child(list).child(list_size)),
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .child(list)
+                            .child(list_size),
+                    ),
             )
     }
 

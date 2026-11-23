@@ -207,7 +207,7 @@ impl AppView {
                 .into_any_element(),
             // Play in the listener's Play style and the accent, as in the big player.
             "play" => {
-                let style = self.big_opts.play_style.clone();
+                let style = self.big_opts.style().to_string();
                 div()
                     .mx(px(2.))
                     .child(self.big_play(&style, 40., cx))

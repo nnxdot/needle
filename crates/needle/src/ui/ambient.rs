@@ -506,12 +506,7 @@ impl AppView {
         // The glow fades out by itself, to nothing at its lower edge: no layer of the page's
         // colour over it (a see-through page colour, as glass has, never covered it whole, so
         // its lower edge showed as a line across the page).
-        let glow = div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .h(px(height));
+        let glow = div().absolute().top_0().left_0().right_0().h(px(height));
         match look.and_then(|l| l.blur) {
             // GPUI cannot fade a picture: copies of it stacked, each cut at its own lower edge
             // on a whole pixel, each a little see-through, give a fade in steps too small to

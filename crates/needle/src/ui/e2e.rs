@@ -3413,7 +3413,8 @@ async fn list_pages_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::pat
     let _ = view.update_in(cx, go(Page::Songs));
     sleep(cx, 2.).await;
     let _ = view.update_in(cx, |v, window, cx| {
-        v.search.update(cx, |s, cx| s.set_value("Harbor", window, cx));
+        v.search
+            .update(cx, |s, cx| s.set_value("Harbor", window, cx));
         v.refresh(cx);
     });
     sleep(cx, 2.5).await;
@@ -3442,7 +3443,8 @@ async fn list_pages_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::pat
     let _ = view.update_in(cx, go(Page::Search));
     sleep(cx, 1.5).await;
     let _ = view.update_in(cx, |v, window, cx| {
-        v.search.update(cx, |s, cx| s.set_value("Harbor", window, cx));
+        v.search
+            .update(cx, |s, cx| s.set_value("Harbor", window, cx));
         v.run_find(cx);
     });
     sleep(cx, 3.).await;
