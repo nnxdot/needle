@@ -71,17 +71,21 @@ enum PictureCount {
     static var now: (requests: Int, bytes: Int, refusals: Int, fresh: Int) { lock.withLock { (requests, bytes, refusals, fresh) } }
 }
 
-/// Reads a picture link for AVFoundation: each piece the player asks for is one ranged request
-/// with the link's headers (a custom URL scheme makes AVFoundation ask here). All of it runs on
-/// one serial queue.
+/// Reads a picture link for AVFoundation: each piece the player asks for is read as bounded 1 MB
+/// parts, one after another, with the link's headers (a custom URL scheme makes AVFoundation ask
+/// here). All of it runs on one serial queue.
 ///
-/// - A refusal (401, 403, 410): the core is asked for a fresh link (`fresh_picture(true)`), and
-///   the piece is asked again from it; the core gives one fresh link, and a second refusal ends
-///   the picture with its sentence.
-/// - Past its time (within 30 s of `expires_at`): a fresh link (`fresh_picture(false)`) first.
-/// - A failed read (no answer, a server error): asked again at most twice, 1 s then 2 s later;
-///   then the picture ends with one plain line, and every later piece fails at once with no
-///   request. A failure never becomes a run of requests.
+/// When the network goes away or changes (DESIGN part 18) the picture never ends and the item
+/// never fails: AVFoundation's asks stay open (the last frame stands), and
+/// - a failed or stalled part (no answer, the line cut, 8 s with no byte, a server error) is
+///   asked again at the same byte after 1, 2, 4, 8 s, then every 15 s, and at once when the
+///   system says the network is back or has changed (`NetworkWatch`); while it waits, new asks
+///   wait too (never a run of requests);
+/// - a refusal (401, 403, 410: the link belongs to the old address) gets a fresh link from the
+///   core (`fresh_picture(true)`), at most one in 10 s, and the read goes on at the same byte,
+///   as often as the network changes;
+/// - past its time (within 30 s of `expires_at`): a fresh link (`fresh_picture(false)`) first;
+/// - after 2 minutes without the picture the player says so (`Net.long`), and it still tries.
 final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDataDelegate, @unchecked Sendable {
     static let scheme = "needle-picture"
     /// The most one request "to the end" asks for: AVFoundation asks again for the rest (it
@@ -91,25 +95,47 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
     /// video's own rate (proved on Android: 382 KB/s for one long request against 1.4 to 5.9 MB/s
     /// for 1 MB parts), so every ask is read as bounded 1 MB parts, one after another.
     private static let part: Int64 = 1024 * 1024
+    /// The waits between tries while the picture cannot be read (DESIGN part 18).
+    static let waits: [Double] = [1, 2, 4, 8, 15]
+    /// After this long without the picture the player says so; it still tries.
+    static let longLimit: Double = 120
+    /// A fresh link at most once in this time (DESIGN part 18, point 6).
+    static let freshGap: Double = 10
+
+    /// How the reading goes: fine, waiting for the network, or waiting past the long limit.
+    enum Net: Sendable, Equatable { case fine, waiting, long }
 
     let queue = DispatchQueue(label: "needle.picture.loader", qos: .userInitiated)
     private let core: Needle
     private var link: PictureLink
     private var session: URLSession!
+    /// The parts on their way, by task.
     private var loads: [Int: Load] = [:]
+    /// The asks that wait for the next try.
+    private var held: [Load] = []
     private var total: Int64?
-    private var failed: String?
-    /// Told on the main thread: the picture cannot show (its line, and whether the network was
-    /// the cause), and each fresh link's address.
-    var onFailure: (@MainActor @Sendable (String, Bool) -> Void)?
+    private var closed = false
+    // While the picture cannot be read.
+    private var downSince: CFTimeInterval?
+    private var outage = 0
+    private var step = 0
+    private var retry: DispatchWorkItem?
+    private var needsFresh = false
+    private var lastFresh: CFTimeInterval = -1000
+    private var watch: UUID?
+    /// Told on the main thread: how the reading goes, each fresh link's address, and that the
+    /// file behind the link is another one now (another size: the engine starts again).
+    var onState: (@MainActor @Sendable (Net) -> Void)?
     var onFresh: (@MainActor @Sendable (String) -> Void)?
+    var onChanged: (@MainActor @Sendable () -> Void)?
 
     final class Load {
         let request: AVAssetResourceLoadingRequest
         var from: Int64
         let to: Int64
-        var tries = 0
         var task: URLSessionDataTask?
+        /// The link this part was asked from (a refusal of an older link needs no new one).
+        var askedFrom = ""
         /// This request is being given up by us (a refusal, a retry): its end is not news.
         var dropping = false
         init(_ request: AVAssetResourceLoadingRequest, from: Int64, to: Int64) {
@@ -117,6 +143,7 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
             self.from = from
             self.to = to
         }
+        var gone: Bool { request.isCancelled || request.isFinished }
     }
 
     init(link: PictureLink, core: Needle) {
@@ -124,30 +151,52 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
         self.core = core
         super.init()
         let config = URLSessionConfiguration.ephemeral
+        // A part with no byte for 8 s counts as stalled: asked again.
         config.timeoutIntervalForRequest = 8
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.httpMaximumConnectionsPerHost = 2
+        // No waiting inside URLSession for a network: the waits are this reader's own.
+        config.waitsForConnectivity = false
         let ops = OperationQueue()
         ops.underlyingQueue = queue
         ops.maxConcurrentOperationCount = 1
         session = URLSession(configuration: config, delegate: self, delegateQueue: ops)
+        watch = NetworkWatch.shared.listen { [weak self] change in self?.networkChanged(change) }
     }
 
     /// Ends every request (the engine is let go).
     func close() {
+        if let watch { NetworkWatch.shared.stop(watch) }
         queue.async { [self] in
-            failed = failed ?? "closed"
+            closed = true
+            retry?.cancel()
+            retry = nil
             for load in loads.values { load.dropping = true; load.task?.cancel() }
             loads.removeAll()
+            held.removeAll()
             session.invalidateAndCancel()
+        }
+    }
+
+    /// Another link for the same picture (the core gave one, the same size): read from it now.
+    func adopt(_ next: PictureLink) {
+        queue.async { [self] in
+            guard !closed, next.url != link.url else { return }
+            link = next
+            VideoLog.note("picture link taken from the core")
+            if needsFresh || downSince != nil {
+                needsFresh = false
+                step = 0
+                tryAgain()
+            }
         }
     }
 
     // MARK: AVFoundation asks
 
     func resourceLoader(_ resourceLoader: AVAssetResourceLoader, shouldWaitForLoadingOfRequestedResource request: AVAssetResourceLoadingRequest) -> Bool {
-        if let failed {
-            request.finishLoading(with: NSError(domain: "Needle", code: 1, userInfo: [NSLocalizedDescriptionKey: failed]))
+        if closed {
+            request.finishLoading(with: NSError(domain: "Needle", code: 1, userInfo: [NSLocalizedDescriptionKey: "closed"]))
             return true
         }
         var from: Int64 = 0
@@ -162,7 +211,8 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
         }
         length = max(1, length)
         let load = Load(request, from: from, to: from + length - 1)
-        start(load)
+        // While the picture waits, a new ask waits for the next try too.
+        if downSince != nil || needsFresh { hold(load) } else { send(load) }
         return true
     }
 
@@ -172,24 +222,28 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
             load.task?.cancel()
             loads.removeValue(forKey: id)
         }
+        held.removeAll { $0.request === request }
     }
 
     // MARK: Requests
 
-    private func start(_ load: Load) {
-        if let expires = link.expiresAt, expires < Int64(Date().timeIntervalSince1970) + 30 {
-            guard renew(refused: false) else { return fail(load, line: nil, network: false) }
+    /// One bounded 1 MB part of the ask, from its next byte (never open-ended).
+    private func send(_ load: Load) {
+        guard !closed, !load.gone else { return }
+        if let expires = link.expiresAt, expires < Int64(Date().timeIntervalSince1970) + 30,
+           CACurrentMediaTime() - lastFresh >= Self.freshGap {
+            // Past its time: a fresh one first (if none comes, the old one is tried).
+            _ = renew(refused: false)
         }
-        guard let url = URL(string: link.url) else { return fail(load, line: nil, network: false) }
+        guard let url = URL(string: link.url) else { return hold(load) }
         var asked = URLRequest(url: url)
         for header in link.headers { asked.setValue(header.value, forHTTPHeaderField: header.name) }
-        // One bounded 1 MB part of the ask (never open-ended, never the whole ask at once).
         let end = min(load.to, load.from + Self.part - 1)
         asked.setValue("bytes=\(load.from)-\(end)", forHTTPHeaderField: "Range")
         let task = session.dataTask(with: asked)
-        // A piece asked again (after a refusal, a retry) is this request's now: its end counts.
         load.dropping = false
         load.task = task
+        load.askedFrom = link.url
         loads[task.taskIdentifier] = load
         PictureCount.request()
         VideoLog.note("request \(PictureCount.now.requests) bytes \(load.from)-\(load.to)")
@@ -198,6 +252,7 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
 
     /// A fresh link from the core (it asks the source: never on the main thread).
     private func renew(refused: Bool) -> Bool {
+        lastFresh = CACurrentMediaTime()
         do {
             guard let next = try core.freshPicture(refused: refused) else { return false }
             PictureCount.freshLink()
@@ -207,7 +262,7 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
             if let onFresh { DispatchQueue.main.async { MainActor.assumeIsolated { onFresh(url) } } }
             return true
         } catch {
-            failed = Store.words(error)
+            VideoLog.note("no fresh link: \(Store.words(error))")
             return false
         }
     }
@@ -220,37 +275,52 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
         }
         switch http.statusCode {
         case 200, 206:
-            if let range = http.value(forHTTPHeaderField: "Content-Range"), let slash = range.lastIndex(of: "/"),
-               let size = Int64(range[range.index(after: slash)...]) {
-                total = size
+            var size: Int64?
+            if let range = http.value(forHTTPHeaderField: "Content-Range"), let slash = range.lastIndex(of: "/") {
+                size = Int64(range[range.index(after: slash)...])
             } else if http.statusCode == 200, http.expectedContentLength > 0 {
-                total = http.expectedContentLength
+                size = http.expectedContentLength
             }
+            if let size, let total, size != total {
+                // Another file behind the link now (another size): its bytes do not go on from
+                // here. The engine starts again from the core's link.
+                completionHandler(.cancel)
+                drop(dataTask)
+                VideoLog.note("picture file changed (\(total) -> \(size) bytes)")
+                closed = true
+                if let onChanged { DispatchQueue.main.async { MainActor.assumeIsolated { onChanged() } } }
+                return
+            }
+            if let size { total = size }
             if let info = load.request.contentInformationRequest, info.contentLength == 0, let total {
                 info.contentType = AVFileType.mp4.rawValue
                 info.contentLength = total
                 info.isByteRangeAccessSupported = true
             }
             completionHandler(.allow)
+            if downSince != nil { back() }
         case 401, 403, 410:
             completionHandler(.cancel)
-            load.dropping = true
-            loads.removeValue(forKey: dataTask.taskIdentifier)
+            drop(dataTask)
             PictureCount.refused()
             VideoLog.note("refused \(http.statusCode)")
-            // One fresh link from the core; a second refusal, its sentence.
-            if renew(refused: true) { start(load) } else { fail(load, line: failed, network: false) }
+            // Asked from an older link: the newer one is tried at once.
+            if load.askedFrom != link.url { return send(load) }
+            needsFresh = true
+            down(load, why: "refused \(http.statusCode)")
+            // A fresh link at once (unless one was asked less than 10 s ago).
+            retry?.cancel()
+            retry = nil
+            tryAgain()
         default:
             completionHandler(.cancel)
-            load.dropping = true
-            loads.removeValue(forKey: dataTask.taskIdentifier)
-            VideoLog.note("answer \(http.statusCode)")
-            again(load, network: false)
+            drop(dataTask)
+            down(load, why: "answer \(http.statusCode)")
         }
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        guard let load = loads[dataTask.taskIdentifier] else { return }
+        guard let load = loads[dataTask.taskIdentifier], !load.dropping else { return }
         PictureCount.got(data.count)
         load.request.dataRequest?.respond(with: data)
         load.from += Int64(data.count)
@@ -260,43 +330,112 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
         guard let load = loads.removeValue(forKey: task.taskIdentifier), !load.dropping else { return }
         if let error {
             if (error as NSError).code == NSURLErrorCancelled { return }
-            VideoLog.note("read failed: \((error as NSError).code)")
-            again(load, network: true)
-            return
+            // Cut, stalled (8 s with no byte), no network: from the byte it got to.
+            return down(load, why: "read failed \((error as NSError).code)")
         }
         // The ask's next part, until all of it is read (or AVFoundation let go of it).
-        if load.from <= load.to, !load.request.isCancelled, !load.request.isFinished {
-            load.tries = 0
-            start(load)
-            return
-        }
+        if load.from <= load.to, !load.gone { return send(load) }
         load.request.finishLoading()
     }
 
-    /// A failed read: once 1 s later, once 2 s later, then the end.
-    private func again(_ load: Load, network: Bool) {
-        guard failed == nil, load.tries < 2 else { return fail(load, line: nil, network: network) }
-        load.tries += 1
-        load.dropping = false
-        queue.asyncAfter(deadline: .now() + Double(load.tries)) { [self] in
-            guard failed == nil, !load.request.isCancelled, !load.request.isFinished else { return }
-            start(load)
+    private func drop(_ task: URLSessionTask) {
+        guard let load = loads.removeValue(forKey: task.taskIdentifier) else { return }
+        load.dropping = true
+        load.task = nil
+    }
+
+    // MARK: Waiting for the network (DESIGN part 18)
+
+    /// A part could not be read: it waits for the next try (the item goes on, the frame stands).
+    private func down(_ load: Load, why: String) {
+        VideoLog.note("picture waits: \(why)")
+        if downSince == nil {
+            downSince = CACurrentMediaTime()
+            outage += 1
+            step = 0
+            tell(.waiting)
+            let this = outage
+            queue.asyncAfter(deadline: .now() + Self.longLimit) { [weak self] in
+                guard let self, !self.closed, self.downSince != nil, self.outage == this else { return }
+                self.tell(.long)
+            }
+        }
+        hold(load)
+    }
+
+    private func hold(_ load: Load) {
+        load.task = nil
+        if !held.contains(where: { $0 === load }) { held.append(load) }
+        if retry == nil { schedule() }
+    }
+
+    /// The next try: after the next wait (1, 2, 4, 8, then 15 s), or after `seconds`.
+    private func schedule(after seconds: Double? = nil) {
+        retry?.cancel()
+        let wait = seconds ?? Self.waits[min(step, Self.waits.count - 1)]
+        if seconds == nil { step += 1 }
+        let item = DispatchWorkItem { [weak self] in self?.tryAgain() }
+        retry = item
+        queue.asyncAfter(deadline: .now() + wait, execute: item)
+    }
+
+    /// Tries the waiting asks again: a fresh link first when the old one was refused.
+    private func tryAgain() {
+        retry = nil
+        guard !closed else { return }
+        held.removeAll { $0.gone }
+        if needsFresh {
+            let since = CACurrentMediaTime() - lastFresh
+            if since < Self.freshGap { return schedule(after: Self.freshGap - since) }
+            // One ask for each refusal (DESIGN part 18, point 6): with none, the next try reads
+            // the link it has; a new refusal may ask again.
+            needsFresh = false
+            guard renew(refused: true) else { return schedule() }
+        }
+        let waiting = held
+        held = []
+        for load in waiting { send(load) }
+    }
+
+    /// A part was answered: the waiting is over; every waiting ask goes on at once.
+    private func back() {
+        let lasted = CACurrentMediaTime() - (downSince ?? CACurrentMediaTime())
+        VideoLog.note(String(format: "picture back after %.1f s", lasted))
+        downSince = nil
+        step = 0
+        retry?.cancel()
+        retry = nil
+        tell(.fine)
+        let waiting = held
+        held = []
+        for load in waiting { send(load) }
+    }
+
+    /// The system says the network is back or has changed: try now, from the first wait again.
+    private func networkChanged(_ change: NetworkWatch.Change) {
+        queue.async { [self] in
+            guard !closed, change != .gone else { return }
+            if change == .changed {
+                // Parts on their way over the old network: asked again on the new one, at the
+                // byte they got to.
+                for (id, load) in loads {
+                    load.dropping = true
+                    load.task?.cancel()
+                    loads.removeValue(forKey: id)
+                    if !held.contains(where: { $0 === load }) { held.append(load) }
+                }
+            }
+            guard !held.isEmpty || needsFresh else { return }
+            step = 0
+            retry?.cancel()
+            retry = nil
+            tryAgain()
         }
     }
 
-    private func fail(_ load: Load, line: String?, network: Bool) {
-        let words = line ?? (network ? "No network: the video's picture cannot load. The sound plays."
-                                     : "The video's picture cannot be shown now; its sound plays on.")
-        failed = words
-        VideoLog.note("picture failed: \(words)")
-        load.request.finishLoading(with: NSError(domain: "Needle", code: 2, userInfo: [NSLocalizedDescriptionKey: words]))
-        for other in loads.values {
-            other.dropping = true
-            other.task?.cancel()
-            other.request.finishLoading(with: NSError(domain: "Needle", code: 2, userInfo: [NSLocalizedDescriptionKey: words]))
-        }
-        loads.removeAll()
-        if let onFailure { DispatchQueue.main.async { MainActor.assumeIsolated { onFailure(words, network) } } }
+    private func tell(_ state: Net) {
+        guard let onState else { return }
+        DispatchQueue.main.async { MainActor.assumeIsolated { onState(state) } }
     }
 }
 
@@ -316,6 +455,10 @@ final class PictureEngine: NSObject {
         var size: (Int, Int) -> Void = { _, _ in }
         var failed: (String, Bool) -> Void = { _, _ in }
         var placed: (Bool) -> Void = { _ in }
+        /// How the reading goes (DESIGN part 18): the frame stands while it waits.
+        var network: (PictureLoader.Net) -> Void = { _ in }
+        /// The file behind the link is another one now: start again from the core's link.
+        var restart: () -> Void = {}
     }
 
     let player: AVPlayer
@@ -339,6 +482,11 @@ final class PictureEngine: NSObject {
     private let began = CACurrentMediaTime()
     private var firstShown = false
     private var startAt: Double = 0
+    /// The picture cannot be read now (DESIGN part 18): no correction until it is back, then
+    /// one look at the sound's clock.
+    private var waitingNet = false
+    /// The link's size, for a link the core gives later for the same picture.
+    let linkSize: (width: UInt32, height: UInt32)
     /// No screen shows the picture now (the player closed, the app in front): the engine and its
     /// item are kept, paused (no decoding), so the player opens again at once (PORT-1123 P5).
     var parked = false {
@@ -423,14 +571,44 @@ final class PictureEngine: NSObject {
 
     init(link: PictureLink, parts: Parts, events: Events) {
         urls = [link.url]
+        linkSize = (link.width, link.height)
         self.events = events
         player = parts.player
         item = parts.item
         loader = parts.loader
         output = parts.output
         super.init()
-        loader.onFailure = { [weak self] line, network in self?.fail(line, noDecoder: false, network: network) }
         loader.onFresh = { [weak self] url in self?.urls.insert(url) }
+        loader.onState = { [weak self] state in self?.network(state) }
+        loader.onChanged = { [weak self] in
+            guard let self, !self.released else { return }
+            self.events.restart()
+        }
+    }
+
+    /// A link the core gives for this same picture (after a network change, a refusal): the
+    /// reader goes on from it; the player and its item stay.
+    func adopt(_ link: PictureLink) {
+        guard !released, !urls.contains(link.url) else { return }
+        urls.insert(link.url)
+        loader.adopt(link)
+    }
+
+    /// The reader waits for the network, or is back: back, the picture looks at the sound's
+    /// clock again at once (a seek when it is off), as after a jump.
+    private func network(_ state: PictureLoader.Net) {
+        guard !released else { return }
+        let waiting = state != .fine
+        if waiting != waitingNet {
+            waitingNet = waiting
+            VideoLog.note(waiting ? "picture waits for the network" : "picture back: follows the clock")
+            if !waiting {
+                lastClock = nil
+                lastSeekAt = 0
+                follow(VideoClock.shared.clock)
+            }
+        }
+        events.network(state)
     }
 
     /// Starts reading, to show the frame of `at` (where the sound is heard, or a switch's place).
@@ -543,7 +721,8 @@ final class PictureEngine: NSObject {
 
     /// One change of Needle's clock.
     func follow(_ c: PlaybackClock) {
-        guard ready, !released else { return }
+        // While the picture waits for the network, nothing moves it: back, it looks again.
+        guard ready, !released, !waitingNet else { return }
         let moving = c.playing && !c.waiting && !holding && !parked
         let rate = Float(min(4, max(0.25, c.rate)))
         if rate != clockRate {
@@ -603,7 +782,7 @@ final class PictureEngine: NSObject {
 
     /// Every 0.5 s: where the picture is against the sound.
     private func correct() {
-        guard ready, !released, !holding, !parked, !seeking, item.status == .readyToPlay else { return }
+        guard ready, !released, !holding, !parked, !seeking, !waitingNet, item.status == .readyToPlay else { return }
         let c = VideoClock.shared.clock
         let target = VideoClock.shared.heard()
         let drift = itemTime - target

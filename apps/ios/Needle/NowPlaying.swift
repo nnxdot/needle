@@ -499,6 +499,17 @@ struct NowPlayingView: View {
                 PlayerLyricLine(song: song, centred: centred) { pane = .lyrics; if paneOpen || (wide && !centred) { side = "lyrics" } }
             }
             SeekBar(duration: song?.duration ?? 0, loop: loop).padding(.top, compact ? 8 : 14)
+            // The sound waits for the network (the core's `waiting_for_network`, DESIGN part 18):
+            // one quiet line, no alert; it goes when the sound comes back.
+            if store.playback?.waitingForNetwork == true, !store.onComputer {
+                Text(VideoShow.noConnection)
+                    .font(.needle(.footnote))
+                    .foregroundStyle(contrast.quiet)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity, alignment: centred ? .center : .leading)
+                    .padding(.top, 2)
+                    .transition(.opacity)
+            }
             MainButtons(chosen: chosen.filter { PlayerButtons.transport.contains($0) }, scale: compact ? 0.78 : 1)
                 .padding(.top, compact ? 4 : 10)
             if store.onComputer {

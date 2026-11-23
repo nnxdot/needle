@@ -27,6 +27,9 @@ final class VideoShow {
         var height = 9
         /// Why it cannot show (the sound plays on), for this item's link.
         var failure: String?
+        /// The picture has waited for the network past the long limit (DESIGN part 18, point 5):
+        /// the frame or the still stays, and it still tries.
+        var note: String?
         /// The frame drawn is at the clock's place (not an old place before a seek is ready).
         var placed = true
         var firstFrameMs = 0
@@ -379,6 +382,12 @@ final class VideoShow {
 
     static let stillSize = 1280
 
+    /// DESIGN part 18, point 5: the words after the long limit.
+    static let noConnection = "No connection. Needle tries again when it is back."
+
+    /// The line over the picture: why it cannot show, or that it waits for the network.
+    var line: String? { shown.failure ?? shown.note }
+
     // MARK: The switch
 
     /// The side Song | Video shows lit: the pressed one, else the version that plays.
@@ -475,7 +484,14 @@ final class VideoShow {
         let held = foreground && !views.isEmpty
         if let running = engine {
             // The picture's link changed while it played (a fresh one): the same engine.
-            let same = want.map { running.urls.contains($0.link.url) } ?? false
+            var same = want.map { running.urls.contains($0.link.url) } ?? false
+            // Another link from the core for the same video, the same size (after a network
+            // change, DESIGN part 18): the same engine reads from it; the player stays.
+            if !same, foreground, let want, let k = key(p?.current), k == engineKey,
+               want.link.width == running.linkSize.width, want.link.height == running.linkSize.height {
+                running.adopt(want.link)
+                same = true
+            }
             if !foreground {
                 // The background, the screen locked: no decoding, no request, at once.
                 stop()
@@ -569,6 +585,17 @@ final class VideoShow {
             #if DEBUG
             if at { VideoTimes.shared.placed() }
             #endif
+        }
+        events.network = { [weak self] state in
+            guard let self else { return }
+            let note = state == .long ? Self.noConnection : nil
+            if self.shown.note != note { self.shown.note = note }
+        }
+        events.restart = { [weak self] in
+            guard let self else { return }
+            VideoLog.note("picture starts again (another file behind the link)")
+            self.stop()
+            self.decide()
         }
         events.failed = { [weak self] line, noDecoder in
             guard let self else { return }
@@ -671,6 +698,8 @@ final class VideoShow {
     /// Test runs: the engine's place against the clock now.
     var engineDrift: Double? { engine.map { $0.itemTime - VideoClock.shared.heard() } }
     var running: Bool { engine != nil }
+    /// Test runs: which engine reads the picture (the same one through a network fault).
+    var engineID: ObjectIdentifier? { engine.map(ObjectIdentifier.init) }
     var engineOutput: AVPlayerItemVideoOutput? { engine?.output }
     #endif
 }

@@ -63,6 +63,10 @@ struct VideoStage: View {
             #if DEBUG
             .overlay(alignment: .bottomLeading) { VideoTestClock() }
             #endif
+            // Why the picture cannot show, or that it waits for the network (DESIGN part 18).
+            .overlay {
+                if let line = show.line, p?.current?.isVideo == true { PictureLine(line: line) }
+            }
             .animation(reduce ? .easeOut(duration: 0.12) : .easeOut(duration: 0.25), value: fill)
             .animation(VideoShow.fade(reduce), value: live)
             .contentShape(.rect)
@@ -115,16 +119,8 @@ struct VideoStage: View {
                 #if DEBUG
                 .overlay(alignment: .bottomLeading) { VideoTestClock() }
                 #endif
-                if let line = show.shown.failure, p?.current?.isVideo == true {
-                    Text(line)
-                        .font(.needle(.footnote))
-                        .foregroundStyle(.white.opacity(0.88))
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 10).padding(.vertical, 6)
-                        .background(.black.opacity(0.35), in: .rect(cornerRadius: 8))
-                        .frame(maxHeight: .infinity, alignment: .bottom)
-                        .padding(.bottom, 8)
-                        .transition(.opacity)
+                if let line = show.line, p?.current?.isVideo == true {
+                    PictureLine(line: line)
                 }
             }
             .frame(width: g.size.width, height: g.size.height, alignment: edge ? .top : .center)
@@ -137,6 +133,23 @@ struct VideoStage: View {
             if !under.isNone { VideoTimes.shared.stillShown() }
             #endif
         }
+    }
+}
+
+/// A short line over the picture: why it cannot show, or that it waits for the network.
+struct PictureLine: View {
+    let line: String
+
+    var body: some View {
+        Text(line)
+            .font(.needle(.footnote))
+            .foregroundStyle(.white.opacity(0.88))
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .background(.black.opacity(0.35), in: .rect(cornerRadius: 8))
+            .frame(maxHeight: .infinity, alignment: .bottom)
+            .padding(.bottom, 8)
+            .transition(.opacity)
     }
 }
 

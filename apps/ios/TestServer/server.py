@@ -17,6 +17,13 @@ picture request; `go` tells a test run to start): `slow` answers each picture re
 1.5 MB/s; `broken` answers every picture request 503. The video "hvr1" is refused (403) on its
 first link and plays on a fresh one; "hvr2" is refused on every link.
 
+The network faults of DESIGN part 18 (the device's own network is never touched):
+`down=1` closes every picture request with no answer (as no network); `drop=1` cuts each picture
+answer after 200 KB; `stall=1` sends 64 KB of each answer, then nothing while stall is on (at
+most 60 s); `/mode?moved=1` is a changed network: every picture link given so far is refused
+(403) from now on, and the next fresh link works (it may be sent again and again); `trickle=1` sends
+each picture answer at about 96 KB/s, so a short test file is still being read when a fault comes.
+
 Run: python3 server.py [port] [media folder]   (8765 and ./media by default). Search answers
 after 150 ms.
 """
@@ -26,8 +33,11 @@ PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
 BASE = f"http://127.0.0.1:{PORT}"
 HERE = os.path.dirname(os.path.abspath(__file__))
 MEDIA = sys.argv[2] if len(sys.argv) > 2 else os.path.join(HERE, "media")
-MODE = {"slow": False, "broken": False, "go": False}
-STATS = {"picture_requests": 0, "picture_bytes": 0, "refused": 0, "no_header": 0, "answered_503": 0, "links": 0, "sound_requests": 0}
+MODE = {"slow": False, "broken": False, "go": False, "down": False, "drop": False, "stall": False, "trickle": False}
+STATS = {"picture_requests": 0, "picture_bytes": 0, "refused": 0, "no_header": 0, "answered_503": 0, "links": 0, "sound_requests": 0,
+         "closed": 0, "cut": 0, "stalled": 0, "moved_refused": 0}
+# A changed network (`/mode?moved=1`): the links of each video up to this number are refused.
+MOVED = {}
 LOCK = threading.Lock()
 
 
@@ -157,8 +167,8 @@ def picture_link(vid):
 
 
 # The offer view's long texts (an old Android report: texts broken before Add).
-PLUGIN2_TOML = PLUGIN_TOML.replace('id = "harbour-tunes"', 'id = "offer-test"').replace('name = "Harbour Tunes"', 'name = "YouTube Music (unofficial)"')     .replace('author = "Needle tests"', 'author = "Independent (not YouTube or Google)"').replace('permissions = ["network"]', 'permissions = ["files", "network"]')
-LIST2 = dict(LIST, id="offer-test", name="YouTube Music (unofficial)", author="Independent (not YouTube or Google)", permissions=["files", "network"],
+PLUGIN2_TOML = PLUGIN_TOML.replace('id = "harbour-tunes"', 'id = "offer-test"').replace('name = "Harbour Tunes"', 'name = "YouTube Music"')     .replace('author = "Needle tests"', 'author = "Independent (not YouTube or Google)"').replace('permissions = ["network"]', 'permissions = ["files", "network"]')
+LIST2 = dict(LIST, id="offer-test", name="YouTube Music", author="Independent (not YouTube or Google)", permissions=["files", "network"],
              heavy=True, files=[{"path": "plugin.toml", "sha256": sha(PLUGIN2_TOML)}, {"path": "main.js", "sha256": sha(PLUGIN_JS)}])
 
 
@@ -170,8 +180,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def send_file(self, path, kind, slow=False):
-        """A file in byte ranges (one range), as a real service sends it."""
+    def send_file(self, path, kind, slow=False, cut=None, stall=False):
+        """A file in byte ranges (one range), as a real service sends it. `cut`: the line is
+        cut after that many bytes; `stall`: after 64 KB nothing comes while stall is on."""
         if not os.path.exists(path):
             return self.plain(404)
         total = os.path.getsize(path)
@@ -202,6 +213,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             f.seek(start)
             left = length
             while left > 0:
+                if cut is not None and sent >= cut:
+                    self.close_connection = True
+                    return sent
+                if stall and sent >= 64 * 1024:
+                    began = time.time()
+                    while MODE["stall"] and time.time() - began < 60:
+                        time.sleep(0.2)
+                    stall = False
+                if MODE["trickle"]:
+                    time.sleep(0.66)
                 block = f.read(min(left, 64 * 1024))
                 if not block:
                     break
@@ -248,6 +269,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             for key in MODE:
                 if key in q:
                     MODE[key] = q[key][0] == "1"
+            if q.get("moved", ["0"])[0] == "1":
+                with LOCK:
+                    MOVED.update(LINKS)
             return self.send(dict(MODE))
         if path == "/stats":
             with LOCK:
@@ -283,7 +307,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 with LOCK:
                     STATS["answered_503"] += 1
                 return self.plain(503)
-            sent = self.send_file(os.path.join(MEDIA, os.path.basename(path[9:])), "video/mp4", slow=MODE["slow"])
+            if MODE["down"]:
+                with LOCK:
+                    STATS["closed"] += 1
+                self.close_connection = True
+                return
+            if n <= MOVED.get(vid, 0):
+                with LOCK:
+                    STATS["moved_refused"] += 1
+                return self.plain(403)
+            if MODE["drop"]:
+                with LOCK:
+                    STATS["cut"] += 1
+            if MODE["stall"]:
+                with LOCK:
+                    STATS["stalled"] += 1
+            sent = self.send_file(os.path.join(MEDIA, os.path.basename(path[9:])), "video/mp4", slow=MODE["slow"],
+                                  cut=200 * 1024 if MODE["drop"] else None, stall=MODE["stall"])
             with LOCK:
                 STATS["picture_bytes"] += sent or 0
             return

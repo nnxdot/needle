@@ -148,4 +148,5 @@ final class VideoShots: XCTestCase {
     func test3Pad() { run("pad") }
     func test4Lists() { run("lists") }
     func test5Port() { run("port") }
+    func test6Network() { run("network") }
 }
