@@ -8,17 +8,21 @@ use super::{
     menus::Entry,
     motion, pal,
     player_tools::Tool,
-    widgets::{artwork, glyph, icon, icon_button},
+    widgets::{glyph, icon, icon_button},
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
     ActiveTheme, Selectable, Sizable,
     button::{Button, ButtonVariants},
 };
-use needle_core::{audio::Command, audio::Repeat};
+use needle_core::{audio::Command, audio::Repeat, model::format_duration};
 
 /// The bar's height and its widest.
-pub(super) const HEIGHT: f32 = 58.;
+pub(super) const HEIGHT: f32 = 64.;
+/// The bar narrower than this: no volume line and no quality badge; narrower than `TINY`: no
+/// times beside the seek line either.
+const NARROW: f32 = 640.;
+const TINY: f32 = 520.;
 
 pub(super) const MAX_WIDTH: f32 = 860.;
 /// The buttons that sit left of the screen, with the transport.
@@ -70,51 +74,114 @@ impl AppView {
     /// The floating player, `width` wide at most.
     pub(super) fn floating_player(&self, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let width = width.min(MAX_WIDTH);
-        let narrow = width < 640.;
+        let narrow = width < NARROW;
+        let tiny = width < TINY;
         let buttons = self.bar_buttons(narrow);
         let (left, right): (Vec<&str>, Vec<&str>) =
             buttons.iter().partition(|b| TRANSPORT.contains(b));
+        let volume = right.contains(&"volume");
+        let more = buttons.len() < BUTTONS.len()
+            || self.version_entry().is_some()
+            || self
+                .playback
+                .current
+                .as_ref()
+                .and_then(|c| super::catalogue_ui::track_page(&c.track))
+                .is_some();
+        // Thin dividers: the buttons, the song, the tools, the volume.
+        let line = pal(cx).ink.opacity(0.1);
+        let divider = move || {
+            div()
+                .w(px(1.))
+                .h(px(26.))
+                .mx(px(3.))
+                .flex_shrink_0()
+                .bg(line)
+        };
         div()
             .id("floating-player")
             .occlude()
             .w(px(width))
             .h(px(HEIGHT))
             .flex_shrink_0()
-            .map(|el| frosted(el, HEIGHT / 2., cx))
+            .map(|el| self.bar_glass(el, cx))
             .flex()
             .items_center()
-            .gap(px(if narrow { 10. } else { 16. }))
-            .pl(px(if narrow { 14. } else { 20. }))
-            .pr(px(if narrow { 12. } else { 18. }))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(if narrow { 6. } else { 10. }))
-                    .children(left.iter().filter_map(|b| self.player_button(b, cx))),
-            )
-            .child(self.player_screen(narrow, cx))
+            .gap(px(if narrow { 4. } else { 6. }))
+            .px(px(if narrow { 10. } else { 14. }))
             .child(
                 div()
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .gap(px(4.))
-                    .children(right.iter().filter_map(|b| self.player_button(b, cx)))
-                    // Also for Song | Video, which is a row of its menu.
-                    .when(
-                        buttons.len() < BUTTONS.len()
-                            || self.version_entry().is_some()
-                            || self
-                                .playback
-                                .current
-                                .as_ref()
-                                .and_then(|c| super::catalogue_ui::track_page(&c.track))
-                                .is_some(),
-                        |el| el.child(self.player_more(narrow, cx)),
-                    ),
+                    .children(left.iter().filter_map(|b| self.player_button(b, cx))),
             )
+            .child(divider())
+            .child(self.player_screen(narrow, tiny, cx))
+            .child(divider())
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .children(
+                        right
+                            .iter()
+                            .filter(|b| **b != "volume")
+                            .filter_map(|b| self.player_button(b, cx)),
+                    )
+                    .when(more && !volume, |el| el.child(self.player_more(narrow, cx))),
+            )
+            .when(volume, |el| {
+                el.child(divider()).child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(2.))
+                        .children(self.player_button("volume", cx))
+                        .when(more, |el| el.child(self.player_more(narrow, cx))),
+                )
+            })
+    }
+
+    /// The bar's glass: darker than the panes, with a little of the cover's colour, so covers
+    /// on the page behind it do not shine through and its words read on any page. No shine,
+    /// a thin edge (macOS keeps its own frosted bar).
+    fn bar_glass<E: Styled>(&self, el: E, cx: &App) -> E {
+        if cfg!(target_os = "macos") {
+            return frosted(el, HEIGHT / 2., cx);
+        }
+        let p = pal(cx);
+        let base = if p.dark {
+            hsla(228. / 360., 0.12, 0.11, 0.9)
+        } else {
+            hsla(0., 0., 0.97, 0.92)
+        };
+        let fill = match self.known_now_look() {
+            Some(look) => {
+                let tint = look.vivid.opacity(1.);
+                motion::mix(base.opacity(1.), tint, if p.dark { 0.12 } else { 0.08 })
+                    .opacity(base.a)
+            }
+            None => base,
+        };
+        el.rounded(px(HEIGHT / 2.))
+            .bg(fill)
+            .border_1()
+            .border_color(if p.dark {
+                hsla(0., 0., 1., 0.1)
+            } else {
+                hsla(0., 0., 0., 0.08)
+            })
+            .shadow(vec![BoxShadow {
+                color: hsla(0., 0., 0., if p.dark { 0.45 } else { 0.18 }),
+                offset: point(px(0.), px(10.)),
+                blur_radius: px(30.),
+                spread_radius: px(0.),
+            }])
     }
     /// The buttons in the bar now: the chosen ones, without the volume in a narrow window.
     fn bar_buttons(&self, narrow: bool) -> Vec<&'static str> {
@@ -138,31 +205,12 @@ impl AppView {
             "next" => icon_button("next", "next", "Next · Ctrl+Right")
                 .on_click(cx.listener(|this, _, _, _| this.player.send(Command::Next)))
                 .into_any_element(),
+            // Play in the listener's Play style and the accent, as in the big player.
             "play" => {
-                let playing = self.shows_playing();
+                let style = self.big_opts.play_style.clone();
                 div()
-                    .id("play-pause")
-                    .size(px(34.))
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(p.raised_hover))
-                    .child(
-                        glyph(if playing { "pause" } else { "play" })
-                            .size(px(22.))
-                            .text_color(p.ink),
-                    )
-                    .tooltip(move |window, cx| {
-                        gpui_component::tooltip::Tooltip::new(if playing {
-                            "Pause · Space"
-                        } else {
-                            "Play · Space"
-                        })
-                        .build(window, cx)
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_playback(cx)))
+                    .mx(px(2.))
+                    .child(self.big_play(&style, 40., cx))
                     .into_any_element()
             }
             "repeat" => {
@@ -216,36 +264,72 @@ impl AppView {
         };
         Some(element)
     }
-    /// The small screen in the bar's middle: the cover (it opens the big player), the song and
-    /// "artist — album" (they open the album and the artist), and where the song is, along its
-    /// foot, with the signal path at its right.
-    fn player_screen(&self, narrow: bool, cx: &mut Context<Self>) -> Div {
+    /// The song, straight on the bar's glass: the cover (it opens the big player), the name
+    /// (the "Video" sign after it), "artist — album" (they open the album and the artist), and
+    /// the seek line in the listener's style with the time played and the time left, and the
+    /// quality badge (the source's mark in it). Narrow: no badge; tiny: no times.
+    fn player_screen(&self, narrow: bool, tiny: bool, cx: &mut Context<Self>) -> Div {
         let p = pal(cx);
         let current = self.playback.current.as_ref().map(|i| i.track.clone());
         let (path, path_detail, exclusive) = self.signal_path(cx);
         let source_mark = self.playing_mark(cx);
+        let level = current.as_ref().and_then(super::badge::level);
+        let badge = (!narrow && (level.is_some() || (source_mark.is_some() && !path.is_empty())))
+            .then(|| {
+                let color = if exclusive { p.accent } else { p.ink_2 };
+                div()
+                    .id("signal-path")
+                    .flex_shrink_0()
+                    .h(px(18.))
+                    .px(px(7.))
+                    .rounded(px(9.))
+                    .border_1()
+                    .border_color(if exclusive {
+                        p.accent
+                    } else {
+                        p.ink.opacity(0.2)
+                    })
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .cursor_pointer()
+                    .children(source_mark)
+                    .children(
+                        level
+                            .as_ref()
+                            .map(|level| super::badge::content(level, 10., color)),
+                    )
+                    .tooltip(move |window, cx| {
+                        gpui_component::tooltip::Tooltip::new(path_detail.clone()).build(window, cx)
+                    })
+                    .on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.navigate(Page::Settings, window, cx)
+                        }),
+                    )
+            });
+        let position = if current.is_some() {
+            self.playback.position
+        } else {
+            0.
+        };
+        let duration = current.as_ref().map_or(0., |t| t.duration);
+        let known = duration > 0. && !self.length_unknown();
+        let time = |text: String| {
+            super::lists::even_digits(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(10.))
+                    .text_color(p.ink_3)
+                    .child(text),
+            )
+        };
         div()
             .flex_1()
             .min_w_0()
-            .h(px(44.))
-            .rounded(px(super::glass::MEDIUM))
-            .bg(if p.dark {
-                hsla(0., 0., 1., 0.045)
-            } else {
-                hsla(0., 0., 0., 0.035)
-            })
-            .border_1()
-            .border_color(if p.dark {
-                hsla(0., 0., 1., 0.05)
-            } else {
-                hsla(0., 0., 0., 0.05)
-            })
             .flex()
             .items_center()
             .gap(px(10.))
-            .pl(px(4.))
-            .pr(px(10.))
-            .overflow_hidden()
             .child(
                 div()
                     .id("open-big")
@@ -262,7 +346,12 @@ impl AppView {
                         )
                     })
                     .relative()
-                    .child(artwork(current.as_ref(), 36., cx))
+                    .child(super::widgets::artwork_rounded(
+                        current.as_ref(),
+                        42.,
+                        10.,
+                        cx,
+                    ))
                     .child(self.big_art_probe())
                     .tooltip(|window, cx| {
                         gpui_component::tooltip::Tooltip::new(super::widgets::keys(
@@ -282,11 +371,11 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .justify_center()
+                    .gap(px(1.))
                     .child(match &current {
                         None => div()
                             .text_size(px(12.5))
                             .text_color(p.ink_2)
-                            .text_center()
                             .child("Nothing playing")
                             .into_any_element(),
                         Some(track) => {
@@ -301,7 +390,7 @@ impl AppView {
                             // row while it is sung (between lines, the artist again).
                             let sung = self.sung_line().flatten();
                             let serial = self.lyric_line.map_or(0, |i| i as u64 + 1);
-                            // A music video says so beside its name (its cover is its song's).
+                            // A music video says so after its name (its cover is its song's).
                             let sign = (super::video_ui::offered()
                                 && needle_core::video::is_video(track))
                             .then(|| super::video_ui::video_sign(cx));
@@ -309,21 +398,19 @@ impl AppView {
                                 .flex()
                                 .flex_col()
                                 .min_w_0()
-                                .px(px(2.))
                                 .child(
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap_1()
+                                        .gap(px(8.))
                                         .min_w_0()
                                         .max_w_full()
-                                        .children(sign)
                                         .child(
                                             div()
                                                 .id("now-title")
-                                                .max_w_full()
-                                                .text_size(px(12.5))
-                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .min_w_0()
+                                                .text_size(px(13.5))
+                                                .font_weight(FontWeight::BOLD)
                                                 .truncate()
                                                 .map(|el| {
                                                     super::chrome::full_text(
@@ -339,7 +426,8 @@ impl AppView {
                                                         this.navigate(album.clone(), window, cx)
                                                     },
                                                 )),
-                                        ),
+                                        )
+                                        .children(sign.map(|s| s.flex_shrink_0())),
                                 )
                                 .child(match sung {
                                     Some(line) => super::motion::fade(
@@ -374,45 +462,34 @@ impl AppView {
                                 .into_any_element()
                         }
                     })
+                    // The seek line in the listener's style, with both times.
                     .child(
                         div()
+                            .mt(px(3.))
+                            .h(px(14.))
                             .flex()
                             .items_center()
-                            .h(px(10.))
-                            .child(self.thin_seek_bar(current.is_none(), cx)),
+                            .gap(px(8.))
+                            .when(!tiny, |el| {
+                                el.child(time(if current.is_some() {
+                                    format_duration(position)
+                                } else {
+                                    String::new()
+                                }))
+                            })
+                            .child(div().flex_1().min_w_0().flex().items_center().child(
+                                self.wave_seek_bar("floating-seek", current.is_none(), 14., cx),
+                            ))
+                            .when(!tiny, |el| {
+                                el.child(time(if known {
+                                    format!("-{}", format_duration((duration - position).max(0.)))
+                                } else {
+                                    String::new()
+                                }))
+                            })
+                            .children(badge),
                     ),
             )
-            .when(!narrow && !path.is_empty(), |el| {
-                el.children(source_mark).child(
-                    div()
-                        .id("signal-path")
-                        .flex_shrink_0()
-                        .px(px(6.))
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(if exclusive { p.accent } else { p.line })
-                        .text_size(px(10.5))
-                        .text_color(if exclusive { p.accent } else { p.ink_3 })
-                        .cursor_pointer()
-                        // The quality badge (the hover keeps the exact format and the path).
-                        .child(match current.as_ref().and_then(super::badge::level) {
-                            Some(level) => super::badge::content(
-                                &level,
-                                10.5,
-                                if exclusive { p.accent } else { p.ink_3 },
-                            )
-                            .into_any_element(),
-                            _ => short_path(&path).into_any_element(),
-                        })
-                        .tooltip(move |window, cx| {
-                            gpui_component::tooltip::Tooltip::new(path_detail.clone())
-                                .build(window, cx)
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.navigate(Page::Settings, window, cx)
-                        })),
-                )
-            })
     }
     /// ••• : the buttons not in the bar, as a menu.
     fn player_more(&self, narrow: bool, cx: &mut Context<Self>) -> Button {
@@ -601,11 +678,6 @@ impl AppView {
             .with_priority(2),
         )
     }
-}
-
-/// The signal path's first part, for the chip: "FLAC 24/96 → 48 kHz (resampled)" → "FLAC 24/96".
-fn short_path(path: &str) -> String {
-    path.split(" → ").next().unwrap_or(path).trim().to_string()
 }
 
 /// A button being dragged in the Player buttons editor (Settings › Appearance › Layout).
@@ -902,14 +974,5 @@ mod tests {
         {
             assert!(super::BUTTONS.iter().any(|b| b.0 == *name), "{name}");
         }
-    }
-
-    #[test]
-    fn the_chip_shows_the_file_part() {
-        assert_eq!(
-            super::short_path("FLAC 24/96 → 48 kHz (resampled)"),
-            "FLAC 24/96"
-        );
-        assert_eq!(super::short_path("MP3 320"), "MP3 320");
     }
 }

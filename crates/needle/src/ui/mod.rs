@@ -3739,32 +3739,6 @@ impl AppView {
             .into_any_element()
     }
 
-    /// The seek bar as a thin line (its knob shows under the pointer), for the floating
-    /// player's small screen.
-    pub(super) fn thin_seek_bar(&self, disabled: bool, cx: &mut Context<Self>) -> AnyElement {
-        if self.length_unknown() {
-            return Self::length_unknown_line(cx);
-        }
-        div()
-            .id("thin-seek-bar")
-            .flex_1()
-            .when(!disabled, |el| {
-                el.capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
-                    if event.button == MouseButton::Left && !this.seek_held {
-                        this.seek_held = true;
-                        this.seek_to = None;
-                        this.player.send(Command::Scrub(true));
-                    }
-                }))
-            })
-            .child(
-                gpui_component::slider::Slider::new(&self.seek)
-                    .thin()
-                    .disabled(disabled),
-            )
-            .into_any_element()
-    }
-
     /// Lets go of a held seek bar: one jump, if the same song still plays, then the sound
     /// comes back. The whole window listens for the button, so this works even when the bar
     /// itself is gone, for example after F11 while it was held.

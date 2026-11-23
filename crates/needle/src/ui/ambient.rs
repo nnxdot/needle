@@ -301,6 +301,12 @@ impl AppView {
         }
     }
 
+    /// The playing song's look when it is measured already (nothing is started).
+    pub(super) fn known_now_look(&self) -> Option<Look> {
+        let path = self.playback.current.as_ref()?.track.artwork.clone()?;
+        self.looks.map.get(&path).cloned().flatten()
+    }
+
     /// The playing song's look.
     pub(super) fn now_look(&mut self) -> Option<Look> {
         let path = self.shown_item()?.track.artwork?;
