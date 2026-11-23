@@ -1,8 +1,7 @@
 //! The Artists page's own controls: its order (A to Z, most played, most songs, newest), Only
 //! album artists, and the A–Z bar along its right edge.
-use super::{AppView, Page, pal, widgets::segmented};
+use super::{AppView, Page, pal};
 use gpui::{prelude::*, *};
-use gpui_component::{Selectable, button::Button};
 use needle_core::artists::{ArtistChoice, ArtistOrder};
 
 /// The orders, as the control names them.
@@ -37,7 +36,7 @@ impl AppView {
             .flex_shrink_0()
             .items_center()
             .gap_2()
-            .child(segmented(
+            .child(self.choice_capsule(
                 "artist-order",
                 &labels,
                 selected,
@@ -51,34 +50,45 @@ impl AppView {
                 },
             ))
             .child(
-                Button::new("album-artists-only")
-                    .label(if tight {
+                self.toggle_pill(
+                    "album-artists-only",
+                    if tight {
                         "Album artists"
                     } else {
                         "Only album artists"
-                    })
-                    .selected(self.settings.album_artists_only)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.settings.album_artists_only = !this.settings.album_artists_only;
-                        this.persist_settings();
-                        this.refresh(cx);
-                    })),
+                    },
+                    self.settings.album_artists_only,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.settings.album_artists_only = !this.settings.album_artists_only;
+                    this.persist_settings();
+                    this.refresh(cx);
+                })),
             )
             .child(
-                Button::new("hide-compilation-artists")
-                    .label(if tight {
+                self.toggle_pill(
+                    "hide-compilation-artists",
+                    if tight {
                         "No VA-only"
                     } else {
                         "Hide Various Artists-only"
-                    })
-                    .tooltip("Hide artists who are only on Various Artists albums")
-                    .selected(self.settings.hide_compilation_artists)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.settings.hide_compilation_artists =
-                            !this.settings.hide_compilation_artists;
-                        this.persist_settings();
-                        this.refresh(cx);
-                    })),
+                    },
+                    self.settings.hide_compilation_artists,
+                    cx,
+                )
+                .tooltip(|window, cx| {
+                    gpui_component::tooltip::Tooltip::new(
+                        "Hide artists who are only on Various Artists albums",
+                    )
+                    .build(window, cx)
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.settings.hide_compilation_artists =
+                        !this.settings.hide_compilation_artists;
+                    this.persist_settings();
+                    this.refresh(cx);
+                })),
             )
     }
 
