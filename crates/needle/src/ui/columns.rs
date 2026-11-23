@@ -122,8 +122,17 @@ pub struct ResizingColumn {
     pub max: f32,
 }
 
-/// Row parts that are not columns: margins, number, cover, gaps, heart, more button.
-const FIXED: f32 = 32. + 16. + 28. + 38. + 28. + 28. + 12. * 5.;
+/// Row parts that are not columns: the card's margins, its padding and outline, the row's
+/// padding, number, cover, gaps, heart, more button.
+const FIXED: f32 = 32.
+    + super::lists::CARD_PAD * 2.
+    + 2.
+    + super::lists::ROW_PAD * 2.
+    + 28.
+    + super::lists::ROW_COVER
+    + 28.
+    + 28.
+    + 12. * 5.;
 /// The title always keeps at least this much room.
 const TITLE_ROOM: f32 = 200.;
 
@@ -257,11 +266,11 @@ impl AppView {
                     .items_center()
                     .gap_1()
                     .cursor_pointer()
-                    .text_color(if state.is_some() { p.ink } else { p.ink_3 })
-                    .hover(|s| s.text_color(p.ink))
+                    .text_color(if state.is_some() { p.accent } else { p.ink_3 })
+                    .hover(|s| s.text_color(if state.is_some() { p.accent } else { p.ink }))
                     .child(div().truncate().child(label))
                     .when_some(state, |el, g| {
-                        el.child(glyph(g).size(px(12.)).text_color(p.ink))
+                        el.child(glyph(g).size(px(12.)).text_color(p.accent))
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.sort = match this.sort {
@@ -282,12 +291,13 @@ impl AppView {
                     .id(SharedString::from(format!("col-edge-{key}")))
                     .absolute()
                     .left(px(-8.))
-                    .top(px(6.))
-                    .bottom(px(6.))
-                    .w(px(4.))
+                    .top(px(9.))
+                    .bottom(px(9.))
+                    .w(px(3.))
                     .rounded(px(2.))
                     .cursor_col_resize()
-                    .bg(p.line_soft)
+                    // A small grip, seen only while the pointer is on the header.
+                    .group_hover("list-head", |s| s.bg(p.ink.opacity(0.28)))
                     .hover(|s| s.bg(p.accent))
                     .on_drag(
                         ResizingColumn {
@@ -380,12 +390,30 @@ impl AppView {
             return self.rating_cell(column.width, track, cx);
         }
         let p = pal(cx);
+        if column.key == "quality" {
+            return div()
+                .w(px(column.width))
+                .flex_shrink_0()
+                .min_w_0()
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .children(super::lists::quality_badge(
+                    ElementId::Name(format!("badge-{}", track.id).into()),
+                    track,
+                    column.width < 108.,
+                    cx,
+                ))
+                .into_any_element();
+        }
         div()
             .w(px(column.width))
             .flex_shrink_0()
             .min_w_0()
             .overflow_hidden()
-            .when(right_aligned(&column.key), |el| el.text_right())
+            .when(right_aligned(&column.key), |el| {
+                super::lists::even_digits(el.text_right())
+            })
             .text_size(px(if column.key == "album" { 12.5 } else { 12. }))
             .text_color(if column.key == "album" || column.key == "time" {
                 p.ink_2

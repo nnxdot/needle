@@ -15,6 +15,9 @@ use needle_core::model::Playlist;
 const SHELF: usize = 14;
 const TILE: f32 = 164.;
 
+/// The room a shelf keeps above and below its tiles, inside the part that scrolls.
+const SHELF_ROOM: f32 = 16.;
+
 impl AppView {
     pub(super) fn load_home(&mut self) {
         self.load_catalogue_home();
@@ -361,7 +364,18 @@ impl AppView {
                     .overflow_x_scroll()
                     .sideways_only()
                     .track_scroll(&scroll)
-                    .child(div().flex_none().px_8().flex().gap(px(20.)).children(tiles)),
+                    // Room above and below inside the scrolled row (it cuts what is outside
+                    // it), so a lifted tile's shadow is never cut (point 12).
+                    .my(px(-SHELF_ROOM))
+                    .child(
+                        div()
+                            .flex_none()
+                            .px_8()
+                            .py(px(SHELF_ROOM))
+                            .flex()
+                            .gap(px(20.))
+                            .children(tiles),
+                    ),
             )
             .when(offset < px(-1.), |el| el.child(arrow(true)))
             .when(offset > most + px(1.), |el| el.child(arrow(false)))
@@ -567,14 +581,20 @@ impl AppView {
                     .shadow_md()
                     .when(super::motion::enabled(cx), |el| {
                         let glow = self.cover_glow(group.artwork.as_deref(), cx);
-                        el.group_hover("tile", move |s| s.top(px(-2.)).shadow(glow.clone()))
+                        el.group_hover("tile", move |s| s.top(px(-3.)).shadow(glow.clone()))
                     })
                     .child(if round {
-                        self.artist_photo(&group.title, TILE, cx)
+                        self.artist_photo_or(&group.title, group.artwork.as_deref(), TILE, cx)
                     } else {
                         cover(group.artwork.as_deref(), &group.seed, TILE, cx)
                     })
-                    .child(self.cover_play(index, page, TILE, cx)),
+                    .child(self.cover_play_at(
+                        index,
+                        page,
+                        TILE,
+                        if round { TILE * 0.1 } else { 10. },
+                        cx,
+                    )),
             )
             .child(
                 div()

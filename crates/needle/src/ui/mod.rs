@@ -32,6 +32,7 @@ mod immersive;
 mod importer;
 mod insights;
 mod library;
+mod lists;
 mod lyric_card;
 mod lyrics;
 mod marks;
@@ -731,6 +732,8 @@ pub struct AppView {
     letter_room: std::rc::Rc<std::cell::Cell<f32>>,
     /// The big title of the page is cut short ("…"): it then has a tooltip.
     title_cut: std::rc::Rc<std::cell::Cell<bool>>,
+    /// The list pages' choice capsules: their slides and where their parts were drawn.
+    capsules: lists::Capsules,
     /// The sidebar's folds (Ctrl+B) so far, and the width the last one moves from, since when.
     sidebar_fold: (u64, f32, Instant),
     /// The sidebar's width as last drawn.
@@ -1555,6 +1558,7 @@ impl AppView {
             header_fold: std::cell::Cell::new(0.),
             letter_room: Default::default(),
             title_cut: Default::default(),
+            capsules: Default::default(),
             sidebar_fold: (0, 0., Instant::now()),
             sidebar_drawn: std::cell::Cell::new(0.),
             window_height: 800.,

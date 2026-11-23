@@ -95,7 +95,8 @@ impl AppView {
         let replay = std::env::var_os("NEEDLE_E2E_REPLAY").is_some();
         let video = std::env::var("NEEDLE_E2E_VIDEO").ok();
         let switch = std::env::var("NEEDLE_E2E_SWITCH").ok();
-        if link.is_none() && !replay && video.is_none() && switch.is_none() {
+        let pages = std::env::var_os("NEEDLE_E2E_PAGES").is_some();
+        if link.is_none() && !replay && video.is_none() && switch.is_none() && !pages {
             return;
         }
         let query = std::env::var("NEEDLE_E2E_QUERY").unwrap_or_default();
@@ -106,7 +107,9 @@ impl AppView {
         let dir = self.library.directory.clone();
         cx.spawn_in(window, async move |view, cx| {
             sleep(cx, 4.).await;
-            if let Some(plan) = switch {
+            if pages {
+                list_pages_run(&view, cx, &dir).await;
+            } else if let Some(plan) = switch {
                 switch_run(&view, cx, &dir, &plan).await;
             } else if let Some(query) = video {
                 let all = std::env::var_os("NEEDLE_E2E_VIDEO_ALL").is_some();
@@ -2941,4 +2944,63 @@ async fn replay_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::P
         v.configure();
         v.player.send(Command::Stop);
     });
+}
+
+/// `NEEDLE_E2E_PAGES`: one picture each of the list pages in glass (Songs with a row chosen,
+/// Albums, an album, Artists, Artists narrow with the Details panel, an album in the light
+/// look). Nothing plays.
+async fn list_pages_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::Path) {
+    let go = |page: Page| {
+        move |v: &mut AppView, window: &mut Window, cx: &mut Context<AppView>| {
+            v.navigate(page.clone(), window, cx)
+        }
+    };
+    let shot = |name: &str| log(dir, format!("SHOT {name}"));
+    let _ = view.update_in(cx, go(Page::Songs));
+    sleep(cx, 2.5).await;
+    let _ = view.update(cx, |v, cx| {
+        if v.tracks.len() > 2 {
+            v.select_single(1, cx);
+        }
+        cx.notify();
+    });
+    sleep(cx, 0.8).await;
+    shot("21-songs");
+    sleep(cx, 0.6).await;
+    let _ = view.update_in(cx, go(Page::Albums));
+    sleep(cx, 2.5).await;
+    shot("21-albums");
+    sleep(cx, 0.6).await;
+    let album = view
+        .update(cx, |v, _| v.groups.first().map(|g| g.page.clone()))
+        .ok()
+        .flatten();
+    if let Some(album) = album.clone() {
+        let _ = view.update_in(cx, go(album));
+        sleep(cx, 3.).await;
+        shot("21-album");
+        sleep(cx, 0.6).await;
+    }
+    let _ = view.update_in(cx, go(Page::Artists));
+    sleep(cx, 3.5).await;
+    shot("21-artists");
+    sleep(cx, 0.6).await;
+    let _ = view.update_in(cx, |v, window, cx| {
+        v.settings.show_inspector = true;
+        window.resize(gpui::size(gpui::px(860.), gpui::px(700.)));
+        cx.notify();
+    });
+    sleep(cx, 2.).await;
+    shot("21-artists-narrow");
+    sleep(cx, 0.6).await;
+    let _ = view.update_in(cx, |v, window, cx| {
+        window.resize(gpui::size(gpui::px(1280.), gpui::px(820.)));
+        v.choose_look("light", window, cx);
+    });
+    if let Some(album) = album {
+        let _ = view.update_in(cx, go(album));
+    }
+    sleep(cx, 3.).await;
+    shot("21-album-light");
+    sleep(cx, 0.6).await;
 }
