@@ -1020,7 +1020,9 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
             // whole width fits above the parts, it goes edge to edge from the top (under the round
             // buttons); the room under it is its soft melt into the backdrop (and the glow, when
             // on). Else a card under the round buttons, centred.
-            val tallParts: @Composable (Modifier, Boolean, Dp, Dp) -> Unit = { modifier, measure, slotTop, areaW ->
+            // `fill` (P6, a phone upright): with Immersive cover on, the video takes the immersive
+            // cover's own room (the square across the top), filled, until a tap shows it whole.
+            val tallParts: @Composable (Modifier, Boolean, Dp, Dp, Boolean) -> Unit = { modifier, measure, slotTop, areaW, fill ->
                 val partsScroll = rememberScrollState()
                 var partsH by remember { androidx.compose.runtime.mutableIntStateOf(0) }
                 var headH by remember { androidx.compose.runtime.mutableIntStateOf(0) }
@@ -1030,7 +1032,8 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                     // The frame across the whole area, and the part of it under the round buttons.
                     val edgeTall = areaW / aspect
                     val under = edgeTall - slotTop
-                    val edgeFits = look.immersiveCover && partsH > 0 && under >= 60.dp && under <= room
+                    // P6 (a phone upright, `fill`): the immersive cover's square room is always there.
+                    val edgeFits = look.immersiveCover && partsH > 0 && (fill || (under >= 60.dp && under <= room))
                     val edgeNow = videoHere && edgeFits
                     // Back to the song: the frame stays where it was while it fades out.
                     var edgeHeld by remember { mutableStateOf(false) }
@@ -1042,6 +1045,10 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                         }
                     }
                     val edge = edgeNow || (edgeHeld && edgeFits)
+                    // P6: the immersive cover's room on a phone upright (Immersive.kt: as wide as
+                    // the player, as tall as wide), the parts where they are (P1).
+                    val filled = fill && edge
+                    val roomTall = if (filled) areaW else edgeTall
                     androidx.compose.ui.layout.Layout(
                         content = {
                             // Always one child here (an AnimatedVisibility that is gone has none).
@@ -1055,11 +1062,11 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                                     .then(
                                         if (edge) Modifier.layout { m, c ->
                                             // Edge to edge: from the player's top, across the area.
-                                            val p = m.measure(androidx.compose.ui.unit.Constraints.fixed(areaW.roundToPx(), edgeTall.roundToPx()))
+                                            val p = m.measure(androidx.compose.ui.unit.Constraints.fixed(areaW.roundToPx(), roomTall.roundToPx()))
                                             this.layout(c.maxWidth, c.maxHeight) { p.place(-24.dp.roundToPx(), -slotTop.roundToPx()) }
                                         } else Modifier.padding(top = 6.dp, bottom = 14.dp),
                                     ),
-                            ) { stage(Alignment.TopCenter, if (edge) StageShape.Edge else StageShape.Card) }
+                            ) { stage(Alignment.TopCenter, if (filled) StageShape.Fill else if (edge) StageShape.Edge else StageShape.Card) }
                             // Where the song and its controls are taller than the room (the largest
                             // text in a small window), they scroll: the pill of tools is never cut off.
                             Column(Modifier.widthIn(max = 560.dp).fillMaxWidth().onSizeChanged { partsH = it.height }.verticalScroll(partsScroll, enabled = partsScroll.maxValue > 0)) {
@@ -1092,7 +1099,8 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                     PlayerLayout.Tall -> Column(Modifier.fillMaxSize()) {
                         // Over an edge-to-edge video under them.
                         Box(Modifier.zIndex(1f)) { topBar {} }
-                        tallParts(Modifier.weight(1f).fillMaxWidth(), false, statusTop + 52.dp, wideWidth)
+                        // P6 only on a phone (a fold's cover screen too): an open fold standing up is untouched.
+                        tallParts(Modifier.weight(1f).fillMaxWidth(), false, statusTop + 52.dp, wideWidth, wideWidth < 600.dp)
                     }
                     PlayerLayout.Short -> Column(Modifier.fillMaxSize()) {
                         topBar {}
@@ -1195,7 +1203,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                                     // Taller than wide: the phone's layout at the area's width.
                                     // An edge-to-edge video only with the pane closed: beside the
                                     // pane it is a card (it would end in a hard edge there).
-                                    tallParts(Modifier.fillMaxSize(), pictureOn, statusTop + WideTop, if (paneShown) 0.dp else wideWidth)
+                                    tallParts(Modifier.fillMaxSize(), pictureOn, statusTop + WideTop, if (paneShown) 0.dp else wideWidth, false)
                                 } else {
                                     // Side by side. The card: as large as 62 % of the player's height
                                     // and 46 % of its area allow, centred from top to foot; it grows
@@ -1206,10 +1214,11 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                                         if (still) snap() else spring(dampingRatio = 1f, stiffness = 400f),
                                         label = "card side",
                                     )
-                                    val left = if (pictureOn) (pictureWidth - leftInset).coerceAtLeast(0.dp) else cardSide + 48.dp
+                                    // A video takes the cover's whole side, with or without the immersive cover (P3).
+                                    val left = if (pictureOn || stageOn) (pictureWidth - leftInset).coerceAtLeast(0.dp) else cardSide + 48.dp
                                     Row(Modifier.fillMaxSize()) {
                                         // A video takes the cover's side (P3): the whole frame, as large as the side lets it be.
-                                        Box(Modifier.width(left).fillMaxHeight().padding(start = when { pictureOn && !stageOn -> 0.dp; pictureOn -> 24.dp; else -> 48.dp }), contentAlignment = Alignment.Center) {
+                                        Box(Modifier.width(left).fillMaxHeight().padding(start = when { stageOn -> 16.dp; pictureOn -> 0.dp; else -> 48.dp }), contentAlignment = Alignment.Center) {
                                             if (pictureOn) stage(Alignment.Center, StageShape.Card)
                                             else Box(Modifier.width(cardSide).fillMaxHeight()) { stage(Alignment.Center, StageShape.Card) }
                                         }
@@ -2797,6 +2806,22 @@ private fun LyricsPanel(song: Song, position: () -> Double, compact: Boolean = f
                     },
                 ) { Text(if (askingNetEase) "Looking…" else "Also look on NetEase", color = Color.White) }
                 if (!song.onComputer()) androidx.compose.material3.TextButton(onClick = time) { Text("Add and time them", color = Color.White) }
+                // Online lookups off (as at a fresh start): turn them on right here and look
+                // again, as the Windows app offers (the owner, 2026-11-25: a source's songs have
+                // no lyrics of their own, so with lookups off they showed none).
+                val lookupsOff by androidx.compose.runtime.produceState(false, song.id, retry) {
+                    value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { !core.playbackSettings().onlineMedia }.getOrDefault(false) }
+                }
+                if (lookupsOff && !song.onComputer()) androidx.compose.material3.TextButton(onClick = {
+                    NeedleApp.instance.scope.launch {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            runCatching { core.setPlaybackSettings(core.playbackSettings().copy(onlineMedia = true)) }
+                        }
+                        NeedleApp.instance.artistPicturesAllowed()
+                        showMessage("Online lookups are on. Looking for lyrics on LRCLIB…")
+                        retry++
+                    }
+                }) { Text("Turn on online lookups", color = Color.White) }
             }
         }
         lines.isEmpty() -> LazyColumn(Modifier.fillMaxSize()) {
