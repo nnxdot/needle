@@ -257,8 +257,6 @@ struct PlaybackSettingsView: View {
                     SettingSwitch(key: "smart_mix", on: s.smartMix)
                 }
             }
-            // Music videos: smaller pictures (the same switch as in the player's More).
-            LowDataRow()
             SettingRow(title: "Shuffle stays on", detail: "As in Spotify: the shuffle button turns shuffle on and off, and the song playing goes on.", icon: "shuffle") {
                 RowToggle(isOn: Binding(get: { s.shuffleStays }, set: { store.setShuffleStays($0) }))
                 .toggleStyle(.switch).labelsHidden()
@@ -351,6 +349,11 @@ struct PlaybackSettingsView: View {
             }
         } header: {
             GroupHeader(title: "Menu bar and remote")
+        }
+        // Music videos: smaller pictures. A plain row at the page's end, with no heading: the page
+        // has no group about streaming or the network.
+        Section {
+            LowDataRow()
         }
         .task {
             autoplay = store.settings.autoplayQuery
