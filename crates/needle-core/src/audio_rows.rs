@@ -58,6 +58,10 @@ pub(super) struct RowsRun {
     answers: HashMap<String, CatalogueIds>,
     /// What came back, for the tick to put in place.
     found: Arc<Mutex<Vec<Outcome>>>,
+    /// No pair lookup before this (an item just started: its own calls go first).
+    due_after: Option<Instant>,
+    /// Items whose pair kept beside the library was looked for in this run.
+    filled: std::collections::HashSet<String>,
     /// Tests: every source's plugin version.
     #[cfg(test)]
     pub(super) version: Option<String>,
@@ -81,6 +85,9 @@ fn ids_of(song: &crate::catalogue::CatalogueSong) -> CatalogueIds {
 
 /// Whether a kept answer of "no music video" is too old to trust: kept before the time was
 /// kept, longer ago than [`NO_VIDEO_KEPT`], or by another version of the plugin.
+/// A pair lookup waits this long after its item started (its own calls go first).
+const PAIR_AFTER_START: Duration = Duration::from_secs(1);
+
 pub(crate) fn no_video_is_old(ids: &CatalogueIds, version: Option<&str>, now: i64) -> bool {
     ids.looked_up_at <= 0
         || now - ids.looked_up_at > NO_VIDEO_KEPT
@@ -124,6 +131,7 @@ impl Worker {
     /// A song started: its pair, and the next song's, are found (see the module's notes). A
     /// song whose tries were all used is tried again from its new start.
     pub(super) fn find_pair(&mut self, track: &Track) {
+        self.rows.due_after = Some(Instant::now() + PAIR_AFTER_START);
         if let Some(asking) = self.rows.asking.get_mut(&track.id)
             && !asking.in_flight
             && asking.tries > PAIR_WAITS.len()
@@ -137,6 +145,8 @@ impl Worker {
     /// Ask for the pairs that are due: the playing song's and the next one's (already given to
     /// the output for a gapless start, or still waiting).
     pub(super) fn pairs_due(&mut self) {
+        // The pair kept beside the library first (no request), once per item in a run.
+        self.fill_pairs();
         let mut tracks: Vec<Track> = vec![];
         tracks.extend(self.queue.active.as_ref().map(|i| i.track.clone()));
         let next = self.queue.staged.front().or(self.queue.pending.front());
@@ -187,6 +197,15 @@ impl Worker {
                     },
                 );
             }
+            return;
+        }
+        // A request: never while an item opens or connects (its own stream call goes first),
+        // and not before its sound has started (the tester: the listener waited 0.9 s behind a
+        // pair lookup sent 1 ms before the stream's call).
+        if self.loading.is_some()
+            || self.opening.is_some()
+            || self.rows.due_after.is_some_and(|at| now < at)
+        {
             return;
         }
         let asking = self.rows.asking.entry(track.id.clone()).or_insert(Asking {
@@ -308,6 +327,18 @@ impl Worker {
             self.queue.cycle.iter_mut().for_each(fill);
             self.queue.repeat_tail.iter_mut().for_each(fill);
             self.keep_on_row(&id, &ids);
+            // For good, readable from both sides (also for a song not in the library).
+            let library = self.library.clone();
+            if let Some(item) = self
+                .queue
+                .active
+                .iter()
+                .chain(self.queue.staged.iter())
+                .chain(self.queue.pending.iter())
+                .find(|i| i.track.id == id)
+            {
+                crate::pair_store::keep(&library, &item.track);
+            }
             changed = true;
         }
         if changed {
@@ -315,6 +346,32 @@ impl Worker {
             self.clock.dirty = true;
         }
         self.pairs_due();
+    }
+
+    /// The playing and the next item: the pair kept beside the library, when they do not carry
+    /// it (once per item in a run).
+    fn fill_pairs(&mut self) {
+        let library = self.library.clone();
+        let mut changed = false;
+        let filled = &mut self.rows.filled;
+        let mut fill = |item: &mut QueueItem| {
+            // Only an item that lacks its pair is looked for (once per item in a run).
+            if crate::pair_store::lacks(&item.track) && filled.insert(item.track.id.clone()) {
+                changed |= crate::pair_store::fill(&library, &mut item.track);
+            }
+        };
+        if let Some(item) = self.queue.active.as_mut() {
+            fill(item);
+        }
+        if let Some(item) = self.queue.staged.front_mut() {
+            fill(item);
+        } else if let Some(item) = self.queue.pending.front_mut() {
+            fill(item);
+        }
+        if changed {
+            self.queue.touch();
+            self.clock.dirty = true;
+        }
     }
 
     /// Keep what is known of a song's source on its library row, when it has one.
@@ -382,6 +439,57 @@ mod tests {
             0,
         ));
         s.rig.until_active(&id);
+    }
+
+    /// The listener's calls first (the tester: 0.9 s behind a pair lookup sent 1 ms before the
+    /// stream's call): the pair lookup for an item goes after its stream was asked and its sound
+    /// started; a song the source said has no video is not asked again, also after a start of
+    /// the app (it is not in the library).
+    #[test]
+    fn the_pair_lookup_waits_for_the_item_and_is_kept() {
+        let mut s = super::super::video_run::tests::setup();
+        let asked_at = Arc::new(Mutex::new(Vec::<Instant>::new()));
+        let at = asked_at.clone();
+        s.rig.worker.clock.song_finder = Some(Arc::new(move |_: &str, id: &str| {
+            at.lock().unwrap().push(Instant::now());
+            Some(CatalogueSong {
+                video_checked: Some(true),
+                ..song(id.trim_start_matches('s'), false)
+            })
+        }));
+        let lone = catalogue::song_track(&song("48", false));
+        let pressed = Instant::now();
+        play(&mut s, lone.clone());
+        let started = Instant::now();
+        s.rig
+            .until("asked", |_| !asked_at.lock().unwrap().is_empty());
+        let first = asked_at.lock().unwrap()[0];
+        assert!(
+            first >= started && first.duration_since(pressed) >= Duration::from_millis(900),
+            "after the item's start: {:?}",
+            first.duration_since(pressed)
+        );
+        // Answered "no video": kept for good. A start of the app, the same song again.
+        tick_for(&mut s, Duration::from_millis(300));
+        assert!(!s.rig.worker.handle(Command::Shutdown).unwrap());
+        let library = s.rig.worker.library.clone();
+        let opener = s.rig.worker.stream_opener.clone();
+        let finder = s.rig.worker.clock.song_finder.clone();
+        let mut again = Worker::new(
+            library,
+            Arc::new(Mutex::new(PlaybackState::default())),
+            Settings::default(),
+            Box::new(super::super::tests::FakeOpener::with(
+                &["Speakers"],
+                Some("Speakers"),
+            )),
+        );
+        again.stream_opener = opener;
+        again.clock.song_finder = finder;
+        s.rig.worker = again;
+        play(&mut s, catalogue::song_track(&song("48", false)));
+        tick_for(&mut s, Duration::from_millis(2500));
+        assert_eq!(asked_at.lock().unwrap().len(), 1, "not asked again");
     }
 
     fn other(s: &super::super::video_run::tests::Setup) -> Option<String> {

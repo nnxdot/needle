@@ -167,10 +167,23 @@ const SWITCH_STEPS_FOR: Duration = Duration::from_secs(60);
 /// The listener pressed the Song | Video switch.
 pub(crate) fn switch_pressed() {
     *SWITCH.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), vec![]));
+    SWITCH_DONE.store(false, std::sync::atomic::Ordering::SeqCst);
+    // Its other version's link may be asked now: the listener's call.
+    listener_soon();
 }
+
+/// The switch landed, turned round, failed or was refused: what happens after it (the next
+/// item's work ahead) is not its step.
+pub(crate) fn switch_done() {
+    SWITCH_DONE.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+static SWITCH_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// A step of the switch under way, the first time it happens since the press.
 pub(crate) fn switch_step(step: &'static str) {
+    if SWITCH_DONE.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     let mut switch = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((pressed, steps)) = switch.as_mut()
         && pressed.elapsed() < SWITCH_STEPS_FOR
@@ -178,6 +191,30 @@ pub(crate) fn switch_step(step: &'static str) {
     {
         steps.push((step, pressed.elapsed().as_millis() as u64));
     }
+}
+
+// ---- The listener's call goes first ---------------------------------------------------------
+
+/// A listener's call to a plugin is about to come (an item opens, a switch was pressed): until
+/// it is sent (at most [`LISTENER_SOON`]), the plugin starts no background call, so the
+/// listener never waits behind one that started a moment before (the tester: 0.9 s behind a
+/// pair lookup sent 1 ms earlier).
+static SOON: Mutex<Option<Instant>> = Mutex::new(None);
+const LISTENER_SOON: Duration = Duration::from_millis(1500);
+
+pub(crate) fn listener_soon() {
+    *SOON.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + LISTENER_SOON);
+}
+
+/// The listener's call was sent: background calls may go again.
+pub(crate) fn listener_sent() {
+    *SOON.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// How long background calls still wait for the listener's (`None`: they need not).
+pub(crate) fn background_held() -> Option<Duration> {
+    let until = (*SOON.lock().unwrap_or_else(|e| e.into_inner()))?;
+    until.checked_duration_since(Instant::now())
 }
 
 /// The facts as plain text (the newest call last): for the apps' test builds.
@@ -280,5 +317,24 @@ mod tests {
         let text = facts_text();
         assert_eq!(text.matches("video(id) answered").count(), 1);
         assert!(text.contains("the sound's link"));
+    }
+
+    /// The switch's steps end with it: the next item's work after it is not listed; while the
+    /// listener's call is about to come, background calls wait (until it is sent, at most
+    /// 1.5 s).
+    #[test]
+    fn the_switch_lists_its_own_steps_and_the_listener_goes_first() {
+        switch_pressed();
+        switch_step("the other version's sound handed to the output");
+        switch_done();
+        switch_step("a sound's first bytes");
+        let text = facts_text();
+        assert!(text.contains("handed to the output"));
+        assert!(!text.contains("a sound's first bytes"), "{text}");
+        // The press opened the listener's window.
+        listener_soon();
+        assert!(background_held().is_some_and(|w| w <= LISTENER_SOON));
+        listener_sent();
+        assert!(background_held().is_none());
     }
 }

@@ -174,6 +174,8 @@ impl Worker {
         let mut other = self.known_version(other);
         // A video shows its song's names where its own are missing.
         video::fill_from_song(&mut other, &active.track);
+        // The pair the switch goes across: one fact, for good, readable from both sides.
+        crate::pair_store::keep(&self.library, &other);
         if self.clock.left_behind.len() > 100 {
             self.clock.left_behind.clear();
         }
@@ -362,9 +364,9 @@ impl Worker {
             );
             return row;
         }
-        // What played before the switch.
+        // What played before the switch (with the pair the switch knows: a copy may lack it).
         if let Some(before) = self.clock.left_behind.get(&other.id) {
-            return before.clone();
+            return with_pair(before.clone(), &other);
         }
         // The queue: played before, up next, the Repeat list.
         let queued = self
@@ -378,7 +380,7 @@ impl Worker {
             .chain(self.queue.repeat_tail.iter())
             .find(|i| i.track.id == other.id && !i.track.title.is_empty());
         if let Some(item) = queued {
-            return item.track.clone();
+            return with_pair(item.track.clone(), &other);
         }
         let is_video = video::is_video(&other);
         let Some((source, id)) = other.source().map(|(s, i)| (s.to_string(), i)) else {
@@ -387,8 +389,11 @@ impl Worker {
         // What the source's lists gave lately.
         if is_video {
             let video_id = id.strip_prefix(video::PREFIX).unwrap_or(&id).to_string();
+            // A list's entry often does not name the video's song (a search result, an artist's
+            // page): the way back the switch knows stays (the tester: "When I switch to Video,
+            // the button to toggle back to cover art disappears").
             if let Some(found) = crate::catalogue::seen_video(&source, &video_id) {
-                return crate::catalogue::video_track(&found);
+                return with_pair(crate::catalogue::video_track(&found), &other);
             }
             crate::logfile::info(
                 "A music video known only by its id: its source has no call for one video's data",
@@ -453,7 +458,11 @@ impl Worker {
                 if own.format.is_empty() {
                     own.format = track.format.clone();
                 }
-                own.catalogue = track.catalogue.clone();
+                // Merged: the pair, a kept shift and its map stay.
+                own.catalogue = crate::model::CatalogueIds::merged(
+                    own.catalogue.as_ref(),
+                    track.catalogue.as_ref(),
+                );
             };
             self.queue.active.iter_mut().for_each(fill);
             self.loading.iter_mut().for_each(fill);
@@ -523,13 +532,29 @@ impl Worker {
 }
 
 /// A song's own data with the pair's ids kept (its video).
+/// `found` with the pair `wanted` knows (a song's video, a video's song, the other's length,
+/// names and cover, a kept shift) where `found` says nothing of it.
 fn with_pair(mut found: Track, wanted: &Track) -> Track {
     if let (Some(ids), Some(want)) = (found.catalogue.as_mut(), wanted.catalogue.as_ref()) {
         if ids.video_id.is_empty() {
             ids.video_id = want.video_id.clone();
         }
+        if ids.song_id.is_empty() {
+            ids.song_id = want.song_id.clone();
+        }
         if ids.other_length <= 0. {
             ids.other_length = want.other_length;
+        }
+        if ids.song_title.is_empty() {
+            ids.song_title = want.song_title.clone();
+        }
+        if ids.song_cover.is_empty() {
+            ids.song_cover = want.song_cover.clone();
+        }
+        if ids.other_shift.is_none() && want.other_shift.is_some() {
+            ids.other_shift = want.other_shift;
+            ids.shift_lengths = want.shift_lengths;
+            ids.shift_parts.clone_from(&want.shift_parts);
         }
     } else if found.catalogue.is_none() {
         found.catalogue = wanted.catalogue.clone();
