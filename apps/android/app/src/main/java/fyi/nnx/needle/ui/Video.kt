@@ -90,10 +90,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 object VideoUi {
     /** The video the listener chose another look for (its id): the Video look comes back for the next video. */
     val optedOut = mutableStateOf<String?>(null)
-    /** The item a press on the chip left, until another item plays (then it is [reached]). */
-    var switchFrom: String? = null
-    /** The item a press on the chip reached: it keeps its chip and its "Switch" row while it plays. */
-    val reached = mutableStateOf<String?>(null)
     /** Full screen shows the playing video's picture. */
     val full = MutableStateFlow(false)
     /** Full screen was opened by the phone turning on its side (it closes when it stands up again). */
@@ -421,11 +417,9 @@ fun VersionSwitch(cover: Color, modifier: Modifier = Modifier, comesLate: Boolea
     val other by remember { derivedStateOf { playbackState.value?.otherVersion } }
     val state by remember { derivedStateOf { playbackState.value?.switchState ?: "none" } }
     val isVideo by remember { derivedStateOf { playbackState.value?.current?.isVideo == true } }
-    // The item a press on the chip reached keeps its chip while it plays, even when a later
-    // state has no other version for a moment (the testers: no way back from Video).
-    val reached by VideoUi.reached
-    val itemNow = playbackState.value?.current?.id
-    val hidden = !VideoClock.offered() || (other == null && state == "none" && (itemNow == null || itemNow != reached))
+    // Read from each state, never kept: the core keeps the pair for good under both ids (its fix
+    // for "no way back from Video"); a chip with no other version would do nothing.
+    val hidden = !VideoClock.offered() || (other == null && state == "none")
     // A chip that goes while its press waits leaves the press behind it: the picture's room
     // followed the press for good (the Look row's Cover lit while the picture showed, and a
     // press on a look did nothing). Gone, it lets the press go.
@@ -471,9 +465,8 @@ fun VersionSwitch(cover: Color, modifier: Modifier = Modifier, comesLate: Boolea
     val press: (Boolean) -> Unit = { toVideo ->
         fyi.nnx.needle.video.PictureEngine.note("switch pressed: to ${if (toVideo) "video" else "song"} (state $state)")
         // To the video: its picture is the look again (the Look row's Video), not a look chosen
-        // over it before. And the item it reaches keeps its chip (see `reached`).
+        // over it before.
         if (toVideo) VideoUi.optedOut.value = null
-        VideoUi.switchFrom = itemNow
         if (toVideo) fyi.nnx.needle.video.PictureEngine.Facts.switchPressed()
         if (pressed != null || state != "none") {
             pressed = !lit

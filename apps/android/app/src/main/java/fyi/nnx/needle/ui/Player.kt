@@ -559,18 +559,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
     // and while a switch into the video gets its first frame ready.
     val videoPlays by remember { derivedStateOf { playbackState.value.showsVideo() } }
     val intoVideo by remember { derivedStateOf { playbackState.value.intoVideo() } }
-    // The item a press on the chip reached counts as having its other version while it plays
-    // (VideoUi.reached), even when a later state has none for a moment.
-    val reachedItem by VideoUi.reached
-    val hasOther by remember { derivedStateOf { playbackState.value?.let { it.otherVersion != null || (it.current?.id != null && it.current?.id == reachedItem) } == true } }
-    LaunchedEffect(current?.id) {
-        val from = VideoUi.switchFrom
-        val id = current?.id
-        if (from != null && id != null && id != from) {
-            VideoUi.reached.value = id
-            VideoUi.switchFrom = null
-        }
-    }
+    val hasOther by remember { derivedStateOf { playbackState.value?.otherVersion != null } }
     // The video's still, known before the press (the core's `other_version.still`), loaded
     // ahead so a press shows it at once.
     val nextStill by remember { derivedStateOf { playbackState.value?.otherVersion?.takeIf { it.isVideo }?.still?.ifEmpty { null } } }
@@ -2149,10 +2138,7 @@ private fun PlayerMoreSheet(
     // act on its song (the core maps them), and it is never added to the library or a playlist.
     val video = song.isVideo
     val outside = mine && !video && rememberNotInLibrary(song)
-    val playbackNow = NeedleApp.instance.playback.collectAsState().value
-    val reachedItem by VideoUi.reached
-    // The item a press on the chip reached keeps its "Switch" row too (see VideoUi.reached).
-    val other = playbackNow?.otherVersion ?: if (playbackNow?.current?.id != null && playbackNow.current?.id == reachedItem) fyi.nnx.needle.core.OtherVersion(isVideo = playbackNow.current?.isVideo != true, title = playbackNow.current?.title ?: "") else null
+    val other = NeedleApp.instance.playback.collectAsState().value?.otherVersion
     val fromSource = if (outside) song.asCatalogueSong() else null
     // The speed, when the player is not the computer's: read once, off the main thread.
     val speed by androidx.compose.runtime.produceState<String?>(null, song.id) {

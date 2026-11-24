@@ -13,6 +13,12 @@ import java.util.Locale
  * (see logfile.rs in needle-core). Then Android's own handler ends the app as before.
  */
 internal object CrashCatcher {
+    /** An Android emulator (the PC's test runs): its reports are marked and never sent. */
+    val emulator: Boolean by lazy {
+        Build.HARDWARE in setOf("ranchu", "goldfish") || Build.PRODUCT.startsWith("sdk_") || Build.PRODUCT.contains("emulator") ||
+            Build.FINGERPRINT.startsWith("generic") || Build.MODEL.startsWith("sdk_gphone")
+    }
+
     fun install(app: android.app.Application, data: File) {
         // Read now: while crashing, as little as possible should run.
         val version = runCatching { app.packageManager.getPackageInfo(app.packageName, 0).versionName }.getOrNull().orEmpty()
@@ -34,6 +40,7 @@ internal object CrashCatcher {
             append("Needle $version on Android ${Build.VERSION.RELEASE} ")
             append("(API ${Build.VERSION.SDK_INT}, ${Build.SUPPORTED_ABIS.firstOrNull().orEmpty()}")
             if (tv) append(", TV")
+            if (emulator) append(", emulator")
             append(")\n")
             append("Thread: ${thread.name}\n")
             append("Crash: ${error.javaClass.name}: ${error.message.orEmpty()}\n\n")
