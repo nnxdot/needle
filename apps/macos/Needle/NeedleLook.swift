@@ -29,8 +29,10 @@ extension Covers {
 
     /// The largest side, in points on this screen, a cover shows at and stays sharp: about 1.25
     /// times its own pixels (read from the file's header, once). nil when unknown.
+    /// A link (a source's cover, not a file here) is not read: nil at once. A file that cannot
+    /// be read is remembered as such (0), so the player's redraws never read the disk again.
     @MainActor static func sharpSide(_ path: String?) -> CGFloat? {
-        guard let path, !path.isEmpty else { return nil }
+        guard let path, !path.isEmpty, !path.hasPrefix("http://"), !path.hasPrefix("https://") else { return nil }
         let pixels: CGFloat
         if let known = pixelSides[path] {
             pixels = known
@@ -38,10 +40,14 @@ extension Covers {
             guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
                   let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
                   let w = props[kCGImagePropertyPixelWidth] as? CGFloat,
-                  let h = props[kCGImagePropertyPixelHeight] as? CGFloat else { return nil }
+                  let h = props[kCGImagePropertyPixelHeight] as? CGFloat else {
+                pixelSides[path] = 0
+                return nil
+            }
             pixels = min(w, h)
             pixelSides[path] = pixels
         }
+        guard pixels > 0 else { return nil }
         let scale = NSScreen.main?.backingScaleFactor ?? 2
         return pixels * 1.25 / scale
     }
@@ -142,6 +148,33 @@ struct ArtistLinks: View {
 }
 
 extension Store {
+    /// What plays, as a track: the library's row, else (a source's song or video that is not in
+    /// the library) one made from what the core says of it, for what only SHOWS (its format and
+    /// quality, its lyrics, More). What changes the library (the heart, the stars, tags, stems)
+    /// stays with `current`.
+    var playingTrack: Track? {
+        if let current { return current }
+        guard let p = playback, p.hasSong, let id = p.current else { return nil }
+        return Track(id: id, path: "", title: p.shownTitle.isEmpty ? p.title : p.shownTitle, artist: p.artist, album: p.album,
+                     albumArtist: p.albumArtist, genre: "", year: 0, trackNumber: 0, disc: 0, duration: p.duration,
+                     sampleRate: Int(p.sampleRate), bitDepth: Int(p.bitDepth), channels: Int(p.channels), format: p.format,
+                     bitrate: Int(p.bitrate), bpm: nil, rating: Int(p.rating), addedAt: 0, fileSize: 0, artwork: p.artwork,
+                     replayGain: nil, albumReplayGain: nil, musicbrainzId: nil, playCount: 0, lastPlayed: nil, missing: false, cue: nil)
+    }
+
+    /// The format badge's words for what plays (nil: none known, so no badge, as on Windows).
+    var playingFormat: String? {
+        guard let t = playingTrack, !t.format.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+        let name = t.formatName
+        return name.isEmpty ? nil : name
+    }
+
+    /// The badge's tooltip: what plays and how.
+    var playingFormatDetail: String? {
+        guard let p = playback, let t = playingTrack else { return nil }
+        return SignalPath.describe(p, t).1
+    }
+
     /// The playing song's artists one by one: the core's list when the song names more than
     /// one, else its artist text as one name.
     var playingArtists: [String] {

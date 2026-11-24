@@ -279,8 +279,8 @@ struct SeekLine: View {
                 PlayTimes(held: held, duration: p?.duration ?? 0, apart: true, part: .left)
                     .frame(minWidth: 32, alignment: .trailing)
             }
-            if let c = store.current, has, let p {
-                QualityBadge(level: p.qualityLevel, format: c.formatName, detail: SignalPath.describe(p, c).1, small: true)
+            if has, let p, let format = store.playingFormat {
+                QualityBadge(level: p.qualityLevel, format: format, detail: store.playingFormatDetail, small: true)
             }
         }
         .font(.system(size: small ? 9 : 10).monospacedDigit())
@@ -369,7 +369,7 @@ struct MoreButton: View {
         let looping = store.playback?.loopStart != nil
         let hidden = PlayerButtons.all.filter { $0 != "play" && !shown.contains($0) }
         Menu {
-            if let p = store.playback, p.hasSong, let c = store.current {
+            if let p = store.playback, p.hasSong, let c = store.playingTrack {
                 Button(SignalPath.describe(p, c).0) { openSettings() }
                 Divider()
             }
@@ -633,7 +633,8 @@ struct SeekBar: View {
                                 Spacer()
                             }
                         }
-                        if let format, p?.hasSong == true {
+                        // No words known: no badge (never an empty box).
+                        if let format, !format.isEmpty, p?.hasSong == true {
                             QualityBadge(level: level, format: format, detail: formatDetail, light: true)
                                 .frame(maxWidth: 180)
                         }
@@ -803,7 +804,7 @@ struct SignalPath: View {
     @Environment(\.openSettings) private var openSettings
 
     var body: some View {
-        if let p = store.playback, p.hasSong, let c = store.current {
+        if let p = store.playback, p.hasSong, let c = store.playingTrack {
             let (short, detail) = path(p, c)
             Button { openSettings() } label: {
                 Label(short, systemImage: "waveform.path")

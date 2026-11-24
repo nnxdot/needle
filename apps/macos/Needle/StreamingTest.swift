@@ -17,14 +17,47 @@ enum StreamingTest {
         let tour = (value("--test-tour") ?? "").split(separator: "|").map(String.init)
         let shots = value("--test-shots")
         let store = Store.shared
+        if let id = value("--test-plugin-id") { activePlugin = id }
         Task {
             let core = store.core
-            if !store.plugins.contains(where: { $0.id == plugin }) {
+            if !store.plugins.contains(where: { $0.id == activePlugin }) {
                 if let offer = await store.load({ try $0.lookAtPluginLink(link: link) }) {
                     _ = await store.load { try $0.installPluginOffer(token: offer.token) }
                 }
             }
-            core.setPluginEnabled(id: plugin, on: true)
+            core.setPluginEnabled(id: activePlugin, on: true)
+            // A look at the screens (`--test-look`): each step, then the main window's number
+            // (and the mini player's) in `step-N.txt` for a picture of that window alone, 4 s
+            // after it; `wait:<s>` only waits. `--test-float` keeps the window above the others
+            // without taking the focus.
+            if args.contains("--test-look") {
+                await store.reloadPluginsUntilChanged()
+                for _ in 0..<40 where !Streaming.shared.sources.contains(where: { $0.id == activePlugin }) {
+                    try? await Task.sleep(for: .milliseconds(250))
+                    await Streaming.shared.readSources()
+                }
+                for (i, step) in tour.enumerated() {
+                    let windows = NSApp.windows.filter { $0.isVisible && $0.identifier?.rawValue.hasPrefix("main") == true || $0.identifier?.rawValue.hasPrefix("mini") == true }
+                    if args.contains("--test-float") { for w in windows { w.level = .floating } }
+                    if step.hasPrefix("wait:") {
+                        try? await Task.sleep(for: .seconds(Double(step.dropFirst(5)) ?? 1))
+                        continue
+                    }
+                    // A step ending in "!" is pictured at once (0.4 s): what shows before a
+                    // video's first live frame.
+                    let quick = step.hasSuffix("!")
+                    await run(quick ? String(step.dropLast()) : step)
+                    try? await Task.sleep(for: .seconds(quick ? 0.4 : 4))
+                    let show = VideoShow.shared
+                    core.logInfo(message: "Streaming test: \(i + 1) \(step) shown; route \(store.route); big \(store.big); full \(store.immersive); video look \(show.stageOn); live \(show.live); pair \(show.hasPair); format \(store.playingFormat ?? "-"); lyrics \(store.lyrics.map { "\($0.lines.count) lines" } ?? "none"); still \(show.playback?.otherVersion?.still ?? "-"); under \(show.underName)")
+                    let numbers = NSApp.windows.filter { $0.isVisible && ($0.identifier?.rawValue.hasPrefix("main") == true || $0.identifier?.rawValue.hasPrefix("mini") == true) }
+                        .map { "\($0.identifier?.rawValue.hasPrefix("mini") == true ? "mini" : "main") \($0.windowNumber)" }
+                    if let shots { try? numbers.joined(separator: "\n").write(toFile: "\(shots)/step-\(i + 1).txt", atomically: true, encoding: .utf8) }
+                    try? await Task.sleep(for: .seconds(2))
+                }
+                if let shots { try? "done".write(toFile: "\(shots)/done.txt", atomically: true, encoding: .utf8) }
+                return
+            }
             // The owner's case (`--test-empty-library`): an empty library, and the app left to
             // find the source by itself, as the switch in Settings does (`Services.swift`).
             if args.contains("--test-empty-library") {
@@ -74,6 +107,23 @@ enum StreamingTest {
     }
 
     nonisolated private static let plugin = "harbour-tunes"
+}
+
+extension VideoShow {
+    /// What stands before the live frame, in words (test log).
+    var underName: String {
+        switch under {
+        case .frame: "last frame"
+        case .still(let link): "still " + link
+        case .none: "nothing"
+        }
+    }
+}
+
+@MainActor
+extension StreamingTest {
+    /// The plugin the test turns on and asks (`--test-plugin-id`, else the made-up one).
+    private static var activePlugin = plugin
 
     private static func run(_ step: String) async {
         let parts = step.split(separator: ":", maxSplits: 1).map(String.init)
@@ -95,6 +145,76 @@ enum StreamingTest {
         case "home":
             store.showBig(false)
             store.navigate(.home)
+        case "video":
+            // The "Video" chip, pressed.
+            VideoShow.shared.press(toVideo: true)
+        case "song":
+            VideoShow.shared.press(toVideo: false)
+        case "big":
+            store.showBig(true)
+        case "close":
+            // The big player's close arrow (its own call).
+            store.showBig(false)
+        case "full":
+            store.big = true
+            store.setImmersive(true)
+        case "unfull":
+            store.setImmersive(false)
+        case "pane":
+            store.bigPane = ["lyrics": .lyrics, "queue": .queue, "stems": .stems][arg]
+        case "more":
+            store.bigMore = .top
+        case "nomore":
+            store.bigMore = nil
+        case "mini":
+            GlobalKeys.openMini?()
+        case "nomini":
+            NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("mini") == true }?.close()
+        case "size":
+            let parts = arg.split(separator: "x").compactMap { Double($0) }
+            if parts.count == 2, let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }) {
+                window.setContentSize(NSSize(width: parts[0], height: parts[1]))
+            }
+        case "playlist":
+            store.showBig(false)
+            store.navigate(.sourcePlaylist(SourceRef(source, id: arg), title: "Harbour Mix"))
+        case "playfirst":
+            // A live source (`--test-plugin-id`): its first song for these words, played.
+            store.showBig(false)
+            if let group = await Streaming.shared.searchOne(arg, source: activePlugin), let first = group.songs.first {
+                Streaming.shared.play([first], from: 0)
+                Store.shared.core.logInfo(message: "Streaming test: playing \(first.title) by \(first.artist); artists \(first.artists.map { "\($0.name)=\($0.id)" })")
+            }
+        case "artistlink":
+            // The big player's artist link number `arg` (each artist its own link).
+            let names = store.playingArtists
+            if let i = Int(arg), i < names.count {
+                store.showBig(false)
+                store.navigate(.artist(names[i]))
+                Store.shared.core.logInfo(message: "Streaming test: artist link \(names[i]) went to \(store.route)")
+            }
+        case "addlib":
+            // "Add to Library" for the playing source song.
+            if let id = store.playback?.current, let song = Streaming.shared.catalogueSong(id) {
+                _ = await store.load { try $0.catalogueAddToLibrary(songs: [song]) }
+                store.libraryChanged()
+            }
+        case "settings":
+            NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+        case "ownpicture":
+            // The listener's own picture of an artist (`<name>=<file>`), as Choose Picture… sets it.
+            let pair = arg.split(separator: "=", maxSplits: 1).map(String.init)
+            if pair.count == 2 {
+                _ = await store.ask { try $0.setArtistPicture(name: pair[0], kind: "photo", path: pair[1]) }
+                PictureChanges.shared.count += 1
+            }
+        case "screen":
+            // The main window onto the widest screen (`wide`) or the main one, at its top left.
+            let screens = NSScreen.screens
+            let target = arg == "wide" ? screens.max { $0.frame.width < $1.frame.width } : screens.first
+            if let target, let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }) {
+                window.setFrameTopLeftPoint(NSPoint(x: target.visibleFrame.minX + 40, y: target.visibleFrame.maxY - 40))
+            }
         case "searchrun":
             // The Search page's own code for the sources (`SourceSearch.run`), as the page runs it
             // (a hidden test copy draws no page, so it runs no view's task).

@@ -33,7 +33,9 @@ struct LyricsView: View {
         let colors = store.colors
         let ink: Color = light ? .white : colors.ink
         Group {
-            if store.current == nil {
+            // Anything that plays (a source's song or video too, which is not a library row): the
+            // core looks its lyrics up as for a library song.
+            if store.playback?.hasSong != true {
                 note("Play something to see its lyrics.")
             } else if store.lyricsLooking && store.lyrics == nil {
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -61,7 +63,7 @@ struct LyricsView: View {
         .sheet(item: $card) { LyricCardSheet(line: $0.text) }
         .onChange(of: translate) { _, _ in askTranslation() }
         .onChange(of: store.lyrics?.lines.count) { _, _ in askTranslation() }
-        .onChange(of: store.current?.id) { _, _ in askTranslation() }
+        .onChange(of: store.playback?.current) { _, _ in askTranslation() }
         .onAppear { askTranslation() }
         .translationTask(translation) { session in
             let lines = store.lyrics?.lines ?? []
@@ -102,8 +104,8 @@ struct LyricsView: View {
                         store.run { try $0.addNetease(song: id) }
                         store.notify("NetEase lyrics is on. Looking for lyrics there…")
                         Task {
-                            try? await Task.sleep(for: .milliseconds(1500))
-                            store.reloadPlugins()
+                            // Once the core has the plugin on (no fixed wait).
+                            await store.reloadPluginsUntilChanged()
                             store.reloadLyrics()
                         }
                     }
@@ -548,7 +550,7 @@ struct LyricStrip: View {
 
     @MainActor static var shows: Bool {
         let store = Store.shared
-        guard store.settings.playerLyrics, store.current != nil, !store.big, !store.immersive else { return false }
+        guard store.settings.playerLyrics, store.playback?.hasSong == true, !store.big, !store.immersive else { return false }
         // The Lyrics panel open shows them all: the one line under the player would only repeat
         // it, and lay over it.
         if store.settings.showInspector && store.panel == .lyrics { return false }
