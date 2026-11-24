@@ -325,8 +325,9 @@ class NeedleApp : Application() {
             runCatching { core.startReadingLyrics() }
             // The background search for artists' pictures may start now.
             artistPicturesAllowed()
-            // Crash reports from earlier runs, when that is on.
-            runCatching { core.sendCrashReports() }
+            // Crash reports from earlier runs, when that is on; never from an emulator (a test run
+            // on a PC: its reports stay in its own folder, so the bucket holds the listeners' only).
+            if (!CrashCatcher.emulator) runCatching { core.sendCrashReports() }
             // Read the music folders again, for songs added since.
             if (runCatching { core.folders() }.getOrDefault(emptyList()).isNotEmpty()) {
                 core.rescan()

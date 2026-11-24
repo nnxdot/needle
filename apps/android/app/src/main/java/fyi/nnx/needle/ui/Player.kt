@@ -38,6 +38,8 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.drawscope.scale as scaleBy
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -260,7 +262,9 @@ private fun MiniPlayerBody(playing: Boolean, song: Song, onOpen: () -> Unit, col
         val under = !wide && showsLine
         val info: @Composable (Modifier) -> Unit = { modifier ->
             Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Cover(song.shownCover, Modifier.size(44.dp).sharedCover("now-${song.id}"), SmallCoverShape, seed = song.album + song.artist)
+                // Near the bar's corner (8 dp in), its corner shares the bar's centre: the bar's
+                // less 8 (in the dock 22 - 8 = 14 dp, the dock's 26 less 12; alone 20 - 8 = 12 dp).
+                Cover(song.shownCover, Modifier.size(44.dp).sharedCover("now-${song.id}"), RoundedCornerShape(if (docked) 14.dp else 12.dp), seed = song.album + song.artist)
                 Column(Modifier.weight(1f)) {
                     Text(song.shownTitle.ifEmpty { song.title }, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -523,7 +527,7 @@ private val MainRowButtons = MainRowPlayerButtons.toSet()
 private val BesideRoom = 344.dp
 
 @Composable
-fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit = onClose) {
+fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit = onClose, fixed: Boolean = false, onUse: () -> Unit = {}) {
     // Only what changes with the song or a press is read here. The position is read where it
     // shows (AtPosition), so the whole player is not redrawn five times a second as it plays.
     val playbackState = NeedleApp.instance.playback.collectAsState()
@@ -695,6 +699,9 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
     // Let go short of closing, the player springs back up.
     // Read only where it is drawn (graphicsLayer): the player is not redrawn at each move.
     val shown = remember { androidx.compose.animation.core.Animatable(0f) }
+    // A fixed pane (a fold held as a book): never pulled, thrown or closed, and whole again at
+    // once when it becomes one (thrown before the fold was turned, or during a drag).
+    LaunchedEffect(fixed) { if (fixed) { shown.stop(); shown.snapTo(0f); pull = 0f; dragging = false } }
     val playerTop = remember { floatArrayOf(0f) }
     // How far the cover's room starts under the player's top, as laid out (px; -1: not yet).
     var slotTopPx by remember { mutableFloatStateOf(-1f) }
@@ -768,7 +775,17 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
             // backdrop and the glow stopped at the hinge, never over the library).
             .clipToBounds()
             .clickable(enabled = false) {}
-            .pointerInput(Unit) {
+            // A fixed pane that the listener touches is the player they want: out of the book
+            // posture (flat, or the cover screen) it stays open (the testers' fold).
+            .pointerInput(fixed) {
+                if (!fixed) return@pointerInput
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                    onUse()
+                }
+            }
+            .pointerInput(fixed) {
+                if (fixed) return@pointerInput
                 detectFlick(
                     horizontal = false,
                     // Caught on its way back: it goes on from where it is.
@@ -940,7 +957,8 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    GlassRound(Icons.Rounded.KeyboardArrowDown, "Close the player", glassTint, onClick = onClose)
+                    // A fixed pane (a fold held as a book) has nothing to close.
+                    if (!fixed) GlassRound(Icons.Rounded.KeyboardArrowDown, "Close the player", glassTint, onClick = onClose)
                     Spacer(Modifier.weight(1f))
                     extra()
                     if (videoLook && panel == Panel.Cover) GlassRound(Icons.Rounded.Fullscreen, "Full screen", glassTint) { VideoUi.full.value = true }
