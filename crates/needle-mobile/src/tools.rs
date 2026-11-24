@@ -274,6 +274,25 @@ impl Needle {
         Ok(scan::restore_tag_backup(&self.library, &id, &backup)?)
     }
 
+    /// The file a tag write changes, for each of `ids` (in the same order): for Android's
+    /// question before a write (`MediaStore.createWriteRequest`). "" for a song with no file
+    /// of its own that tags can be written into: a server's or a source's song, a track of a
+    /// CUE sheet, a song whose file is gone, an id not in the library. Reads only.
+    pub fn song_files(&self, ids: Vec<String>) -> Result<Vec<String>> {
+        let tracks = self.library.tracks_by_ids(&ids)?;
+        Ok(ids
+            .iter()
+            .map(|id| {
+                tracks
+                    .iter()
+                    .find(|t| t.id == *id)
+                    .filter(|t| !t.is_streamed() && t.cue.is_none() && Path::new(&t.path).is_file())
+                    .map(|t| t.path.clone())
+                    .unwrap_or_default()
+            })
+            .collect())
+    }
+
     // ---------- Fix my library
 
     pub fn duplicates(&self) -> Vec<DuplicateSet> {
