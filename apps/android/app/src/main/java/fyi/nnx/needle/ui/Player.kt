@@ -972,6 +972,25 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
             // lyrics that come in while it fades out stand in their own room from the first frame
             // (they stood edge to edge from the player's top, over the song's name, then jumped).
             val stage: @Composable (Alignment, StageShape, Modifier, Modifier) -> Unit = { align, videoShape, coverPlace, otherPlace ->
+              Box(Modifier.fillMaxSize()) {
+                // The video's picture is ONE view kept under every panel (the lyrics, Up next, the
+                // light): a panel hides it and shows it again, never throws its surface away. Each
+                // new surface made the decoder draw its next frame (paused, a press on Lyrics
+                // stepped the picture one frame on), and each new view's size in the middle of the
+                // panels' motion left a wrong transform (cropped after fast presses). Under a
+                // panel it is not drawn (alpha 0) and takes no tap.
+                androidx.compose.animation.AnimatedVisibility(
+                    stageOn,
+                    Modifier.fillMaxSize(),
+                    enter = fadeIn(tween(VideoUi.fadeMs(still))),
+                    exit = fadeOut(tween(VideoUi.fadeMs(still))),
+                ) {
+                    val onTop = panel == Panel.Cover
+                    val shownHere by animateFloatAsState(if (onTop) 1f else 0f, tween(if (onTop) 200 else 120), label = "picture under a panel")
+                    Box(coverPlace.graphicsLayer { alpha = shownHere }) {
+                        VideoStage(videoShape, align = if (videoShape == StageShape.Card) align else Alignment.TopStart, active = onTop)
+                    }
+                }
                 AnimatedContent(
                     panel,
                     Modifier.fillMaxSize(),
@@ -988,7 +1007,8 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                             when {
                                 // The whole frame, never cut (A2): a card, or edge to edge from the
                                 // top where it fills the free area's width (tallParts decides).
-                                video -> VideoStage(videoShape, align = if (videoShape == StageShape.Card) align else Alignment.TopStart)
+                                // The picture itself is the view kept under the panels (above).
+                                video -> Box(Modifier.fillMaxSize())
                                 // Not `immersive` / `pictureOn`: they turn false at the press on
                                 // Lyrics, and the Cover panel fading out then drew the plain cover
                                 // card for a moment over the immersive cover (a blink).
@@ -1011,6 +1031,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                         }
                     }
                 }
+              }
             }
             // P8: the pair not yet known when this item came: its chip comes in when it is.
             val pairLate = remember(song.id) { !hasOther }
@@ -1112,7 +1133,9 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                     val under = edgeTall - slotTop
                     // P6 (a phone upright, `fill`): the immersive cover's square room is always there.
                     val edgeFits = look.immersiveCover && partsH > 0 && (fill || (under >= 60.dp && under <= room))
-                    val edgeNow = videoHere && edgeFits
+                    // The kept picture keeps its own place under a panel (it does not change size
+                    // at each press on Lyrics): its room follows the Video look, not the panel.
+                    val edgeNow = stageOn && edgeFits
                     // Back to the song: the frame stays where it was while it fades out.
                     var edgeHeld by remember { mutableStateOf(false) }
                     LaunchedEffect(edgeNow) {

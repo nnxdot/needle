@@ -210,7 +210,7 @@ private fun placing(shape: StageShape, viewAspect: Float, aspect: Float, whole: 
  * sound plays on.
  */
 @Composable
-fun VideoStage(shape: StageShape, modifier: Modifier = Modifier, align: Alignment = Alignment.Center) {
+fun VideoStage(shape: StageShape, modifier: Modifier = Modifier, align: Alignment = Alignment.Center, active: Boolean = true) {
     val shown by VideoShow.shown.collectAsState()
     val playbackState = NeedleApp.instance.playback.collectAsState()
     val isVideo by remember { derivedStateOf { playbackState.value?.current?.isVideo == true } }
@@ -277,7 +277,7 @@ fun VideoStage(shape: StageShape, modifier: Modifier = Modifier, align: Alignmen
                     .graphicsLayer { alpha = fade.value }
                     // P6: a tap shows the whole video, a second fills again.
                     .then(
-                        if (shape == StageShape.Fill) Modifier.clickable(
+                        if (shape == StageShape.Fill && active) Modifier.clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                             onClickLabel = if (wholeOn) "Fill the room" else "Show the whole video",
