@@ -111,6 +111,7 @@ struct LyricsView: View {
                 // The timing page is in the main window: not offered in the mini player.
                 if kind != .mini {
                     Button("Write and time them") { store.big = false; store.navigate(.timing) }
+                        .rests(VideoShow.shared.playingVideo)
                 }
             }
             .controlSize(.small)
@@ -158,7 +159,8 @@ struct LyricsView: View {
                         }
                         .id(index)
                         .hoverHighlight(outset: 8)
-                        .onTapGesture { store.seek(l.time) }
+                        // To the line's time on the lyrics' clock (on a video: its place in the video).
+                        .onTapGesture { store.seekLyrics(l.time) }
                         .contextMenu {
                             if !l.text.trimmingCharacters(in: .whitespaces).isEmpty {
                                 Button("Share as Card…", systemImage: "square.and.arrow.up") { card = CardLine(text: l.text) }
@@ -208,6 +210,7 @@ struct LyricsView: View {
                 Button(translate ? "Hide translation" : "Translate") { translate.toggle() }
                     .buttonStyle(.link).font(.needle(.caption))
                 Button("Time these lyrics") { store.big = false; store.navigate(.timing) }
+                    .rests(VideoShow.shared.playingVideo)
                     .buttonStyle(.link).font(.needle(.caption))
             }
             .padding(.top, 20)
@@ -254,7 +257,8 @@ struct SungLine: View {
     let center: Bool
 
     var body: some View {
-        let position = store.playhead.position + 0.15
+        // The lyrics' clock (DESIGN part 20): the place moved by the newest shift.
+        let position = store.playhead.lyricsClock + 0.15
         var text = AttributedString()
         for (i, w) in line.words.enumerated() {
             let end = i + 1 < line.words.count ? line.words[i + 1].time : (next ?? w.time + 0.6)
@@ -294,7 +298,11 @@ struct TimingPage: View {
         let colors = store.colors
         VStack(alignment: .leading, spacing: 14) {
             header
-            if store.current == nil && timer == nil {
+            if VideoShow.shared.playingVideo && timer == nil {
+                // A video shows its song's lyrics on the song's times (DESIGN part 20): they are
+                // timed on the song.
+                Text("A video shows its song's lyrics. Time them while the song plays.").foregroundStyle(.secondary)
+            } else if store.current == nil && timer == nil {
                 Text("Play a song first, then time its lyrics.").foregroundStyle(.secondary)
             } else if store.current?.cue != nil && timer == nil {
                 Text("This song is part of a CUE sheet, so it has no file of its own to put lyrics beside.").foregroundStyle(.secondary)
