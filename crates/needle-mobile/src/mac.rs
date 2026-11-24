@@ -179,6 +179,10 @@ pub struct MacPlayback {
     /// The seek bar's loading wave (see the phones' `Playback::sound_loading`).
     #[uniffi(default = false)]
     pub sound_loading: bool,
+    /// The playing video's best still (see the phones' `Playback::still`): show it before the
+    /// live frame of a video started directly, in place of a list row's small picture.
+    #[uniffi(default = None)]
+    pub still: Option<String>,
 }
 
 /// One song up next.
@@ -960,6 +964,10 @@ impl Needle {
             lyrics_shift: s.lyrics_shift,
             lyrics_timed: s.lyrics_timed,
             sound_loading: s.sound_loading,
+            still: s
+                .current
+                .as_ref()
+                .and_then(|c| needle_core::video::still_of(&c.track)),
         }
     }
 

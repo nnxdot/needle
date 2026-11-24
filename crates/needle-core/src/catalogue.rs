@@ -945,6 +945,18 @@ pub(crate) fn remember(songs: &[CatalogueSong], videos: &[CatalogueVideo]) {
     }
 }
 
+/// A video's large still (its `video(id)` answer): on the list entry seen before, so a video
+/// made from it later starts with it.
+pub(crate) fn better_still(source: &str, id: &str, still: &str) {
+    if let Some(seen) = SEEN_VIDEOS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_mut(&(source.to_string(), id.to_string()))
+    {
+        seen.cover = still.to_string();
+    }
+}
+
 /// A song a source's answers gave lately.
 pub fn seen_song(source: &str, id: &str) -> Option<CatalogueSong> {
     SEEN_SONGS
