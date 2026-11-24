@@ -1,5 +1,7 @@
 package fyi.nnx.needle.ui
 
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.layout
 import androidx.compose.foundation.layout.heightIn
 
 import androidx.compose.animation.animateColorAsState
@@ -123,9 +125,10 @@ fun SideBar(tab: Tab, page: Route, onTab: (Tab) -> Unit, open: (Route) -> Unit, 
     val width by animateDpAsState(
         if (unfolded) Open else Folded,
         when {
-            reduce -> snap()
-            tv -> spring(dampingRatio = 1f, stiffness = Spring.StiffnessMedium)
-            else -> spring(stiffness = Spring.StiffnessMediumLow)
+            // Reduce motion: a short change (150 ms); else about 250 ms with no bounce, for the
+            // phone and the tablet as for the TV.
+            reduce -> tween(150, easing = androidx.compose.animation.core.LinearOutSlowInEasing)
+            else -> spring(dampingRatio = 1f, stiffness = Spring.StiffnessMedium)
         },
         label = "side bar",
     )
@@ -160,12 +163,21 @@ fun SideBar(tab: Tab, page: Route, onTab: (Tab) -> Unit, open: (Route) -> Unit, 
         // The search field (folded: its icon), and the fold button on a tablet.
         Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             SearchField(tab == Tab.Search, words, Modifier.weight(1f)) { onTab(Tab.Search) }
-            if (!tv && words > 0.5f) {
-                SmallButton(Icons.AutoMirrored.Rounded.ViewSidebar, "Fold the side bar") { chosenOpen = false }
+            // The fold button grows in with the bar's second half (never in one frame).
+            val fold = ((words - 0.5f) * 2f).coerceIn(0f, 1f)
+            if (!tv && fold > 0f) {
+                Box(Modifier.width(48.dp * fold).clipToBounds().graphicsLayer { alpha = fold }) {
+                    SmallButton(Icons.AutoMirrored.Rounded.ViewSidebar, "Fold the side bar") { chosenOpen = false }
+                }
             }
         }
-        if (!tv && words < 0.5f) {
-            SideRow("Open the side bar", Icons.AutoMirrored.Rounded.ViewSidebar, false, words) { chosenOpen = true }
+        // The open button: an icon (its name for TalkBack only), which shrinks away with the
+        // bar's first half: the rows under it glide up, never by a row in one frame.
+        val openButton = 1f - (words * 2f).coerceIn(0f, 1f)
+        if (!tv && openButton > 0f) {
+            Box(Modifier.grow(openButton)) {
+                SideRow("Open the side bar", Icons.AutoMirrored.Rounded.ViewSidebar, false, 0f) { chosenOpen = true }
+            }
         }
         val list = rememberLazyListState()
         LazyColumn(Modifier.weight(1f).fadeCut(list.canScrollBackward, list.canScrollForward), list) {
@@ -182,13 +194,13 @@ fun SideBar(tab: Tab, page: Route, onTab: (Tab) -> Unit, open: (Route) -> Unit, 
             item { SideRow("Listening history", Icons.Outlined.BarChart, page == Route.History, words) { library(Route.History) } }
             item { SideLabel("Playlists", words) { Ui.sheet.value = Sheet.NewPlaylist(emptyList()) } }
             val mine = playlists.orEmpty()
-            if (playlists != null && mine.isEmpty() && words > 0.5f) {
+            if (playlists != null && mine.isEmpty() && words > 0f) {
                 item {
                     Text(
                         "Make one with the +, or from a song's menu.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 6.dp).graphicsLayer { alpha = words },
+                        modifier = Modifier.grow(words).padding(start = 10.dp, end = 10.dp, bottom = 6.dp),
                     )
                 }
             }
@@ -381,11 +393,9 @@ private fun SideRow(
 /** A small grey label over a part of the side bar, with a + where something can be added. */
 @Composable
 private fun SideLabel(title: String, words: Float, onAdd: (() -> Unit)? = null) {
-    if (words < 0.5f) {
-        Spacer(Modifier.height(14.dp))
-        return
-    }
-    Row(
+    // Folded, a 14 dp gap; open, the label's 44 dp: its room grows with the words (no jump).
+    Box(Modifier.fillMaxWidth().height(14.dp + 30.dp * words).clipToBounds()) {
+    if (words > 0f) Row(
         Modifier.fillMaxWidth().padding(start = 12.dp, top = 14.dp, bottom = 2.dp).height(28.dp).graphicsLayer { alpha = words },
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -401,6 +411,7 @@ private fun SideLabel(title: String, words: Float, onAdd: (() -> Unit)? = null) 
         // In a short label row: no taller than the row.
         if (onAdd != null) SmallButton(Icons.Rounded.Add, "New playlist", touch = 36.dp, onClick = onAdd)
     }
+    }
 }
 
 /** A remote's focus: a ring in the text colour inside the row, on the soft highlight's corners. */
@@ -414,3 +425,12 @@ private fun Modifier.softRing(interaction: androidx.compose.foundation.interacti
         drawRoundRect(ring, Offset(w / 2, w / 2), Size(size.width - w, size.height - w), CornerRadius(corner.toPx()), style = Stroke(w))
     }
 }
+
+/** Grows with `f` (0 to 1): laid out at that share of its height, clipped, and faded with it. */
+private fun Modifier.grow(f: Float): Modifier = this
+    .clipToBounds()
+    .layout { measurable, constraints ->
+        val placeable = measurable.measure(constraints.copy(minHeight = 0))
+        layout(placeable.width, (placeable.height * f.coerceIn(0f, 1f)).toInt()) { placeable.place(0, 0) }
+    }
+    .graphicsLayer { alpha = f.coerceIn(0f, 1f) }
