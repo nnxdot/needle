@@ -1094,6 +1094,7 @@ pub fn run(library: Library, files: Vec<std::path::PathBuf>) -> Result<()> {
             theme::set_display_font(&settings.display_font);
             theme::set_text_font(&settings.text_font, cx);
             motion::refresh_system();
+            glass::refresh_transparency();
             motion::set_reduce(settings.reduce_motion);
             timing::bind_keys(cx);
             // macOS: an app menu with Quit (Cmd+Q), and Control-Command-F for full screen.
@@ -1751,6 +1752,7 @@ impl AppView {
         cx.observe_window_activation(window, |_, window, cx| {
             if window.is_window_active() {
                 motion::refresh_system();
+                glass::refresh_transparency();
                 cx.notify();
             }
         })
@@ -2432,7 +2434,10 @@ impl AppView {
             || shown_playback(&self.playback) != shown_before
             || self.lyric_line != line_before
             || self.toast.is_some() != toast_before
-            || self.polled_redraw.elapsed() >= Duration::from_secs(1)
+            // Once a second for what follows the clock: only while music plays or a sleep
+            // timer runs (a still screen draws nothing).
+            || ((self.playback.playing || self.playback.sleep.is_some())
+                && self.polled_redraw.elapsed() >= Duration::from_secs(1))
         {
             self.polled_redraw = Instant::now();
             // A stream's shape fills in while it downloads: ask again now and then until it

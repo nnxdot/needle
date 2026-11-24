@@ -90,6 +90,85 @@ impl Material {
     }
 }
 
+/// True glass (the owner, 2026-11-23: "apply it to the whole app"): on Windows the panes over
+/// the page blur what is under them (GPUI's backdrop blur, DirectX) and are more see-through,
+/// by what they hold (`Holds`). Today's look, with today's fills, where the blur cannot be
+/// drawn (Linux, a blur shader that failed), when Windows asks for no transparency (Settings ›
+/// Personalization › Colors › Transparency effects, read again when the window comes to the
+/// front), and with `NEEDLE_GLASS=0` (tests).
+pub fn true_glass() -> bool {
+    #[cfg(windows)]
+    {
+        static FORCED_OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let off = *FORCED_OFF
+            .get_or_init(|| std::env::var("NEEDLE_GLASS").is_ok_and(|v| v.trim() == "0"));
+        !off && TRANSPARENCY.load(std::sync::atomic::Ordering::Relaxed)
+            && gpui::backdrop_blur_available()
+    }
+    #[cfg(not(windows))]
+    false
+}
+
+/// Windows "Transparency effects", as last read (`refresh_transparency`).
+#[cfg(windows)]
+static TRANSPARENCY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Read Windows "Transparency effects" again (at the start, and when the window comes to the
+/// front). True when it changed.
+pub fn refresh_transparency() -> bool {
+    #[cfg(windows)]
+    {
+        let on = system_allows_transparency();
+        TRANSPARENCY.swap(on, std::sync::atomic::Ordering::Relaxed) != on
+    }
+    #[cfg(not(windows))]
+    false
+}
+
+/// How far true glass blurs what is under it.
+pub const BLUR: f32 = 18.;
+
+/// What a glass part holds, for how solid its true glass is: a few controls, a part over a
+/// cover or a video, lists, or much text.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Holds {
+    /// The player bar: a few buttons and two lines.
+    Few,
+    /// The big player's pill and buttons, the "Video" chip, the title bar's buttons, the
+    /// pills over a list page's covers.
+    Controls,
+    /// The side panel, menus, the palette, lists, messages.
+    Lists,
+    /// Dialogs and other panes of much text.
+    Text,
+}
+
+/// The fill's opacity for true glass (dark look, light look).
+pub fn true_alpha(holds: Holds) -> (f32, f32) {
+    match holds {
+        Holds::Few => (0.5, 0.55),
+        Holds::Controls => (0.58, 0.62),
+        Holds::Lists => (0.76, 0.8),
+        Holds::Text => (0.84, 0.88),
+    }
+}
+
+/// A glass part's element and fill: with true glass, the blur under it and the fill at the
+/// opacity for what it holds; otherwise both as they were.
+pub fn true_fill<E: Styled>(
+    el: E,
+    fill: Hsla,
+    holds: Holds,
+    p: &super::theme::Palette,
+) -> (E, Hsla) {
+    if !true_glass() {
+        return (el, fill);
+    }
+    let (dark, light) = true_alpha(holds);
+    let alpha = if p.dark { dark } else { light };
+    (el.backdrop_blur(px(BLUR)), fill.opacity(fill.a.min(alpha)))
+}
+
 /// Windows Settings › Personalization › Colors › Transparency effects.
 pub fn system_allows_transparency() -> bool {
     #[cfg(windows)]
@@ -423,6 +502,7 @@ pub fn tinted(p: &super::theme::Palette, alpha: f32) -> Hsla {
 pub fn floating_pane<E: Styled>(el: E, radius: f32, cx: &App) -> E {
     let p = super::theme::pal(cx);
     let fill = tinted(&p, if p.glass { 0.9 } else { 0.96 });
+    let (el, fill) = true_fill(el, fill, Holds::Lists, &p);
     let from = super::motion::mix(fill.opacity(1.), p.glow, if p.dark { 0.22 } else { 0.14 })
         .opacity(fill.a);
     edge(
@@ -644,6 +724,18 @@ impl gpui::Element for HoverCapsule {
 /// rounder, as macOS's own; otherwise `fill`, with a thin line and a shadow. On Windows and
 /// Linux the corners are one of the three sizes, and the line and shadow are the edge light.
 pub fn pane<E: Styled>(el: E, radius: f32, glass_radius: f32, fill: Hsla, cx: &App) -> E {
+    pane_holding(el, radius, glass_radius, fill, Holds::Lists, cx)
+}
+
+/// `pane` for a part that holds `holds` (true glass is more solid for much text).
+pub fn pane_holding<E: Styled>(
+    el: E,
+    radius: f32,
+    glass_radius: f32,
+    fill: Hsla,
+    holds: Holds,
+    cx: &App,
+) -> E {
     if cfg!(target_os = "macos") {
         let el = if liquid_on(cx) {
             el.rounded(px(glass_radius)).glass()
@@ -654,6 +746,7 @@ pub fn pane<E: Styled>(el: E, radius: f32, glass_radius: f32, fill: Hsla, cx: &A
             .border_color(super::theme::pal(cx).line)
             .shadow_lg()
     } else {
+        let (el, fill) = true_fill(el, fill, holds, &super::theme::pal(cx));
         edge(el.rounded(px(corner(radius))).bg(fill), Lift::High, cx)
     }
 }

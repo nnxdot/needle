@@ -130,6 +130,8 @@ pub fn trio_of(names: &[&'static str]) -> std::ops::Range<usize> {
 pub(super) fn big_glass<E: Styled>(el: E, radius: f32, cx: &App) -> E {
     let p = pal(cx);
     let fill = super::glass::tinted(&p, 1.);
+    // True glass: blurred under it, and more see-through (a few controls).
+    let (el, fill) = super::glass::true_fill(el, fill, super::glass::Holds::Controls, &p);
     let from =
         motion::mix(fill.opacity(1.), p.glow, if p.dark { 0.22 } else { 0.14 }).opacity(fill.a);
     super::glass::edge(
