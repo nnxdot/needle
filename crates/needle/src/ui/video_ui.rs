@@ -968,6 +968,12 @@ impl AppView {
         } else {
             (room_w, room_w / aspect)
         };
+        // Test builds: the card's size and its room, for the check that it fills the room
+        // (`e2e::NEEDLE_E2E_PLACES`).
+        #[cfg(debug_assertions)]
+        if !melt {
+            super::e2e::note_card(w, h, room_w, room_h);
+        }
         // What the core's Auto needs (DESIGN part 19): the drawn picture's shorter side in the
         // screen's pixels, full screen, and the measured speed; said when one of them changes.
         #[cfg(windows)]
