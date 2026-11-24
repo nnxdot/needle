@@ -31,6 +31,8 @@ final class VideoShow {
         var toVideo: Bool
         var at: CFTimeInterval
         var seen: Bool
+        /// The core's error sentence when it was pressed (a new one is the switch's answer).
+        var errorBefore: String? = nil
     }
 
     private(set) var shown = Shown()
@@ -300,6 +302,9 @@ final class VideoShow {
     /// A switch between the song and its video runs (pressed, or the core on its way).
     var switching: Bool { pressed != nil || (playback?.switchState ?? "none") != "none" }
 
+    /// A music video plays (its lyrics are its song's: they are timed on the song).
+    var playingVideo: Bool { playback?.current?.isVideo == true }
+
     /// A song and its video keep one room for the lyric line under the title: when either
     /// version had the line, both keep it (P1).
     var keepsLyricRoom: Bool { hasPair && pairLine }
@@ -317,10 +322,10 @@ final class VideoShow {
         let p = playback
         let now = CACurrentMediaTime()
         if pressed != nil || (p?.switchState ?? "none") != "none" {
-            pressed = Pressed(toVideo: !lit, at: now, seen: (p?.switchState ?? "none") != "none")
+            pressed = Pressed(toVideo: !lit, at: now, seen: (p?.switchState ?? "none") != "none", errorBefore: p?.error)
         } else {
             guard toVideo != lit else { return }
-            pressed = Pressed(toVideo: toVideo, at: now, seen: false)
+            pressed = Pressed(toVideo: toVideo, at: now, seen: false, errorBefore: p?.error)
         }
         Task.detached { core.switchVersion() }
         quick?.cancel()
@@ -335,6 +340,13 @@ final class VideoShow {
 
     private func followPress(_ p: Playback) {
         guard var press = pressed else { return }
+        // A refused switch (DESIGN part 21: "The song ends before this place. The video plays
+        // on."): the sentence shows as the other switch errors do (the core's `error`, the
+        // message line), and the chip goes back at once to the version that plays.
+        if let error = p.error, error != press.errorBefore, p.switchState == "none" {
+            pressed = nil
+            return
+        }
         let state = p.switchState
         if state != "none" {
             if !press.seen { press.seen = true; pressed = press }

@@ -554,7 +554,7 @@ struct BigMore: View {
             row("tag", "Edit tags") { close(); store.tagging = [c.id] }
         }
         row("text.badge.checkmark", "Time the lyrics") { leave { store.navigate(.timing) } }
-            .rests(Resting.now?.lyricsTimingEditor == false)
+            .rests(Resting.now?.lyricsTimingEditor == false || VideoShow.shared.playingVideo)
         let commands = store.plugins.filter(\.enabled).flatMap { p in p.commands.filter(\.forSongs).map { (p.id, $0) } }
         ForEach(Array(commands.enumerated()), id: \.offset) { _, pair in
             row("puzzlepiece.extension", pair.1.title) {

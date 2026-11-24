@@ -453,8 +453,12 @@ final class Store {
         VideoShow.shared.follow(now)
         let before = playback
         if now.position != playhead.position { playhead.position = now.position }
+        // The lyrics' clock (DESIGN part 20): its shift can change at every state (in a scene the
+        // song does not have), so it moves with the place, not with `playback`.
+        if now.lyricsShift != playhead.lyricsShift { playhead.lyricsShift = now.lyricsShift }
+        if now.lyricsTimed != playhead.lyricsTimed { playhead.lyricsTimed = now.lyricsTimed }
         // Only a change other than the place in the song tells the views reading `playback`.
-        let moved = before.map { var same = $0; same.position = now.position; return same != now } ?? true
+        let moved = before.map { var same = $0; same.position = now.position; same.lyricsShift = now.lyricsShift; return same != now } ?? true
         if moved { playback = now }
         if now.current != playingID { playingID = now.current }
         if now.playing != isPlaying { isPlaying = now.playing }
@@ -496,13 +500,25 @@ final class Store {
             tintFor = now.artwork
             findTint(now.artwork)
         }
-        followLyrics(now.position)
+        followLyrics(now)
         nowPlaying.update(now, speed: tempo.available ? Double(tempo.speed) : 1)
     }
 
-    private func followLyrics(_ position: Double) {
-        let line = lyrics.flatMap { lyrics in lyrics.lines.lastIndex { $0.time <= position + 0.15 } }
+    /// The lyric line being sung, on the lyrics' clock (`position + lyrics_shift`, the newest
+    /// shift each time); none while the place on that clock is not known (`lyrics_timed` false:
+    /// a video's start until its song's place is found), so no line is lit then. Every view that
+    /// lights a line reads this (the Lyrics panel, the big player's lyrics and its line, the
+    /// strip under the player).
+    private func followLyrics(_ now: MacPlayback) {
+        let clock = now.position + now.lyricsShift
+        let line = now.lyricsTimed ? lyrics.flatMap { lyrics in lyrics.lines.lastIndex { $0.time <= clock + 0.15 } } : nil
         if line != lyricLine { lyricLine = line }
+    }
+
+    /// A click on a lyric line: to that time of the lyrics' clock (on a video, the line's place
+    /// in the video, DESIGN part 20).
+    func seekLyrics(_ seconds: Double) {
+        core.seekLyrics(seconds: max(0, seconds))
     }
 
     private func reloadCurrent(started: Bool) {
@@ -1540,4 +1556,10 @@ final class Latest<Value>: @unchecked Sendable {
 @MainActor @Observable
 final class Playhead {
     var position: Double = 0
+    /// Seconds to add to `position` for the time on the lyrics' clock, and whether that time is
+    /// known (DESIGN part 20).
+    var lyricsShift: Double = 0
+    var lyricsTimed = true
+    /// The time on the lyrics' clock now (the word being sung is picked with it).
+    var lyricsClock: Double { position + lyricsShift }
 }
