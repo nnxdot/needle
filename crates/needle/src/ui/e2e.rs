@@ -160,6 +160,14 @@ pub fn note_big_place(name: &'static str, bounds: gpui::Bounds<gpui::Pixels>) {
     );
 }
 
+/// The card video's size and its room when it was last drawn (test builds): width, height,
+/// the room's width limit and its height.
+pub static CARD: std::sync::Mutex<Option<[f32; 4]>> = std::sync::Mutex::new(None);
+
+pub fn note_card(w: f32, h: f32, room_w: f32, room_h: f32) {
+    *CARD.lock().unwrap_or_else(|e| e.into_inner()) = Some([w, h, room_w, room_h]);
+}
+
 /// The places painted after a fresh frame.
 async fn places_now(
     view: &View,
@@ -257,7 +265,12 @@ async fn places_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::P
                 cx.notify();
             });
             let to_video = settle_on(view, cx, true).await;
+            *CARD.lock().unwrap_or_else(|e| e.into_inner()) = None;
             let in_video = places_now(view, cx).await;
+            let card = *CARD.lock().unwrap_or_else(|e| e.into_inner());
+            let edge = view
+                .update(cx, |v, _| v.big_opts.video_edge.get())
+                .unwrap_or(false);
             let to_song = settle_on(view, cx, false).await;
             let in_song = places_now(view, cx).await;
             let case = format!(
@@ -267,6 +280,25 @@ async fn places_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::P
                 all_same = false;
                 log(dir, format!("PLACES {case}: no places painted"));
                 continue;
+            }
+            // The card video fills its room: its height is the room's, or its width the limit.
+            match (edge, card) {
+                (true, _) => log(dir, format!("PLACES {case} video: edge to edge")),
+                (false, Some([cw, ch, rw, rh])) => {
+                    let fills = (ch - rh).abs() < 0.5 || (cw - rw).abs() < 0.5;
+                    all_same &= fills;
+                    log(
+                        dir,
+                        format!(
+                            "PLACES {case} video card {cw:.0}x{ch:.0} in a room {rw:.0} wide at most, {rh:.0} high -> {}",
+                            if fills { "fills it" } else { "TOO SMALL" }
+                        ),
+                    );
+                }
+                (false, None) => {
+                    all_same = false;
+                    log(dir, format!("PLACES {case} video: no card drawn"));
+                }
             }
             let names: std::collections::BTreeSet<&str> =
                 in_video.keys().chain(in_song.keys()).copied().collect();

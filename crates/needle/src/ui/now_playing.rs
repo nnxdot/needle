@@ -503,8 +503,11 @@ impl AppView {
             // stays empty, as an immersive cover's does.
             div().into_any_element()
         } else if video_here {
-            // A card: the whole frame inside the cover's square room, centred.
-            self.video_stage(art, art, 13., false, window, cx)
+            // A card: the cover's room keeps its height (the parts stay still); the whole frame
+            // takes that height and the width its shape gives, wider than the cover's square
+            // and the column too, within the player's side margins (the cover's own limit);
+            // when the width limits it, less high, centred in the room.
+            self.video_stage((area_w - 96.).max(260.), art, 13., false, window, cx)
         } else if !plain {
             div().into_any_element()
         } else if big_look == "lyrics" {
