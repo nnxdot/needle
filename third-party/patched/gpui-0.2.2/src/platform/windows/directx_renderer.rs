@@ -1815,7 +1815,7 @@ mod dxgi {
 }
 
 /// Needle patch: with `NEEDLE_FRAME_DUMP` set to a `.png` path, the frame as drawn (before
-/// Windows puts it over the window's backdrop) is written there, at most twice a second, so
+/// Windows puts it over the window's backdrop) is written there (its size added to the name), at most twice a second, so
 /// tests can check its see-through pixels. Window pictures cannot: they come back composed,
 /// and GDI+ turns one colour (RGB 13, 11, 12) see-through. Off by default; for tests only.
 mod frame_dump {
@@ -1886,6 +1886,9 @@ mod frame_dump {
                 }
             }
             context.Unmap(&staging, 0);
+            // One file for each window's size (the main window and the mini player apart).
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("frame");
+            let path = path.with_file_name(format!("{stem}-{}x{}.png", desc.Width, desc.Height));
             image::RgbaImage::from_raw(desc.Width, desc.Height, rgba)
                 .context("frame size")?
                 .save(path)?;
