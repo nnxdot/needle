@@ -423,6 +423,12 @@ struct BigMore: View {
                 player(c)
                 Divider().overlay(.white.opacity(0.13)).padding(.vertical, 6)
                 rare(c)
+            } else if let p = store.playback, p.hasSong, let c = store.playingTrack {
+                // A source's song or video that is not in the library (it said "Nothing
+                // playing"): what can be done before it is added, as its menu has it.
+                head(c, p, stars: false)
+                sourcePills(c)
+                player(c)
             } else {
                 Text("Nothing playing").font(.needle(.headline)).padding(.vertical, 8)
                 player(nil)
@@ -437,15 +443,19 @@ struct BigMore: View {
     }
 
     /// The cover, the title, and the stars under it.
-    private func head(_ c: Track, _ p: MacPlayback) -> some View {
+    private func head(_ c: Track, _ p: MacPlayback, stars: Bool = true) -> some View {
         HStack(spacing: 14) {
             Cover(path: p.artwork, seed: p.album + p.artist, side: 56, corner: 10)
                 .shadow(color: .black.opacity(0.3), radius: 9, y: 4)
             VStack(alignment: .leading, spacing: 6) {
-                Text(p.title).font(.needle(.title3).bold()).lineLimit(1).truncationMode(.tail)
-                Stars(rating: c.rating, size: 16, light: true) { store.rate([c.id], $0) }
-                    .accessibilityElement(children: .contain)
-                    .accessibilityLabel("Rating")
+                Text(c.title).font(.needle(.title3).bold()).lineLimit(1).truncationMode(.tail)
+                if stars {
+                    Stars(rating: c.rating, size: 16, light: true) { store.rate([c.id], $0) }
+                        .accessibilityElement(children: .contain)
+                        .accessibilityLabel("Rating")
+                } else {
+                    Text(c.displayArtist).font(.needle(.callout)).foregroundStyle(.white.opacity(0.65)).lineLimit(1)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -478,6 +488,41 @@ struct BigMore: View {
                 pill("dot.radiowaves.left.and.right", "Radio", spoken: "Start radio") {
                     close()
                     store.startRadio(c)
+                }
+            }
+            GridRow {
+                pill("square.stack", c.displayAlbum, spoken: "Go to the album, \(c.displayAlbum)") { leave { store.navigate(c.albumRoute) } }
+                pill("music.microphone", c.displayArtist, spoken: "Go to the artist, \(c.displayArtist)") { leave { store.navigate(.artist(c.artist)) } }
+            }
+        }
+        .padding(.top, 16)
+    }
+
+    /// A source's song's pills: Add to Library and its radio, then its album and artist (the
+    /// source's pages, see `Streaming.redirect`).
+    private func sourcePills(_ c: Track) -> some View {
+        let song = Streaming.shared.catalogueSong(c.id)
+        return Grid(horizontalSpacing: 8, verticalSpacing: 8) {
+            GridRow {
+                // A source's song (a video has no row of its own to add).
+                if let song {
+                    pill("plus", "Add to Library", spoken: "Add to Library") {
+                        close()
+                        Streaming.shared.add([song])
+                    }
+                }
+                if let song, Streaming.shared.hasRadio(song.source.id), !song.id.hasPrefix("video:") {
+                    pill("dot.radiowaves.left.and.right", "Radio", spoken: "Start radio") {
+                        close()
+                        let (source, id, title) = (song.source.id, song.id, song.title)
+                        store.notify("Tuning in…")
+                        Task {
+                            if let songs = await store.ask({ try $0.catalogueRadio(source: source, seedKind: "song", seedId: id) }), !songs.isEmpty {
+                                Streaming.shared.play(songs, from: 0)
+                                store.notify("Radio from “\(title)”: \(songs.count) songs.")
+                            }
+                        }
+                    }
                 }
             }
             GridRow {

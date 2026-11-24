@@ -435,6 +435,11 @@ final class Streaming {
         let sourceID = songsByID[id]?.source.id ?? playingSource?.id
         guard let source = sources.first(where: { $0.id == sourceID }) else { return to }
         switch to {
+        case .artist(let name) where p.artists.contains { $0.name == name && !$0.id.isEmpty }:
+            // One of the song's several artists (each its own link): THAT artist's page on the
+            // source, by the id the source gave with the song.
+            guard let one = p.artists.first(where: { $0.name == name && !$0.id.isEmpty }) else { return to }
+            return .sourceArtist(SourceRef(source.source, id: one.id), name: name)
         case .artist(let name) where name == p.artist || name == p.albumArtist:
             let artistID = p.sourceArtistId.isEmpty ? songsByID[id]?.artistId ?? "" : p.sourceArtistId
             guard !artistID.isEmpty else { return to }

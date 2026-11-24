@@ -793,8 +793,21 @@ struct ArtistPage: View {
                 await streamed.load(source)
                 albums = streamed.albums
                 top = streamed.top
-                photo = streamed.page.flatMap { $0.artist.cover.isEmpty ? nil : $0.artist.cover }
+                let own = streamed.page.flatMap { $0.artist.cover.isEmpty ? nil : $0.artist.cover }
+                photo = own
                 store.setPageTint(await Covers.pageColor(photo ?? albums?.first?.artwork, seed: name), for: route)
+                // Needle's own picture rules, as a library artist's page has them: the
+                // listener's own picture and fanart.tv's first, the source's picture after them.
+                guard !placeholder else { return }
+                async let wide = store.load { $0.artistBanner(name: name) } ?? nil
+                async let portrait = Photos.find(name, online: store.settings.onlineMedia, store: store)
+                let (foundHero, foundPhoto) = await (wide, portrait)
+                guard !Task.isCancelled else { return }
+                hero = foundHero
+                photo = foundPhoto ?? own
+                if let picture = hero ?? photo, picture != own {
+                    store.setPageTint(await Covers.pageColor(picture, seed: name), for: route)
+                }
                 return
             }
             // What the library has first: it never waits on the web.
@@ -823,7 +836,8 @@ struct ArtistPage: View {
         }
         // The logo on its own: it shows as soon as it is found, not after the pictures.
         .task(id: "\(name)\(store.libraryVersion)\(pictures)") {
-            guard !placeholder, source == nil else { return }
+            // A source's artist too: their logo is Needle's (fanart.tv), by their name.
+            guard !placeholder else { return }
             let name = name
             let found = await store.load { $0.artistLogo(name: name) } ?? nil
             if !Task.isCancelled { logo = found }

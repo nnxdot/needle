@@ -16,26 +16,32 @@ import SwiftUI
 /// live frame.
 struct VideoStage: View {
     private var store: Store { .shared }
+    /// The still is read at this size (and read ahead at it, `VideoShow.followPlayback`).
+    static let stillSize = 1280
     /// The column's area (the window's width beside the pane), from the window's top left.
     let area: CGFloat
+    /// The player's height: the stage is exactly this high, whatever the picture's size (a
+    /// layer larger than the window made the whole player taller than it).
+    let height: CGFloat
     /// The top of the free area (under the row of the top buttons).
     let top: CGFloat
-    /// Where the parts under the picture start (the song's name).
+    /// The song's title's top: the picture ends `BigPlayer.chipRoom` above it.
     let foot: CGFloat
 
     var body: some View {
         let show = VideoShow.shared
         let aspect = max(0.3, show.aspect)
-        let free = CGSize(width: max(0, area - 64), height: max(0, foot - 22 - top))
+        // Where every picture ends, a card or edge to edge (its soft foot too): 16 clear above
+        // the "Video" chip, as the cover's card (P8: the chip is never touched or covered).
+        let bottom = foot - BigPlayer.chipRoom
+        let free = CGSize(width: max(0, area - 64), height: max(0, bottom - top))
         let fitted = min(free.width, free.height * aspect)
         let edge = fitted >= free.width - 0.5
         let size = edge ? CGSize(width: area, height: area / aspect) : CGSize(width: fitted, height: fitted / aspect)
-        // `foot` is the top of the room above the title (22 × the player's scale over it): a card
-        // ends 22 above that, 39.6 to 44 above the title, clear of the "Video" chip (it needs 38,
-        // P8); an edge-to-edge picture's soft foot may lie under the chip.
-        let bottom = foot - (edge ? 6 : 22)
         let y = max(edge ? 0 : top, bottom - size.height)
         let reaches = y <= 0.5
+        // An edge-to-edge picture taller than its room: its soft foot is gone by `bottom`.
+        let end = min(1, max(0.5, (bottom - y) / max(1, size.height)))
         ZStack {
             picture
                 .frame(width: size.width, height: size.height)
@@ -46,8 +52,8 @@ struct VideoStage: View {
                         LinearGradient(stops: [
                             .init(color: reaches ? .black : .clear, location: 0),
                             .init(color: .black, location: reaches ? 0 : 0.08),
-                            .init(color: .black, location: 0.86),
-                            .init(color: .clear, location: 1),
+                            .init(color: .black, location: end - 0.14),
+                            .init(color: .clear, location: end),
                         ], startPoint: .top, endPoint: .bottom)
                     } else {
                         Rectangle()
@@ -58,7 +64,8 @@ struct VideoStage: View {
         }
         .frame(width: size.width, height: size.height)
         .offset(x: (area - size.width) / 2, y: y)
-        .frame(width: area, alignment: .topLeading)
+        .frame(width: area, height: height, alignment: .topLeading)
+        .clipped()
         .allowsHitTesting(false)
         .animation(store.motion ? .easeInOut(duration: 0.25) : nil, value: edge)
         // Video quality (Auto): the core learns how large the picture is drawn, in pixels.
@@ -78,7 +85,7 @@ struct VideoStage: View {
             case .frame(let image):
                 Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
             case .still(let link):
-                Artwork(path: link, seed: link, size: 1280).aspectRatio(contentMode: .fit)
+                Artwork(path: link, seed: link, size: VideoStage.stillSize).aspectRatio(contentMode: .fit)
             case .none:
                 EmptyView()
             }

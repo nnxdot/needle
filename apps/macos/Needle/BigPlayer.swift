@@ -19,6 +19,9 @@ struct BigPlayer: View {
 
     /// The parts under the picture are at most this wide, as the brief says.
     static let column: CGFloat = 560
+    /// From the title's top up to where the picture (a cover or a video) ends: the "Video" chip
+    /// (26, 8 above the title) and 16 clear above it.
+    static let chipRoom: CGFloat = 8 + 26 + 16
     /// The top bar's middle, from the window's top, when the window's buttons are not there.
     private static let barMiddle: CGFloat = 30
     /// Test builds (`--pane-level`): the other place asked about for the pane, its top level
@@ -57,9 +60,14 @@ struct BigPlayer: View {
             let area = beside ? size.width - paneWidth - paneEdge : size.width
             let middle = lights.map { $0.midY } ?? Self.barMiddle
             ZStack(alignment: .topLeading) {
+                // Each layer exactly the window's size: a layer larger than it (the glow filled to
+                // the video's shape, a picture) made the stack, and so the column, taller than the
+                // window; the title and the controls then fell under its foot (full screen).
                 backdrop(p, immersive: immersive, width: size.width, area: area)
+                    .frame(width: size.width, height: size.height)
+                    .clipped()
                 if video, p?.hasSong == true, !(store.bigPane != nil && !beside) {
-                    VideoStage(area: area, top: middle + 30, foot: nameTop)
+                    VideoStage(area: area, height: size.height, top: middle + 30, foot: nameTop)
                 }
                 if let p, p.hasSong {
                     HStack(spacing: 0) {
@@ -90,6 +98,7 @@ struct BigPlayer: View {
                     more(from, middle: middle, size: size, scale: scale)
                 }
             }
+            .frame(width: size.width, height: size.height, alignment: .topLeading)
             .coordinateSpace(.named("big"))
         }
         // The controls come back fast when the pointer moves, and go slowly when it rests.
@@ -160,7 +169,7 @@ struct BigPlayer: View {
                     // In the player's own area: never under the pane, so never cut at it.
                     TopCover(path: p.artwork, seed: p.album + p.artist, songID: store.current?.id,
                              animated: store.settings.animatedCovers && store.motion,
-                             height: max(nameTop + 40, 200))
+                             height: max(nameTop + 18, 200))
                         .frame(width: area)
                         .transition(.opacity)
                 }
@@ -187,30 +196,33 @@ struct BigPlayer: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.top, top)
                 // Room that is always there for the "Video" chip (P8): the picture's place ends
-                // 38 above the title (4 + the chip's 26 + 8), for every item, so nothing moves
-                // when the chip comes or goes. Taken from the picture, never from the parts under
-                // the title (with the 22 above the title below, 38 in all at every scale).
-                .padding(.bottom, max(0, 38 - 22 * scale))
+                // `chipRoom` above the title (16 clear + the chip's 26 + 8), for every item, so
+                // nothing moves when the chip comes or goes, and the picture never touches it.
+                // Taken from the picture, never from the parts under the title (with the 22 above
+                // the title below, `chipRoom` in all at every scale).
+                .padding(.bottom, max(0, Self.chipRoom - 22 * scale))
             VStack(spacing: 0) {
                 titles(p, scale: scale)
                     // The "Video" chip (P8), for an item that has both: at the left, its left
                     // edge on the title's, 8 above it, in room that is there already (an overlay:
                     // it moves no part).
                     .overlay(alignment: .topLeading) {
+                        // The capsule's foot 8 above the title: its click area is 44 high, the
+                        // capsule 26 in its middle (9 under the capsule are the click area's).
                         VideoChip()
-                            .alignmentGuide(.top) { $0[.bottom] + 8 }
+                            .alignmentGuide(.top) { $0[.bottom] + 8 - (44 - 26) / 2 }
                     }
+                // The title's own top: the picture (and a video) end `chipRoom` above it.
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("big")).minY } action: { if abs(nameTop - $0) > 0.5 { nameTop = $0 } }
                 .padding(.top, 22 * scale)
-                // The picture (and a video) end where the switch and the song begin.
-                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("big")).minY } action: { nameTop = $0 }
                 if lineRoom {
                     PlayerLyricLine(scale: scale) { store.toggleBigPane(.lyrics, animated: true) }
                         .padding(.top, 12 * scale)
                         .transition(.opacity)
                 }
                 VStack(spacing: 0) {
-                    SeekBar(light: true, foot: true, format: songFormat ? (store.current?.formatName ?? "") : nil,
-                            formatDetail: store.current.map { SignalPath.describe(p, $0).1 }, level: p.qualityLevel)
+                    SeekBar(light: true, foot: true, format: songFormat ? store.playingFormat : nil,
+                            formatDetail: store.playingFormatDetail, level: p.qualityLevel)
                         .padding(.top, 14 * scale)
                     MainButtons(order: PlayerButtons.mainRow(store.settings.playerButtons), scale: scale)
                         .padding(.top, 8 * scale)
@@ -395,7 +407,15 @@ struct BigPlayer: View {
                 case .queue: QueuePanel()
                 case .stems:
                     ScrollView {
-                        if let c = store.current { StemsPanel(track: c, big: true).padding(4) }
+                        if let c = store.current {
+                            StemsPanel(track: c, big: true).padding(4)
+                        } else if store.playback?.hasSong == true {
+                            // A source's song has no file here to split: the one true sentence,
+                            // as the tools that rest say it.
+                            Text(Resting.line(Resting.sourceName))
+                                .font(.needle(.callout)).foregroundStyle(.white.opacity(0.7))
+                                .frame(maxWidth: .infinity, alignment: .leading).padding(4)
+                        }
                     }
                 }
             }
@@ -944,9 +964,8 @@ struct MiniPlayer: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 // The seek bar in the listener's style, with both times and the badge.
-                SeekBar(light: true, foot: true, format: songFormat ? (store.current?.formatName ?? "") : nil,
-                        formatDetail: p.flatMap { p in store.current.map { SignalPath.describe(p, $0).1 } },
-                        level: p?.qualityLevel ?? "")
+                SeekBar(light: true, foot: true, format: songFormat ? store.playingFormat : nil,
+                        formatDetail: store.playingFormatDetail, level: p?.qualityLevel ?? "")
                 HStack {
                     fold("lyrics", icon: "quote.bubble", help: "Lyrics")
                     Spacer()

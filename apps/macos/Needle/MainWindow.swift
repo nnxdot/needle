@@ -736,7 +736,9 @@ struct PageView: View {
             case .importing: ImportPage()
             case .timing: TimingPage()
             case .doctor: DoctorPage()
-            default: library { SongsPage(route: store.route) }
+            // A source's album or playlist is the source's, never the welcome page (an empty
+            // library showed the welcome in its place).
+            default: if store.route.sourceRef != nil { SongsPage(route: store.route) } else { library { SongsPage(route: store.route) } }
             }
         }
         .id(store.route)

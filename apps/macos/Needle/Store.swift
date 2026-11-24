@@ -553,7 +553,8 @@ final class Store {
         lyricsLooking = true
         let core = core
         let online = settings.onlineMedia
-        let needsCover = online && current?.artwork == nil && !coverFetched.contains(id)
+        // A library row only (a source's song has its source's cover).
+        let needsCover = online && current != nil && current?.artwork == nil && !coverFetched.contains(id)
         Task {
             let found = await Task.detached { try? core.lyrics(id: id) }.value
             guard playback?.current == id else { return }

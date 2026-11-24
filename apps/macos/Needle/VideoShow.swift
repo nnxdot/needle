@@ -63,6 +63,7 @@ final class VideoShow {
     @ObservationIgnored private var leaving: Task<Void, Never>?
     @ObservationIgnored private var quick: Task<Void, Never>?
     @ObservationIgnored private var stills: [String: String] = [:]
+    @ObservationIgnored private var stillRead: String?
     @ObservationIgnored private var making: String?
     @ObservationIgnored private var reading = false
     @ObservationIgnored private var lastRead: CFTimeInterval = 0
@@ -259,6 +260,12 @@ final class VideoShow {
             playbackQuiet = p
         }
         Streaming.shared.playingSource = p.current?.source
+        // The other version's still is read as soon as the pair is known (as on Windows), so it
+        // stands in the picture's place at the press itself, not after a download.
+        if let still = p.otherVersion?.still, !still.isEmpty, still != stillRead {
+            stillRead = still
+            Task { _ = await Covers.load(still, size: VideoStage.stillSize) }
+        }
         followPress(p)
         readyOther(p)
         decide()
@@ -654,10 +661,15 @@ extension VideoShow {
     }
 }
 
-/// Video glow (P4, as on Windows): the playing video, far out of focus, filling the big player
-/// behind its parts. Made from small frames (about 48 points wide) away from the main thread,
-/// one about each 1.5 s, each eased in over the last (1.2 s): soft and slow, no blocks, no
-/// bands, no rays. With Reduce motion it stays still on one frame.
+/// Video glow (P4, as on Windows): the playing video, far out of focus and 1.6 times larger
+/// than the player, centred, behind its parts. Made from small frames (about 48 points wide)
+/// away from the main thread, about ten a second, each blending over the last in 160 ms (as on
+/// Windows): it follows the picture, and no slow build-up shows. Its first frame comes in once,
+/// short. With Reduce motion it stays still on one frame.
+///
+/// Its size is the player's (a GeometryReader), never the picture's: filled to its own shape,
+/// the picture was wider or taller than the window and made the player's whole layout taller
+/// than the screen (the title and the controls fell under its foot in full screen).
 struct VideoGlow: View {
     private var store: Store { .shared }
     @AppStorage(VideoShow.glowKey) private var on = true
@@ -666,15 +678,19 @@ struct VideoGlow: View {
 
     var body: some View {
         if on {
-            ZStack {
-                ForEach(frames, id: \.id) { frame in
-                    Image(decorative: frame.image, scale: 1)
-                        .resizable()
-                        .interpolation(.high)
-                        .aspectRatio(contentMode: .fill)
-                        .blur(radius: 40, opaque: true)
-                        .transition(.opacity)
+            GeometryReader { geo in
+                ZStack {
+                    ForEach(frames, id: \.id) { frame in
+                        Image(decorative: frame.image, scale: 1)
+                            .resizable()
+                            .interpolation(.high)
+                            .aspectRatio(contentMode: .fill)
+                            .frame(width: geo.size.width * 1.6, height: geo.size.height * 1.6)
+                            .blur(radius: 40, opaque: true)
+                            .transition(.opacity)
+                    }
                 }
+                .frame(width: geo.size.width, height: geo.size.height)
             }
             .opacity(0.55)
             .clipped()
@@ -686,13 +702,13 @@ struct VideoGlow: View {
                     if let next = await VideoShow.shared.glowFrame()?.value {
                         count += 1
                         let id = count
-                        withAnimation(store.motion ? .easeInOut(duration: 1.2) : nil) {
+                        withAnimation(store.motion ? .easeOut(duration: 0.16) : nil) {
                             frames.append(GlowFrame(id: id, image: next))
                             if frames.count > 2 { frames.removeFirst(frames.count - 2) }
                         }
                         if !store.motion { break }
                     }
-                    try? await Task.sleep(for: .seconds(frames.isEmpty ? 0.5 : 1.5))
+                    try? await Task.sleep(for: .milliseconds(frames.isEmpty ? 150 : 100))
                 }
             }
         }
