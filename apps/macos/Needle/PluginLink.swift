@@ -39,7 +39,8 @@ struct PluginLinkRow: View {
     private func reload() {
         Task {
             waiting = await store.load { $0.waitingPluginUpdates() } ?? []
-            store.reloadPlugins()
+            // An added or updated plugin is in the list once the core has published it.
+            await store.reloadPluginsUntilChanged()
         }
     }
 

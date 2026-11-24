@@ -25,6 +25,20 @@ enum StreamingTest {
                 }
             }
             core.setPluginEnabled(id: plugin, on: true)
+            // The owner's case (`--test-empty-library`): an empty library, and the app left to
+            // find the source by itself, as the switch in Settings does (`Services.swift`).
+            if args.contains("--test-empty-library") {
+                Task { await store.reloadPluginsUntilChanged() }
+                core.logInfo(message: "Streaming test: plugin on; sources now \(Streaming.shared.sources.map(\.id))")
+                for (i, step) in tour.enumerated() {
+                    await run(step)
+                    try? await Task.sleep(for: .seconds(8))
+                    core.logInfo(message: "Streaming test: \(step) shown; sources \(Streaming.shared.sources.map(\.id)); searching \(Streaming.shared.searching.map(\.id)); home shelves \(Streaming.shared.home.count); route \(store.route)")
+                    if let shots { try? "\(i)".write(toFile: "\(shots)/step-\(i + 1).txt", atomically: true, encoding: .utf8) }
+                }
+                if let shots { try? "done".write(toFile: "\(shots)/done.txt", atomically: true, encoding: .utf8) }
+                return
+            }
             try? await Task.sleep(for: .seconds(2))
             store.reloadPlugins()
             Streaming.shared.refresh()
@@ -78,6 +92,9 @@ enum StreamingTest {
             store.search = arg
             try? await Task.sleep(for: .seconds(4))
             scrollToEnd()
+        case "home":
+            store.showBig(false)
+            store.navigate(.home)
         case "songs":
             store.showBig(false)
             store.navigate(.songs)

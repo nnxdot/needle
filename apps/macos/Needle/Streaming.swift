@@ -59,17 +59,45 @@ final class Streaming {
         refresh()
     }
 
-    /// The sources again (a plugin turned on or off, a sign-in), and the tiles' marks.
+    /// The sources again (a plugin turned on or off, a sign-in), and the tiles' marks; then read
+    /// again for a while (`watch`).
     func refresh() {
         Task {
-            let list = await store.load { $0.catalogueSources() } ?? []
+            await readSources()
             apple.refresh()
-            guard list != sources || !read else { return }
-            read = true
-            sources = list
-            await readLibraryIDs()
-            indexRead = nil
-            await readIndex()
+        }
+        watch()
+    }
+
+    /// The core's list of sources now (a read of memory, cheap), kept when it changed.
+    func readSources() async {
+        let list = await store.load { $0.catalogueSources() } ?? []
+        guard list != sources || !read else { return }
+        read = true
+        sources = list
+        await readLibraryIDs()
+        indexRead = nil
+        await readIndex()
+    }
+
+    /// The core publishes its list of sources (and of plugins) only when its plugin thread is
+    /// done: after a start, an add, a switch on or off, or an update it may first load big
+    /// scripts or wait for a link's check. No fixed wait decides what the app knows: the lists
+    /// are read again each 0.5 s for 10 s after each of those (and before each search and each
+    /// Home), so the app ends with the core's list however long it takes.
+    @ObservationIgnored private var watching: Task<Void, Never>?
+
+    func watch() {
+        watching?.cancel()
+        watching = Task { [weak self] in
+            for _ in 0..<20 {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard let self, !Task.isCancelled else { return }
+                await self.readSources()
+                // The plugins' list too (Settings › Plugins, the lyrics plugins). A change there
+                // starts this watch again (`Store.reloadPlugins`).
+                self.store.reloadPlugins()
+            }
         }
     }
 
@@ -364,9 +392,23 @@ final class Streaming {
         await store.load { try $0.catalogueSearchSource(source: id, query: query, page: 0) }
     }
 
+    /// One source's search for Search: its group, or (it could not be asked) a group that says
+    /// why, so Search never shows a silent nothing.
+    func searchOneOrError(_ query: String, source: CatalogueSource) async -> CatalogueGroup {
+        let id = source.id
+        switch await store.read({ try $0.catalogueSearchSource(source: id, query: query, page: 0) }) {
+        case .success(let group): return group
+        case .failure(let failure):
+            return CatalogueGroup(source: source, songs: [], albums: [], artists: [], playlists: [], more: false,
+                                  error: failure.message.isEmpty ? "\(source.name) could not search." : failure.message, videos: [])
+        }
+    }
+
     /// Each source's home shelves (its first three), at most once a minute. A source that is not
     /// asked (Apple Music signed out) shows none.
     func loadHome() async {
+        // The core's list now (a source may have come on since the last read).
+        await readSources()
         let asked = sources.filter { $0.canHome && mayAsk($0) }
         let key = asked.map(\.id).joined(separator: "|")
         if key == homeFor, let homeAsked, Date().timeIntervalSince(homeAsked) < 60 { return }

@@ -712,7 +712,9 @@ struct PageView: View {
     var body: some View {
         Group {
             switch store.route {
-            case .home: library { HomePage() }
+            // An empty library with a music source on: the welcome part, and the source's shelves
+            // under it (as on Windows); else the library's Home or the welcome.
+            case .home: if total == 0, !store.scan.running, !Streaming.shared.sources.isEmpty { EmptyHome() } else { library { HomePage() } }
             case .radio: library { RadioPage() }
             case .albums: library { AlbumsPage() }
             case .artists: library { ArtistsPage() }
@@ -720,7 +722,8 @@ struct PageView: View {
             case .sourceArtist(let ref, let name): ArtistPage(name: name, source: ref)
             case .folders: FoldersPage()
             case .history: HistoryPage()
-            case .search: library { SearchPage() }
+            // Search asks the music sources too: never the welcome page in its place while one is on.
+            case .search: if Streaming.shared.searching.isEmpty { library { SearchPage() } } else { SearchPage() }
             case .numbers: library { NumbersPage() }
             case .genreMap: library { GenreMapPage() }
             case .wrapped(let year): YearReviewPage(year: year)

@@ -75,6 +75,8 @@ final class SourceSearch {
         let words = text.trimmingCharacters(in: .whitespaces)
         let streaming = Streaming.shared
         guard !words.isEmpty else { arrivals.clear(); return }
+        // The core's list now: a source that came on since the last read is asked too.
+        await streaming.readSources()
         let sources = streaming.searching
         guard !sources.isEmpty else { arrivals.clear(); return }
         try? await Task.sleep(for: .milliseconds(450))
@@ -88,8 +90,9 @@ final class SourceSearch {
         await withTaskGroup(of: Void.self) { all in
             for source in sources {
                 all.addTask { @MainActor in
-                    let group = await streaming.searchOne(words, source: source.id)
-                    self.arrive(group ?? CatalogueGroup(source: source, songs: [], albums: [], artists: [], playlists: [], more: false, error: nil, videos: []),
+                    // A failed ask shows its sentence in the group (never a silent nothing).
+                    let group = await streaming.searchOneOrError(words, source: source)
+                    self.arrive(group,
                                 for: words)
                 }
             }
@@ -380,5 +383,22 @@ struct SourceShelves: View {
             }
             .transition(.opacity)
         }
+    }
+}
+
+/// Home with an empty library and a music source on (as on Windows): the welcome part (add a
+/// folder, the demo, an import) and under it the source's own shelves. Before, the welcome page
+/// stood in Home's place alone and no shelf was ever asked.
+struct EmptyHome: View {
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 30) {
+                Onboarding().frame(minHeight: 380)
+                SourceShelves()
+            }
+            .padding(28)
+        }
+        .scrollContentBackground(.hidden)
+        .task(id: Streaming.shared.searching.map(\.id)) { await Streaming.shared.loadHome() }
     }
 }

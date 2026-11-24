@@ -382,15 +382,14 @@ struct PluginsSettings: View {
                     Task {
                         if let n = await store.ask({ try $0.installBundledPlugins() }) {
                             store.notify(n == 0 ? "The example plugins are already installed." : "Added \(n) example plugins. Turn one on to try it.")
-                            try? await Task.sleep(for: .milliseconds(400))
-                            store.reloadPlugins()
+                            await store.reloadPluginsUntilChanged()
                         }
                     }
                 }
                 Button("Reload") {
                     store.core.reloadPlugins()
                     store.notify("Plugins reloaded.")
-                    Task { try? await Task.sleep(for: .milliseconds(400)); store.reloadPlugins() }
+                    Task { await store.reloadPluginsUntilChanged() }
                 }
                 Button("Open plugins folder") {
                     let folder = store.core.pluginsFolder()
@@ -449,7 +448,8 @@ private struct PluginCard: View {
                 Spacer()
                 RowToggle(label: plugin.name, isOn: Binding(get: { plugin.enabled }, set: { on in
                     store.core.setPluginEnabled(id: plugin.id, on: on)
-                    Task { try? await Task.sleep(for: .milliseconds(400)); store.reloadPlugins() }
+                    // Until the core has published the change (no fixed wait).
+                    Task { await store.reloadPluginsUntilChanged(); store.reloadLyrics() }
                 }))
                 .toggleStyle(.switch).labelsHidden()
                 .help("Turning it on allows everything listed below.")
@@ -475,7 +475,7 @@ private struct PluginCard: View {
     }
 
     private func refresh() {
-        Task { try? await Task.sleep(for: .milliseconds(400)); store.reloadPlugins(); changed() }
+        Task { await store.reloadPluginsUntilChanged(); changed() }
     }
 }
 
