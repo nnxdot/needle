@@ -159,8 +159,8 @@ impl AppView {
         let plugins = self.plugins.clone();
         let track = track.clone();
         std::thread::spawn(move || {
-            // A video shows its own lyrics, else its song's (timed only when the two lengths
-            // are within 2 s: the core clears the times otherwise, so nothing lights).
+            // A video shows its own lyrics, else its song's, on its song's clock (the core's
+            // shift, `lyrics_shift`; timed once that shift is known).
             let found = media::shown_lyrics(&library, &track, online, Some(&plugins))
                 .unwrap_or_else(|e| {
                     eprintln!("Lyrics lookup failed: {e:#}");
