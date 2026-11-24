@@ -177,7 +177,11 @@ struct BigPlayer: View {
     /// The player's column: the picture (or the pane, in a narrow window), then the song and
     /// its controls, at most `column` wide, in the middle of its area.
     private func column(_ p: MacPlayback, look: String, immersive: Bool, scale: CGFloat, inPlace: Bool, top: CGFloat) -> some View {
-        let lyricsShown = look == "lyrics" || store.bigPane == .lyrics
+        // Song <-> Video moves no part (P1): the lyric line's room follows the CHOSEN look (not
+        // the Video look standing in for it), and a song and its video keep one room for it: when
+        // either version had the line, both keep its room (a faint ♪ where one has none).
+        let lyricsShown = self.look == "lyrics" || store.bigPane == .lyrics
+        let lineRoom = (PlayerLyricLine.shows || VideoShow.shared.keepsLyricRoom) && !lyricsShown
         return VStack(spacing: 0) {
             picture(p, look: look, immersive: immersive, inPlace: inPlace)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -199,7 +203,7 @@ struct BigPlayer: View {
                 .padding(.top, 22 * scale)
                 // The picture (and a video) end where the switch and the song begin.
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("big")).minY } action: { nameTop = $0 }
-                if PlayerLyricLine.shows && !lyricsShown {
+                if lineRoom {
                     PlayerLyricLine(scale: scale) { store.toggleBigPane(.lyrics, animated: true) }
                         .padding(.top, 12 * scale)
                         .transition(.opacity)
@@ -219,7 +223,7 @@ struct BigPlayer: View {
             .padding(.bottom, 22)
         }
         .padding(.horizontal, 32)
-        .animation(store.motion ? .easeOut(duration: 0.25) : nil, value: PlayerLyricLine.shows && !lyricsShown)
+        .animation(store.motion ? .easeOut(duration: 0.25) : nil, value: lineRoom)
     }
 
     /// The picture's place: the cover as a plain card, the record, the lyrics, the visualizer,
@@ -297,6 +301,10 @@ struct BigPlayer: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             if let c = store.current {
                 Heart(on: c.favorite, size: 22 * scale, light: true) { store.toggleFavorite([c]) }
+            } else if let id = p.current, !p.shownTitle.isEmpty, VideoShow.shared.songHadHeart {
+                // A video of a song whose song has its heart: the same heart at the same place
+                // (the core puts it on the song, DESIGN part 14).
+                Heart(on: p.rating >= 4, size: 22 * scale, light: true) { store.rate([id], p.rating >= 4 ? 0 : 5) }
             }
         }
     }
