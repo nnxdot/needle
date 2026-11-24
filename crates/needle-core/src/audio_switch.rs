@@ -331,7 +331,7 @@ impl Worker {
 
     /// An opener of the version heard now (its id `from`): its stream (joined, so no request)
     /// or its file, read on the switch's helper thread.
-    fn own_opener(&self, from: &str) -> Option<crate::switch::Opener> {
+    pub(super) fn own_opener(&self, from: &str) -> Option<crate::switch::Opener> {
         let track = self
             .queue
             .active
@@ -1774,6 +1774,14 @@ mod tests {
     /// A song of 60 s and its video of 80 s (a 17 s intro of its own, a 3 s outro), made-up
     /// sounds: their pair items (`n`), the song's length and the video's song length set.
     fn intro_pair(n: &str) -> (Setup, ClockedOpener, QueueItem, QueueItem) {
+        intro_pair_at(n, Some((20, 200)))
+    }
+
+    /// `intro_pair`, its server answering after `latency` (ms; `None`: at once).
+    fn intro_pair_at(
+        n: &str,
+        latency: Option<(u64, u64)>,
+    ) -> (Setup, ClockedOpener, QueueItem, QueueItem) {
         use crate::sound_place::recording;
         let song_sound = recording(60., 91);
         let video_sound: Vec<f32> = recording(17., 92)
@@ -1782,7 +1790,7 @@ mod tests {
             .chain(recording(3., 93))
             .collect();
         let (s, clocked) = real_time_alone(setup_with(Serve {
-            latency: Some((20, 200)),
+            latency,
             ..Serve::new(told_wav(&song_sound), "audio/wav")
         }));
         videos_sound(&s, told_wav(&video_sound));
@@ -1799,14 +1807,13 @@ mod tests {
     /// `seek_lyrics` lands on the video's place for a time of the song.
     #[test]
     fn a_videos_lyrics_follow_its_song() {
-        let (mut s, _clocked, song, video) = intro_pair("74");
+        // The two sounds come at once (as a fast line, or kept on the device).
+        let (mut s, _clocked, song, video) = intro_pair_at("74", None);
+        let asked_before = s.served.lock().unwrap().len();
         s.rig.run(Command::PlayAt(vec![video.clone()], 0));
         until_active(&mut s, &video.track.id);
-        tick_for(&mut s, 3000);
-        let (_, shift, timed) = lyrics_clock(&mut s);
-        assert!(!timed && shift == 0., "not known yet: {shift} {timed}");
-        let asked_before = s.served.lock().unwrap().len();
-        wait_for(&mut s, 45, "the place found", |w| {
+        // The whole map from the two sounds: lit within seconds, not after the intro.
+        wait_for(&mut s, 8, "the place found within seconds", |w| {
             w.lyrics_now(w.queue.active.as_ref(), w.position()).1
         });
         let (found_at, shift, _) = lyrics_clock(&mut s);
@@ -1825,7 +1832,17 @@ mod tests {
             (shift + 17.).abs() < 0.05,
             "the song is the video - 17 s: {shift}"
         );
-        assert!(found_at > 17., "only once the song is heard: {found_at}");
+        assert!(found_at < 8., "within seconds of the start: {found_at}");
+        // From then on it never goes off (40 s of play).
+        let until = Instant::now() + Duration::from_secs(40);
+        while Instant::now() < until {
+            let (place, shift, timed) = lyrics_clock(&mut s);
+            assert!(timed, "off at {place}");
+            if place > 18. {
+                assert!((shift + 17.).abs() < 0.05, "{shift} at {place}");
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
         let check = s.rig.worker.lyrics.check.as_ref().unwrap();
         println!(
             "the check's cost: {} open, {:.1} s of the song read, {} checks, {} requests to the song's server, {} links asked",

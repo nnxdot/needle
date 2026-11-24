@@ -145,9 +145,6 @@ const AFTER: f64 = 10.;
 /// the background check listens again every 3 s (`audio_lyrics`), so the next part comes before
 /// that ends while what is heard still fits (with time for the check itself).
 const LYRICS_AFTER: f64 = 6.;
-/// In a scene the song does not have (the checks find nothing past a part), the lit line is
-/// held where it was for at most this long; then the lyrics show with no lit line.
-const HOLD: f64 = 60.;
 
 /// For a switch at `at` seconds of the heard version (a video when `heard_is_video`): the
 /// shifts to check (the other's place = the heard's + this), the best first, and the one of a
@@ -305,10 +302,14 @@ fn parts_of(track: &Track) -> &[ShiftPart] {
 /// - A video with a song: the shift of the part of the pair's map that covers this place (the
 ///   seconds it was found for, and [`LYRICS_AFTER`] after them). Two lengths within 2 s with no
 ///   part: 0, known (the same second).
-/// - A place no part covers: not known. Except in a scene the song does not have, while the
-///   background check still listens (`checking`): the lit line stays where it was (the song's
-///   time held at the end of the part before), for at most [`HOLD`].
-pub fn lyrics_clock(track: &Track, position: f64, checking: bool) -> (f64, bool) {
+/// - A place no part covers, once the pair has parts: still known (the owner: "slow and
+///   buggy", a lit line that went off and on between checks): the shift of the part before
+///   it (the last one known in play order), else of the part after it. Between two parts where
+///   the video has more (a scene the song does not have), the song's time never runs past
+///   where the next part starts: the lit line waits there.
+/// - Not known: a pair with no part (nothing found or kept yet), and a place no part covers
+///   after a seek (`sought`) until the next find there.
+pub fn lyrics_clock(track: &Track, position: f64, sought: bool) -> (f64, bool) {
     let has_song = track
         .catalogue
         .as_ref()
@@ -330,17 +331,26 @@ pub fn lyrics_clock(track: &Track, position: f64, checking: bool) -> (f64, bool)
     {
         return (0., true);
     }
-    // The part just before this place (by where its cover ends on the video).
+    if parts.is_empty() || sought {
+        return (0., false);
+    }
+    // The parts before and after this place, by where they start on the video.
+    let video_from = |p: &&ShiftPart| p.from + p.shift;
     let before = parts
         .iter()
-        .map(|p| (p.to + LYRICS_AFTER, p.to + LYRICS_AFTER + p.shift))
-        .filter(|(_, video_end)| *video_end < position)
-        .max_by(|a, b| a.1.total_cmp(&b.1));
-    match before {
-        Some((song_time, video_end)) if checking && position - video_end < HOLD => {
-            (song_time - position, true)
+        .filter(|p| video_from(p) <= position)
+        .max_by(|a, b| video_from(a).total_cmp(&video_from(b)));
+    let after = parts
+        .iter()
+        .filter(|p| video_from(p) > position)
+        .min_by(|a, b| video_from(a).total_cmp(&video_from(b)));
+    match (before, after) {
+        // The video has more there: the song's time waits where the next part starts.
+        (Some(b), Some(a)) if a.shift > b.shift + SAME => {
+            ((position - b.shift).min(a.from) - position, true)
         }
-        _ => (0., false),
+        (Some(part), _) | (None, Some(part)) => (-part.shift, true),
+        (None, None) => (0., false),
     }
 }
 
@@ -444,18 +454,20 @@ mod tests {
             (0., true),
             "6 s past the part"
         );
-        // Past the part, in the scene: held at the song's 66 s while the check listens.
-        assert_eq!(lyrics_clock(&video, 70., true), (-4., true));
-        assert_eq!(lyrics_clock(&video, 70., false), (0., false));
-        assert_eq!(lyrics_clock(&video, 107., true), (-41., true));
+        // Between the parts (the scene is somewhere there): still timed; the song's time waits
+        // at the next part's start (the song's 90 s).
+        assert_eq!(lyrics_clock(&video, 70., false), (0., true));
+        assert_eq!(lyrics_clock(&video, 107., false), (-17., true));
+        // After a seek there (nothing known there): not timed until the next find.
+        assert_eq!(lyrics_clock(&video, 70., true), (0., false));
         // After the scene: the song is the video - 20 s.
         assert_eq!(lyrics_clock(&video, 120., false), (-20., true));
-        // Before every part: not known.
-        assert_eq!(lyrics_clock(&video, 3., true), (0., false));
+        // Before every part: the first part's shift.
+        assert_eq!(lyrics_clock(&video, 3., false), (0., true));
         // A tap on a line: its place in the video.
         assert_eq!(video_place(&video, 100., (0., false)), 120.);
         assert_eq!(video_place(&video, 30., (0., false)), 30.);
-        // Held 60 s at most.
+        // Past the last part: its shift (the last one known), never off.
         let mut first_only = video.clone();
         first_only
             .catalogue
@@ -463,7 +475,7 @@ mod tests {
             .unwrap()
             .shift_parts
             .truncate(1);
-        assert_eq!(lyrics_clock(&first_only, 127., true), (0., false));
+        assert_eq!(lyrics_clock(&first_only, 127., false), (0., true));
         // A video changed since (another length): the parts are not used.
         video.duration = 180.;
         assert_eq!(lyrics_clock(&video, 120., true), (0., false));
