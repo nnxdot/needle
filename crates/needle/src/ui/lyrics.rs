@@ -103,12 +103,18 @@ impl AppView {
             {
                 return;
             }
+            let until = if shape.known == Some(ShapeKnown::Known) {
+                1.
+            } else {
+                shape.until as f32
+            };
             if shape.known == Some(ShapeKnown::Known) {
                 *SHAPE_WHOLE.lock().unwrap_or_else(|e| e.into_inner()) = Some(track.id.clone());
             }
             let _ = sender.send(Event::Waveform(
                 track.id.clone(),
                 shape.waveform.heights(120),
+                until,
             ));
         });
     }

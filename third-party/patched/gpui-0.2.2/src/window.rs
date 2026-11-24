@@ -853,6 +853,8 @@ pub struct Window {
     pub(crate) tooltip_bounds: Option<TooltipBounds>,
     next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>>,
     pub(crate) dirty_views: FxHashSet<EntityId>,
+    /// Needle patch: the entities whose notify asked for this frame (not their ancestors).
+    notified: FxHashSet<EntityId>,
     focus_listeners: SubscriberSet<(), AnyWindowFocusListener>,
     pub(crate) focus_lost_listeners: SubscriberSet<(), AnyObserver>,
     default_prevented: bool,
@@ -1245,6 +1247,7 @@ impl Window {
             next_tooltip_id: TooltipId::default(),
             tooltip_bounds: None,
             dirty_views: FxHashSet::default(),
+            notified: FxHashSet::default(),
             focus_listeners: SubscriberSet::new(),
             focus_lost_listeners: SubscriberSet::new(),
             default_prevented: true,
@@ -1715,6 +1718,13 @@ impl Window {
         RefCell::borrow_mut(&self.next_frame_callbacks).push(Box::new(callback));
     }
 
+    /// Needle patch: whether this frame was asked for by `entity`'s notify alone (no other
+    /// entity's, and not a refresh), so a cached view that `entity` does not change may be
+    /// reused (`AnyView::fresh(false)`).
+    pub fn notified_only(&self, entity: EntityId) -> bool {
+        !self.refreshing && self.notified.len() == 1 && self.notified.contains(&entity)
+    }
+
     /// Schedule a frame to be drawn on the next animation frame.
     ///
     /// This is useful for elements that need to animate continuously, such as a video player or an animated GIF.
@@ -2159,6 +2169,7 @@ impl Window {
 
     fn invalidate_entities(&mut self) {
         let mut views = self.invalidator.take_views();
+        self.notified.clone_from(&views);
         for entity in views.drain() {
             self.mark_view_dirty(entity);
         }
