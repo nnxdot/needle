@@ -99,14 +99,40 @@ impl Material {
 pub fn true_glass() -> bool {
     #[cfg(windows)]
     {
-        static FORCED_OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let off = *FORCED_OFF
-            .get_or_init(|| std::env::var("NEEDLE_GLASS").is_ok_and(|v| v.trim() == "0"));
-        !off && TRANSPARENCY.load(std::sync::atomic::Ordering::Relaxed)
-            && gpui::backdrop_blur_available()
+        glass_allowed() && gpui::backdrop_blur_available()
     }
     #[cfg(not(windows))]
     false
+}
+
+/// Windows lets Needle's glass be see-through: Transparency effects on, and not forced off
+/// (`NEEDLE_GLASS=0`).
+#[cfg(windows)]
+fn glass_allowed() -> bool {
+    static FORCED_OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let off =
+        *FORCED_OFF.get_or_init(|| std::env::var("NEEDLE_GLASS").is_ok_and(|v| v.trim() == "0"));
+    !off && TRANSPARENCY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A window of its own over the desktop (the mini player): its body is see-through to the
+/// system's glass behind the window (Mica, Acrylic, Clear: the material the listener chose),
+/// on Windows, with Needle's glass allowed (`true_glass`'s rules, the blur pass aside: the
+/// system draws that glass). Else its solid body, as before.
+pub fn window_glass(material: Material) -> bool {
+    #[cfg(windows)]
+    {
+        glass_allowed()
+            && matches!(
+                material,
+                Material::Mica | Material::Acrylic | Material::Clear
+            )
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = material;
+        false
+    }
 }
 
 /// Windows "Transparency effects", as last read (`refresh_transparency`).

@@ -508,8 +508,13 @@ impl Render for MiniView {
             super::glass::apply(window, now.material, p.dark);
             self.glass_applied = Some((now.material, p.dark));
         }
-        // The mini player is solid (the big player's backdrop): no system glass region.
+        // No macOS glass region: on Windows the system's glass is behind the whole window
+        // (`glass::apply`), and the body below lets it show (`glass::window_glass`).
         window.set_glass_region("mini", None);
+        // The owner: "the mini player should also get the glass treatment". With a see-through
+        // material the body is glass over the desktop: the cover's tone as a tint, half
+        // see-through at the top and more solid under the words; else the solid backdrop.
+        let glass_body = super::glass::window_glass(now.material);
         // The big player's backdrop: the cover's own tone at the top into the page's colour,
         // the blurred cover over it, under a veil so the parts always sit on a calm surface.
         let tone = match now.vivid {
@@ -533,27 +538,41 @@ impl Render for MiniView {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.release_seek(cx)),
             )
-            .bg(linear_gradient(
-                180.,
-                linear_color_stop(tone, 0.),
-                linear_color_stop(p.canvas.opacity(1.), 0.85),
-            ))
+            .when(!glass_body, |el| {
+                el.bg(linear_gradient(
+                    180.,
+                    linear_color_stop(tone, 0.),
+                    linear_color_stop(p.canvas.opacity(1.), 0.85),
+                ))
+            })
+            .when(glass_body, |el| {
+                let (top, words) = if p.dark { (0.5, 0.74) } else { (0.55, 0.8) };
+                el.bg(linear_gradient(
+                    180.,
+                    linear_color_stop(tone.opacity(top), 0.),
+                    linear_color_stop(p.canvas.opacity(words), 0.4),
+                ))
+            })
             .text_color(p.ink)
             .flex()
             .flex_col()
-            .when_some(now.blur.clone().filter(|_| !self.art), |el, (blur, fit)| {
-                el.child(
-                    img(blur)
-                        .absolute()
-                        .top(px(-30.))
-                        .left(px(-36.))
-                        .w(px(432.))
-                        .h(px(height + 60.))
-                        .object_fit(ObjectFit::Cover)
-                        .opacity(if p.dark { 0.85 } else { 0.55 } * fit),
-                )
-            })
-            .when(!self.art, |el| {
+            // The glass body: no blurred cover and no veil over it (they would hide the glass).
+            .when_some(
+                now.blur.clone().filter(|_| !self.art && !glass_body),
+                |el, (blur, fit)| {
+                    el.child(
+                        img(blur)
+                            .absolute()
+                            .top(px(-30.))
+                            .left(px(-36.))
+                            .w(px(432.))
+                            .h(px(height + 60.))
+                            .object_fit(ObjectFit::Cover)
+                            .opacity(if p.dark { 0.85 } else { 0.55 } * fit),
+                    )
+                },
+            )
+            .when(!self.art && !glass_body, |el| {
                 el.child(div().absolute().inset_0().bg(linear_gradient(
                     180.,
                     linear_color_stop(p.canvas.opacity(0.25), 0.),
