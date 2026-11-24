@@ -184,7 +184,19 @@ impl Worker {
         // sound (DESIGN parts 16 and 20: a kept shift is only a first guess, checked).
         let length = active.track.duration;
         let at = self.position();
-        let place = switch_start(&active.track, at, other.duration);
+        let last = self.last_switch_back(&active.track.id, &other.id, at);
+        let place = switch_start(&active.track, at, other.duration, last);
+        // A press after a refused one is a plain press (DESIGN part 21 rule 5).
+        self.clear_refusal();
+        // The other version has no such place at its end (by the shift known here): no
+        // switch; the playing version goes on (DESIGN part 21 rule 2).
+        if let crate::switch::Start::Kept { unsure, .. } = place
+            && other.duration > 0.
+            && at + unsure >= other.duration - crate::switch::END_MARGIN
+        {
+            self.switch_refused(&other);
+            return Ok(());
+        }
         // Playing in Needle's engine: the playing version goes on until the other is ready,
         // then the two blend (see `switch_run`).
         let item = QueueItem {
@@ -205,21 +217,20 @@ impl Worker {
         {
             return Ok(());
         }
-        // Nothing to check by sound: a part of the pair's map found by sound that covers this
-        // place (never a kept shift unchecked: DESIGN part 20).
-        if let crate::switch::Start::Kept {
-            here: Some(here), ..
-        } = place
-        {
-            return self.switch_in_place(&active, other, (at + here).max(0.), None);
+        // Nothing to check by sound: the best guess (the last switch's mapping, the map's
+        // part, an old kept shift), never the same second while a shift is known.
+        if let crate::switch::Start::Kept { unsure, .. } = place {
+            return self.switch_in_place(&active, other, (at + unsure).max(0.), None);
         }
         // Connecting, or too little heard: the same second (DESIGN part 16, changed 2026-11-23),
-        // held inside the other version's listed length; once it is open, its real length can
-        // still send it to its beginning when it has no such second (`placed`).
-        let fits = other.duration <= 0. || at < other.duration - 0.5;
-        let start = if fits { at } else { 0. };
-        let check = (fits && length > 0.).then(|| (other.id.clone(), length));
-        self.switch_in_place(&active, other, start, check)
+        // held inside the other version's listed length; past it, no switch (DESIGN part 21:
+        // never its beginning).
+        if other.duration > 0. && at >= other.duration - crate::switch::END_MARGIN {
+            self.switch_refused(&other);
+            return Ok(());
+        }
+        let check = (length > 0.).then(|| (other.id.clone(), length));
+        self.switch_in_place(&active, other, at, check)
     }
 
     /// The switch outside the engine's blend (paused, connecting, in an outside player): the
@@ -271,22 +282,51 @@ impl Worker {
 /// first guesses); else the same second. Decided once the other is open (the playing one's
 /// length is real by then; a listed length is only a first guess, used when the stream does
 /// not say).
-pub(super) fn switch_start(track: &Track, at: f64, guess: f64) -> crate::switch::Start {
+///
+/// `last`: the shift of this item's last switch in this play, turned round (the best guess by
+/// far: a shift changes only at a scene's border), and whether the way back is exact (right
+/// after that switch: by the same mapping, no search).
+pub(super) fn switch_start(
+    track: &Track,
+    at: f64,
+    guess: f64,
+    last: Option<(f64, bool)>,
+) -> crate::switch::Start {
     let length = track.duration;
-    match kept_guesses(track, at) {
+    let kept = kept_guesses(track, at);
+    // Not sure: the best guess, never before what was heard (DESIGN part 21).
+    let fits = kept.is_some();
+    let unsure = |guess: f64| match (&track.catalogue, fits) {
+        (Some(ids), true) => crate::shift_map::unsure_shift(ids, video::is_video(track), at, guess),
+        _ => guess,
+    };
+    if length <= 0. {
         // The playing version's own length is not known (old kept data): the same second,
         // never its beginning (a playing song is never reset).
-        _ if length <= 0. => crate::switch::Start::Same(at),
-        Some((shift, also, here, other_length)) => crate::switch::Start::Kept {
+        return crate::switch::Start::Same(at);
+    }
+    match (last, kept) {
+        (Some((shift, exact)), kept) => crate::switch::Start::Kept {
+            at,
+            shift,
+            also: kept.map(|k| k.0).filter(|s| (s - shift).abs() >= 10.),
+            unsure: unsure(shift),
+            exact,
+            length,
+            other_length: kept.map_or(guess, |k| k.3),
+            guess,
+        },
+        (None, Some((shift, also, _, other_length))) => crate::switch::Start::Kept {
             at,
             shift,
             also,
-            here,
+            unsure: unsure(shift),
+            exact: false,
             length,
             other_length,
             guess,
         },
-        None => crate::switch::Start::Decide { at, length, guess },
+        (None, None) => crate::switch::Start::Decide { at, length, guess },
     }
 }
 
@@ -306,7 +346,7 @@ pub(super) fn kept_guesses(track: &Track, at: f64) -> Option<(f64, Option<f64>, 
 impl Worker {
     /// The other version as fully as it is known (see the notes at the top); a song known only
     /// by its id is asked of its source, on a helper thread.
-    fn known_version(&mut self, other: Track) -> Track {
+    pub(super) fn known_version(&mut self, other: Track) -> Track {
         // A song in the library plays as the listener's own row (its ratings, its plays),
         // which learns its video from here.
         if !video::is_video(&other)
@@ -674,6 +714,8 @@ pub(super) mod tests {
         /// A place among the tests with a real-time output, when it has one.
         pub(in crate::audio) place: Option<super::super::tests::RealTime>,
         pub(in crate::audio) cache: tempfile::TempDir,
+        /// What the songs' server was asked (each request and its range).
+        pub(in crate::audio) served: Arc<Mutex<Vec<crate::sources::link_tests::Served>>>,
     }
 
     /// A worker whose streams come from `Pair` (30 s of sound for the song and for the video).
@@ -684,7 +726,7 @@ pub(super) mod tests {
     /// `setup`, with the fake server answering `how`.
     pub(in crate::audio) fn setup_with(how: Serve) -> Setup {
         crate::catalogue::describe_sources([source()]);
-        let (base, _) = serve(how);
+        let (base, served) = serve(how);
         let pair = Arc::new(Pair {
             base,
             given: AtomicUsize::new(0),
@@ -725,6 +767,7 @@ pub(super) mod tests {
             links,
             place: None,
             cache,
+            served,
         }
     }
 
@@ -734,7 +777,7 @@ pub(super) mod tests {
     }
 
     /// A stereo WAV (8 kHz) whose LEFT side tells its own time (a ramp from -0.45 to 0.45 over
-    /// 128 s, to a few ms: `told_time`) and whose two sides together are `sound` (half as
+    /// 256 s, to about 10 ms: `told_time`) and whose two sides together are `sound` (half as
     /// loud): the place by sound hears only `sound` (it mixes the two sides).
     pub(in crate::audio) fn told_wav(sound: &[f32]) -> Vec<u8> {
         let mut bytes = std::io::Cursor::new(Vec::new());
@@ -749,7 +792,7 @@ pub(super) mod tests {
         )
         .unwrap();
         for (i, x) in sound.iter().enumerate() {
-            let left = -0.45 + 0.9 * (i as f32 / 8000.) / 128.;
+            let left = -0.45 + 0.9 * (i as f32 / 8000.) / 256.;
             let right = 0.45 * x.clamp(-1., 1.) - left;
             for side in [left, right] {
                 writer
@@ -763,7 +806,7 @@ pub(super) mod tests {
 
     /// The time (seconds) a left sample of `told_wav` tells.
     pub(in crate::audio) fn told_time(sample: f32) -> f64 {
-        (sample as f64 + 0.45) / 0.9 * 128.
+        (sample as f64 + 0.45) / 0.9 * 256.
     }
 
     /// The videos' sound is this WAV.

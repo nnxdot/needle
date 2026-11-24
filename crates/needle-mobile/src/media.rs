@@ -37,8 +37,9 @@ pub struct Lyrics {
     /// for a video that shows its song's lyrics, the song's. "" when not said.
     #[uniffi(default = "")]
     pub belongs_to: String,
-    /// The lines carry times (light the line that sings). False: plain lyrics, also a song's
-    /// timed lyrics shown for its video when the two lengths differ by more than 2 s.
+    /// The lines carry times (light the line that sings). False: plain lyrics. On a music video
+    /// the times are its song's: light the line at `Playback.position + Playback.lyrics_shift`,
+    /// and none while `Playback.lyrics_timed` is false (DESIGN part 20).
     #[uniffi(default = false)]
     pub timed: bool,
     /// The item these lyrics were asked for (the `id` given to `lyrics`): an answer that comes
@@ -134,8 +135,9 @@ impl Needle {
     /// A song's lyrics: ones timed on this phone, then its own file or a `.lrc` beside it,
     /// then (when on) LRCLIB and the lyrics plugins.
     ///
-    /// A music video shows its own lyrics when it has some, else its song's (timed only when
-    /// the two lengths are within 2 s); `belongs_to` says whose they are, for an edit.
+    /// A music video with a known song shows its song's lyrics, on the song's clock (read them
+    /// at `Playback.position + Playback.lyrics_shift`, timed only while `lyrics_timed`); a video
+    /// with no song, its own. `belongs_to` says whose they are, for an edit.
     pub fn lyrics(&self, id: String) -> Result<Option<Lyrics>> {
         let found = self.lyrics_of(&id)?;
         // Each answer names the item it is for.
@@ -156,33 +158,13 @@ impl Needle {
                 None
             }
         };
-        // A video with nothing of its own: its song's lyrics timed on this phone count too.
+        // A video with a song: its song's lyrics timed on this phone come first, as for the
+        // song (DESIGN part 20: the song's times; `Playback.lyrics_shift` reads them on the
+        // video).
         if found.as_ref().is_none_or(|(_, owner)| *owner != id)
             && let Some(song) = video::song_of(&self.library, &track)
-            && let Some(mut theirs) = self.phone_lyrics(&song.id)
+            && let Some(theirs) = self.phone_lyrics(&song.id)
         {
-            // Timed by the shift found by sound (DESIGN part 16), as the core does for the
-            // song's other lyrics; else plain lines when the lengths differ.
-            if let Some(shift) = (!video::same_length(track.duration, song.duration))
-                .then(|| media::video_shift(&track, &song))
-                .flatten()
-            {
-                for line in &mut theirs.lines {
-                    line.time += shift;
-                    for word in &mut line.words {
-                        word.time += shift;
-                    }
-                }
-            } else if !video::same_length(track.duration, song.duration) {
-                theirs.plain = theirs
-                    .lines
-                    .iter()
-                    .map(|l| l.text.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                theirs.lines.clear();
-                theirs.timed = false;
-            }
             return Ok(Some(theirs));
         }
         Ok(found.map(|(l, owner)| shown(l, owner)))

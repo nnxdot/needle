@@ -171,6 +171,11 @@ pub struct MacPlayback {
     /// `Playback::waiting_for_network`).
     #[uniffi(default = false)]
     pub waiting_for_network: bool,
+    /// The lyrics' clock (see the phones' `Playback::lyrics_shift` and `lyrics_timed`).
+    #[uniffi(default = 0.0)]
+    pub lyrics_shift: f64,
+    #[uniffi(default = true)]
+    pub lyrics_timed: bool,
 }
 
 /// One song up next.
@@ -949,6 +954,8 @@ impl Needle {
                 .map(crate::song_artists)
                 .unwrap_or_default(),
             waiting_for_network: s.waiting_for_network,
+            lyrics_shift: s.lyrics_shift,
+            lyrics_timed: s.lyrics_timed,
         }
     }
 

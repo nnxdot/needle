@@ -170,8 +170,14 @@ pub enum Verdict {
         second: f64,
         fine: f64,
     },
-    /// No clear place (its numbers, for the log).
-    NotSure { score: f64, second: f64, fine: f64 },
+    /// No clear place (its numbers, for the log; `shift`: where the best first match was, 0
+    /// when none).
+    NotSure {
+        score: f64,
+        second: f64,
+        fine: f64,
+        shift: f64,
+    },
 }
 
 /// The loudness summary: the log of the mean level of each 10 ms.
@@ -216,14 +222,15 @@ pub fn find_near(
     other_start: f64,
     near: f64,
 ) -> Verdict {
-    let not_sure = |score: f64, second: f64, fine: f64| Verdict::NotSure {
+    let not_sure = |score: f64, second: f64, fine: f64, shift: f64| Verdict::NotSure {
         score,
         second,
         fine,
+        shift,
     };
     let listen = ((LISTEN * RATE as f64) as usize).min(heard.len()) / BLOCK * BLOCK;
     if listen < (LISTEN_LEAST * RATE as f64) as usize {
-        return not_sure(0., 0., 0.);
+        return not_sure(0., 0., 0., 0.);
     }
     let heard = &heard[heard.len() - listen..];
     let heard_start = heard_end - listen as f64 / RATE as f64;
@@ -245,7 +252,7 @@ pub fn find_near(
         }
     }
     let Some(&(best_lag, best)) = scores.iter().max_by(|a, b| a.1.total_cmp(&b.1)) else {
-        return not_sure(0., 0., 0.);
+        return not_sure(0., 0., 0., 0.);
     };
     let apart = (APART * 100.) as i64;
     let second = scores
@@ -255,7 +262,7 @@ pub fn find_near(
         .fold(f64::MIN, f64::max)
         .max(-1.);
     if best < FLOOR || best - second < MARGIN {
-        return not_sure(best, second, 0.);
+        return not_sure(best, second, 0., near + best_lag as f64 / 100.);
     }
     // The fine check: the last half second heard, ±15 ms round the place found.
     let coarse = near + best_lag as f64 / 100.;
@@ -277,7 +284,7 @@ pub fn find_near(
         }
     }
     if fine.1 < FINE_FLOOR {
-        return not_sure(best, second, fine.1.max(-1.));
+        return not_sure(best, second, fine.1.max(-1.), coarse);
     }
     Verdict::Found {
         shift: coarse + fine.0 as f64 / RATE as f64,
