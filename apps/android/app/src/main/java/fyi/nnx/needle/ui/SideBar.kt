@@ -122,17 +122,22 @@ fun SideBar(tab: Tab, page: Route, onTab: (Tab) -> Unit, open: (Route) -> Unit, 
     val reduce = reduceMotion()
     // On a TV it opens with the remote, often: quickly. The words show in the last part of its
     // opening, once there is room for them, and go first as it folds.
+    // About 250 ms with no bounce. Reduce motion: the width changes at once, the words fade in
+    // (150 ms).
     val width by animateDpAsState(
         if (unfolded) Open else Folded,
-        when {
-            // Reduce motion: a short change (150 ms); else about 250 ms with no bounce, for the
-            // phone and the tablet as for the TV.
-            reduce -> tween(150, easing = androidx.compose.animation.core.LinearOutSlowInEasing)
-            else -> spring(dampingRatio = 1f, stiffness = Spring.StiffnessMedium)
-        },
+        if (reduce) snap() else spring(dampingRatio = 1f, stiffness = Spring.StiffnessMedium),
         label = "side bar",
     )
-    val words = ((width - Folded) / (Open - Folded) - 0.6f).div(0.4f).coerceIn(0f, 1f)
+    val fade by androidx.compose.animation.core.animateFloatAsState(if (unfolded) 1f else 0f, tween(if (reduce) 150 else 0), label = "side bar words")
+    val words = if (reduce) fade else ((width - Folded) / (Open - Folded) - 0.6f).div(0.4f).coerceIn(0f, 1f)
+    // The room the bar takes beside the page changes ONCE, never at each frame of its motion
+    // (each frame laid the whole page out again: the first frames came so late that the bar was
+    // folded for nine frames and then open in one, the tester's "no animation"). Opening, the bar
+    // grows over the page's left edge and the page takes its new width at the end; folding, the
+    // page takes its width at once, under the bar that still covers it, so no empty strip shows.
+    // A TV's bar always opens over the page (its room stays folded).
+    val room = if (!tv && unfolded && width >= Open - 0.5.dp) Open else Folded
     val playlists by rememberLoaded { playlists() }
     val serverMark = NeedleApp.instance.app.collectAsState().value.serverMark
     val inSettings = page == Route.Settings || page is Route.SettingsPage
@@ -140,7 +145,7 @@ fun SideBar(tab: Tab, page: Route, onTab: (Tab) -> Unit, open: (Route) -> Unit, 
     // A place in the library opens as the Library tab's page; one open already is left be.
     val library: (Route) -> Unit = { r -> if (page != r) show(Tab.Library, r) }
 
-    OverPage(tv) {
+    OverPage(room) {
     Column(
         Modifier
             .fillMaxHeight()
@@ -238,9 +243,10 @@ fun SideBar(tab: Tab, page: Route, onTab: (Tab) -> Unit, open: (Route) -> Unit, 
  * could not be reached with a remote.
  */
 @Composable
-private fun OverPage(tv: Boolean, bar: @Composable () -> Unit) {
-    if (!tv) return bar()
-    Box(Modifier.fillMaxHeight().width(Folded).wrapContentWidth(Alignment.Start, unbounded = true)) { bar() }
+private fun OverPage(room: androidx.compose.ui.unit.Dp, bar: @Composable () -> Unit) {
+    // The bar in a box of `room`: wider than it, it is drawn over the page beside it (the box
+    // sits over the page in Root.kt), and the page is laid out only when `room` changes.
+    Box(Modifier.fillMaxHeight().width(room).wrapContentWidth(Alignment.Start, unbounded = true)) { bar() }
 }
 
 /** The list's edges fade where rows go on past them, so a row cut in half looks soft (a short TV). */
