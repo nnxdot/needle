@@ -427,6 +427,11 @@ fun VersionSwitch(cover: Color, modifier: Modifier = Modifier, comesLate: Boolea
             pressed = null
         }
     }
+    // A press the core refused (DESIGN part 21: the other version has no such place at its end):
+    // the playing version goes on, so the chip and the picture's room go back at once (the core's
+    // sentence shows over the seek bar), not after the 2 s wait.
+    val refused by remember { derivedStateOf { playbackState.value?.let { it.errorKind == "source" && it.error?.contains("ends before this place") == true } == true } }
+    LaunchedEffect(refused) { if (refused && pressed != null) { pressed = null; seen = false } }
     val lit = pressed ?: isVideo
     // The picture's room follows the press at once (cleared when the press ends); the still
     // shows from a press into the video until the first live frame.

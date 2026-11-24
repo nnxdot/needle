@@ -189,10 +189,13 @@ fun TimingScreen(songId: String) {
                 FilledTonalButton(onClick = { step { later() } }, modifier = Modifier.weight(1f)) { Text("+ 0.2 s") }
                 IconButton(onClick = { step { undo() } }) { Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = "Undo") }
             }
+            // A video of a song times its song's lyrics (DESIGN part 20): on the lyrics' clock (the
+            // place moved by the core's shift), and only while that clock is known.
+            val clockKnown = playback?.lyricsTimed != false
             Button(
-                enabled = thisSong && !done,
-                // The position asked now, not the last redraw's (a fifth of a second old).
-                onClick = { step { tap(runCatching { core.playback().position }.getOrDefault(position)) } },
+                enabled = thisSong && !done && clockKnown,
+                // The place asked now, not the last redraw's (a fifth of a second old).
+                onClick = { step { tap(runCatching { core.playback().let { p -> if (p.lyricsTimed) p.position + p.lyricsShift else null } }.getOrNull() ?: return@step) } },
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
                 modifier = Modifier.fillMaxWidth().height(64.dp),
