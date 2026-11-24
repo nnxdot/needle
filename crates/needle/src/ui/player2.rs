@@ -19,6 +19,8 @@ use needle_core::{audio::Command, audio::Repeat, model::format_duration};
 
 /// The bar's height and its widest.
 pub(super) const HEIGHT: f32 = 64.;
+/// The bar's time row: the seek line, the times and the quality badge.
+const SEEK_ROW: f32 = 14.;
 /// The bar narrower than this: no volume line and no quality badge; narrower than `TINY`: no
 /// times beside the seek line either.
 const NARROW: f32 = 640.;
@@ -160,6 +162,9 @@ impl AppView {
         } else {
             hsla(0., 0., 0.97, 0.92)
         };
+        // True glass: the page under the bar blurred, the fill more see-through (a few
+        // buttons and two lines).
+        let (el, base) = super::glass::true_fill(el, base, super::glass::Holds::Few, &p);
         let fill = match self.known_now_look() {
             Some(look) => {
                 let tint = look.vivid.opacity(1.);
@@ -271,6 +276,17 @@ impl AppView {
         id: &'static str,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
+        self.quality_pill_high(id, 18., cx)
+    }
+
+    /// `quality_pill`, `high` tall (the bar's: its time row's height, so it sits on one line
+    /// with the times and keeps their clear space under it).
+    fn quality_pill_high(
+        &self,
+        id: &'static str,
+        high: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
         let p = pal(cx);
         let current = self.playback.current.as_ref().map(|i| i.track.clone());
         let (path, path_detail, exclusive) = self.signal_path(cx);
@@ -284,9 +300,9 @@ impl AppView {
             div()
                 .id(id)
                 .flex_shrink_0()
-                .h(px(18.))
+                .h(px(high))
                 .px(px(7.))
-                .rounded(px(9.))
+                .rounded(px(high / 2.))
                 .border_1()
                 .border_color(if exclusive {
                     p.accent
@@ -320,7 +336,7 @@ impl AppView {
         let p = pal(cx);
         let current = self.playback.current.as_ref().map(|i| i.track.clone());
         let badge = (!narrow)
-            .then(|| self.quality_pill("signal-path", cx))
+            .then(|| self.quality_pill_high("signal-path", SEEK_ROW, cx))
             .flatten();
         let position = if current.is_some() {
             self.playback.position
@@ -499,7 +515,7 @@ impl AppView {
                     .child(
                         div()
                             .mt(px(3.))
-                            .h(px(14.))
+                            .h(px(SEEK_ROW))
                             .flex()
                             .items_center()
                             .gap(px(8.))

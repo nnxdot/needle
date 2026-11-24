@@ -60,6 +60,9 @@ class MainActivity : ComponentActivity() {
                 NeedleRoot()
             }
         }
+        // Test builds: the frames drawn, for "Video facts" (the glass trial). After the content:
+        // asked earlier, the window made its decor with the start theme (a title bar showed).
+        if (BuildConfig.TEST_LOG) fyi.nnx.needle.video.FrameWatch.start(window)
         // Not again from Recents: a task reopened there brings back the file it was first
         // opened with, which would play it (and copy it) once more.
         if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) openFrom(intent)

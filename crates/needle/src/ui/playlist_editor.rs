@@ -1113,7 +1113,16 @@ impl AppView {
             .occlude()
             .w(px(card_w))
             .h(px(card_h))
-            .map(|el| super::glass::pane(el, 16., 24., cx.theme().popover, cx))
+            .map(|el| {
+                super::glass::pane_holding(
+                    el,
+                    16.,
+                    24.,
+                    cx.theme().popover,
+                    super::glass::Holds::Text,
+                    cx,
+                )
+            })
             .overflow_hidden()
             .flex()
             .flex_col()

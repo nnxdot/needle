@@ -66,6 +66,7 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.blur.HazeBlurStyle
 import dev.chrisbanes.haze.blur.HazeColorEffect
 import dev.chrisbanes.haze.blur.hazeBlur
+import dev.chrisbanes.haze.glass.hazeGlass
 import fyi.nnx.needle.NeedleApp
 
 /*
@@ -189,16 +190,91 @@ private fun coverBrush(cover: Color, dark: Boolean, strength: Float = 1f): Brush
     Brush.horizontalGradient(0f to cover.copy(alpha = cover.alpha * strength * if (dark) 0.42f else 0.3f), 0.8f to cover.copy(alpha = 0f))
 
 /**
+ * The true glass (GLASS-TRIAL.md, "The owner's decision"): Haze's own glass (`haze-glass`) on every
+ * glass part of the app that floats in the app's window (the dock and the small player, the
+ * player's round buttons, pill and Video chip, the bar of chosen songs, messages, the side bar and
+ * the panes). Its full look needs Android 13 (Haze draws it with RuntimeShader render effects:
+ * `isRuntimeShaderRenderEffectSupported()` is `SDK_INT >= 33`). Below it, on a TV, and where
+ * today's glass cannot blur (a phone with little memory, Android 11), the glass of before, with
+ * exactly its values. Test builds keep a switch for the owner's comparison (Settings › Appearance ›
+ * Backdrop › Glass trial; off: the glass of before); a release build has none, and it is on.
+ */
+object TrueGlass {
+    private val prefs get() = NeedleApp.instance.getSharedPreferences("player", android.content.Context.MODE_PRIVATE)
+
+    /** On by itself; only a test build can turn it off (kept on the phone). */
+    val on = kotlinx.coroutines.flow.MutableStateFlow(
+        !fyi.nnx.needle.BuildConfig.TEST_LOG || runCatching { prefs.getBoolean("glass_trial", true) }.getOrDefault(true),
+    )
+
+    fun set(value: Boolean) {
+        if (!fyi.nnx.needle.BuildConfig.TEST_LOG) return
+        on.value = value
+        runCatching { prefs.edit().putBoolean("glass_trial", value).apply() }
+    }
+
+    /** Haze's full glass renderer is there (Android 13 and newer). */
+    val full: Boolean = Build.VERSION.SDK_INT >= 33
+}
+
+/**
+ * The few kinds of glass, all set here (the one place to change the whole app's glass):
+ * - `Text`: a part with lists or much text (the dock with its small player, a message, the bar of
+ *   chosen songs, the side bar, a pane): Haze's Regular, today's blur and today's tint, as solid as
+ *   today, so its words read on any page;
+ * - `Icons`: a small part with a few icons (the pull-to-refresh circle): Regular, lighter;
+ * - `OverPicture`: a control over a cover or a video (the player's round buttons, pill and Video
+ *   chip), on the dark fade that is under it: Haze's Clear, with the player's faint tint.
+ */
+enum class GlassKind { Text, Icons, OverPicture }
+
+/** The true glass shows here: on, the full renderer, a page to sample, blur allowed, not a TV. */
+@Composable
+fun trueGlassOn(large: Boolean = false): Boolean {
+    val on by TrueGlass.on.collectAsState()
+    return on && TrueGlass.full && LocalHaze.current != null && blurAllowed(large) && !isTv()
+}
+
+/** Haze's glass style for a kind: `tint` over the captured page, `back` behind it. */
+private fun trueGlassStyle(kind: GlassKind, shape: RoundedCornerShape, tint: Color, back: Color): dev.chrisbanes.haze.glass.GlassStyle =
+    (if (kind == GlassKind.OverPicture) dev.chrisbanes.haze.glass.GlassStyle.clear else dev.chrisbanes.haze.glass.GlassStyle.regular).then {
+        shape(shape)
+        tint(tint)
+        // The page's colour behind what it captures, as the glass of before has.
+        backgroundColor(back)
+        // Parts with words: the blur of before (28 dp), so they read as before.
+        if (kind == GlassKind.Text) optics { copy(blurRadius = dev.chrisbanes.haze.glass.OpticalSizeValue.Fixed(28.dp)) }
+    }
+
+/**
  * Frosted glass (the dock, a tablet's player and side bar): the page behind it blurred and tinted
  * with the page's raised colour, with `cover`'s colour from the left when given, the edge light,
  * and a soft shadow. Where it cannot blur (see [blurAllowed]), the raised colour (or `solid`),
  * solid. The player passes its own `fill` and `solid`: a faint white over its blurred cover.
  */
 @Composable
-fun Modifier.glass(shape: Shape, cover: Color? = null, large: Boolean = false, shadow: Dp = 18.dp, solid: Color? = null, fill: Color? = null): Modifier {
+fun Modifier.glass(shape: Shape, cover: Color? = null, large: Boolean = false, shadow: Dp = 18.dp, solid: Color? = null, fill: Color? = null, kind: GlassKind? = null): Modifier {
     val scheme = MaterialTheme.colorScheme
     val dark = darkPage()
     val haze = LocalHaze.current
+    // The true glass: Haze's glass in the same shape, the same colours and the same shadow; its own
+    // rim and highlight in place of the edge light. A part over a picture passes its own `fill`.
+    if (trueGlassOn(large) && haze != null && shape is RoundedCornerShape) {
+        val glassKind = kind ?: if (fill != null) GlassKind.OverPicture else GlassKind.Text
+        val tint = fill ?: scheme.surfaceContainer.copy(
+            alpha = when (glassKind) {
+                GlassKind.Icons -> if (dark) 0.34f else 0.4f
+                else -> if (dark) 0.62f else 0.72f
+            },
+        )
+        val back = scheme.background
+        val glassStyle = remember(glassKind, tint, shape, back) { trueGlassStyle(glassKind, shape, tint, back) }
+        return this
+            .then(if (shadow > 0.dp) Modifier.shadow(shadow, shape, ambientColor = Color.Black.copy(alpha = 0.35f), spotColor = Color.Black.copy(alpha = 0.35f)) else Modifier)
+            .hazeGlass(input = HazeInput.Sources(haze), style = glassStyle)
+            .clip(shape)
+            .then(if (cover != null) Modifier.background(coverBrush(cover, dark)) else Modifier)
+    }
     val blur = haze != null && blurAllowed(large)
     // `fill`: the tint over the blur, for glass on a picture rather than a page (the player's).
     val tint = fill ?: scheme.surfaceContainer.copy(alpha = if (dark) 0.62f else 0.72f)
@@ -239,6 +315,16 @@ fun Modifier.glass(shape: Shape, cover: Color? = null, large: Boolean = false, s
 fun Modifier.coverGlass(shape: Shape, cover: Color): Modifier {
     val haze = LocalHaze.current ?: return this
     val night = Color(0xFF0F0E0D)
+    // The true glass: Regular (a pane of lists and words), the cover's deep colour as its tint,
+    // darker toward the foot, as before.
+    if (trueGlassOn(large = true) && shape is RoundedCornerShape) {
+        val glassStyle = remember(cover, shape) { trueGlassStyle(GlassKind.Text, shape, cover.copy(alpha = 0.8f), night) }
+        return this
+            .shadow(18.dp, shape, ambientColor = Color.Black.copy(alpha = 0.4f), spotColor = Color.Black.copy(alpha = 0.4f))
+            .hazeGlass(input = HazeInput.Sources(haze), style = glassStyle)
+            .clip(shape)
+            .background(Brush.verticalGradient(listOf(Color.Transparent, night.copy(alpha = 0.6f))))
+    }
     val style = remember(cover) {
         HazeBlurStyle {
             blurRadius(28.dp)
@@ -590,7 +676,7 @@ fun androidx.compose.foundation.layout.BoxScope.PullGlass(
                 scaleY = 0.7f + 0.3f * shown
             }
             .size(40.dp)
-            .glass(androidx.compose.foundation.shape.CircleShape, shadow = 8.dp),
+            .glass(androidx.compose.foundation.shape.CircleShape, shadow = 8.dp, kind = GlassKind.Icons),
         contentAlignment = androidx.compose.ui.Alignment.Center,
     ) {
         androidx.compose.foundation.Canvas(Modifier.size(20.dp)) {

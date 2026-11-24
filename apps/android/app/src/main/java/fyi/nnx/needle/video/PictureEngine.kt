@@ -668,6 +668,7 @@ class PictureEngine(
                 "First frame: last start ${ms(lastStartFirst)}, last switch ${ms(lastSwitchFirst)}",
                 "Picture requests since start: ${requests.get()} (${bytes.get() / 1024} KB)",
                 "Network changes told to the core: ${NetworkWatch.tellings} since start",
+                FrameWatch.text(fyi.nnx.needle.ui.TrueGlass.on.value && fyi.nnx.needle.ui.TrueGlass.full),
                 switchText(),
                 "Plugin calls:",
                 pluginCalls(),
