@@ -525,9 +525,52 @@ fn chunk() -> u64 {
     }
     CHUNK
 }
-/// How far a catalogue link's download may run ahead of where its song is read.
+/// How far a catalogue link's download may run ahead of where its song is read, for a song
+/// that does not play now, or with "Low data mode" on.
 fn ahead() -> u64 {
     3 * chunk()
+}
+
+/// The stream each player plays now (its key: the player's own; the stream: the song's id and
+/// its cache file, plugin folder and name). With "Low data mode" off it downloads whole at once
+/// (still in its parts, one after another with no hold): its shape is whole in the first
+/// seconds on a fast line. Everything else stays [`ahead`] of its reader, as with Low data mode
+/// on. A song that stops playing goes back to that hold after its running part.
+static PLAYING: LazyLock<Mutex<HashMap<usize, Playing>>> = LazyLock::new(Default::default);
+/// A stream that plays: the item's id, and its cache file's plugin folder and name.
+type Playing = (String, (String, String));
+
+/// Say which streamed item `player` plays now (`None`: none). Cheap when it did not change.
+pub fn set_playing(player: usize, track: Option<&Track>) {
+    let mut playing = PLAYING.lock().unwrap_or_else(|e| e.into_inner());
+    let now = track.map(|t| t.id.as_str());
+    if playing.get(&player).map(|(id, _)| id.as_str()) == now {
+        return;
+    }
+    match track.and_then(|t| Some((t.id.clone(), file_name(t).ok()?))) {
+        Some(entry) => playing.insert(player, entry),
+        None => playing.remove(&player),
+    };
+    drop(playing);
+    // A download held back may go on now.
+    for job in ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).values() {
+        job.changed.notify_all();
+    }
+}
+
+/// Whether a download is the stream of an item that plays now.
+fn plays(job: &Download) -> bool {
+    let name = job.target.file_name().and_then(|n| n.to_str());
+    let folder = job
+        .target
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|p| p.to_str());
+    PLAYING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .any(|(_, (plugin, file))| Some(file.as_str()) == name && Some(plugin.as_str()) == folder)
 }
 
 /// A catalogue source's own sentence for why a song cannot play (shown as it is), and, when
@@ -1815,8 +1858,8 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
 }
 
 /// Before a catalogue link's next part: wait while the download is [`AHEAD`] past where the
-/// song is read (unless someone waits for the whole song). A reader that jumps to a part not
-/// here yet is followed at once.
+/// song is read (unless someone waits for the whole song, or it plays now with "Low data mode"
+/// off: see [`set_playing`]). A reader that jumps to a part not here yet is followed at once.
 fn pace(job: &Download, start: &mut u64) -> Result<()> {
     let mut progress = job.lock();
     loop {
@@ -1830,7 +1873,10 @@ fn pace(job: &Download, start: &mut u64) -> Result<()> {
             *start = want;
             return Ok(());
         }
-        if progress.want_all || *start <= progress.read_to + ahead() {
+        if progress.want_all
+            || *start <= progress.read_to + ahead()
+            || (!crate::video_quality::low_data() && plays(job))
+        {
             return Ok(());
         }
         progress = job
