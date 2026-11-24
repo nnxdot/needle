@@ -352,6 +352,14 @@ struct SeekBar: View {
     /// bar it covers, and whether more is coming ("partial", "waiting").
     @State private var shape: [Float] = []
     @State private var shapeUntil: Double = 0
+    // The loading wave (DESIGN part 22): the newest part that rises, when the wave ended (it
+    // fades), whether this item's sound was seen loading, and whether a rise or a fade runs (the
+    // only times, with the wave itself, that frames are asked).
+    @State private var rise: ShapeRise?
+    @State private var waveEnded: Date?
+    @State private var streamed = false
+    @State private var animating = false
+    @State private var animation = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotionSystem
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -377,8 +385,14 @@ struct SeekBar: View {
                     if style == "shape" {
                         // The Shape style for every item (PORT-1123 A9): what is known of the
                         // shape, and the style's own quiet form (low even bars) for the rest,
-                        // never another style.
-                        WaveBars(heights: Self.shown(shape, until: shapeUntil), part: part, held: dragged != nil, lit: store.colors.accent)
+                        // never another style. While the sound loads, the wave runs over them
+                        // (DESIGN part 22); frames only while it or a rise or its fade shows.
+                        let still = reduceMotionSystem || store.app.reduceMotion
+                        let wave = waveWanted && !still
+                        TimelineView(.animation(paused: !(wave || animating))) { context in
+                            LoadingShapeBars(heights: shape, until: shapeUntil, part: part, held: dragged != nil, lit: store.colors.accent,
+                                             now: context.date, wave: wave, waveEnded: waveEnded, rise: rise, still: still)
+                        }
                     }
                 }
                 .frame(height: style != "shape" ? 24 : (dragged == nil ? 24 : 30))
@@ -424,17 +438,48 @@ struct SeekBar: View {
         .task(id: "\(store.playback?.current?.id ?? "")|\(store.choices.seekStyle)") {
             shape = []
             shapeUntil = 0
+            rise = nil
+            waveEnded = nil
+            streamed = store.playback?.soundLoading == true
             guard store.choices.seekStyle == "shape", let song = store.playback?.current, !song.onComputer else { return }
             while !Task.isCancelled {
                 let found = await Waveforms.shape(song.id, store: store)
                 guard !Task.isCancelled else { return }
+                if store.playback?.soundLoading == true { streamed = true }
                 if found.heights != shape || found.until != shapeUntil {
-                    withFade(.easeOut(duration: 0.3)) { shape = found.heights; shapeUntil = found.until }
+                    if streamed, found.until > shapeUntil, !found.heights.isEmpty {
+                        // A part came: its bars rise from the dots, one after another (220 ms
+                        // each, 400 ms in all); bars that were there stay as they are.
+                        rise = ShapeRise(from: shapeUntil, to: found.until, at: .now)
+                        shape = found.heights
+                        shapeUntil = found.until
+                        animate(for: 0.45)
+                    } else {
+                        withFade(.easeOut(duration: 0.3)) { shape = found.heights; shapeUntil = found.until }
+                    }
                 }
-                // Known, or nothing to measure (an outside player): done. A stream fills in
-                // as it loads: asked again every few seconds.
+                // Known, or nothing to measure (an outside player): done. A stream fills in as
+                // it loads: asked again every 0.5 s while its sound loads, else every few seconds.
                 if found.state == "known" || found.state == "none" { return }
-                try? await Task.sleep(for: .seconds(3))
+                try? await Task.sleep(for: .seconds(store.playback?.soundLoading == true ? 0.5 : 3))
+            }
+        }
+        // While the sound loads, the state is read every 100 ms, so the wave starts and stops
+        // within about 200 ms of the core (only for this time; the store's own reads go on).
+        .task(id: waveWanted) {
+            guard waveWanted else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(100))
+                store.tickSoon()
+            }
+        }
+        // The wave ends: it fades in about 200 ms, then nothing moves and no frame is asked.
+        .onChange(of: waveWanted) { was, now in
+            if was && !now {
+                waveEnded = .now
+                animate(for: 0.25)
+            } else if now {
+                waveEnded = nil
             }
         }
     }
@@ -496,14 +541,100 @@ extension SeekBar {
         dragged = nil
     }
 
-    /// The Shape style's bars: the known part of the shape, and low even bars for the rest (the
-    /// style's quiet waiting form).
-    static func shown(_ heights: [Float], until: Double) -> [Float] {
-        let count = 64
-        let quiet: Float = 0.12
-        guard !heights.isEmpty else { return Array(repeating: quiet, count: count) }
-        return heights.enumerated().map { i, h in
-            (Double(i) + 0.5) / Double(heights.count) <= until ? h : quiet
+    /// The wave runs: the item's sound loads now and its shape is not whole (DESIGN part 22).
+    private var waveWanted: Bool {
+        store.choices.seekStyle == "shape" && store.playback?.soundLoading == true && !store.onComputer && shapeUntil < 1
+    }
+
+    /// Frames for a rise or a fade for `seconds`, then none (the latest call counts).
+    private func animate(for seconds: Double) {
+        animation += 1
+        let mine = animation
+        animating = true
+        Task {
+            try? await Task.sleep(for: .seconds(seconds))
+            if animation == mine { animating = false }
+        }
+    }
+
+}
+
+/// A part of the shape that came while the sound loads: from where to where (0 to 1), and when.
+struct ShapeRise: Equatable {
+    let from: Double
+    let to: Double
+    let at: Date
+}
+
+/// The Shape seek bar while the sound loads (DESIGN part 22, the owner's demo): the known shape,
+/// low even dots for the rest, and over the dots a soft bell about 5 dots wide that runs from the
+/// end of the known shape to the bar's end at a steady 46 dots a second, again and again, lifting
+/// each dot to a short line and brightening it (25 % to 55 % white). The newest part's bars grow
+/// from the dots to their heights (220 ms, ease-out, one after another from the left). With Reduce
+/// motion no wave, and new bars fade in (150 ms). The played part and its colour are as before.
+struct LoadingShapeBars: View {
+    let heights: [Float]
+    let until: Double
+    /// How far the song is, 0 to 1.
+    let part: Double
+    let held: Bool
+    let lit: Color
+    let now: Date
+    let wave: Bool
+    let waveEnded: Date?
+    let rise: ShapeRise?
+    let still: Bool
+
+    private static let count = 64
+    private static let quiet: CGFloat = 0.12
+
+    var body: some View {
+        Canvas { context, size in
+            let count = Self.count
+            let step = size.width / CGFloat(count)
+            let t = now.timeIntervalSinceReferenceDate
+            // The wave's strength: whole while it runs, fading for 200 ms after it ended.
+            let strength: Double = still ? 0 : wave ? 1 : waveEnded.map { max(0, 1 - now.timeIntervalSince($0) / 0.2) } ?? 0
+            let knownBars = Double(count) * until
+            let span = (1 - until) * Double(count) + 10
+            let head = knownBars - 4 + (t * 46).truncatingRemainder(dividingBy: max(1, span))
+            let since = rise.map { now.timeIntervalSince($0.at) } ?? 99
+            for i in 0..<count {
+                let f = (Double(i) + 0.5) / Double(count)
+                let played = f <= part
+                var height = Self.quiet
+                var opacity: Double = 1
+                var white = 0.25
+                if f <= until, i < heights.count {
+                    let full = CGFloat(heights[i])
+                    var grow: Double = 1
+                    if let rise, f > rise.from, rise.to > rise.from {
+                        let local = since - (f - rise.from) / (rise.to - rise.from) * 0.18
+                        if still {
+                            opacity = min(1, max(0, since / 0.15))
+                        } else {
+                            let x = min(1, max(0, local / 0.22))
+                            grow = 1 - pow(1 - x, 3)
+                        }
+                    }
+                    height = Self.quiet + (full - Self.quiet) * CGFloat(grow)
+                } else if strength > 0 {
+                    let d = (Double(i) - head) / 2.6
+                    let lift = exp(-d * d) * strength
+                    height = Self.quiet + CGFloat(lift) * 0.2
+                    white = 0.25 + lift * 0.3
+                }
+                let h = max(3, height * size.height)
+                let rect = CGRect(x: CGFloat(i) * step + step * 0.16, y: (size.height - h) / 2, width: step * 0.68, height: h)
+                let colour: Color = played ? lit.opacity(held ? 1 : 0.9) : .white.opacity(white)
+                if opacity < 1, !played {
+                    // Reduce motion: the dot under the new bar while it fades in.
+                    let dot = max(3, Self.quiet * size.height)
+                    context.fill(Path(roundedRect: CGRect(x: rect.minX, y: (size.height - dot) / 2, width: rect.width, height: dot), cornerRadius: step * 0.34),
+                                 with: .color(.white.opacity(0.25 * (1 - opacity))))
+                }
+                context.fill(Path(roundedRect: rect, cornerRadius: step * 0.34), with: .color(colour.opacity(opacity)))
+            }
         }
     }
 }
