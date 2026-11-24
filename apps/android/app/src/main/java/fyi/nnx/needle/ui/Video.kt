@@ -317,10 +317,22 @@ fun VideoStage(shape: StageShape, modifier: Modifier = Modifier, align: Alignmen
                         texture.visibility = if (live) android.view.View.VISIBLE else android.view.View.INVISIBLE
                         // The picture's scale in its view (P6: fill or whole; else as it comes).
                         val placeNow = place
+                        val shapeNow = shape
                         val apply: (TextureView) -> Unit = { view ->
                             val vw = view.width.toFloat()
                             val vh = view.height.toFloat()
-                            if (vw > 0f && vh > 0f) view.setTransform(android.graphics.Matrix().apply { setScale(placeNow.sx, placeNow.sy); postTranslate(placeNow.tx * vw, placeNow.ty * vh) })
+                            if (vw > 0f && vh > 0f) {
+                                view.setTransform(android.graphics.Matrix().apply { setScale(placeNow.sx, placeNow.sy); postTranslate(placeNow.tx * vw, placeNow.ty * vh) })
+                                // Test builds: each placement, for the owner's phone (Video facts).
+                                if (fyi.nnx.needle.BuildConfig.TEST_LOG) {
+                                    val at = IntArray(2).also { view.getLocationOnScreen(it) }
+                                    fyi.nnx.needle.video.PictureEngine.Facts.event(
+                                        "place $shapeNow: view ${at[0]},${at[1]} ${vw.toInt()}x${vh.toInt()} alpha ${"%.2f".format(view.alpha)} ${if (view.visibility == android.view.View.VISIBLE) "visible" else "hidden"} " +
+                                            "on screen ${if (view.isShown) "yes" else "no"}, scale ${"%.2f".format(placeNow.sx)}x${"%.2f".format(placeNow.sy)} shift ${(placeNow.tx * vw).toInt()},${(placeNow.ty * vh).toInt()}, " +
+                                            "video ${shown.width}x${shown.height}, ${if (shape == StageShape.Fill && VideoUi.wholeVideo.value) "normal" else if (shape == StageShape.Fill) "filled" else shape.name.lowercase()}",
+                                    )
+                                }
+                            }
                         }
                         texture.tag = apply
                         apply(texture)
@@ -334,6 +346,9 @@ fun VideoStage(shape: StageShape, modifier: Modifier = Modifier, align: Alignmen
                     modifier = Modifier.fillMaxSize(),
                 )
                 keptHere?.let { Image(it.bitmap.asImageBitmap(), null, pictures, contentScale = ContentScale.FillBounds) }
+                if (fyi.nnx.needle.BuildConfig.TEST_LOG) LaunchedEffect(keptHere != null) {
+                    fyi.nnx.needle.video.PictureEngine.Facts.event(if (keptHere != null) "kept frame over the picture (${keptHere.bitmap.width}x${keptHere.bitmap.height})" else "no kept frame over the picture")
+                }
                 // P7: the parts read over the picture: a dark fade at the foot (strong there, gone
                 // at about the middle) and a light one at the top, under the top row. None over
                 // the middle. They go with the whole video, in the same time.

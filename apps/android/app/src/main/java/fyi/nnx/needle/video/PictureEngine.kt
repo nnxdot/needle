@@ -184,7 +184,7 @@ class PictureEngine(
                 if (this@PictureEngine.view === view && !released) dropSurface(texture) else work.post { texture.release() }
                 return false
             }
-            override fun onSurfaceTextureUpdated(texture: android.graphics.SurfaceTexture) {}
+            override fun onSurfaceTextureUpdated(texture: android.graphics.SurfaceTexture) { Facts.frameDrawn() }
         }
         view.surfaceTexture?.let(::useSurface)
     }
@@ -199,7 +199,10 @@ class PictureEngine(
             // decoder drew its NEXT frame on it (a press on Lyrics stepped a paused picture one
             // frame on, and a frame is under the still picture's 34 ms check).
             val c = VideoClock.clock
-            if (!(c.playing && !c.waiting) && player?.playbackState == Player.STATE_READY) seek(VideoClock.heard(), false)
+            if (!(c.playing && !c.waiting) && player?.playbackState == Player.STATE_READY) {
+                Facts.event("new surface while paused: seek to the sound's place ${"%.3f".format(VideoClock.heard())}")
+                seek(VideoClock.heard(), false)
+            }
         }
     }
 
@@ -246,7 +249,18 @@ class PictureEngine(
         val v = view ?: return@runCatching null
         // Playing on, the kept frame stands in only a moment: a smaller copy, which costs the
         // thread that draws less (P5). Paused, the exact frame (A3).
-        if (exact || v.width < 4) v.bitmap else v.getBitmap(v.width / 2, v.height / 2)
+        // The raw frame, never with the view's own transform in it: a phone's getBitmap may
+        // apply the transform (P6/P7's fill and shift), and the kept frame is drawn again WITH
+        // the transform over the picture, so it showed twice moved (paused, it "moved away
+        // entirely"). The transform is taken off for the copy and put back at once, in the same
+        // turn of the main thread: no frame is drawn without it.
+        val placed = v.getTransform(null)
+        v.setTransform(null)
+        try {
+            if (exact || v.width < 4) v.bitmap else v.getBitmap(v.width / 2, v.height / 2)
+        } finally {
+            v.setTransform(placed)
+        }
     }.getOrNull()
 
     /**
@@ -609,6 +623,34 @@ class PictureEngine(
         private val drifts = ArrayDeque<Pair<Long, Double>>()
 
         /**
+         * The picture's last 12 events, for the owner's phone (test builds): a panel shown or
+         * hidden, each placement (the view's bounds on the screen, its alpha and visibility, the
+         * transform, the sizes, filled or normal), paused or playing, the sound's place, and how
+         * long ago the last frame was drawn.
+         */
+        private val events = ArrayDeque<String>()
+        @Volatile private var lastFrameAt = 0L
+
+        fun frameDrawn() { lastFrameAt = SystemClock.elapsedRealtime() }
+        fun sinceFrame(): String = if (lastFrameAt == 0L) "no frame yet" else "last frame ${SystemClock.elapsedRealtime() - lastFrameAt} ms ago"
+
+        fun event(line: String) {
+            if (!BuildConfig.TEST_LOG) return
+            val c = VideoClock.clock
+            val stamp = "%.1f".format(SystemClock.elapsedRealtime() / 1000.0)
+            val state = "${if (c.playing && !c.waiting) "playing" else "paused"} at ${"%.2f".format(VideoClock.heard())}, ${sinceFrame()}"
+            synchronized(events) {
+                events.addLast("$stamp $line; $state")
+                while (events.size > 12) events.removeFirst()
+            }
+            note("event: $line; $state")
+        }
+
+        private fun eventsText(): String = synchronized(events) {
+            if (events.isEmpty()) "Picture events: none yet" else "Picture events (the last ${events.size}, newest last):\n" + events.joinToString("\n") { "  $it" }
+        }
+
+        /**
          * The last switch to the video, as only the app sees it (ms after the press; -1: not
          * seen): the picture link in the app, the engine's start, the first part's first byte,
          * the first frame. Each step counts once, within a minute of the press.
@@ -678,6 +720,7 @@ class PictureEngine(
                 "Network changes told to the core: ${NetworkWatch.tellings} since start",
                 FrameWatch.text(fyi.nnx.needle.ui.TrueGlass.on.value && fyi.nnx.needle.ui.TrueGlass.full),
                 switchText(),
+                eventsText(),
                 "Plugin calls:",
                 pluginCalls(),
             ).joinToString("\n")

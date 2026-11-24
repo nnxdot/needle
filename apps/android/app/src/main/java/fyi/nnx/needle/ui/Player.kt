@@ -987,6 +987,9 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                 ) {
                     val onTop = panel == Panel.Cover
                     val shownHere by animateFloatAsState(if (onTop) 1f else 0f, tween(if (onTop) 200 else 120), label = "picture under a panel")
+                    if (fyi.nnx.needle.BuildConfig.TEST_LOG) LaunchedEffect(panel) {
+                        fyi.nnx.needle.video.PictureEngine.Facts.event("panel ${panel.name.lowercase()}: picture ${if (onTop) "shown" else "hidden (alpha 0, kept)"}")
+                    }
                     Box(coverPlace.graphicsLayer { alpha = shownHere }) {
                         VideoStage(videoShape, align = if (videoShape == StageShape.Card) align else Alignment.TopStart, active = onTop)
                     }
