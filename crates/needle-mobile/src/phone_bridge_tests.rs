@@ -334,10 +334,10 @@ fn songs_carry_their_source_ids() {
     needle.shutdown();
 }
 
-/// A song's lyrics timed on this phone, shown on its music video of another length: moved by
-/// the shift found by sound (still timed); with no shift, plain lines.
+/// A song's lyrics timed on this phone, shown on its music video of another length: the song's
+/// lines on the song's times, an edit the song's (DESIGN part 20).
 #[test]
-fn phone_timed_lyrics_follow_the_shift_on_the_video() {
+fn phone_timed_lyrics_keep_the_songs_times_on_the_video() {
     let fake = Fake {
         id: "bridge-lyrics-test",
         wait: Duration::ZERO,
@@ -369,23 +369,22 @@ fn phone_timed_lyrics_follow_the_shift_on_the_video() {
             }],
         )
         .unwrap();
-    // No shift known: plain lines (an intro would light the wrong line).
-    let plain = needle.lyrics(video.id.clone()).unwrap().unwrap();
-    assert!(!plain.timed && plain.lines.is_empty(), "plain");
-    assert_eq!(plain.plain, "The first line");
-    // The shift found by sound: the song's place is the video's minus 10 s.
-    let ids = video.catalogue.as_mut().unwrap();
-    ids.other_shift = Some(-10.);
-    ids.shift_lengths = Some((210., 200.));
-    needle.library.upsert(&video).unwrap();
-    let timed = needle.lyrics(video.id.clone()).unwrap().unwrap();
-    assert!(timed.timed);
-    assert_eq!(timed.belongs_to, song_id);
-    assert!(
-        (timed.lines[0].time - 15.).abs() < 1e-9,
-        "{}",
-        timed.lines[0].time
-    );
+    // The song's lines on the song's times, shift known or not (DESIGN part 20: the player's
+    // `lyrics_shift` and `lyrics_timed` say how to read them on the video).
+    for shift in [None, Some(-10.)] {
+        let ids = video.catalogue.as_mut().unwrap();
+        ids.other_shift = shift;
+        ids.shift_lengths = shift.map(|_| (210., 200.));
+        needle.library.upsert(&video).unwrap();
+        let shown = needle.lyrics(video.id.clone()).unwrap().unwrap();
+        assert!(shown.timed);
+        assert_eq!(shown.belongs_to, song_id);
+        assert!(
+            (shown.lines[0].time - 5.).abs() < 1e-9,
+            "{}",
+            shown.lines[0].time
+        );
+    }
     needle.shutdown();
 }
 
