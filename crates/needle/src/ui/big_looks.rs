@@ -62,8 +62,12 @@ impl AppView {
         };
         let (i, line) = line;
         let end = lyrics.lines.get(i + 1).map_or(line.time + 6., |l| l.time);
-        let position = self.playback.position + 0.1;
-        !line.words.is_empty() && position < end && line.word_at(position, end).is_some()
+        // The lyrics' clock (DESIGN part 20); no lit word while it is not known.
+        let position = self.playback.position + self.playback.lyrics_shift + 0.1;
+        self.playback.lyrics_timed
+            && !line.words.is_empty()
+            && position < end
+            && line.word_at(position, end).is_some()
     }
 
     pub(super) fn motion_allowed(&self) -> bool {
