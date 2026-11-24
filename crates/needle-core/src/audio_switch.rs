@@ -605,6 +605,8 @@ impl Worker {
                 let _ = self.library.upsert(&row);
             }
         }
+        // For good, beside the library too (a source's video only in the queue).
+        crate::shift_map::keep(&self.library, other);
         self.queue.touch();
     }
 
@@ -1594,7 +1596,8 @@ mod tests {
     /// video plays on (its place true, nothing restarts), the state says why; then the video
     /// ends and the queue goes on as after any item. A press on "Song" 2 s before the song's end
     /// place: a switch (the song has those 2 s; only the last second is refused, where it would
-    /// end at once); the song plays them, then the queue goes on.
+    /// end at once); the song plays them, then the queue goes on (the press 1 s after a seek to
+    /// 59 s: at 60 s of the video, the song's 58 s).
     #[test]
     fn a_press_where_the_song_has_ended_does_not_switch() {
         use crate::sound_place::recording;
@@ -1604,7 +1607,7 @@ mod tests {
             .chain(song_sound.iter().copied())
             .chain(recording(20., 123))
             .collect();
-        for (n, at, switches) in [("78", 72., false), ("79", 60., true)] {
+        for (n, at, switches) in [("78", 72., false), ("79", 59., true)] {
             let (mut s, _clocked) =
                 real_time_alone(setup_with(Serve::new(told_wav(&song_sound), "audio/wav")));
             videos_sound(&s, told_wav(&video_sound));

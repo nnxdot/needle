@@ -50,6 +50,8 @@ fun PcState.asPlayback() = Playback(
     queueVersion = ((current?.id ?: "") + upNext.joinToString { it.id }).hashCode().toULong(),
     loading = false,
     error = null,
+    lyricsShift = lyricsShift,
+    lyricsTimed = lyricsTimed,
 )
 
 /** Whether the phone is showing (and working) the computer's player just now. */
