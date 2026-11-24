@@ -2284,6 +2284,7 @@ impl Worker {
                 self.save_session()?;
             }
             Command::Shutdown => {
+                crate::sources::set_playing(Arc::as_ptr(&self.state) as usize, None);
                 self.save_session()?;
                 // The play goes on after a restart when the same song resumes (one play, one
                 // scrobble): kept, not recorded yet.
@@ -3068,6 +3069,16 @@ impl Worker {
         self.watch_output();
         self.pause_cut_short();
         self.network_tick();
+        // The stream of the item that plays downloads whole (with "Low data mode" off): its
+        // shape is whole at once (see `sources::set_playing`).
+        let playing = self
+            .queue
+            .active
+            .as_ref()
+            .or(self.loading.as_ref())
+            .map(|i| &i.track)
+            .filter(|t| t.is_streamed());
+        crate::sources::set_playing(Arc::as_ptr(&self.state) as usize, playing);
         self.settle_pending_seek();
         self.note_nothing_playing();
         let elapsed = elapsed.min(0.25);

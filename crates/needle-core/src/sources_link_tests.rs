@@ -273,6 +273,79 @@ fn a_link_comes_in_bounded_parts_ahead_of_the_reader() {
     assert_eq!(job.lock().requests, 5);
 }
 
+/// The item that plays, with "Low data mode" off: its whole file comes at once, in its parts in
+/// order, with no wait for the reader; its shape (from the parts as they come) is whole before
+/// the reader has read 10 %. With Low data mode on, or for the next item (not playing): at most
+/// a few parts ahead, as before.
+#[test]
+fn the_playing_item_downloads_whole_at_once() {
+    let _quality = crate::video_quality::test_lock();
+    let data = bytes(20 * CHUNK as usize);
+    let (base, log) = serve(Serve::new(data.clone(), "audio/mp4"));
+    let links = links_for("whole-at-once-test", move |id, _| {
+        Ok(Link {
+            url: format!("{base}/{id}"),
+            ..Default::default()
+        })
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let library = crate::database::Library::open(dir.path().join("library")).unwrap();
+    let run = |id: &str, playing: bool, low_data: bool| {
+        crate::video_quality::set_low_data(&library, low_data).unwrap();
+        let track = catalogue_track("whole-at-once-test", id, "m4a");
+        const PLAYER: usize = 0x5eed;
+        crate::sources::set_playing(PLAYER, playing.then_some(&track));
+        let target = cache_path_in(dir.path(), &track).unwrap();
+        let job = download_with(&track, &target, dir.path(), &no_server, Some(&links)).unwrap();
+        assert_eq!(read_some(&job, 0, 1000), data[..1000]);
+        let started = Instant::now();
+        let mut whole_at = None;
+        while started.elapsed() < Duration::from_millis(1500) {
+            let progress = job.lock();
+            if progress.done || progress.covered_until(0) == Some(data.len() as u64) {
+                whole_at = Some(started.elapsed());
+                // The reader has read 1000 bytes of 320 KB (well under 10 %).
+                assert!(progress.read_to < data.len() as u64 / 10);
+                break;
+            }
+            drop(progress);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let received = job.lock().received;
+        job.release();
+        crate::sources::set_playing(PLAYER, None);
+        (whole_at, received)
+    };
+    // Plays, Low data mode off: whole, at once.
+    let (whole, _) = run("a", true, false);
+    assert!(whole.is_some(), "whole before the reader read on");
+    let asked: Vec<_> = log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|s| s.path.ends_with("/a"))
+        .map(|s| s.range.unwrap().0)
+        .collect();
+    assert_eq!(asked.len(), 20, "in its parts: {asked:?}");
+    assert!(
+        asked.windows(2).all(|w| w[1] == w[0] + CHUNK),
+        "in order: {asked:?}"
+    );
+    // Plays, Low data mode on: a few parts ahead only.
+    let (whole, received) = run("b", true, true);
+    assert!(
+        whole.is_none() && received <= 1000 + super::ahead() + CHUNK,
+        "{received}"
+    );
+    // The next item (not playing): a few parts ahead only.
+    let (whole, received) = run("c", false, false);
+    assert!(
+        whole.is_none() && received <= 1000 + super::ahead() + CHUNK,
+        "{received}"
+    );
+    crate::video_quality::set_low_data(&library, false).unwrap();
+}
+
 /// A server that does not send parts answers the first part with the whole file: it is read
 /// whole, in one request.
 #[test]
