@@ -11,6 +11,7 @@
 //!   the map at once (a 3.5 min pair: about 0.3 s of work once the two are read).
 //! - Low data mode on (for a song kept on the device only): it listens again every [`EVERY`] to
 //!   what was just heard.
+//!
 //! For the lyrics a first match clearly the best is enough (`Verdict::for_lyrics`: another mix of
 //! the song); such a rough place is held at the shift before it when within 0.25 s, so a line
 //! never jumps between two near shifts. Its plugin calls wait behind the listener's. When the
