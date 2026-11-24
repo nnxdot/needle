@@ -222,7 +222,7 @@ object TrueGlass {
  * - `Text`: a part with lists or much text (the dock with its small player, a message, the bar of
  *   chosen songs, the side bar, a pane): Haze's Regular, today's blur and today's tint, as solid as
  *   today, so its words read on any page;
- * - `Icons`: a small part with a few icons (the pull-to-refresh circle): Regular, lighter;
+ * - `Icons`: a small part with a few icons (the pull-to-refresh circle): Regular, its own blur;
  * - `OverPicture`: a control over a cover or a video (the player's round buttons, pill and Video
  *   chip), on the dark fade that is under it: Haze's Clear, with the player's faint tint.
  */
@@ -259,14 +259,14 @@ fun Modifier.glass(shape: Shape, cover: Color? = null, large: Boolean = false, s
     val haze = LocalHaze.current
     // The true glass: Haze's glass in the same shape, the same colours and the same shadow; its own
     // rim and highlight in place of the edge light. A part over a picture passes its own `fill`.
-    if (trueGlassOn(large) && haze != null && shape is RoundedCornerShape) {
-        val glassKind = kind ?: if (fill != null) GlassKind.OverPicture else GlassKind.Text
-        val tint = fill ?: scheme.surfaceContainer.copy(
-            alpha = when (glassKind) {
-                GlassKind.Icons -> if (dark) 0.34f else 0.4f
-                else -> if (dark) 0.62f else 0.72f
-            },
-        )
+    val glassKind = kind ?: if (fill != null) GlassKind.OverPicture else GlassKind.Text
+    // Haze's glass only on controls over a cover or a video. A part with words or icons over a
+    // page keeps the proven blur of before: Haze's glass can draw no blur at all and give no sign
+    // of it (the PC's emulator, and a tester's Galaxy Z Fold7 on Android 17, where the page's
+    // words showed sharp through the dock); the code cannot know, and words under glass must
+    // never be readable. Even an 84 % fill let them through.
+    if (glassKind == GlassKind.OverPicture && trueGlassOn(large) && haze != null && shape is RoundedCornerShape) {
+        val tint = fill ?: scheme.surfaceContainer.copy(alpha = if (dark) 0.62f else 0.72f)
         val back = scheme.background
         val glassStyle = remember(glassKind, tint, shape, back) { trueGlassStyle(glassKind, shape, tint, back) }
         return this
@@ -315,16 +315,8 @@ fun Modifier.glass(shape: Shape, cover: Color? = null, large: Boolean = false, s
 fun Modifier.coverGlass(shape: Shape, cover: Color): Modifier {
     val haze = LocalHaze.current ?: return this
     val night = Color(0xFF0F0E0D)
-    // The true glass: Regular (a pane of lists and words), the cover's deep colour as its tint,
-    // darker toward the foot, as before.
-    if (trueGlassOn(large = true) && shape is RoundedCornerShape) {
-        val glassStyle = remember(cover, shape) { trueGlassStyle(GlassKind.Text, shape, cover.copy(alpha = 0.8f), night) }
-        return this
-            .shadow(18.dp, shape, ambientColor = Color.Black.copy(alpha = 0.4f), spotColor = Color.Black.copy(alpha = 0.4f))
-            .hazeGlass(input = HazeInput.Sources(haze), style = glassStyle)
-            .clip(shape)
-            .background(Brush.verticalGradient(listOf(Color.Transparent, night.copy(alpha = 0.6f))))
-    }
+    // A pane of lyrics and lists: the proven blur of before (see Modifier.glass: Haze's glass can
+    // draw no blur, and words under glass must never be readable).
     val style = remember(cover) {
         HazeBlurStyle {
             blurRadius(28.dp)

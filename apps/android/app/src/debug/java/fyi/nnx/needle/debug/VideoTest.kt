@@ -63,6 +63,15 @@ object VideoTest {
                     Log.i(TAG, "video test: playing \"${video.title}\" (${group.videos.size} videos found)")
                     main.post { core.playCatalogueVideos(listOf(video), 0u) }
                 }
+                // Line 7 "queue <word>": that song of the search goes next in the queue (a song
+                // after a video, for the tests of the player's look).
+                lines.getOrNull(6)?.takeIf { it.startsWith("queue ") }?.removePrefix("queue ")?.let { w ->
+                    group.songs.firstOrNull { it.title.contains(w, ignoreCase = true) }?.let { s ->
+                        Thread.sleep(2000)
+                        runCatching { core.queueCatalogueSongs(listOf(s), true) }
+                        Log.i(TAG, "video test: queued next \"${s.title}\"")
+                    }
+                }
                 // The search's videos, and one more of them played when the file `video-next`
                 // names a word of its title (no new search: a second picture for a test).
                 Log.i(TAG, "video test: videos found: " + group.videos.mapIndexed { i, v -> "$i ${v.title}" }.joinToString(" | "))
@@ -93,7 +102,7 @@ object VideoTest {
                             Log.i(TAG, "video test: other_version there at ${android.os.SystemClock.elapsedRealtime()} (${android.os.SystemClock.elapsedRealtime() - started} ms after the press)")
                         }
                         if (p != null) {
-                            val what = "item=${p.current?.id ?: "NONE"} video=${p.current?.isVideo} switch=${p.switchState} loading=${p.loading} playing=${p.playing} waitingNet=${p.waitingForNetwork} error=${p.error ?: "-"}"
+                            val what = "item=${p.current?.id ?: "NONE"} video=${p.current?.isVideo} other=${p.otherVersion != null} picture=${p.picture != null} switch=${p.switchState} loading=${p.loading} playing=${p.playing} waitingNet=${p.waitingForNetwork} error=${p.error ?: "-"}"
                             if (what != seenWhat) {
                                 seenWhat = what
                                 Log.i(TAG, "watch: t=${android.os.SystemClock.elapsedRealtime() - started} ms $what at ${"%.2f".format(p.position)}")

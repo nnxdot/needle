@@ -29,6 +29,12 @@ import androidx.compose.ui.unit.dp
 /** The dock's corners. */
 val DockShape = RoundedCornerShape(26.dp)
 
+/** The tab light's gap to the dock's sides and foot (the 48 dp light in the 56 dp row: 4 dp above and below). */
+private val TabGap = 4.dp
+
+/** The tab light's corner: the dock's (26 dp) less the gap, so the two curves share their centres. */
+private val TabLightCorner = 22.dp
+
 /**
  * A phone's dock (DESIGN.md): the mini player and the tabs together, one small bar of frosted
  * glass floating over the foot of the page. Without a song, the tabs alone.
@@ -74,11 +80,15 @@ private fun DockTabs(tab: Tab, choose: (Tab) -> Unit) {
         label = "tab light",
     )
     val light = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+    // The light (and each tab's press shape) shares the dock's corner centres: it sits the same
+    // TabGap in from the dock's sides and foot (56 dp row, 48 dp light), so its corner is the
+    // dock's less that gap (26 - 4 = 22 dp). The same corner everywhere, the middle tab and the
+    // slide too: it never changes as the light moves.
     Row(
         Modifier
             .fillMaxWidth()
             .height(56.dp)
-            .padding(horizontal = 6.dp)
+            .padding(horizontal = TabGap)
             .drawBehind {
                 val w = size.width / Tab.entries.size
                 val h = 48.dp.toPx()
@@ -87,7 +97,7 @@ private fun DockTabs(tab: Tab, choose: (Tab) -> Unit) {
                     light,
                     topLeft = androidx.compose.ui.geometry.Offset(x, (size.height - h) / 2),
                     size = androidx.compose.ui.geometry.Size(w, h),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(16.dp.toPx()),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(TabLightCorner.toPx()),
                 )
             },
         verticalAlignment = Alignment.CenterVertically,
@@ -99,7 +109,7 @@ private fun DockTabs(tab: Tab, choose: (Tab) -> Unit) {
                 Modifier
                     .weight(1f)
                     .height(48.dp)
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(TabLightCorner))
                     .semantics { selected = chosen }
                     .clickable(role = Role.Tab) { choose(t) },
                 horizontalAlignment = Alignment.CenterHorizontally,

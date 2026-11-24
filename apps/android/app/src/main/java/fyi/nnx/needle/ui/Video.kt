@@ -90,6 +90,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 object VideoUi {
     /** The video the listener chose another look for (its id): the Video look comes back for the next video. */
     val optedOut = mutableStateOf<String?>(null)
+    /** The item a press on the chip left, until another item plays (then it is [reached]). */
+    var switchFrom: String? = null
+    /** The item a press on the chip reached: it keeps its chip and its "Switch" row while it plays. */
+    val reached = mutableStateOf<String?>(null)
     /** Full screen shows the playing video's picture. */
     val full = MutableStateFlow(false)
     /** Full screen was opened by the phone turning on its side (it closes when it stands up again). */
@@ -296,6 +300,11 @@ fun VideoStage(shape: StageShape, modifier: Modifier = Modifier, align: Alignmen
                 AndroidView(
                     factory = { context ->
                         val texture = TextureView(context).also { VideoShow.attach(it) }
+                        // The picture's transform again at each size of the view: a new view
+                        // (back from the lyrics, another look, the phone turned) has no size at
+                        // its first update, and set then it stayed none: the picture was
+                        // stretched to the whole player, or moved (the testers, P7).
+                        texture.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> (v.tag as? (TextureView) -> Unit)?.invoke(v as TextureView) }
                         android.widget.FrameLayout(context).apply {
                             addView(texture)
                             // The melt, in the view's own layer (a texture ignores Compose's
@@ -311,9 +320,14 @@ fun VideoStage(shape: StageShape, modifier: Modifier = Modifier, align: Alignmen
                         texture.alpha = if (live) t else 0f
                         texture.visibility = if (live) android.view.View.VISIBLE else android.view.View.INVISIBLE
                         // The picture's scale in its view (P6: fill or whole; else as it comes).
-                        val vw = texture.width.toFloat()
-                        val vh = texture.height.toFloat()
-                        texture.setTransform(android.graphics.Matrix().apply { if (vw > 0f && vh > 0f) { setScale(place.sx, place.sy); postTranslate(place.tx * vw, place.ty * vh) } })
+                        val placeNow = place
+                        val apply: (TextureView) -> Unit = { view ->
+                            val vw = view.width.toFloat()
+                            val vh = view.height.toFloat()
+                            if (vw > 0f && vh > 0f) view.setTransform(android.graphics.Matrix().apply { setScale(placeNow.sx, placeNow.sy); postTranslate(placeNow.tx * vw, placeNow.ty * vh) })
+                        }
+                        texture.tag = apply
+                        apply(texture)
                         val layer = if (melts) android.view.View.LAYER_TYPE_HARDWARE else android.view.View.LAYER_TYPE_NONE
                         if (holder.layerType != layer) holder.setLayerType(layer, null)
                         (holder.getChildAt(1) as FootMask).apply {
@@ -407,7 +421,17 @@ fun VersionSwitch(cover: Color, modifier: Modifier = Modifier, comesLate: Boolea
     val other by remember { derivedStateOf { playbackState.value?.otherVersion } }
     val state by remember { derivedStateOf { playbackState.value?.switchState ?: "none" } }
     val isVideo by remember { derivedStateOf { playbackState.value?.current?.isVideo == true } }
-    if (!VideoClock.offered() || (other == null && state == "none")) return
+    // The item a press on the chip reached keeps its chip while it plays, even when a later
+    // state has no other version for a moment (the testers: no way back from Video).
+    val reached by VideoUi.reached
+    val itemNow = playbackState.value?.current?.id
+    val hidden = !VideoClock.offered() || (other == null && state == "none" && (itemNow == null || itemNow != reached))
+    // A chip that goes while its press waits leaves the press behind it: the picture's room
+    // followed the press for good (the Look row's Cover lit while the picture showed, and a
+    // press on a look did nothing). Gone, it lets the press go.
+    DisposableEffect(Unit) { onDispose { if (VideoUi.pressedToVideo.value != null) { VideoUi.pressedToVideo.value = null; VideoUi.stillOn.value = false } } }
+    LaunchedEffect(hidden) { if (hidden && VideoUi.pressedToVideo.value != null) { VideoUi.pressedToVideo.value = null; VideoUi.stillOn.value = false } }
+    if (hidden) return
     // Test builds: when the switch first shows for the playing item (the time from the core's
     // other_version to the screen).
     val itemId = playbackState.value?.current?.id
@@ -446,6 +470,10 @@ fun VersionSwitch(cover: Color, modifier: Modifier = Modifier, comesLate: Boolea
     val busy = pressed != null && state != "blending"
     val press: (Boolean) -> Unit = { toVideo ->
         fyi.nnx.needle.video.PictureEngine.note("switch pressed: to ${if (toVideo) "video" else "song"} (state $state)")
+        // To the video: its picture is the look again (the Look row's Video), not a look chosen
+        // over it before. And the item it reaches keeps its chip (see `reached`).
+        if (toVideo) VideoUi.optedOut.value = null
+        VideoUi.switchFrom = itemNow
         if (toVideo) fyi.nnx.needle.video.PictureEngine.Facts.switchPressed()
         if (pressed != null || state != "none") {
             pressed = !lit

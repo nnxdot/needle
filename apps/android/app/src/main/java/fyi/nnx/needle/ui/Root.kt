@@ -282,15 +282,19 @@ fun NeedleRoot() {
     // Nothing playing (the computer went, or Needle came back without its song): the player is
     // shut, so Back is not spent on it, and it does not open by itself with the next song.
     LaunchedEffect(hasSong) { if (!hasSong) playerOpen = false }
-    // Held as a book, the player is always there at the right: never opened over the library.
-    LaunchedEffect(book, playerOpen) { if (book && playerOpen) playerOpen = false }
+    // `playerOpen` is one fact: the listener wants the player. A change of the fold's posture or
+    // of the screen never writes it (unfolded through the book posture, the player closed: the
+    // testers' Galaxy Z Fold7). Held as a book, the player is the fixed pane at the right whatever
+    // it holds; `playerOver` is the player as a sheet over the pages (every other layout).
+    val playerOver = playerOpen && !book
     // Back first stops choosing songs, when some are chosen.
     val choosing by Selection.songs.collectAsState()
     // What the bars at the foot hold, for their room (see footRoom).
-    val holds = listOf(hasSong, playerOpen, choosing.isNotEmpty(), wide, book)
+    val holds = listOf(hasSong, playerOver, choosing.isNotEmpty(), wide, book)
     // Not while the player covers the bar of chosen songs: Back closes the player first.
-    BackHandler(enabled = choosing.isNotEmpty() && !playerOpen) { Selection.clear() }
-    BackHandler(enabled = playerOpen) { playerOpen = false }
+    BackHandler(enabled = choosing.isNotEmpty() && !playerOver) { Selection.clear() }
+    // Held as a book, Back goes to the library's pages: the pane stays.
+    BackHandler(enabled = playerOver) { playerOpen = false }
     // The pages: Android's predictive back. The back swipe shows the page behind sliding in as the
     // finger moves (the same motion as Back, held at the swipe's place), and goes there on release;
     // let go early, it slides back. Back pressed (a remote, a key) plays it whole.
@@ -299,7 +303,7 @@ fun NeedleRoot() {
     val backScope = androidx.compose.runtime.rememberCoroutineScope()
     var swiping by remember { mutableStateOf(false) }
     LaunchedEffect(pageTarget) { if (!swiping) pageMotion.animateTo(pageTarget) }
-    androidx.activity.compose.PredictiveBackHandler(enabled = !playerOpen && choosing.isEmpty() && stack.size > 1 && !(wide && isSide(tab, stack))) { progress ->
+    androidx.activity.compose.PredictiveBackHandler(enabled = !playerOver && choosing.isEmpty() && stack.size > 1 && !(wide && isSide(tab, stack))) { progress ->
         val from = tab to stack
         val behind = tab to stack.dropLast(1)
         try {
@@ -330,7 +334,7 @@ fun NeedleRoot() {
     // app. A page opened from the page takes the focus, and so does the page under the player
     // or the guide when it closes; otherwise Android would give it to the side bar's first
     // button when what had it goes.
-    val covered = welcoming || (playerOpen && hasSong)
+    val covered = welcoming || (playerOver && hasSong)
     val keys = usingKeys()
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
     val pageFocus = remember { androidx.compose.ui.focus.FocusRequester() }
@@ -499,7 +503,7 @@ fun NeedleRoot() {
                     val shown = pane
                     Column(Modifier.align(androidx.compose.ui.Alignment.TopEnd)) {
                     AnimatedVisibility(
-                        visible = shown != null && hasSong && !playerOpen,
+                        visible = shown != null && hasSong && !playerOver,
                         // Reduce motion: a fade alone (Motion.kt).
                         enter = if (reduce) fadeIn(tween(150)) else fadeIn(tween(200)) + slideInHorizontally(tween(260)) { it / 3 },
                         exit = if (reduce) fadeOut(tween(150)) else fadeOut(tween(150)) + slideOutHorizontally(tween(200)) { it / 3 },
@@ -534,10 +538,10 @@ fun NeedleRoot() {
                         if (!typing) {
                             if (!wide) {
                                 // Held as a book, the player is at the right: the tabs alone here.
-                                Dock(tab, chooseTab, hasSong && !playerOpen && !book, { playerOpen = true }, null)
+                                Dock(tab, chooseTab, hasSong && !playerOver && !book, { playerOpen = true }, null)
                             } else {
                                 AnimatedVisibility(
-                                    visible = hasSong && !playerOpen,
+                                    visible = hasSong && !playerOver,
                                     enter = if (reduce) fadeIn(tween(150)) else fadeIn(tween(200)) + slideInVertically(tween(250)) { it / 2 },
                                     exit = fadeOut(tween(150)),
                                 ) {
@@ -608,9 +612,12 @@ fun NeedleRoot() {
                     CompositionLocalProvider(LocalAnimated provides this) {
                         Box(Modifier.focusLayer()) {
                             FullPlayer(
-                                onClose = { playerOpen = false },
-                                open = { playerOpen = false; open(it) },
-                                onThrown = { playerThrown = true; playerOpen = false },
+                                // Held as a book the player is a fixed pane: it does not close.
+                                onClose = { if (!book) playerOpen = false },
+                                open = { if (!book) playerOpen = false; open(it) },
+                                onThrown = { if (!book) { playerThrown = true; playerOpen = false } },
+                                fixed = book,
+                                onUse = { playerOpen = true },
                             )
                         }
                     }
@@ -620,7 +627,7 @@ fun NeedleRoot() {
                 SnackbarHost(
                     snackbar,
                     // Over the player, at the top: at the foot it would cover the player's buttons.
-                    if (playerOpen && hasSong) {
+                    if (playerOver && hasSong) {
                         Modifier.align(androidx.compose.ui.Alignment.TopCenter).statusBarsPadding().padding(top = 56.dp)
                     } else {
                         Modifier
@@ -640,7 +647,7 @@ fun NeedleRoot() {
                     androidx.compose.material3.SwipeToDismissBox(swipe, backgroundContent = {}) {
                         // On glass, over the page it blurs; over the player (not what the glass
                         // blurs), its solid fill.
-                        CompositionLocalProvider(LocalHaze provides if (playerOpen && hasSong) null else haze) {
+                        CompositionLocalProvider(LocalHaze provides if (playerOver && hasSong) null else haze) {
                             GlassMessage(
                                 data.visuals.message,
                                 action = data.visuals.actionLabel?.let { label -> label to { data.performAction() } },
