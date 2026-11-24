@@ -1,3 +1,4 @@
+import QuartzCore
 import SwiftUI
 
 /// The player, after Apple Music's: one capsule of glass floating over the page, with the
@@ -605,6 +606,10 @@ struct SeekBar: View {
     @State private var held: Double?
     /// The song's loud and quiet shape (the big seek bar only), once measured.
     @State private var shape: [Float] = []
+    /// How much of the shape is known (a stream's fills in as it loads; 1: whole), and when each
+    /// bar became known (for the loading wave's rise, DESIGN part 22).
+    @State private var knownUntil: Double = 1
+    @State private var rises: [Double] = []
     /// Lets go of the place held a moment after a drag ends; a new drag cancels it, so its own
     /// place is not taken back.
     @State private var release: Task<Void, Never>?
@@ -652,6 +657,8 @@ struct SeekBar: View {
         .foregroundStyle(light ? .white.opacity(0.8) : store.colors.ink3)
         .task(id: small ? nil : store.current?.id ?? store.playback?.current) {
             shape = []
+            knownUntil = 1
+            rises = []
             guard !small, let id = store.current?.id ?? store.playback?.current else { return }
             // A song with a file of its own: its shape, measured once.
             if let track = store.current, track.id == id, !track.streamed {
@@ -659,6 +666,7 @@ struct SeekBar: View {
                 if !Task.isCancelled { shape = found }
                 return
             }
+            knownUntil = 0
             // A stream (a server's, a source's): its shape fills in as it loads (the core's
             // `waveform_shape`): the known part drawn, the rest in the waiting form; "waiting"
             // the waiting form; "none" (an outside player, Apple Music) the quiet form, kept.
@@ -668,18 +676,25 @@ struct SeekBar: View {
                 guard let got, !Task.isCancelled else { return }
                 switch got.state {
                 case "known":
+                    rises = LoadingShapeSeek.rises(rises, count: got.heights.count, from: knownUntil, to: 1, now: CACurrentMediaTime())
                     shape = got.heights
+                    knownUntil = 1
                     return
                 case "partial":
                     let n = Double(max(1, got.heights.count))
-                    shape = got.heights.enumerated().map { i, h in (Double(i) + 0.5) / n <= got.knownUntil ? max(h, 0.06) : 0.14 }
+                    rises = LoadingShapeSeek.rises(rises, count: got.heights.count, from: knownUntil, to: got.knownUntil, now: CACurrentMediaTime())
+                    shape = got.heights.enumerated().map { i, h in (Double(i) + 0.5) / n <= got.knownUntil ? max(h, 0.06) : LoadingShapeSeek.dot }
+                    knownUntil = got.knownUntil
                 case "none":
                     shape = []
+                    knownUntil = 1
                     return
                 default:
                     shape = []
+                    knownUntil = 0
                 }
-                try? await Task.sleep(for: .seconds(2))
+                // While the sound downloads, about each 0.5 s (a repeat ask is cheap); else 2 s.
+                try? await Task.sleep(for: .seconds(store.playback?.soundLoading == true ? 0.5 : 2))
             }
         }
     }
@@ -717,9 +732,12 @@ struct SeekBar: View {
                         }
                         .accessibilityRepresentation { slider(position: position, duration: duration) }
                 } else if !small, !heights.isEmpty, p?.hasSong == true {
-                    WaveformSeek(heights: heights, fraction: min(position / duration, 1),
-                                 lit: lit,
-                                 dim: light ? .white.opacity(0.28) : store.colors.ink3.opacity(0.45)) { place in
+                    // The shape, with the loading wave over its dots while the sound downloads.
+                    LoadingShapeSeek(heights: heights, knownUntil: shape.isEmpty ? 0 : knownUntil,
+                                     loading: p?.soundLoading == true && (shape.isEmpty || knownUntil < 1),
+                                     rises: rises, fraction: min(position / duration, 1),
+                                     lit: lit,
+                                     dim: light ? .white.opacity(0.28) : store.colors.ink3.opacity(0.45)) { place in
                         if let place {
                             release?.cancel()
                             if held == nil { store.core.scrub(held: true) }
