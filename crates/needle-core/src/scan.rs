@@ -26,20 +26,58 @@ const COPY_START: &str = "needle-tmp-";
 /// A leftover copy this old is no write under way: it may go.
 const COPY_STALE: std::time::Duration = std::time::Duration::from_secs(600);
 
-/// The name of the temporary copy a song's new tags are written into, beside it, before it
-/// replaces the song (`replace_verified`): `needle-tmp-<uuid>.<the song's own extension>`.
-///
-/// The song's own extension: Android (12 and newer, without "All files access") lets an app
-/// make only audio files in a music folder, after its own question. No dot at the start: a
-/// dot-file is a "hidden" file to Android's media store, filed as no media, which such an app
-/// may not make there either (the Play build's test proved a plain audio name). One name on
-/// every system, so the rules below are the same and tested everywhere.
-fn copy_name(original: &Path) -> String {
-    let extension = original
-        .extension()
-        .map(|e| e.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "tmp".into());
-    format!("{COPY_START}{}.{extension}", uuid::Uuid::new_v4())
+/// The shape of the name of the temporary copy a song's new tags are written into, beside it,
+/// before it replaces the song (`replace_verified`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CopyShape {
+    /// `.needle-<uuid>.tmp`: a hidden file that is no audio to anything (a music server, a sync
+    /// tool or another player watching the same folder never lists it as a song).
+    Hidden,
+    /// `needle-tmp-<uuid>.<the song's own extension>`: Android (12 and newer, without "All
+    /// files access") lets an app make only audio files in a music folder, after its own
+    /// question. No dot at the start: a dot-file is "hidden" to Android's media store, filed as
+    /// no media, which such an app may not make there either (the Play build's test proved a
+    /// plain audio name).
+    Audio,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: the shape asked for (each shape is proved on every system), and the name used.
+    static TEST_SHAPE: std::cell::Cell<Option<CopyShape>> = const { std::cell::Cell::new(None) };
+    static LAST_COPY: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// The shape this system uses: the audio one only on Android (only its storage rule needs it);
+/// the hidden one everywhere else.
+fn copy_shape() -> CopyShape {
+    #[cfg(test)]
+    if let Some(shape) = TEST_SHAPE.get() {
+        return shape;
+    }
+    if cfg!(target_os = "android") {
+        CopyShape::Audio
+    } else {
+        CopyShape::Hidden
+    }
+}
+
+/// The name of a temporary copy of `original`, in `shape`.
+fn copy_name(original: &Path, shape: CopyShape) -> String {
+    let id = uuid::Uuid::new_v4();
+    let name = match shape {
+        CopyShape::Hidden => format!(".needle-{id}.tmp"),
+        CopyShape::Audio => {
+            let extension = original
+                .extension()
+                .map(|e| e.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "tmp".into());
+            format!("{COPY_START}{id}.{extension}")
+        }
+    };
+    #[cfg(test)]
+    LAST_COPY.with_borrow_mut(|last| last.clone_from(&name));
+    name
 }
 
 /// Whether a file name is one of Needle's own temporary copies: exactly
@@ -853,7 +891,7 @@ fn replace_verified(
     if let Some(folder) = original.parent() {
         clean_copies(folder);
     }
-    let temporary = original.with_file_name(copy_name(original));
+    let temporary = original.with_file_name(copy_name(original, copy_shape()));
     let operation = (|| -> Result<()> {
         prepare(&temporary)?;
         let identity = audio_identity(original)?;
@@ -1508,17 +1546,61 @@ mod tests {
             .collect()
     }
 
-    /// The temporary copy of a tag write: `needle-tmp-<uuid>.<the song's own extension>` (the
-    /// only kind of new file Android lets a Play build make in a music folder); only that exact
-    /// shape, and the older `.needle-<uuid>.tmp`, is Needle's own.
+    /// The temporary copy of a tag write: `.needle-<uuid>.tmp` on Windows, Mac, Linux and the
+    /// iPhone and iPad (a hidden file that is no audio to a server or a sync tool watching the
+    /// folder); `needle-tmp-<uuid>.<the song's own extension>` on Android (the only kind of new
+    /// file it lets a Play build make in a music folder). Only those exact shapes are Needle's
+    /// own, on every system. A tag write works through each shape.
     #[test]
-    fn the_copy_has_the_songs_extension_and_only_its_shape_is_ours() {
-        let name = copy_name(Path::new("/music/Album/01 Song.FLAC"));
+    fn each_copy_shape_works_and_only_its_shape_is_ours() {
+        let shape = if cfg!(target_os = "android") {
+            CopyShape::Audio
+        } else {
+            CopyShape::Hidden
+        };
+        assert_eq!(copy_shape(), shape, "this system's shape");
+        let song = Path::new("/music/Album/01 Song.FLAC");
+        let name = copy_name(song, CopyShape::Audio);
         assert!(
             name.starts_with("needle-tmp-") && name.ends_with(".FLAC"),
             "{name}"
         );
         assert!(is_needle_copy(&name));
+        let hidden = copy_name(song, CopyShape::Hidden);
+        assert!(
+            hidden.starts_with(".needle-") && hidden.ends_with(".tmp"),
+            "{hidden}"
+        );
+        assert!(is_needle_copy(&hidden));
+        // A tag write through each shape: the song is written, no copy is left.
+        let (_dir, library, tracks) = demo_library();
+        for (shape, start) in [
+            (CopyShape::Hidden, ".needle-"),
+            (CopyShape::Audio, "needle-tmp-"),
+        ] {
+            TEST_SHAPE.set(Some(shape));
+            let title = format!("Through {shape:?}");
+            write_tags(
+                &library,
+                &tracks[0].id,
+                &TagEdit {
+                    title: Some(title.clone()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            TEST_SHAPE.set(None);
+            assert!(LAST_COPY.with_borrow(|n| n.starts_with(start)), "{shape:?}");
+            assert_eq!(library.track(&tracks[0].id).unwrap().unwrap().title, title);
+            let folder = Path::new(&tracks[0].path).parent().unwrap();
+            assert!(
+                fs::read_dir(folder)
+                    .unwrap()
+                    .flatten()
+                    .all(|e| !is_needle_copy(&e.file_name().to_string_lossy())),
+                "{shape:?}: no copy left"
+            );
+        }
         let id = uuid::Uuid::new_v4();
         assert!(is_needle_copy(&format!(".needle-{id}.tmp")));
         for not_ours in [
@@ -1547,8 +1629,9 @@ mod tests {
         let old = copy(format!("needle-tmp-{}.{extension}", uuid::Uuid::new_v4()));
         let fresh = copy(format!("needle-tmp-{}.{extension}", uuid::Uuid::new_v4()));
         let older_shape = copy(format!(".needle-{}.tmp", uuid::Uuid::new_v4()));
+        let fresh_hidden = copy(format!(".needle-{}.tmp", uuid::Uuid::new_v4()));
         let lookalike = copy(format!("needle-tmp-take-2.{extension}"));
-        for path in [&old, &fresh, &older_shape, &lookalike] {
+        for path in [&old, &fresh, &older_shape, &fresh_hidden, &lookalike] {
             fs::copy(song, path).unwrap();
         }
         let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
@@ -1582,7 +1665,7 @@ mod tests {
         );
         assert!(all.iter().all(|t| !is_needle_copy(&name(t))));
         assert!(!old.exists() && !older_shape.exists(), "old leftovers go");
-        assert!(fresh.exists() && lookalike.exists());
+        assert!(fresh.exists() && fresh_hidden.exists() && lookalike.exists());
         assert!(
             !import_one(&library, &fresh).unwrap(),
             "a watched folder skips it"
@@ -1596,12 +1679,14 @@ mod tests {
         );
         // The next write in that folder: the copy grown old goes; the look-alike stays; the
         // write leaves no copy of its own.
-        fs::File::options()
-            .write(true)
-            .open(&fresh)
-            .unwrap()
-            .set_modified(long_ago)
-            .unwrap();
+        for path in [&fresh, &fresh_hidden] {
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(long_ago)
+                .unwrap();
+        }
         write_tags(
             &library,
             &tracks[0].id,
@@ -1611,7 +1696,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(!fresh.exists() && lookalike.exists());
+        assert!(!fresh.exists() && !fresh_hidden.exists() && lookalike.exists());
         let left: Vec<String> = fs::read_dir(folder)
             .unwrap()
             .flatten()
