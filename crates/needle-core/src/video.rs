@@ -63,6 +63,9 @@ pub struct VideoLinks {
     /// Every picture the source has for the video (largest first; DESIGN part 19): the core
     /// picks one (`video_quality`). Empty: one picture (`picture`), no choice.
     pub pictures: Vec<PictureLink>,
+    /// Its still (a large wide picture, 1280x720), when the source has one: shown before the
+    /// live frame in place of a list's small one. `None` when the answer leaves it out.
+    pub still: Option<String>,
 }
 
 fn text(value: &Value, key: &str) -> String {
@@ -140,11 +143,18 @@ pub fn parse_video(value: &Value) -> Result<VideoLinks> {
             .as_array()
             .map(|all| all.iter().filter_map(|p| picture_from(p, value)).collect())
             .unwrap_or_default(),
+        still: web_link(&text(value, "still")),
     };
     if links.sound.is_none() && links.picture.is_none() && links.muxed.is_none() {
         bail!("The source gave no link for this video");
     }
     Ok(links)
+}
+
+/// A link an app can load (http or https), else none: never an empty link.
+fn web_link(link: &str) -> Option<String> {
+    let link = link.trim();
+    (link.starts_with("https://") || link.starts_with("http://")).then(|| link.to_string())
 }
 
 /// Whether a queue item or library row is a music video.
@@ -209,6 +219,9 @@ pub fn shows_picture(track: &Track) -> bool {
 struct Kept {
     picture: Option<PictureLink>,
     muxed: Option<PictureLink>,
+    /// Its large still (`VideoLinks::still`), kept for the run: an answer that leaves it out
+    /// never takes it away.
+    still: Option<String>,
     /// When the app was last given a fresh link, and the network's change count then.
     fresh_at: Option<std::time::Instant>,
     fresh_epoch: u64,
@@ -253,8 +266,45 @@ pub fn keep(source: &str, id: &str, links: &VideoLinks) {
     let kept = all.entry(key).or_default();
     kept.picture = links.picture.clone();
     kept.muxed = links.muxed.clone();
+    if links.still.is_some() {
+        kept.still.clone_from(&links.still);
+    }
     drop(all);
     crate::video_quality::offer(source, id, &links.pictures);
+    // A video made later from the list it was seen in starts with the large still too.
+    if let Some(still) = &links.still {
+        crate::catalogue::better_still(source, id, still);
+    }
+}
+
+/// The large still the source gave for a video in this run (`VideoLinks::still`).
+pub fn kept_still(track: &Track) -> Option<String> {
+    let key = video_of(track)?;
+    PICTURES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .and_then(|k| k.still.clone())
+}
+
+/// The best still known for a music video, to show before its live frame: the large one its
+/// source's `video(id)` gave, else its own picture, else the one its source's lists gave. `None`
+/// for a song, or while none is known (never an empty link).
+pub fn still_of(track: &Track) -> Option<String> {
+    if !is_video(track) {
+        return None;
+    }
+    kept_still(track)
+        .or_else(|| {
+            track
+                .catalogue
+                .as_ref()
+                .and_then(|ids| web_link(&ids.picture))
+        })
+        .or_else(|| {
+            let (source, id) = video_of(track)?;
+            web_link(&crate::catalogue::seen_video(&source, &id)?.cover)
+        })
 }
 
 /// The picture link for a playing video, for the app to read (none for a song, or when the app
@@ -473,23 +523,12 @@ pub fn fill_from_song(video: &mut Track, song: &Track) {
 /// `None` while it is not known (then the app keeps what it shows until the live frame).
 pub fn other_still(track: &Track) -> Option<String> {
     let other = other_version(track)?;
-    let link = if is_video(&other) {
-        let own = other
-            .catalogue
-            .as_ref()
-            .map(|ids| ids.picture.clone())
-            .unwrap_or_default();
-        if own.is_empty() {
-            let (source, id) = video_of(&other)?;
-            crate::catalogue::seen_video(&source, &id)?.cover
-        } else {
-            own
-        }
-    } else {
-        small_cover_link(&other)?
-    };
-    let link = link.trim();
-    (link.starts_with("https://") || link.starts_with("http://")).then(|| link.to_string())
+    if is_video(&other) {
+        // The best still known (the large one of its `video(id)` answer, once it is here: the
+        // app swaps it in as this changes).
+        return still_of(&other);
+    }
+    web_link(&small_cover_link(&other)?)
 }
 
 /// The link of an item's small cover (the bar, the players, the queue, the system's media
@@ -871,6 +910,77 @@ pub fn picture_ready(track_id: &str) -> Option<bool> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// The large still of a `video(id)` answer (the owner: "the video shows a low quality
+    /// thumbnail then shows the video"): read when it is a link, else none (never an empty
+    /// link); kept for the run, never taken away by an answer that leaves it out; the best still
+    /// of the video, and its song's still for the switch; a video made from its list later starts
+    /// with it.
+    #[test]
+    fn the_large_still_of_the_answer_is_the_best() {
+        let source = crate::catalogue::ItemSource::plain("large-still-test");
+        crate::catalogue::describe_sources([source.clone()]);
+        let answer = |still: serde_json::Value| {
+            parse_video(&json!({
+                "id": "v1",
+                "picture": { "url": "https://media.example/v1.mp4" },
+                "still": still,
+            }))
+            .unwrap()
+        };
+        assert_eq!(
+            answer(json!("https://i.example/v1/maxres.jpg"))
+                .still
+                .as_deref(),
+            Some("https://i.example/v1/maxres.jpg")
+        );
+        for none in [json!(null), json!(""), json!("  "), json!("not a link")] {
+            assert_eq!(answer(none.clone()).still, None, "{none}");
+        }
+        // Seen first in a search row: the small picture.
+        let small = "https://i.example/v1/small.jpg";
+        crate::catalogue::remember(
+            &[],
+            &[crate::catalogue::CatalogueVideo {
+                source: source.clone(),
+                id: "v1".into(),
+                title: "Girls (Official Video)".into(),
+                cover: small.into(),
+                song_id: "s1".into(),
+                ..Default::default()
+            }],
+        );
+        let song = crate::catalogue::song_track(&crate::catalogue::CatalogueSong {
+            source: source.clone(),
+            id: "s1".into(),
+            title: "Girls".into(),
+            video_id: "v1".into(),
+            ..Default::default()
+        });
+        let video = crate::catalogue::video_track(
+            &crate::catalogue::seen_video("large-still-test", "v1").unwrap(),
+        );
+        assert_eq!(still_of(&video).as_deref(), Some(small));
+        assert_eq!(other_still(&song).as_deref(), Some(small));
+        assert_eq!(still_of(&song), None, "a song has no still");
+        // The answer comes (asked anyway when the video starts or gets ready).
+        let large = "https://i.example/v1/maxres.jpg";
+        keep("large-still-test", "v1", &answer(json!(large)));
+        assert_eq!(still_of(&video).as_deref(), Some(large));
+        assert_eq!(
+            other_still(&song).as_deref(),
+            Some(large),
+            "the switch's still changes"
+        );
+        // An answer with no still keeps the large one.
+        keep("large-still-test", "v1", &answer(json!(null)));
+        assert_eq!(still_of(&video).as_deref(), Some(large));
+        // A video made from the list later starts with it.
+        let again = crate::catalogue::video_track(
+            &crate::catalogue::seen_video("large-still-test", "v1").unwrap(),
+        );
+        assert_eq!(again.catalogue.as_ref().unwrap().picture, large);
+    }
 
     /// The still the app shows at once at a press (DESIGN part 17), known before the press: a
     /// song's video's wide picture as the source gave it with the pair (kept with the song), or

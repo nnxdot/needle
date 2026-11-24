@@ -512,6 +512,11 @@ pub struct Playback {
     /// `waveform_shape` again then: the new bars of the shape rise.
     #[uniffi(default = false)]
     pub sound_loading: bool,
+    /// The playing video's best still (a large wide picture, once its source gave one), to show
+    /// before its live frame when it was started directly; it changes once a better one comes:
+    /// swap it in. `None` for a song, or while none is known.
+    #[uniffi(default = None)]
+    pub still: Option<String>,
 }
 
 #[derive(Clone, Default, uniffi::Record)]
@@ -1288,6 +1293,10 @@ impl Needle {
             lyrics_shift: state.lyrics_shift,
             lyrics_timed: state.lyrics_timed,
             sound_loading: state.sound_loading,
+            still: state
+                .current
+                .as_ref()
+                .and_then(|c| needle_core::video::still_of(&c.track)),
         }
     }
 

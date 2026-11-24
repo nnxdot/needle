@@ -288,6 +288,20 @@ impl Worker {
 /// `last`: the shift of this item's last switch in this play, turned round (the best guess by
 /// far: a shift changes only at a scene's border), and whether the way back is exact (right
 /// after that switch: by the same mapping, no search).
+/// The playing video's own picture: the large still its source's `video(id)` gave, once it is
+/// here (the queue's copy and what an app reads as the item's picture; no request).
+pub(super) fn take_still(item: &mut QueueItem) -> bool {
+    let Some(still) = video::kept_still(&item.track) else {
+        return false;
+    };
+    let ids = item.track.catalogue.get_or_insert_with(Default::default);
+    if ids.picture == still {
+        return false;
+    }
+    ids.picture = still;
+    true
+}
+
 pub(super) fn switch_start(
     track: &Track,
     at: f64,
@@ -694,6 +708,7 @@ pub(super) mod tests {
             }
             Ok(VideoLinks {
                 id: id.into(),
+                still: None,
                 sound: Some(Link {
                     url: format!(
                         "{}/video-sound/{id}",

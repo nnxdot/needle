@@ -352,7 +352,12 @@ impl Worker {
     /// it (once per item in a run).
     fn fill_pairs(&mut self) {
         let library = self.library.clone();
-        let mut changed = false;
+        // The playing video's own picture: the large still once its source gave it.
+        let mut changed = self
+            .queue
+            .active
+            .as_mut()
+            .is_some_and(super::video_run::take_still);
         let filled = &mut self.rows.filled;
         let mut fill = |item: &mut QueueItem| {
             // Only an item that lacks its pair is looked for (once per item in a run).
@@ -490,6 +495,39 @@ mod tests {
         play(&mut s, catalogue::song_track(&song("48", false)));
         tick_for(&mut s, Duration::from_millis(2500));
         assert_eq!(asked_at.lock().unwrap().len(), 1, "not asked again");
+    }
+
+    /// A video started directly from a search row (its small picture): once its source's
+    /// `video(id)` answer brings the large still, the playing item's own picture is it (what an
+    /// app reads as the item's picture changes; no request of its own).
+    #[test]
+    fn the_playing_video_takes_the_large_still() {
+        let mut s = super::super::video_run::tests::setup();
+        let (_, mut video) = super::super::video_run::tests::pair_items_as("88", 30.);
+        video.track.catalogue.as_mut().unwrap().picture = "https://i.example/v88/small.jpg".into();
+        play(&mut s, video.track.clone());
+        let (source, id) = video::video_of(&video.track).unwrap();
+        let large = "https://i.example/v88/maxres.jpg";
+        video::keep(
+            &source,
+            &id,
+            &video::VideoLinks {
+                id: id.clone(),
+                picture: Some(video::PictureLink {
+                    url: "https://media.example/v88.mp4".into(),
+                    ..Default::default()
+                }),
+                still: Some(large.into()),
+                ..Default::default()
+            },
+        );
+        tick_for(&mut s, Duration::from_millis(100));
+        let playing = s.rig.worker.queue.active.clone().unwrap().track;
+        assert_eq!(playing.catalogue.unwrap().picture, large);
+        assert_eq!(
+            video::still_of(&s.rig.state().current.unwrap().track).as_deref(),
+            Some(large)
+        );
     }
 
     fn other(s: &super::super::video_run::tests::Setup) -> Option<String> {
