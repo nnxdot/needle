@@ -13,6 +13,16 @@ impl AppView {
     /// the listener chose another look for it), else the chosen one, or the cover when it
     /// cannot show (no lyrics for the Lyrics look; Reduce motion for the visualizer). The Video
     /// look never changes the setting: a song after a video has the listener's own look.
+    /// The look the listener chose (not the Video look a video stands in with): what decides
+    /// the parts round the picture, the same for a song and its video (PORT-1123 P1).
+    pub(super) fn chosen_look(&self) -> &'static str {
+        BIG_LOOKS
+            .iter()
+            .copied()
+            .find(|l| *l == self.settings.big_look)
+            .unwrap_or("cover")
+    }
+
     pub(super) fn big_look(&self) -> &'static str {
         if self.video_look() {
             return "video";

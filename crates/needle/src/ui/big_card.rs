@@ -499,14 +499,20 @@ impl AppView {
                 .into_any_element();
         };
         let track = item.track.clone();
+        // A video of a song shows its song's heart, in the same place (a video has no library
+        // row of its own).
+        let hearted = needle_core::video::is_video(&track)
+            .then(|| needle_core::video::other_version(&track))
+            .flatten()
+            .unwrap_or_else(|| track.clone());
         let favorite = self
             .tracks
             .iter()
-            .find(|t| t.id == track.id)
-            .map_or(track.rating, |t| t.rating)
+            .find(|t| t.id == hearted.id)
+            .map_or(hearted.rating, |t| t.rating)
             >= 4;
         let title = needle_core::video::shown_title(&track);
-        let id = track.id.clone();
+        let id = hearted.id.clone();
         div()
             .w(px(width))
             .flex()
@@ -592,17 +598,25 @@ impl AppView {
         side: Side,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if side == Side::Lyrics || self.big_look() == "lyrics" {
+        // The look the listener chose, not the Video look a video stands in with: a song and
+        // its video show the line, or not, alike (PORT-1123 P1).
+        if side == Side::Lyrics || self.chosen_look() == "lyrics" {
             return None;
         }
         let current = self.playback.current.as_ref()?;
         let lyrics = match &self.lyrics {
-            Some((id, Some(l))) if *id == current.track.id && !l.lines.is_empty() => l,
-            _ => return None,
+            Some((id, Some(l))) if *id == current.track.id && !l.lines.is_empty() => Some(l),
+            _ => None,
         };
-        let line = self
-            .lyric_line
-            .and_then(|i| lyrics.lines.get(i))
+        // A song with a video (or a video of a song) keeps the line's room when one of the two
+        // has no lyrics: a faint note there, so the switch moves nothing.
+        let paired = needle_core::video::other_version(&current.track).is_some();
+        if lyrics.is_none() && !paired {
+            return None;
+        }
+        let quiet = lyrics.is_none();
+        let line = lyrics
+            .and_then(|lyrics| self.lyric_line.and_then(|i| lyrics.lines.get(i)))
             .map(|l| l.text.trim().to_string())
             .filter(|t| !t.is_empty())
             .unwrap_or_else(|| "♪".into());
@@ -626,7 +640,7 @@ impl AppView {
                         .truncate()
                         .text_size(px(15.))
                         .font_weight(FontWeight::BOLD)
-                        .text_color(pal(cx).ink)
+                        .text_color(if quiet { pal(cx).ink_3 } else { pal(cx).ink })
                         .child(line),
                     ("big-lyric", serial),
                     220,
