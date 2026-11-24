@@ -208,10 +208,28 @@ final class Store {
     @ObservationIgnored let nowPlaying = NowPlaying()
     @ObservationIgnored private let metered = NWPathMonitor()
 
+    /// A test copy of the app (its bundle id ends in ".test", e.g. "Needle Test.app"): a library
+    /// folder of its own beside the real one's, named by the bundle id, so it shares no library,
+    /// settings or sign-ins with the real Needle. On its first start the folder gets an empty
+    /// `secrets.json`, so its secrets stay in that file and the Keychain (the real app's sign-ins)
+    /// is never read. Nil for the real app.
+    private static func testCopyFolder() -> String? {
+        guard let id = Bundle.main.bundleIdentifier, id.hasSuffix(".test") else { return nil }
+        let real = URL(fileURLWithPath: defaultDataDirectory())
+        let own = real.deletingLastPathComponent().appendingPathComponent(id)
+        let secrets = own.appendingPathComponent("secrets.json")
+        try? FileManager.default.createDirectory(at: own, withIntermediateDirectories: true)
+        if !FileManager.default.fileExists(atPath: secrets.path) {
+            try? Data("{}".utf8).write(to: secrets)
+        }
+        return own.path
+    }
+
     init() {
         // `--data-dir <folder>` opens another library, as on the desktop (for tests).
         let arguments = CommandLine.arguments
         let folder = arguments.firstIndex(of: "--data-dir").flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
+            ?? Self.testCopyFolder()
             ?? defaultDataDirectory()
         do {
             core = try Needle(dataDir: folder)
