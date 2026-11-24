@@ -41,6 +41,10 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.lifecycle.compose.currentStateAsState
 import androidx.compose.ui.draw.drawBehind
@@ -247,6 +251,18 @@ fun Modifier.sharedCover(key: String): Modifier = composed {
     if (!moving) return@composed this
     val scope = LocalSharedScope.current
     val clip = LocalCoverClip.current
+    // A page's cover does not fly (2026-11-24, the testers and the owner: an album's cover jumped
+    // to its place and stayed drawn over everything, over the Up next pane too, unlike a
+    // community playlist's, which never flew): it is at its place at once, as the playlist's.
+    if (clip != null) return@composed this
+    // No flight while the window changes size (a turn, a fold, a resize, the keyboard): the
+    // layout changes under it (and Compose's lookahead can then fail, crash A of 2.0.7).
+    if (android.os.SystemClock.uptimeMillis() - RootSize.changedAt.longValue < 400) return@composed this
+    // A flight lasts at most 1 s, whatever its transition does: a cover cannot be left in the
+    // top layer at a place between its two ends (the player's cover small at the top).
+    var over by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { kotlinx.coroutines.delay(1000); over = true }
+    if (over) return@composed this
     with(shared) {
         if (clip != null) {
             // A page's cover lands with its page (300 ms, as the slide in Root.kt): a spring went
@@ -300,6 +316,12 @@ class CoverClip : SharedTransitionScope.OverlayClip {
         }
         return androidx.compose.ui.graphics.Path.combine(androidx.compose.ui.graphics.PathOperation.Difference, room, under)
     }
+}
+
+/** When the window's root last changed size (uptime ms): no cover flies for 400 ms after. */
+object RootSize {
+    val changedAt = androidx.compose.runtime.mutableLongStateOf(0L)
+    fun changed() { changedAt.longValue = android.os.SystemClock.uptimeMillis() }
 }
 
 /** Given inside the pages (Root.kt): their covers fly clipped to it, and with their page. */

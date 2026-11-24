@@ -370,7 +370,10 @@ fun NeedleRoot() {
                 Modifier
                     .fillMaxSize()
                     .onGloballyPositioned { coverClip.layout = it }
-                    .onSizeChanged { window = with(density) { androidx.compose.ui.unit.DpSize(it.width.toDp(), it.height.toDp()) } }
+                    .onSizeChanged {
+                        window = with(density) { androidx.compose.ui.unit.DpSize(it.width.toDp(), it.height.toDp()) }
+                        RootSize.changed()
+                    }
                     .onPreviewKeyEvent { lastKey = android.os.SystemClock.uptimeMillis(); false }
                     // A remote's up or down held goes faster the longer it is held (a long
                     // playlist), as only what nothing below used for itself (a slider's arrows).
