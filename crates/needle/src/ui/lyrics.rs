@@ -115,9 +115,44 @@ impl AppView {
 
     /// Find lyrics and any missing cover for `track`, in the background.
     pub(super) fn lookup_media(&mut self, track: &Track) {
-        self.lyrics = None;
-        self.lyrics_owner.clear();
-        self.lyric_line = None;
+        #[cfg(debug_assertions)]
+        {
+            let had = self.lyrics.as_ref().is_some_and(|(_, l)| l.is_some());
+            let id = track.id.clone();
+            super::e2e::note_lyrics(|| format!("lookup {id} (lyrics shown before: {had})"));
+        }
+        // A switch between a song and its video: the lyrics shown stay (a video shows its
+        // song's), with the line where it is; the lookup below only confirms them.
+        let pair = self.lyrics.as_ref().is_some_and(|(id, lyrics)| {
+            lyrics.is_some()
+                && needle_core::video::other_version(track).is_some_and(|other| other.id == *id)
+        });
+        // Lyrics kept on this device (the listener's own, a file beside the song) show in the
+        // item's first frame, not after the lookup thread.
+        match kept_lyrics(&self.library, track) {
+            Some((lyrics, owner)) => {
+                let same = pair
+                    && self
+                        .lyrics
+                        .as_ref()
+                        .is_some_and(|(_, shown)| shown.as_ref() == Some(&lyrics));
+                self.lyrics = Some((track.id.clone(), Some(lyrics)));
+                self.lyrics_owner = owner;
+                if !same {
+                    self.lyric_line = None;
+                }
+            }
+            None if pair => {
+                if let Some((id, _)) = self.lyrics.as_mut() {
+                    *id = track.id.clone();
+                }
+            }
+            None => {
+                self.lyrics = None;
+                self.lyrics_owner.clear();
+                self.lyric_line = None;
+            }
+        }
         let library = self.library.clone();
         let sender = self.sender.clone();
         let online = self.settings.online_media;
@@ -208,6 +243,25 @@ impl AppView {
         self.photo_loader.now(names);
     }
 
+    /// The place that lights lyrics, a little ahead so a line lights as it is heard (the next
+    /// frame and the next look come after it): the heard place where the app follows the
+    /// core's clock (Windows with videos), else the core's place (up to a poll old).
+    pub(super) fn lyrics_place(&self) -> f64 {
+        match super::video_ui::heard_now() {
+            // Never far from the core's place (a clock not started yet, for a new item).
+            Some(heard) if (heard - self.playback.position).abs() < 1. => heard + 0.03,
+            _ => self.playback.position + 0.06,
+        }
+    }
+
+    /// Where the sound is now, as heard where the app follows the core's clock, else the
+    /// core's place: a tap of "Time the lyrics" is stamped there.
+    pub(super) fn heard_place(&self) -> f64 {
+        super::video_ui::heard_now()
+            .filter(|heard| (heard - self.playback.position).abs() < 1.)
+            .unwrap_or(self.playback.position)
+    }
+
     /// Keep the sung line in view as playback moves (the lyrics' clock: `lyric_line_at`).
     pub(super) fn follow_lyrics(&mut self) {
         let Some((id, Some(lyrics))) = &self.lyrics else {
@@ -225,11 +279,29 @@ impl AppView {
         // line while that shift is not known.
         let line = lyric_line_at(
             lyrics,
-            self.playback.position,
+            self.lyrics_place(),
             self.playback.lyrics_shift,
             self.playback.lyrics_timed,
         );
         if line != self.lyric_line {
+            // The old line fades back as the new one comes up (a change of timed too).
+            self.lyric_fade = Some((self.lyric_line, std::time::Instant::now()));
+            #[cfg(debug_assertions)]
+            if let Some(i) = line {
+                let time = lyrics.lines[i].time;
+                let (position, shift) = (self.playback.position, self.playback.lyrics_shift);
+                let heard = super::video_ui::heard_now();
+                super::e2e::note_lyrics(|| {
+                    format!(
+                        "line {i} at {time:.3}: position {position:.3} shift {shift:.3} heard {} -> {}",
+                        heard.map_or("-".into(), |h| format!("{h:.3}")),
+                        heard.map_or("-".into(), |h| format!(
+                            "{:+.0} ms against the heard place",
+                            (h + shift - time) * 1000.
+                        ))
+                    )
+                });
+            }
             self.lyric_line = line;
             // Scrolled by hand a moment ago: the lyrics stay where they were put.
             let follow = line.is_some() && self.lyrics_hand.is_none();
@@ -261,6 +333,13 @@ impl AppView {
         }
         if self.lyrics_hand.is_some() {
             self.lyric_glide = false;
+        }
+        if (big_shown || side_shown)
+            && self
+                .lyric_fade
+                .is_some_and(|(_, at)| at.elapsed() < LINE_FADE)
+        {
+            window.request_animation_frame();
         }
         if !self.lyric_glide {
             MAIN_GLIDE.with(|g| g.set(None));
@@ -307,6 +386,9 @@ impl AppView {
             MINI_GLIDE.with(|g| g.set(None));
         }
         self.mini_lyric_glide
+            || self
+                .lyric_fade
+                .is_some_and(|(_, at)| at.elapsed() < LINE_FADE)
     }
 
     /// Lyrics for the big player, the side panel, the mini player (which keeps its own scroll
@@ -369,8 +451,12 @@ impl AppView {
                 .into_any_element();
             }
             if loading {
+                #[cfg(debug_assertions)]
+                super::e2e::note_lyrics(|| "drawn: Looking for lyrics…".into());
                 return message("Looking for lyrics…", "", cx).into_any_element();
             }
+            #[cfg(debug_assertions)]
+            super::e2e::note_lyrics(|| "drawn: No lyrics for this song".into());
             return message(
                 "No lyrics for this song",
                 if self.settings.online_media {
@@ -458,7 +544,39 @@ impl AppView {
         } else {
             let active = self.lyric_line;
             // The lyrics' clock, for the lit word (DESIGN part 20).
-            let position = self.playback.position + self.playback.lyrics_shift + 0.1;
+            let position = self.lyrics_place() + self.playback.lyrics_shift;
+            // A line change: the old line's strength gives way to the new one's (200 ms).
+            let fade = self
+                .lyric_fade
+                .filter(|(_, at)| at.elapsed() < LINE_FADE)
+                .map(|(from, at)| {
+                    (
+                        from,
+                        motion::ease_out(at.elapsed().as_secs_f32() / LINE_FADE.as_secs_f32()),
+                    )
+                });
+            let strength = |state: u8| match state {
+                0 => 1.,
+                1 => {
+                    if p.dark {
+                        0.28
+                    } else {
+                        0.4
+                    }
+                }
+                _ => {
+                    if p.dark {
+                        0.45
+                    } else {
+                        0.58
+                    }
+                }
+            };
+            let state_of = |line: Option<usize>, i: usize| match line {
+                Some(a) if a == i => 0u8,
+                Some(a) if i < a => 1,
+                _ => 2,
+            };
             let translated: Option<Vec<String>> = self
                 .translation
                 .as_ref()
@@ -488,12 +606,14 @@ impl AppView {
                             _ => FontWeight::MEDIUM,
                         })
                         .cursor_pointer()
-                        .text_color(match state {
-                            0 => p.ink,
-                            // Light backgrounds need darker faded lines to stay legible.
-                            1 => p.ink.opacity(if p.dark { 0.28 } else { 0.4 }),
-                            _ => p.ink.opacity(if p.dark { 0.45 } else { 0.58 }),
-                        })
+                        // Light backgrounds need darker faded lines to stay legible (`strength`).
+                        .text_color(p.ink.opacity(match fade {
+                            Some((from, t)) if motion::enabled(cx) => {
+                                let was = strength(state_of(from, i));
+                                was + (strength(state) - was) * t
+                            }
+                            _ => strength(state),
+                        }))
                         .hover(|s| s.text_color(p.ink.opacity(0.8)));
                     // Karaoke: in the sung line, words light up as they are sung.
                     let end = lyrics.lines.get(i + 1).map_or(line.time + 6., |l| l.time);
@@ -557,6 +677,9 @@ impl AppView {
                         // To the line's place on the lyrics' clock (a video: moved back by the
                         // shift, DESIGN part 20).
                         cx.listener(move |this, _, _, _| {
+                            // The list stays where the listener clicked (as after a scroll by
+                            // hand), then follows the singer again.
+                            this.lyrics_hand = Some(std::time::Instant::now());
                             this.player.send(Command::SeekLyrics(time))
                         }),
                     );
@@ -788,18 +911,35 @@ fn glide(scroll: &ScrollHandle, line: Option<usize>, dt: f32, cx: &App) -> Glide
     if done { Glide::Done } else { Glide::Moving }
 }
 
-/// The sung line on the lyrics' clock (DESIGN part 20): `position` moved by `shift` (a video's
-/// place on its song's clock; 0 for a song), a little early so the line lights as it starts.
-/// None while the shift is not known (`timed` false): the lyrics show as plain text.
+/// The sung line on the lyrics' clock (DESIGN part 20): `place` (the place that lights lyrics,
+/// already a little ahead: `lyrics_place`) moved by `shift` (a video's place on its song's
+/// clock; 0 for a song). None while the shift is not known (`timed` false): plain text.
 pub(super) fn lyric_line_at(
     lyrics: &needle_core::media::Lyrics,
-    position: f64,
+    place: f64,
     shift: f64,
     timed: bool,
 ) -> Option<usize> {
-    timed
-        .then(|| lyrics.line_at(position + shift + 0.15))
-        .flatten()
+    timed.then(|| lyrics.line_at(place + shift)).flatten()
+}
+
+/// How long a line change fades.
+const LINE_FADE: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Lyrics kept on this device for `track` (the listener's own, a file beside the song; a
+/// video's, its song's), read at once, and whose they are. Nothing that waits for the network.
+fn kept_lyrics(
+    library: &needle_core::database::Library,
+    track: &Track,
+) -> Option<(needle_core::media::Lyrics, String)> {
+    let song = if needle_core::video::is_video(track) {
+        needle_core::video::song_of(library, track)?
+    } else {
+        track.clone()
+    };
+    media::own_lyrics(library, &song.id)
+        .or_else(|| media::local_lyrics(&song))
+        .map(|lyrics| (lyrics, song.id))
 }
 
 #[cfg(test)]

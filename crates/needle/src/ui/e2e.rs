@@ -103,6 +103,21 @@ impl AppView {
         let switch = std::env::var("NEEDLE_E2E_SWITCH").ok();
         let pages = std::env::var_os("NEEDLE_E2E_PAGES").is_some();
         let places = std::env::var("NEEDLE_E2E_PLACES").ok();
+        let lyrics = std::env::var("NEEDLE_E2E_LYRICS").ok();
+        if lyrics.is_some() || places.is_some() {
+            let dir = self.library.directory.clone();
+            cx.spawn_in(window, async move |view, cx| {
+                sleep(cx, 4.).await;
+                if let Some(what) = lyrics {
+                    lyrics_run(&view, cx, &dir, &what).await;
+                } else if let Some(what) = places {
+                    places_run(&view, cx, &dir, &what).await;
+                }
+                log(&dir, "END");
+            })
+            .detach();
+            return;
+        }
         if link.is_none()
             && !replay
             && video.is_none()
@@ -159,6 +174,85 @@ pub fn note_big_place(name: &'static str, bounds: gpui::Bounds<gpui::Pixels>) {
             f32::from(bounds.size.height),
         ],
     );
+}
+
+/// What the lyrics did, while `NEEDLE_E2E_LYRICS` runs (test builds): each line with the ms
+/// since the run began.
+pub static LYRIC_LOG: std::sync::Mutex<Option<(Instant, Vec<String>)>> =
+    std::sync::Mutex::new(None);
+
+pub fn note_lyrics(line: impl FnOnce() -> String) {
+    if let Some((began, lines)) = LYRIC_LOG.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        lines.push(format!("{:>6} ms {}", began.elapsed().as_millis(), line()));
+    }
+}
+
+fn lyric_lines() -> Vec<String> {
+    LYRIC_LOG
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+        .map(|(_, lines)| std::mem::take(lines))
+        .unwrap_or_default()
+}
+
+/// The lyrics' feel (`NEEDLE_E2E_LYRICS` = "source/words" of a video whose song has timed
+/// lyrics): a library album with timed lyrics plays in the big player with the Lyrics pane
+/// (when each lookup ends, each line lights against the heard place); then the video plays,
+/// and Video -> Song -> Video (what the lyrics do at each switch).
+async fn lyrics_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::Path, what: &str) {
+    *LYRIC_LOG.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), vec![]));
+    let _ = view.update(cx, |v, cx| {
+        v.big = true;
+        v.big_side = super::now_playing::Side::Lyrics;
+        v.play_rule("album = \"Harbor Lights\"".into(), "From Albums".into());
+        cx.notify();
+    });
+    sleep(cx, 26.).await;
+    for line in lyric_lines() {
+        log(dir, format!("LYRICS {line}"));
+    }
+    if let Some((source, words)) = what.split_once('/') {
+        let (source, words) = (source.to_string(), words.to_string());
+        let Ok(host) = view.update(cx, |v, _| v.plugins.clone()) else {
+            return;
+        };
+        let found = cx
+            .background_executor()
+            .spawn(async move {
+                catalogue::source(&host, &source)
+                    .and_then(|s| s.search(&words, &[catalogue::Kind::Video], 0).ok())
+                    .map(|r| r.videos)
+                    .unwrap_or_default()
+            })
+            .await;
+        if let Some(first) = found.first().cloned() {
+            log(dir, "LYRICS -- the video");
+            let _ = view.update(cx, |v, cx| {
+                v.play_videos(std::slice::from_ref(&first), 0, "From the test");
+                cx.notify();
+            });
+            sleep(cx, 8.).await;
+            for line in lyric_lines() {
+                log(dir, format!("LYRICS {line}"));
+            }
+            for (to_video, name) in [(false, "song"), (true, "video")] {
+                log(dir, format!("LYRICS -- switch to the {name}"));
+                let _ = view.update(cx, |v, cx| {
+                    v.press_switch(to_video);
+                    cx.notify();
+                });
+                sleep(cx, 8.).await;
+                for line in lyric_lines() {
+                    log(dir, format!("LYRICS {line}"));
+                }
+            }
+        } else {
+            log(dir, "LYRICS: no video found");
+        }
+    }
+    *LYRIC_LOG.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let _ = cx.update(|_, cx| cx.quit());
 }
 
 /// The card video's size and its room when it was last drawn (test builds): width, height,

@@ -141,7 +141,7 @@ impl AppView {
         // The lyrics' clock (DESIGN part 20): a video's place moved to its song's; nothing
         // while that shift is not known.
         (current.track.id == timing.track.id && self.playback.lyrics_timed)
-            .then_some(self.playback.position + self.playback.lyrics_shift)
+            .then_some(self.heard_place() + self.playback.lyrics_shift)
     }
 
     fn timing_tap(&mut self, cx: &mut Context<Self>) {

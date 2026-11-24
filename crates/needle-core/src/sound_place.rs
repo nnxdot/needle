@@ -180,6 +180,28 @@ pub enum Verdict {
     },
 }
 
+/// For the lyrics' clock (DESIGN part 20): a first match clearly the best is enough (lyrics
+/// bear a few tenths of a second), also when the fine step fails (the video's sound is another
+/// mix of the song): its score at least this, and [`MARGIN`] above the best other place. From
+/// the owner's log: 0.91 against 0.67 passes; 0.32 against 0.28 does not.
+pub const LYRICS_FLOOR: f64 = 0.8;
+
+impl Verdict {
+    /// The shift for the lyrics' clock (see [`LYRICS_FLOOR`]); the switch takes `Found` only.
+    pub fn for_lyrics(&self) -> Option<f64> {
+        match *self {
+            Verdict::Found { shift, .. } => Some(shift),
+            Verdict::NotSure {
+                score,
+                second,
+                shift,
+                ..
+            } if score >= LYRICS_FLOOR && score - second >= MARGIN => Some(shift),
+            _ => None,
+        }
+    }
+}
+
 /// The loudness summary: the log of the mean level of each 10 ms.
 fn summary(samples: &[f32]) -> Vec<f32> {
     samples

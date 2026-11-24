@@ -63,7 +63,7 @@ impl AppView {
         let (i, line) = line;
         let end = lyrics.lines.get(i + 1).map_or(line.time + 6., |l| l.time);
         // The lyrics' clock (DESIGN part 20); no lit word while it is not known.
-        let position = self.playback.position + self.playback.lyrics_shift + 0.1;
+        let position = self.lyrics_place() + self.playback.lyrics_shift;
         self.playback.lyrics_timed
             && !line.words.is_empty()
             && position < end

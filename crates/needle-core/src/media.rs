@@ -287,9 +287,50 @@ pub fn own_lyrics(library: &Library, song_id: &str) -> Option<Lyrics> {
     Lyrics::from_text(&text, LyricsSource::Own)
 }
 
+/// Lyrics shown a moment ago, by the library and whose they are, for at most [`SHOWN_FOR`].
+type Shown = std::collections::VecDeque<(std::time::Instant, PathBuf, String, Lyrics)>;
+static SHOWN: std::sync::Mutex<Shown> = std::sync::Mutex::new(Shown::new());
+/// How long lyrics shown stay at hand, and how many items' lyrics.
+const SHOWN_FOR: std::time::Duration = std::time::Duration::from_secs(600);
+const SHOWN_MOST: usize = 8;
+
+fn shown_before(library: &Library, owner: &str) -> Option<Lyrics> {
+    let shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    shown
+        .iter()
+        .rev()
+        .find(|(at, dir, id, _)| {
+            id == owner && *dir == library.directory && at.elapsed() < SHOWN_FOR
+        })
+        .map(|(.., lyrics)| lyrics.clone())
+}
+
+fn note_shown(library: &Library, owner: &str, lyrics: &Lyrics) {
+    let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    shown.retain(|(_, dir, id, _)| !(id == owner && *dir == library.directory));
+    if shown.len() >= SHOWN_MOST {
+        shown.pop_front();
+    }
+    shown.push_back((
+        std::time::Instant::now(),
+        library.directory.clone(),
+        owner.to_string(),
+        lyrics.clone(),
+    ));
+}
+
+/// The lyrics of `song_id` changed (the listener's own, a file beside it): not at hand.
+fn forget_shown(library: &Library, song_id: &str) {
+    SHOWN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|(_, dir, id, _)| !(id == song_id && *dir == library.directory));
+}
+
 /// Save the listener's own lyrics for a song as text (plain lines, or LRC with times). Empty
 /// text forgets them.
 pub fn save_lyrics_text(library: &Library, song_id: &str, text: &str) -> Result<()> {
+    forget_shown(library, song_id);
     if text.trim().is_empty() {
         return delete_own_lyrics(library, song_id);
     }
@@ -308,6 +349,7 @@ pub fn save_lyrics_timed(library: &Library, song_id: &str, lines: &[LyricLine]) 
 
 /// Forget the listener's own lyrics for a song (a file's own lyrics stay as they are).
 pub fn delete_own_lyrics(library: &Library, song_id: &str) -> Result<()> {
+    forget_shown(library, song_id);
     library.delete_json(&own_key(song_id))
 }
 
@@ -320,6 +362,10 @@ pub fn save_lrc(track: &Track, lines: &[LyricLine]) -> Result<PathBuf> {
     }
     let path = Path::new(track.file_path()).with_extension("lrc");
     std::fs::write(&path, to_lrc(lines))?;
+    SHOWN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|(_, _, id, _)| *id != track.id);
     Ok(path)
 }
 
@@ -419,11 +465,31 @@ pub fn shown_lyrics(
     online: bool,
     plugins: Option<&crate::plugins::PluginHost>,
 ) -> Result<Option<(Lyrics, String)>> {
+    // Whose they would be: a video with a known song shows the song's.
+    let owner = if crate::video::is_video(track) {
+        crate::video::song_of(library, track).map(|song| song.id)
+    } else {
+        Some(track.id.clone())
+    };
+    // Shown a moment ago (the song before a switch to its video, or the other way): the same
+    // lyrics at once, with no lookup and no moment with none.
+    if let Some(owner) = &owner
+        && let Some(lyrics) = shown_before(library, owner)
+    {
+        return Ok(Some((lyrics, owner.clone())));
+    }
     let found = if crate::video::is_video(track) {
         video_lyrics(library, track, online, plugins)?
     } else {
         find_lyrics(library, track, online, plugins)?.map(|l| (l, track.id.clone()))
     };
+    // At hand for a switch: what an app was shown (an answer asked ahead, with no lyrics
+    // plugins, is not: it never hides a plugin's timed lyrics).
+    if let Some((lyrics, owner)) = &found
+        && crate::plugin_calls::why_now() != crate::plugin_calls::Why::Ahead
+    {
+        note_shown(library, owner, lyrics);
+    }
     // What was shown can be searched for (Search › In the lyrics).
     if let Some((lyrics, _)) = &found {
         let _ = library.keep_lyrics(track, Some(lyrics));
@@ -671,25 +737,56 @@ fn lrclib_from(library: &Library, track: &Track, base: &str, keep: bool) -> Resu
             track.title
         ));
     }
+    // A length not known (a source's item that did not say): never `duration=0` (LRCLIB
+    // refuses it, 400): its search by title and artist, the first answer that is this song
+    // (timed ones first).
+    let known_length = track.duration >= 1.;
     let duration = format!("{:.0}", track.duration);
-    let response = client()?
-        .get(format!("{base}/api/get"))
-        .query(&[
+    let request = if known_length {
+        client()?.get(format!("{base}/api/get")).query(&[
             ("artist_name", track.artist.as_str()),
             ("track_name", track.title.as_str()),
             ("album_name", track.album.as_str()),
             ("duration", duration.as_str()),
         ])
-        .send()?;
-    let found = if response.status() == reqwest::StatusCode::NOT_FOUND {
+    } else {
+        client()?.get(format!("{base}/api/search")).query(&[
+            ("artist_name", track.artist.as_str()),
+            ("track_name", track.title.as_str()),
+        ])
+    };
+    let response = request.send()?;
+    // Not found, or refused for what was asked (a 4xx): no lyrics there; kept as a miss, so
+    // it is not asked again and again.
+    let found = if response.status().is_client_error() {
+        if response.status() != reqwest::StatusCode::NOT_FOUND {
+            crate::logfile::warn(format!(
+                "LRCLIB refused the lookup of {} ({}): kept as no lyrics",
+                track.title,
+                response.status()
+            ));
+        }
         None
     } else {
         let value = response.error_for_status()?.json::<Value>()?;
-        // LRCLIB's `get` looks the song up by its names: what it gives must be that song.
-        if lrclib_fits(&value, track) {
-            lrclib_parse(&value)
+        if known_length {
+            // LRCLIB's `get` looks the song up by its names: what it gives must be that song.
+            if lrclib_fits(&value, track) {
+                lrclib_parse(&value)
+            } else {
+                None
+            }
         } else {
-            None
+            let answers = value.as_array().cloned().unwrap_or_default();
+            let fitting = || answers.iter().filter(|a| lrclib_fits(a, track));
+            fitting()
+                .find(|a| {
+                    a["syncedLyrics"]
+                        .as_str()
+                        .is_some_and(|s| !s.trim().is_empty())
+                })
+                .or_else(|| fitting().next())
+                .and_then(lrclib_parse)
         }
     };
     if keep {
@@ -1927,6 +2024,99 @@ mod video_lyrics_tests {
         assert_eq!(owner, lone.id);
     }
 
+    /// A switch from a song to its video (or back) keeps the lyrics: the same, at once, with no
+    /// lookup (here none could be made: lookups off for the second call).
+    #[test]
+    fn a_switch_keeps_the_lyrics_with_no_lookup() {
+        catalogue::describe_sources([source()]);
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path().join("library")).unwrap();
+        let song = catalogue::song_track(&CatalogueSong {
+            source: source(),
+            id: "s40".into(),
+            title: "Take on Me".into(),
+            artist: "a-ha".into(),
+            album: "Hunting High and Low".into(),
+            duration: 225.,
+            video_id: "v40".into(),
+            video_duration: 243.,
+            ..Default::default()
+        });
+        library.upsert(&song).unwrap();
+        lrclib_says(
+            &library,
+            "a-ha",
+            "Take on Me",
+            "Hunting High and Low",
+            225.,
+            Some("[00:10.00]Talking away"),
+        );
+        let (first, owner) = shown_lyrics(&library, &song, true, None).unwrap().unwrap();
+        assert_eq!(owner, song.id);
+        let mut video = catalogue::video_track(&CatalogueVideo {
+            source: source(),
+            id: "v40".into(),
+            title: "a-ha - Take On Me (Official Video)".into(),
+            artist: "a-ha".into(),
+            duration: 243.,
+            song_id: "s40".into(),
+            song_duration: 225.,
+            ..Default::default()
+        });
+        video.album.clear();
+        let (again, owner) = shown_lyrics(&library, &video, false, None)
+            .unwrap()
+            .expect("the song's lyrics at once");
+        assert_eq!(owner, song.id);
+        assert_eq!(again.lines, first.lines);
+        // Saving the listener's own lyrics lets go of what was at hand.
+        save_lyrics_text(&library, &song.id, "[00:05.00]Mine").unwrap();
+        let (own, _) = shown_lyrics(&library, &video, false, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(own.lines[0].text, "Mine");
+    }
+
+    /// A source's item whose length is not known: LRCLIB's search by title and artist, never
+    /// `duration=0` (LRCLIB refuses that with a 400); the answer that is this song, timed first.
+    #[test]
+    fn a_lookup_with_no_length_never_sends_duration_0() {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let asked = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            let body = r#"[{"trackName":"Other","artistName":"aespa","syncedLyrics":"[00:01.00]No"},{"trackName":"KISS N TELL","artistName":"aespa","plainLyrics":"Plain"},{"trackName":"KISS N TELL","artistName":"aespa","syncedLyrics":"[00:02.00]Timed"}]"#;
+            let mut stream = stream;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            line
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path().join("library")).unwrap();
+        let track = Track {
+            id: "kiss".into(),
+            title: "KISS N TELL".into(),
+            artist: "aespa".into(),
+            album: "KISS N TELL".into(),
+            duration: 0.,
+            ..Default::default()
+        };
+        let found = lrclib_from(&library, &track, &base, false)
+            .unwrap()
+            .unwrap();
+        let line = asked.join().unwrap();
+        assert!(line.contains("/api/search?"), "{line}");
+        assert!(!line.contains("duration"), "{line}");
+        assert_eq!(found.lines[0].text, "Timed");
+    }
+
     /// Two videos one after the other (a queue of an artist's videos): the first has lyrics,
     /// the second none. The second gets none, never the first's lines; every answer is kept by
     /// the item's own names and length (or its id), never shared.
@@ -1978,7 +2168,11 @@ mod video_lyrics_tests {
         lrclib_says(&library, "LE SSERAFIM", "Made My Night", "", 180., None);
         let (first, owner) = shown_lyrics(&library, &crazy, true, None).unwrap().unwrap();
         assert_eq!(first.lines[0].text, "Crazy line");
-        assert_eq!(owner, song("s20", "CRAZY", "v20").id, "its song's (DESIGN part 20)");
+        assert_eq!(
+            owner,
+            song("s20", "CRAZY", "v20").id,
+            "its song's (DESIGN part 20)"
+        );
         assert!(
             shown_lyrics(&library, &night, true, None)
                 .unwrap()
