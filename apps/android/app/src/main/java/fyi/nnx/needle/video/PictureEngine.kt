@@ -192,7 +192,15 @@ class PictureEngine(
     private fun useSurface(texture: android.graphics.SurfaceTexture) {
         val next = android.view.Surface(texture)
         surface = next
-        work.post { if (surface === next) player?.setVideoSurface(next) }
+        work.post {
+            if (surface !== next) return@post
+            player?.setVideoSurface(next)
+            // Paused, a new surface shows the frame of the sound's place again, exactly: the
+            // decoder drew its NEXT frame on it (a press on Lyrics stepped a paused picture one
+            // frame on, and a frame is under the still picture's 34 ms check).
+            val c = VideoClock.clock
+            if (!(c.playing && !c.waiting) && player?.playbackState == Player.STATE_READY) seek(VideoClock.heard(), false)
+        }
     }
 
     /** The surface goes: the player lets go of it first, on its own thread. */
