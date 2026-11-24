@@ -604,9 +604,27 @@ final class Store {
 
     func reloadPlugins() {
         let next = core.plugins()
-        // A plugin turned on or off: the catalogue sources again.
-        if next.map({ "\($0.id)\($0.enabled)" }) != plugins.map({ "\($0.id)\($0.enabled)" }) { Streaming.shared.refresh() }
-        plugins = next
+        // A plugin added, turned on or off, or updated: the catalogue sources again.
+        if Self.pluginsKey(next) != Self.pluginsKey(plugins) { Streaming.shared.refresh() }
+        if next != plugins { plugins = next }
+    }
+
+    private static func pluginsKey(_ list: [PluginItem]) -> [String] {
+        list.map { "\($0.id)|\($0.enabled)|\($0.version)|\($0.error ?? "")" }
+    }
+
+    /// After a change sent to the plugins (add, on or off, update): the core's plugin thread
+    /// publishes the new list when it is done, which may take long (big scripts, a link's
+    /// check). The list is read until it changed, for at most 10 s, and the sources are then
+    /// watched again (`Streaming.watch`): no fixed wait decides what the app knows.
+    func reloadPluginsUntilChanged() async {
+        let before = Self.pluginsKey(plugins)
+        for _ in 0..<40 {
+            try? await Task.sleep(for: .milliseconds(250))
+            reloadPlugins()
+            if Self.pluginsKey(plugins) != before { break }
+        }
+        Streaming.shared.refresh()
     }
 
     func reloadThemes() {

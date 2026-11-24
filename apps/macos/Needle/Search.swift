@@ -198,7 +198,8 @@ struct SearchPage: View {
             // The chip chosen finds nothing for these words: back to All.
             if chip != .all, let next, !next.isEmpty, next.count(chip) == 0 { chip = .all }
         }
-        .task(id: query) { await sources.run(query) }
+        // Again when the sources change (a plugin that came on after the text was typed).
+        .task(id: "\(query)|\(Streaming.shared.searching.map(\.id))") { await sources.run(query) }
         .task(id: "\(query.isEmpty)|\(recentVersion)|\(store.libraryVersion)") {
             let json = await store.load { try $0.recentSearchesJson(limit: 8) }
             recent = JSON.decode([RecentFind].self, json) ?? []
