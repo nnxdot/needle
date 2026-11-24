@@ -40,6 +40,8 @@ final class VideoShow {
         var toVideo: Bool
         var at: CFTimeInterval
         var seen: Bool
+        /// The core's line before the press: a new one with no switch is a refusal.
+        var errorBefore: String? = nil
     }
 
     private(set) var shown = Shown()
@@ -437,10 +439,10 @@ final class VideoShow {
         let p = playback
         let now = CACurrentMediaTime()
         if pressed != nil || (p?.switchState ?? "none") != "none" {
-            pressed = Pressed(toVideo: !lit(p), at: now, seen: (p?.switchState ?? "none") != "none")
+            pressed = Pressed(toVideo: !lit(p), at: now, seen: (p?.switchState ?? "none") != "none", errorBefore: p?.error)
         } else {
             guard toVideo != lit(p) else { return }
-            pressed = Pressed(toVideo: toVideo, at: now, seen: false)
+            pressed = Pressed(toVideo: toVideo, at: now, seen: false, errorBefore: p?.error)
         }
         VideoLog.note("switch pressed: to \(pressed?.toVideo == true ? "video" : "song") (state \(p?.switchState ?? "none"))")
         pressAt = pressed?.toVideo == true ? now : nil
@@ -465,6 +467,10 @@ final class VideoShow {
         if state != "none" {
             if !press.seen { press.seen = true; pressed = press }
         } else if press.seen || (p?.current?.isVideo == true) == press.toVideo {
+            pressed = nil
+        } else if let error = p?.error, error != press.errorBefore {
+            // Refused (DESIGN part 21: "The song ends before this place. The video plays on."):
+            // the chip shows what plays at once; the sentence shows as the app's message.
             pressed = nil
         } else if CACurrentMediaTime() - press.at > 2 {
             // The core changed it at once (paused) or never began.

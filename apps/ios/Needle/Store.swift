@@ -52,6 +52,21 @@ final class Store {
     let clock = SongClock()
     /// Where the song is now, in seconds: what reads it is drawn again as the song goes on.
     var position: Double { clock.position }
+
+    /// The time on the lyrics' clock now (DESIGN part 20): the place plus the core's newest
+    /// `lyricsShift` (on a video it changes from state to state; never an old one). nil while the
+    /// lyrics show with no lit line (`lyricsTimed` false: a video's place not found yet). Every
+    /// place that lights a lyric line or word reads this.
+    var lyricsPosition: Double? {
+        guard playback?.lyricsTimed ?? true else { return nil }
+        return clock.position + (playback?.lyricsShift ?? 0)
+    }
+
+    /// The same between the core's reports, for word-by-word lyrics drawn each frame.
+    func lyricsEstimate(at date: Date) -> Double? {
+        guard playback?.lyricsTimed ?? true else { return nil }
+        return clock.estimate(at: date) + (playback?.lyricsShift ?? 0)
+    }
     /// What Needle on the computer plays, while connected to it.
     private(set) var pc: PcState?
     /// The player shows (and works) the computer's song: the phone plays nothing, and the
@@ -874,6 +889,21 @@ final class Store {
         if Self.stubbed { stubPresses.append("seek"); return }
         #endif
         onComputer ? computer { try $0.pcSeek(seconds: seconds) } : core.seek(seconds: seconds)
+    }
+
+    /// Goes to this time of the lyrics' clock (a tap on a lyric line, DESIGN part 20): on a video,
+    /// the line's place in the video.
+    func seekLyrics(_ seconds: Double) {
+        #if DEBUG
+        if Self.stubbed { stubPresses.append("seek"); return }
+        #endif
+        if onComputer {
+            // The computer's state has no lyrics' clock yet: its shift is 0.
+            let shift = playback?.lyricsShift ?? 0
+            computer { try $0.pcSeek(seconds: max(0, seconds - shift)) }
+        } else {
+            core.seekLyrics(seconds: seconds)
+        }
     }
 
     /// Goes back or on by `seconds` in the song.
