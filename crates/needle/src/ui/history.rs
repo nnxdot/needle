@@ -2,7 +2,7 @@ use super::{
     AppView, Event, album_page,
     library::human_duration,
     pal,
-    widgets::{count, faint, glyph, meta, page_title, segmented, strong},
+    widgets::{count, faint, glyph, meta, page_title, strong},
 };
 use gpui::{prelude::*, *};
 use gpui_component::button::ButtonVariants;
@@ -18,6 +18,10 @@ const RANGES: [(&str, Option<i64>); 4] = [
     ("All time", None),
 ];
 const HISTORY_PAGE: usize = 500;
+/// The page's width from which the header is one row (the title, the three links and the
+/// range capsule), and from which the title and the links share a row.
+const HEADER_ONE_ROW: f32 = 1140.;
+const HEADER_TWO_ROWS: f32 = 780.;
 
 impl AppView {
     /// Reload statistics for the chosen range and the newest page of listens.
@@ -44,6 +48,29 @@ impl AppView {
             })();
             let _ = sender.send(match result {
                 Ok((stats, listens, total)) => Event::History(Box::new(stats), listens, total),
+                Err(e) => Event::Error(format!("{e:#}")),
+            });
+        });
+    }
+
+    /// The numbers of the chosen range only: the old ones stay until these come, and the
+    /// listens (the same for every range) and their scroll stay as they are.
+    fn load_history_stats(&mut self) {
+        let library = self.library.clone();
+        let sender = self.sender.clone();
+        let range = self.history_range;
+        let days = RANGES[range].1;
+        std::thread::spawn(move || {
+            let since = days.map(|d| {
+                let start = chrono::Local::now().date_naive() - chrono::Duration::days(d - 1);
+                start
+                    .and_hms_opt(0, 0, 0)
+                    .and_then(|t| t.and_local_timezone(chrono::Local).earliest())
+                    .map(|t| t.timestamp())
+                    .unwrap_or_default()
+            });
+            let _ = sender.send(match library.history_stats(since) {
+                Ok(stats) => Event::HistoryStats(Box::new(stats), range),
                 Err(e) => Event::Error(format!("{e:#}")),
             });
         });
@@ -416,24 +443,20 @@ impl AppView {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .px_6()
-                    .pt_6()
-                    .pb_4()
+            .child({
+                // The header never runs past the page's edge (the owner: "cut off in an
+                // awkward spot"): one row where it fits; else the range on its own row under
+                // the title and the links; narrower still, the links on theirs too.
+                let title = div()
                     .flex()
-                    .items_end()
-                    .justify_between()
+                    .flex_col()
+                    .gap_1()
+                    .child(page_title("Listening history"))
+                    .child(meta(summary, cx));
+                let links = div()
+                    .flex()
+                    .items_center()
                     .gap_4()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(page_title("Listening history"))
-                            .child(meta(summary, cx)),
-                    )
-                    .child(div().flex_1())
                     .child(
                         super::widgets::small_button("open-numbers", "Your library")
                             .ghost()
@@ -454,22 +477,54 @@ impl AppView {
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.open_wrapped(window, cx)),
                             ),
-                    )
-                    .child(segmented(
-                        "history-range",
-                        &RANGES.map(|r| r.0),
-                        self.history_range,
-                        cx,
-                        move |index, _, cx| {
-                            let _ = weak.update(cx, |this, cx| {
+                    );
+                // The app's capsule: the pill slides to the chosen range; the numbers change
+                // under it, the rest of the page stays as it is.
+                let range = self.choice_capsule(
+                    "history-range",
+                    &RANGES.map(|r| r.0),
+                    self.history_range,
+                    cx,
+                    move |index, _, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            if this.history_range != index {
                                 this.history_range = index;
-                                this.history_stats = None;
-                                this.load_history();
-                                cx.notify();
-                            });
-                        },
-                    )),
-            )
+                                this.load_history_stats();
+                            }
+                            cx.notify();
+                        });
+                    },
+                );
+                let header = div().px_6().pt_6().pb_4().flex().gap_4();
+                if width >= HEADER_ONE_ROW {
+                    header
+                        .items_end()
+                        .child(title)
+                        .child(div().flex_1())
+                        .child(links)
+                        .child(range)
+                } else if width >= HEADER_TWO_ROWS {
+                    header
+                        .flex_col()
+                        .child(
+                            div()
+                                .flex()
+                                .items_end()
+                                .gap_4()
+                                .child(title)
+                                .child(div().flex_1())
+                                .child(links),
+                        )
+                        .child(div().flex().child(range))
+                } else {
+                    header
+                        .flex_col()
+                        .gap_3()
+                        .child(title)
+                        .child(links)
+                        .child(div().flex().child(range))
+                }
+            })
             .child(if self.history.is_empty() && !self.history_loading {
                 div()
                     .flex_1()

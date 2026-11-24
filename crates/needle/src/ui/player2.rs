@@ -958,18 +958,16 @@ impl AppView {
                                 )
                             }),
                     )
+                    // The button under the help where both do not fit (the owner: "going off
+                    // the box").
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
+                        super::widgets::text_and_button(
                                 div()
                                     .text_size(px(12.))
                                     .text_color(p.ink_3)
                                     .child("Drag to move a button, add one, or take one out. The ones below are in the ••• menu."),
-                            )
-                            .child(
+
+
                                 super::widgets::small_button(
                                     "player-buttons-reset",
                                     "Put back Needle's buttons",

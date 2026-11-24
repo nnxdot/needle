@@ -180,6 +180,9 @@ pub const APP_ID: &str = "fyi.nnx.Needle";
 
 /// The main window's smallest size.
 const MIN_WINDOW: (f32, f32) = (900., 620.);
+/// The room Settings needs beside the side panel: its tab list (189) and a column of 480,
+/// where every card's rows fit.
+const SETTINGS_LEAST: f32 = 189. + 480.;
 
 /// The most tracks one play action queues. Larger libraries play their first 50,000 matches.
 const PLAY_LIMIT: usize = 50_000;
@@ -329,7 +332,8 @@ impl Page {
             Self::Favorites => "rating >= 4".into(),
             Self::Collection(key) => more_collection(key).map_or("", |c| c.3).into(),
             Self::Recent => "recent(30d) order by added_at desc".into(),
-            Self::Album { query, .. } => query.clone(),
+            // An album's own order (as `browse::album_tracks`): disc, track number, title.
+            Self::Album { query, .. } => with_album_order(query),
             Self::Artist(name) => format!("artist = {0} or album_artist = {0}", quote(name)),
             // Everything in the folder and its subfolders, so a whole folder can be played.
             Self::Folder(path) => format!(
@@ -392,6 +396,54 @@ pub fn album_page(track: &Track) -> Page {
         album: track.album.clone(),
         artist,
         query,
+    }
+}
+
+/// An album's own order, as everywhere an album lists or plays (the phones' and the Mac's
+/// `browse::album_tracks`): not the track artist first, as a rule with no order has it.
+const ALBUM_ORDER: &str = "disc, track_number, title";
+
+/// An album page's rule with the album's own order, unless it says one.
+fn with_album_order(query: &str) -> String {
+    if query.contains(" order by ") || query.starts_with("order by ") {
+        query.to_string()
+    } else {
+        format!("{query} order by {ALBUM_ORDER}")
+    }
+}
+
+/// What a rule with no order of its own lists by (the core's default: artist, album, disc,
+/// track), for the ties of a column sort.
+const DEFAULT_ORDER: &str = "artist, album, disc, track_number";
+
+/// A rule and its order (`None`: the rule has none).
+fn split_order(expression: &str) -> (String, Option<String>) {
+    match expression.split_once(" order by ") {
+        Some((rule, order)) => (rule.to_string(), Some(order.to_string())),
+        None => match expression.strip_prefix("order by ") {
+            Some(order) => (String::new(), Some(order.to_string())),
+            None => (expression.to_string(), None),
+        },
+    }
+}
+
+/// `expression` sorted by the column `field` (`descending` or not): the column first, then
+/// the page's own order for the ties (an album's disc and track; a folder's path), so equal
+/// values never come in a random order.
+fn column_sorted(expression: &str, field: &str, descending: bool) -> String {
+    let (rule, own) = split_order(expression);
+    let ties = own.unwrap_or_else(|| DEFAULT_ORDER.to_string());
+    let direction = if descending { "desc" } else { "asc" };
+    let order = format!("order by {field} {direction}, {ties}");
+    if rule.trim().is_empty() {
+        order
+    } else if query::compile(&rule, 0).is_ok_and(|q| q.explanation.starts_with("Title, artist")) {
+        let text = quote(&rule);
+        format!(
+            "(title contains {text} or artist contains {text} or album contains {text} or genre contains {text}) {order}"
+        )
+    } else {
+        format!("{rule} {order}")
     }
 }
 
@@ -463,6 +515,8 @@ enum Event {
     LoadedMore(u64, usize, Vec<Track>),
     Groups(u64, Vec<library::Group>),
     History(Box<needle_core::history::HistoryStats>, Vec<Listen>, usize),
+    /// The numbers of another range (the listens stay as they are): the range it is for.
+    HistoryStats(Box<needle_core::history::HistoryStats>, usize),
     MoreHistory(usize, Vec<Listen>),
     Look(String, Option<ambient::Look>),
     Home(Box<needle_core::browse::Home>),
@@ -2093,6 +2147,11 @@ impl AppView {
                         }
                     }
                 }
+                // Only the range it was asked for (a quicker press may have chosen another).
+                Event::HistoryStats(stats, range) if range == self.history_range => {
+                    self.history_stats = Some(*stats);
+                }
+                Event::HistoryStats(..) => {}
                 Event::History(stats, listens, total) => {
                     self.history_stats = Some(*stats);
                     self.history = listens;
@@ -2493,41 +2552,20 @@ impl AppView {
         } else if search.is_empty() {
             base
         } else {
+            // Searching within a page keeps the page's own order (an album's disc and track).
             let text = quote(&search);
-            let base = base
-                .split(" order by ")
-                .next()
-                .unwrap_or_default()
-                .to_string();
+            let (base, own) = split_order(&base);
+            let order = own.map(|o| format!(" order by {o}")).unwrap_or_default();
             format!(
-                "({base}) and (title contains {text} or artist contains {text} or album contains {text})"
+                "({base}) and (title contains {text} or artist contains {text} or album contains {text}){order}"
             )
         };
         if let Sort::Asc(field) | Sort::Desc(field) = self.sort
             && !expression.contains("shuffle")
             && !expression.contains(" limit ")
         {
-            // The chosen sort replaces the page's own order (Folders, Recently added, …).
-            if let Some((rule, _)) = expression.split_once(" order by ") {
-                expression = rule.to_string();
-            }
-            let direction = if matches!(self.sort, Sort::Asc(_)) {
-                "asc"
-            } else {
-                "desc"
-            };
-            if expression.trim().is_empty() {
-                expression = format!("order by {field} {direction}");
-            } else if query::compile(&expression, 0)
-                .is_ok_and(|q| q.explanation.starts_with("Title, artist"))
-            {
-                let text = quote(&expression);
-                expression = format!(
-                    "(title contains {text} or artist contains {text} or album contains {text} or genre contains {text}) order by {field} {direction}"
-                );
-            } else {
-                expression = format!("{expression} order by {field} {direction}");
-            }
+            // The chosen sort comes first; the page's own order keeps the ties in place.
+            expression = column_sorted(&expression, field, matches!(self.sort, Sort::Desc(_)));
         }
         expression
     }
@@ -4220,9 +4258,15 @@ impl Render for AppView {
         };
         let panel_width = self.settings.layout.inspector_width.clamp(280., 340.) + 16.;
         // The side panel shows when the page keeps at least 360 px beside it, so a narrow
-        // window with the sidebar folded away still has room for the queue.
+        // window with the sidebar folded away still has room for the queue. Settings keeps
+        // more: its tab list and a column its cards fit in (else they run past its edge).
+        let least = if self.page == Page::Settings {
+            SETTINGS_LEAST
+        } else {
+            360.
+        };
         let show_panel = self.settings.show_inspector
-            && f32::from(width) - sidebar - panel_width >= 360.
+            && f32::from(width) - sidebar - panel_width >= least
             && self.total > 0
             && (self.page.is_tracks() || self.panel != Panel::Details || self.details_here);
         let shown = show_panel.then_some(self.panel);
@@ -4691,5 +4735,91 @@ mod details_tests {
         // Its tags open: it stays, whatever is picked or plays.
         let shown = details_item(Some(&first), &HashSet::new(), true, Some(&second));
         assert_eq!(shown.map(|t| &t.title), Some(&first.title));
+    }
+}
+
+#[cfg(test)]
+mod album_order_tests {
+    use super::{Page, column_sorted};
+    use needle_core::{database::Library, model::Track};
+
+    /// A compilation over two discs: three track artists, the artists not in track order.
+    fn library() -> (tempfile::TempDir, Library) {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path()).unwrap();
+        let rows = [
+            ("a", 1, 1, "Zed", "One"),
+            ("b", 1, 2, "Alma", "Two"),
+            ("c", 1, 3, "Moss", "Three"),
+            ("d", 2, 1, "Moss", "Four"),
+            ("e", 2, 2, "Alma", "Five"),
+            ("f", 2, 3, "Zed", "Six"),
+        ];
+        for (id, disc, number, artist, title) in rows {
+            library
+                .upsert(&Track {
+                    id: id.into(),
+                    path: format!("C:/music/{id}.flac"),
+                    title: title.into(),
+                    artist: artist.into(),
+                    album: "Since We Met".into(),
+                    album_artist: "Various Artists".into(),
+                    disc,
+                    track_number: number,
+                    duration: 200.,
+                    format: "FLAC".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        (dir, library)
+    }
+
+    fn titles(library: &Library, rule: &str) -> Vec<String> {
+        library
+            .search(rule)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.title)
+            .collect()
+    }
+
+    fn album() -> Page {
+        Page::Album {
+            album: "Since We Met".into(),
+            artist: "Various Artists".into(),
+            query: "album_artist = \"Various Artists\" and album = \"Since We Met\"".into(),
+        }
+    }
+
+    const IN_ORDER: [&str; 6] = ["One", "Two", "Three", "Four", "Five", "Six"];
+
+    /// An album lists (and plays: the same rule) by disc and track, not by track artist.
+    #[test]
+    fn an_album_lists_by_disc_and_track() {
+        let (_dir, library) = library();
+        assert_eq!(titles(&library, &album().base()), IN_ORDER);
+    }
+
+    /// A column sort whose values are all equal (one format, one length) keeps disc and track
+    /// order under it; one that differs puts the column first.
+    #[test]
+    fn a_column_sort_keeps_disc_and_track_for_ties() {
+        let (_dir, library) = library();
+        let base = album().base();
+        for field in ["format", "duration"] {
+            for descending in [false, true] {
+                assert_eq!(
+                    titles(&library, &column_sorted(&base, field, descending)),
+                    IN_ORDER,
+                    "{field} desc={descending}"
+                );
+            }
+        }
+        // By artist: Alma's, Moss's, Zed's songs, each in disc and track order.
+        assert_eq!(
+            titles(&library, &column_sorted(&base, "artist", false)),
+            ["Two", "Five", "Three", "Four", "One", "Six"]
+        );
     }
 }

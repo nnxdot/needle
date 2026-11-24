@@ -170,19 +170,16 @@ impl AppView {
                 .children(switches)
                 .when(kept_songs > 0, |el| {
                     el.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .child(meta(
+                        super::widgets::text_and_button(
+                            meta(
                                 format!(
                                     "{} songs kept on this computer ({:.1} GB).",
                                     count(kept_songs),
                                     kept_bytes as f64 / 1e9
                                 ),
                                 cx,
-                            ))
-                            .child(
+                            ),
+
                                 small_button(SharedString::from(format!("source-unkeep-{id}")), "Stop keeping them")
                                     .ghost()
                                     .tooltip("They stay until the song cache needs the room")
@@ -196,9 +193,11 @@ impl AppView {
                             ),
                     )
                 })
+                // The buttons wrap to a second line where the card has no room for all four.
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .gap_2()
                         .when(source.songs > 0, |el| {
                             el.child(small_button(SharedString::from(format!("source-show-{id}")), "Show songs").on_click(
