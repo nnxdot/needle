@@ -25,6 +25,17 @@ use std::{
 };
 
 type Boxed = Box<dyn Source + Send>;
+/// Opens a version's sound (on the helper thread).
+pub type Opener = Box<dyn FnOnce() -> Result<Boxed> + Send>;
+
+/// What was heard, for the place by sound: the copy the output keeps of what it played, and
+/// the playing version's own sound (for when that copy holds too little: just after a switch
+/// or a seek).
+#[derive(Default)]
+pub struct Listened {
+    pub ring: Option<Arc<crate::sound_place::HeardRing>>,
+    pub own: Option<Opener>,
+}
 
 /// How long the two sounds blend, in seconds.
 pub const BLEND: f64 = 0.3;
@@ -219,14 +230,18 @@ pub enum Start {
     /// Shifts kept from earlier switches (DESIGN part 20), when the opened stream is still
     /// `other_length` long (±0.5 s; else as `Decide`): only first guesses. The place is checked
     /// by sound at THIS place, near `shift`, then near `also`, then near the same second; the
-    /// first clear match is used. Not sure: `here` (the shift of a part found by sound that
-    /// covers this place) when there is one; else the same second when the other has it; else
-    /// `at + shift` (past its end: it has ended there); else its beginning.
+    /// first clear match is used. Not sure: `at + shift` (never the same second while a shift
+    /// is known; past its end: it has ended there; before its start: its beginning).
+    ///
+    /// `shift` is the best guess: the shift of this item's last switch in this play (turned
+    /// round), else the map's part here or nearest, else an old kept shift. `exact`: the way
+    /// back right after a switch, by the same mapping, with no search.
     Kept {
         at: f64,
         shift: f64,
         also: Option<f64>,
         here: Option<f64>,
+        exact: bool,
         length: f64,
         other_length: f64,
         guess: f64,
@@ -392,7 +407,15 @@ pub fn prepare(
     rate: u32,
     gain: f32,
 ) -> Prepared {
-    prepare_listening(number, open, start, channels, rate, gain, None)
+    prepare_listening(
+        number,
+        open,
+        start,
+        channels,
+        rate,
+        gain,
+        Listened::default(),
+    )
 }
 
 /// `prepare`, with what the output just played (`heard`): when the lengths differ, the place is
@@ -404,8 +427,12 @@ pub fn prepare_listening(
     channels: u16,
     rate: u32,
     gain: f32,
-    heard: Option<Arc<crate::sound_place::HeardRing>>,
+    listened: Listened,
 ) -> Prepared {
+    let Listened {
+        ring: heard,
+        own: heard_own,
+    } = listened;
     let channels = channels.max(1);
     let rate = rate.max(1);
     let per_second = rate as usize * channels as usize;
@@ -474,10 +501,31 @@ pub fn prepare_listening(
                 (true, at + shift, shift)
             }
         };
+        // What was heard, to compare: the copy of what left the output; when it holds too
+        // little (just after a switch or a seek), the playing version's own sound before `at`
+        // (its stream is here, or its file: no request).
+        let own = std::cell::Cell::new(heard_own);
+        let heard_at = |at: f64| -> Option<(f64, Vec<f32>)> {
+            if let Some(ring) = &heard
+                && let Some(got) = ring_heard(ring, &helper, own_given(&own))
+            {
+                return Some(got);
+            }
+            let open = own.take()?;
+            let looked = std::time::Instant::now();
+            let got = own_heard(open, at);
+            crate::logfile::info(format!(
+                "What was heard, from the playing version itself: {:.1} s in {} ms",
+                got.as_ref()
+                    .map_or(0., |(_, s)| s.len() as f64 / RATE_8K as f64),
+                looked.elapsed().as_millis()
+            ));
+            got
+        };
         // The place by sound, near each guessed shift in turn (then near the same second): the
         // first clear match. `None` when no search found one.
-        let look = |guesses: &[f64], source: &mut Boxed| {
-            let ring = heard.as_ref()?;
+        let look = |at: f64, guesses: &[f64], source: &mut Boxed| {
+            let (end, heard) = heard_at(at)?;
             let mut tried: Vec<f64> = vec![];
             for near in guesses.iter().copied().chain([0.]) {
                 if tried.len() >= 3 || tried.iter().any(|t| (t - near).abs() < 10.) {
@@ -485,7 +533,7 @@ pub fn prepare_listening(
                 }
                 tried.push(near);
                 let looked = std::time::Instant::now();
-                let verdict = search(ring, source, near, &helper);
+                let verdict = search(end, &heard, source, near);
                 *helper.searched.lock().unwrap_or_else(|e| e.into_inner()) = verdict.map(|v| v.0);
                 crate::logfile::info(format!(
                     "The place by sound (near {near:+.1} s): {:?} in {} ms",
@@ -519,7 +567,7 @@ pub fn prepare_listening(
             // Near the same second first, then near the two lengths' difference (an intro or a
             // scene longer than the search's reach, as the owner's 17 s).
             let apart = real.map_or(0., |l| l - heard_length);
-            look(&[0., apart], source).unwrap_or(if real.is_none_or(|l| at < l - 0.5) {
+            look(at, &[0., apart], source).unwrap_or(if real.is_none_or(|l| at < l - 0.5) {
                 (true, at.max(0.), 0.)
             } else {
                 (false, 0., 0.)
@@ -537,27 +585,26 @@ pub fn prepare_listening(
                 at,
                 shift,
                 also,
-                here,
+                exact,
                 length: heard_length,
                 other_length,
                 guess,
+                ..
             } => {
                 if length.is_some_and(|l| (l - other_length).abs() <= 0.5) {
-                    // A kept shift is only a first guess: checked by sound at this place (the
-                    // owner: a +17 s found late in the song took the video 19 s ahead at 0:07).
-                    let guesses: Vec<f64> = [Some(shift), also].into_iter().flatten().collect();
-                    look(&guesses, &mut source).unwrap_or_else(|| {
-                        let real = length.unwrap_or(other_length);
-                        if let Some(here) = here {
-                            // A part found by sound covers this place.
-                            shifted(at, here)
-                        } else if at < real - 0.5 {
-                            (true, at.max(0.), 0.)
-                        } else {
-                            // The same second is past its end: the kept place (its end there).
-                            shifted(at, shift)
-                        }
-                    })
+                    if exact {
+                        // Back right after a switch: the mapping the two were lined up by a
+                        // moment ago, turned round (no search; nothing adds up over presses).
+                        mark("the way back, by the last switch");
+                        shifted(at, shift)
+                    } else {
+                        // A kept shift is only a first guess: checked by sound at this place
+                        // (the owner: a +17 s found late in the song took the video 19 s ahead
+                        // at 0:07). Not sure: the best guess, never the same second while a
+                        // shift is known (the owner: quick presses "break it").
+                        let guesses: Vec<f64> = [Some(shift), also].into_iter().flatten().collect();
+                        look(at, &guesses, &mut source).unwrap_or_else(|| shifted(at, shift))
+                    }
                 } else {
                     helper.kept_wrong.store(true, Ordering::SeqCst);
                     decide(at, heard_length, guess, &mut source)
@@ -636,22 +683,33 @@ pub(crate) static SEARCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::
 /// the same second. Waits up to 2 s for enough to be heard when a little is missing (and not
 /// when it does not grow, as while paused). The verdict, and where what was heard ends (its own
 /// time); `None` when too little was heard or the piece could not be read.
-fn search(
+const RATE_8K: u32 = crate::sound_place::RATE;
+
+/// Whether the playing version's own sound is there to compare (see `own_heard`).
+fn own_given(own: &std::cell::Cell<Option<Opener>>) -> bool {
+    let given = own.take();
+    let some = given.is_some();
+    own.set(given);
+    some
+}
+
+/// What the output played (the copy it keeps), when it holds enough to compare: its end (the
+/// heard version's time) and its samples. Just short of enough with no other way: wait for it,
+/// at most 2 s.
+fn ring_heard(
     ring: &crate::sound_place::HeardRing,
-    source: &mut Boxed,
-    near: f64,
     shared: &Shared,
-) -> Option<(crate::sound_place::Verdict, f64)> {
-    use crate::sound_place::{LISTEN, LISTEN_LEAST, RATE, find_near, piece_around};
+    other_way: bool,
+) -> Option<(f64, Vec<f32>)> {
+    use crate::sound_place::{LISTEN, LISTEN_LEAST, RATE};
     let heard_seconds = |ring: &crate::sound_place::HeardRing| {
         ring.last(LISTEN)
             .map_or(0., |(_, s)| s.len() as f64 / RATE as f64)
     };
     let waited = std::time::Instant::now();
     let mut last = heard_seconds(ring);
-    // Less than enough heard, but under 2 s missing (just after a seek or the start): wait
-    // for it, at most 2 s. More missing: no search (its beginning).
-    while (LISTEN_LEAST - 2.0..LISTEN_LEAST).contains(&last)
+    while !other_way
+        && (LISTEN_LEAST - 2.0..LISTEN_LEAST).contains(&last)
         && waited.elapsed() < Duration::from_secs(2)
     {
         std::thread::sleep(Duration::from_millis(50));
@@ -666,9 +724,53 @@ fn search(
         }
     }
     let (end, heard) = ring.last(LISTEN)?;
-    if (heard.len() as f64) < LISTEN_LEAST * RATE as f64 {
+    ((heard.len() as f64) >= LISTEN_LEAST * RATE as f64).then_some((end, heard))
+}
+
+/// The playing version's own sound, from its stream or file, for the [`LISTEN`] seconds
+/// before `at` (its place), as mono 8 kHz: what was heard, when the output's copy holds too
+/// little.
+///
+/// [`LISTEN`]: crate::sound_place::LISTEN
+fn own_heard(open: Opener, at: f64) -> Option<(f64, Vec<f32>)> {
+    use crate::sound_place::{LISTEN, LISTEN_LEAST, RATE};
+    let from = (at - LISTEN).max(0.);
+    if at - from < LISTEN_LEAST {
         return None;
     }
+    let mut source = open().ok()?;
+    source.try_seek(Duration::from_secs_f64(from)).ok()?;
+    let channels = source.channels().max(1) as usize;
+    let rate_in = source.sample_rate().max(1);
+    let mut copier = crate::sound_place::Copier::default();
+    let frames = ((at - from) * rate_in as f64) as u64;
+    let mut heard = Vec::with_capacity(((at - from) * RATE as f64) as usize + 8);
+    let mut frame = 0u64;
+    'read: while frame < frames {
+        let mut sum = 0.;
+        for _ in 0..channels {
+            match source.next() {
+                Some(x) => sum += x,
+                None => break 'read,
+            }
+        }
+        copier.frame_into(&mut heard, frame, rate_in, sum / channels as f32);
+        frame += 1;
+    }
+    drop_elsewhere(source);
+    let end = from + heard.len() as f64 / RATE as f64;
+    ((heard.len() as f64) >= LISTEN_LEAST * RATE as f64).then_some((end, heard))
+}
+
+/// Find `heard` (ending at `end` of the heard version's time) in the other version, near the
+/// shift `near`.
+fn search(
+    end: f64,
+    heard: &[f32],
+    source: &mut Boxed,
+    near: f64,
+) -> Option<(crate::sound_place::Verdict, f64)> {
+    use crate::sound_place::{RATE, find_near, piece_around};
     // The other version's piece, as mono 8 kHz (the same copy as the heard one).
     let (from, to) = piece_around(end + near);
     if to <= 0. {
@@ -677,6 +779,7 @@ fn search(
                 score: 0.,
                 second: 0.,
                 fine: 0.,
+                shift: 0.,
             },
             end,
         ));
@@ -701,7 +804,7 @@ fn search(
     }
     #[cfg(test)]
     SEARCHES.fetch_add(1, Ordering::SeqCst);
-    Some((find_near(&heard, end, &piece, from, near), end))
+    Some((find_near(heard, end, &piece, from, near), end))
 }
 
 /// Decode pieces until told to stop, the end, or nobody wants them.

@@ -82,8 +82,22 @@ pub(super) struct PausedSearch {
     rate: u32,
 }
 
+/// The last switch that landed in this play: from which version to which, the shift it was
+/// lined up by (the other's place = the heard's + this), and where the other started.
+pub(super) struct LastSwitch {
+    from: String,
+    to: String,
+    shift: f64,
+    landed: f64,
+}
+
+/// A switch back within this much play of the landing is exact by the same mapping.
+const EXACT_BACK: f64 = 8.;
+
 #[derive(Default)]
 pub(super) struct SwitchRun {
+    /// The last switch that landed (see [`LastSwitch`]).
+    last: Option<LastSwitch>,
     /// The switches of the songs put on the output, by their number, until they start.
     staged: Vec<(u64, String, Arc<SwitchControl>)>,
     playing: Option<Switchable>,
@@ -182,6 +196,27 @@ impl Worker {
         }
     }
 
+    /// For a switch from `from` to `to` at `at` (`from`'s place): the last switch's mapping
+    /// turned round, when it was the other way round, and whether it is exact (played on from
+    /// its landing for less than [`EXACT_BACK`]).
+    pub(super) fn last_switch_back(&self, from: &str, to: &str, at: f64) -> Option<(f64, bool)> {
+        let last = self.switch.last.as_ref()?;
+        (last.to == from && last.from == to).then(|| {
+            let played = at - last.landed;
+            (-last.shift, (0. ..EXACT_BACK).contains(&played))
+        })
+    }
+
+    /// A switch landed: its mapping is the next switch's best guess.
+    fn note_landed(&mut self, from: &str, to: &str, prepared: &crate::switch::Prepared, rate: u32) {
+        self.switch.last = (prepared.same_place() && !prepared.past_end()).then(|| LastSwitch {
+            from: from.to_string(),
+            to: to.to_string(),
+            shift: prepared.shift().unwrap_or(0.),
+            landed: prepared.start(rate),
+        });
+    }
+
     /// The version heard now in Needle's engine (its id), and the copy of what it played (the
     /// place by sound: also the lyrics' check, see `lyrics_run`).
     pub(super) fn heard_now(&self) -> Option<(&str, Arc<crate::sound_place::HeardRing>)> {
@@ -251,7 +286,9 @@ impl Worker {
             }
             crate::audio_file::decode_track(&track)
         });
-        // What was just heard goes along: the place may be found by sound (DESIGN part 16).
+        // What was just heard goes along: the place may be found by sound (DESIGN part 16);
+        // and the playing version itself, for when too little was heard yet.
+        let heard_own = self.own_opener(&from);
         let prepared = crate::switch::prepare_listening(
             number,
             open,
@@ -259,7 +296,10 @@ impl Worker {
             control.channels,
             control.rate,
             gain,
-            Some(control.listen()),
+            crate::switch::Listened {
+                ring: Some(control.listen()),
+                own: heard_own,
+            },
         );
         self.switch.switching = Some(Switching {
             number,
@@ -272,6 +312,28 @@ impl Worker {
             handed: false,
             toward: true,
         });
+    }
+
+    /// An opener of the version heard now (its id `from`): its stream (joined, so no request)
+    /// or its file, read on the switch's helper thread.
+    fn own_opener(&self, from: &str) -> Option<crate::switch::Opener> {
+        let track = self
+            .queue
+            .active
+            .as_ref()
+            .map(|i| &i.track)
+            .filter(|t| t.id == from)
+            .or_else(|| self.clock.left_behind.get(from))?
+            .clone();
+        #[cfg(test)]
+        let opener = self.stream_opener.clone();
+        Some(Box::new(move || {
+            #[cfg(test)]
+            if let Some(open) = opener {
+                return open(&track);
+            }
+            crate::audio_file::decode_track(&track)
+        }))
     }
 
     /// A press during a switch: before the blend the other version is let go; in the blend it
@@ -327,7 +389,10 @@ impl Worker {
             (Start::Beginning, _) => Start::Beginning,
             // The guesses for the NEW place (the map's part there).
             (Start::Decide { guess, .. } | Start::Kept { guess, .. }, Some(from)) => {
-                super::video_run::switch_start(&from, position, guess)
+                let last = self
+                    .last_switch_back(&from.id, &switching.other.track.id, position)
+                    .map(|(shift, _)| (shift, false));
+                super::video_run::switch_start(&from, position, guess, last)
             }
             (Start::Decide { length, guess, .. } | Start::Kept { length, guess, .. }, None) => {
                 Start::Decide {
@@ -352,13 +417,15 @@ impl Worker {
         let Some(control) = self.switch.playing.as_ref().map(|p| p.control.clone()) else {
             return false;
         };
+        // What was heard, or the playing version's own sound before the place.
+        let heard_own = self.own_opener(&active.track.id);
         let heard = control
             .listen()
             .last(crate::sound_place::LISTEN)
             .map_or(0., |(_, s)| {
                 s.len() as f64 / crate::sound_place::RATE as f64
             });
-        if heard < crate::sound_place::LISTEN_LEAST {
+        if heard < crate::sound_place::LISTEN_LEAST && heard_own.is_none() {
             return false;
         }
         self.switch.count += 1;
@@ -379,7 +446,10 @@ impl Worker {
             control.channels,
             control.rate,
             1.,
-            Some(control.listen()),
+            crate::switch::Listened {
+                ring: Some(control.listen()),
+                own: heard_own,
+            },
         );
         self.switch.paused = Some(PausedSearch {
             active: active.clone(),
@@ -418,6 +488,12 @@ impl Worker {
                     other.duration = length;
                 }
                 self.learn_shift(&paused.active.track, &mut other, &paused.prepared, false);
+                self.note_landed(
+                    &paused.active.track.id,
+                    &other.id,
+                    &paused.prepared,
+                    paused.rate,
+                );
                 let _ = self.switch_in_place(&paused.active, other, start, None);
             }
         }
@@ -624,6 +700,8 @@ impl Worker {
         }
         if let Some(left) = left {
             self.learn_shift(&left, &mut other.track, &switching.prepared, true);
+            let rate = self.switch.playing.as_ref().map_or(1, |p| p.control.rate);
+            self.note_landed(&left.id, &other.track.id, &switching.prepared, rate);
         }
         // A song and its video are one play (of the song): it goes on. Anything else: the one
         // left behind ends its play here.
@@ -1371,6 +1449,121 @@ mod tests {
         switch_to(&mut s, &song.track.id);
         run(&mut s, 2000, "the song, early again", &mut check);
         assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    /// The owner: "constantly swappin between audio / video breaks it". A song of 150 s and its
+    /// video with a 13.474 s intro of its own, the shift known only as an old single kept one.
+    /// 20 s of play, then 40 presses 1 to 3 s apart (some in the blend, some while the other
+    /// gets ready), then 20 s. All the time (out of a switch): the sound heard is at the state's
+    /// place, and the song's time (the video's place minus 13.474 s) runs on with the clock, so
+    /// each switch landed on the other version's right place: within 60 ms.
+    #[test]
+    fn quick_presses_keep_the_place() {
+        use crate::sound_place::recording;
+        const SHIFT: f64 = 13.474;
+        let song_sound = recording(150., 111);
+        let video_sound: Vec<f32> = recording(SHIFT, 112)
+            .into_iter()
+            .chain(song_sound.iter().copied())
+            .chain(recording(3., 113))
+            .collect();
+        let video_length = video_sound.len() as f64 / 8000.;
+        let (mut s, clocked) = real_time_alone(setup_with(Serve {
+            latency: Some((20, 200)),
+            ..Serve::new(told_wav(&song_sound), "audio/wav")
+        }));
+        videos_sound(&s, told_wav(&video_sound));
+        let (mut song, mut video) = pair_items_as("77", video_length);
+        song.track.duration = 150.;
+        for (item, shift, lengths) in [
+            (&mut song, SHIFT, (150., video_length)),
+            (&mut video, -SHIFT, (video_length, 150.)),
+        ] {
+            let ids = item.track.catalogue.as_mut().unwrap();
+            ids.other_shift = Some(shift);
+            ids.shift_lengths = Some(lengths);
+            ids.other_length = lengths.1;
+        }
+        let video_id = video.track.id.clone();
+        let began = Instant::now();
+        // The song's time minus the clock: the same all along.
+        let mut base = None::<f64>;
+        let mut worst = 0f64;
+        let (mut bad, mut streaks) = (Vec::<String>::new(), (0, 0));
+        // The last moment a switch was on its way (its last blend block may still be the
+        // newest that left), and the start.
+        let mut switched = Instant::now() + Duration::from_secs(1);
+        let mut check = |s: &mut Setup, what: &str| {
+            s.rig.worker.tick().unwrap();
+            if s.rig.worker.switch.switching.is_some() {
+                streaks = (0, 0);
+                switched = Instant::now();
+                return;
+            }
+            if switched.elapsed() < Duration::from_millis(60) || Instant::now() < switched {
+                return;
+            }
+            let Some((at, sample, _)) = clocked.heard.lock().unwrap().stamps.back().copied() else {
+                return;
+            };
+            // Silence (nothing playing yet) says no time.
+            if sample == 0. {
+                return;
+            }
+            let position = s.rig.worker.position();
+            let on_video = s
+                .rig
+                .worker
+                .queue
+                .active
+                .as_ref()
+                .is_some_and(|i| i.track.id == video_id);
+            let heard = told_time(sample) + at.elapsed().as_secs_f64();
+            // The song's time from the sound itself (exact), against the clock: from one check
+            // to the next (across a switch: where it landed) it never jumps.
+            let song_time = heard - if on_video { SHIFT } else { 0. };
+            let lead = song_time - began.elapsed().as_secs_f64();
+            let jump = base.replace(lead).map_or(0., |before| lead - before);
+            worst = worst.max(jump.abs());
+            streaks.0 = if (heard - position).abs() >= 0.06 {
+                streaks.0 + 1
+            } else {
+                0
+            };
+            if (streaks.0 == 3 || jump.abs() >= 0.06) && bad.len() < 12 {
+                bad.push(format!(
+                    "{what}: heard {heard:.3}, the place {position:.3} ({}), the song's time jumped {jump:.3}",
+                    if on_video { "video" } else { "song" },
+                ));
+            }
+        };
+        let run = |s: &mut Setup, ms: u64, what: &str, check: &mut dyn FnMut(&mut Setup, &str)| {
+            let until = Instant::now() + Duration::from_millis(ms);
+            while Instant::now() < until {
+                check(s, what);
+                std::thread::sleep(Duration::from_millis(7));
+            }
+        };
+        s.rig.run(Command::Volume(1.));
+        s.rig.run(Command::PlayAt(vec![song.clone()], 0));
+        until_active(&mut s, &song.track.id);
+        clocked.heard.lock().unwrap().stamping = true;
+        run(&mut s, 20_000, "the song", &mut check);
+        let gaps = [1000u64, 2000, 1500, 3000, 1200, 1800, 1000, 2500];
+        for (n, gap) in gaps.iter().cycle().take(40).enumerate() {
+            s.rig.run(Command::SwitchVersion);
+            run(&mut s, *gap, &format!("press {n}"), &mut check);
+        }
+        run(&mut s, 20_000, "after the presses", &mut check);
+        println!("the song's time, the biggest jump: {worst:.3} s");
+        assert!(
+            bad.is_empty(),
+            "{}",
+            bad.join(
+                "
+"
+            )
+        );
     }
 
     /// Wait (ticking) until `done`, at most `seconds`.
@@ -2450,22 +2643,22 @@ mod tests {
                         .is_some_and(|i| i.track.id == "next")
                 });
             } else {
-                // The intro, just after a seek: too little heard to check the kept shift (DESIGN
-                // part 20): the same second.
+                // The intro, just after a seek (too little heard to check the kept shift): the
+                // song's start, the place after the video's intro.
                 until_active(&mut s, &song.track.id);
                 s.rig.worker.tick().unwrap();
                 let place = s.rig.state().position;
-                assert!((place - 4.).abs() < 1.5, "the same second: {place}");
+                assert!(place < 2., "the song's start: {place}");
                 assert!((s.rig.state().current.unwrap().track.duration - 177.983).abs() < 0.1);
             }
         }
     }
 
-    /// Lengths 8 s apart and a press right after a seek (too little heard to look for the place
-    /// by sound, as in the live LEMONADE case): the other version starts at the same second,
-    /// never at its beginning; going back the same way.
+    /// Lengths 8 s apart and a press right after a seek (too little heard from the output, as in
+    /// the live LEMONADE case): the place is still checked by sound, with the playing version's
+    /// own sound before the place (the video is the song + 8 s); going back the same way.
     #[test]
-    fn not_sure_means_the_same_second() {
+    fn a_press_right_after_a_seek_is_checked() {
         let (mut s, song, video) = shifted_pair("170");
         s.rig.run(Command::PlayAt(vec![song.clone()], 0));
         until_active(&mut s, &song.track.id);
@@ -2473,15 +2666,18 @@ mod tests {
         s.rig.run(Command::SwitchVersion);
         until_active(&mut s, &video.track.id);
         s.rig.worker.tick().unwrap();
-        let at = s.rig.state().position;
-        assert!(at > 40., "the video at about 0:43, not its beginning: {at}");
+        assert!(
+            (offset(&s) - 8.).abs() < 0.01,
+            "the video at the song's place + 8 s: {}",
+            offset(&s)
+        );
         s.rig.run(Command::SwitchVersion);
         until_active(&mut s, &song.track.id);
         s.rig.worker.tick().unwrap();
-        let back = s.rig.state().position;
         assert!(
-            back > at - 1. && back < 58.,
-            "the song near where it was: {back}"
+            offset(&s).abs() < 0.01,
+            "the same place back: {}",
+            offset(&s)
         );
     }
 
@@ -2538,9 +2734,9 @@ mod tests {
     }
 
     /// Heard from the video's extra intro, back to the song with an old kept shift and too
-    /// little heard to check it (DESIGN part 20): the same second, not a failure.
+    /// little heard to check it: the song's start (the place after the intro), not a failure.
     #[test]
-    fn back_to_the_song_from_the_intro_unchecked_is_the_same_second() {
+    fn back_to_the_song_from_the_intro_is_its_start() {
         let (mut s, song, mut video) = shifted_pair("101");
         let ids = video.track.catalogue.as_mut().unwrap();
         ids.other_shift = Some(-8.);
@@ -2552,7 +2748,7 @@ mod tests {
         until_active(&mut s, &song.track.id);
         s.rig.worker.tick().unwrap();
         let place = s.rig.state().position;
-        assert!((place - 3.5).abs() < 1.5, "the same second: {place}");
+        assert!(place < 2., "the song's start: {place}");
         assert!(s.rig.state().error.is_none());
     }
 
