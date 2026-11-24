@@ -369,7 +369,7 @@ fun SongFileRows(song: Song, act: (Boolean, () -> Unit) -> Unit, row: @Composabl
                 else row(Icons.Rounded.DownloadForOffline, label) { act(false) { keepOffline(listOf(song.id), !k) } }
             }
         }
-    } else {
+    } else if (filesChangeable) {
         row(Icons.Rounded.Edit, "Edit tags") { act(true) { Ui.sheet.value = Sheet.EditTags(listOf(song.id)) } }
     }
 }

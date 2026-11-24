@@ -214,6 +214,8 @@ private val coverPermissions = arrayOf(android.Manifest.permission.READ_MEDIA_IM
 @Composable
 fun FolderCoversAccess(modifier: Modifier = Modifier) {
     if (android.os.Build.VERSION.SDK_INT < 33) return
+    // The Play build does not ask for pictures and videos (they are not in its manifest).
+    if (fyi.nnx.needle.BuildConfig.PLAY) return
     val context = androidx.compose.ui.platform.LocalContext.current
     var allowed by remember { mutableStateOf(hasCoverAccess(context)) }
     // Checked again when Needle comes back (from Android's Settings): the folders are read

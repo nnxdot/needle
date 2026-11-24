@@ -3,8 +3,23 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// -PneedleStore=play: the Google Play build (PLAY.md). Without it, the website's build, exactly as
+// before: the same tasks, APKs, permissions, and version code. With it: no self-update
+// (REQUEST_INSTALL_PACKAGES), no "All files access" (MANAGE_EXTERNAL_STORAGE), no pictures and
+// videos (READ_MEDIA_IMAGES / _VIDEO), all three ABIs in one bundle (bundleRelease), and the
+// version code <site code> * 1000 + -PneedlePlayBuild (1 by default).
+val store = providers.gradleProperty("needleStore").orNull
+require(store == null || store == "play") { "needleStore can only be play" }
+val play = store == "play"
+val playBuild = providers.gradleProperty("needlePlayBuild").orNull?.let {
+    requireNotNull(it.toIntOrNull()?.takeIf { n -> n in 1..999 }) { "needlePlayBuild must be a number from 1 to 999" }
+} ?: 1
+// The website's version code; the Play build's follows from it (2.1.0: 15 and 15001).
+val siteVersionCode = 15
+
 val packagedAbis = providers.gradleProperty("needleAbis").orNull
-    ?.split(',')?.map { it.trim() } ?: listOf("arm64-v8a", "x86_64")
+    ?.split(',')?.map { it.trim() }
+    ?: if (play) listOf("arm64-v8a", "armeabi-v7a", "x86_64") else listOf("arm64-v8a", "x86_64")
 // armeabi-v7a (32-bit Arm, for TVs and older phones) is its own APK: -PneedleAbis=armeabi-v7a.
 require(packagedAbis.isNotEmpty() && packagedAbis.all { it in listOf("arm64-v8a", "x86_64", "armeabi-v7a") }) {
     "needleAbis must contain arm64-v8a, x86_64, or armeabi-v7a, separated by commas"
@@ -20,8 +35,10 @@ android {
         applicationId = "fyi.nnx.needle"
         minSdk = 26
         targetSdk = 36
-        versionCode = 15
+        versionCode = if (play) siteVersionCode * 1000 + playBuild else siteVersionCode
         versionName = "2.1.0"
+        // The Play build: no update check, and nothing that needs "All files access".
+        buildConfigField("boolean", "PLAY", play.toString())
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             // The Rust core is built for these by scripts/android-build.sh.
@@ -44,6 +61,12 @@ android {
         release {
             isMinifyEnabled = false
             buildConfigField("boolean", "TEST_LOG", "false")
+            // The Play build, for a look of one's own: -PneedleIdSuffix=.dev installs it beside
+            // Needle as "Needle test" (the website's release ignores the suffix, as before).
+            if (play) providers.gradleProperty("needleIdSuffix").orNull?.let {
+                applicationIdSuffix = it
+                manifestPlaceholders["appName"] = "Needle test"
+            }
         }
         // A test build for real phones (DESIGN part 17): as release builds it (not debuggable,
         // the same compiler settings), signed with the DEBUG key (never the release key),
@@ -89,6 +112,12 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+}
+
+// The Play build's manifest (src/play/AndroidManifest.xml) over the main one: it only takes
+// permissions away. The website's build never sees it.
+if (play) androidComponents {
+    onVariants { variant -> variant.sources.manifests.addStaticManifestFile("src/play/AndroidManifest.xml") }
 }
 
 dependencies {

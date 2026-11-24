@@ -130,7 +130,7 @@ fun SelectionBar() {
                         onClick = { more = false; once { Ui.sheet.value = Sheet.NewPlaylist(ids) } },
                     )
                     val own = shown.filterNot { it.fromServer() }
-                    if (own.isNotEmpty()) DropdownMenuItem(
+                    if (own.isNotEmpty() && filesChangeable) DropdownMenuItem(
                         text = { Text("Edit tags") },
                         leadingIcon = { Icon(Icons.Rounded.Edit, null) },
                         onClick = { more = false; once { Ui.sheet.value = Sheet.EditTags(own.map { it.id }) } },
