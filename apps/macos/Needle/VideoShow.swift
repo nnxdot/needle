@@ -37,6 +37,10 @@ final class VideoShow {
     /// This build shows pictures on this Mac ("apart" told to the core).
     private(set) var offered = false
     private(set) var pressed: Pressed?
+    /// The pair (a song and its video) had the lyric line, in either version.
+    private(set) var pairLine = false
+    /// The pair's song had its heart (a library row): its video shows the same heart.
+    private(set) var songHadHeart = false
     /// The core's playing item, as last read (away from the main thread).
     private(set) var playback: Playback?
     /// The last frame shown, kept while the picture is away (by the video's key).
@@ -203,6 +207,12 @@ final class VideoShow {
     func follow(_ now: MacPlayback) {
         let visible = Store.shared.mainVisible
         if visible != foreground { foreground = visible; decide() }
+        // What a song and its video share in the big player's layout (P1: Song <-> Video moves no
+        // part): the lyric line's room, and the song's heart.
+        if hasPair {
+            if PlayerLyricLine.shows, !pairLine { pairLine = true }
+            if playback?.current?.isVideo == false, Store.shared.current != nil, !songHadHeart { songHadHeart = true }
+        }
         let t = CACurrentMediaTime()
         let changed = now.current != lastItem
         let often = pressed != nil || (playback?.switchState ?? "none") != "none"
@@ -230,6 +240,11 @@ final class VideoShow {
     func readSoon() { lastRead = 0; lastItem = nil }
 
     private func followPlayback(_ p: Playback) {
+        // Another item that is not the other version of this one: the pair's shared layout goes.
+        if p.current?.id != playback?.current?.id, !switching {
+            if pairLine { pairLine = false }
+            if songHadHeart { songHadHeart = false }
+        }
         // Only a change of what the screens show tells them (not each read).
         let summary = [p.current?.id ?? "", p.switchState, p.picture?.url ?? "", p.switchPicture?.url ?? "",
                        // A pair that appears (a video's song too, whose `isVideo` is false).
@@ -284,6 +299,10 @@ final class VideoShow {
 
     /// A switch between the song and its video runs (pressed, or the core on its way).
     var switching: Bool { pressed != nil || (playback?.switchState ?? "none") != "none" }
+
+    /// A song and its video keep one room for the lyric line under the title: when either
+    /// version had the line, both keep it (P1).
+    var keepsLyricRoom: Bool { hasPair && pairLine }
 
     /// The playing item has both versions (or a switch runs).
     var hasPair: Bool {
