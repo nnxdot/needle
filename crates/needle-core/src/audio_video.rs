@@ -186,6 +186,17 @@ impl Worker {
         let at = self.position();
         let last = self.last_switch_back(&active.track.id, &other.id, at);
         let place = switch_start(&active.track, at, other.duration, last);
+        // A press after a refused one is a plain press (DESIGN part 21 rule 5).
+        self.clear_refusal();
+        // The other version has no such place at its end (by the shift known here): no
+        // switch; the playing version goes on (DESIGN part 21 rule 2).
+        if let crate::switch::Start::Kept { unsure, .. } = place
+            && other.duration > 0.
+            && at + unsure >= other.duration - crate::switch::END_MARGIN
+        {
+            self.switch_refused(&other);
+            return Ok(());
+        }
         // Playing in Needle's engine: the playing version goes on until the other is ready,
         // then the two blend (see `switch_run`).
         let item = QueueItem {
@@ -208,16 +219,18 @@ impl Worker {
         }
         // Nothing to check by sound: the best guess (the last switch's mapping, the map's
         // part, an old kept shift), never the same second while a shift is known.
-        if let crate::switch::Start::Kept { shift, .. } = place {
-            return self.switch_in_place(&active, other, (at + shift).max(0.), None);
+        if let crate::switch::Start::Kept { unsure, .. } = place {
+            return self.switch_in_place(&active, other, (at + unsure).max(0.), None);
         }
         // Connecting, or too little heard: the same second (DESIGN part 16, changed 2026-11-23),
-        // held inside the other version's listed length; once it is open, its real length can
-        // still send it to its beginning when it has no such second (`placed`).
-        let fits = other.duration <= 0. || at < other.duration - 0.5;
-        let start = if fits { at } else { 0. };
-        let check = (fits && length > 0.).then(|| (other.id.clone(), length));
-        self.switch_in_place(&active, other, start, check)
+        // held inside the other version's listed length; past it, no switch (DESIGN part 21:
+        // never its beginning).
+        if other.duration > 0. && at >= other.duration - crate::switch::END_MARGIN {
+            self.switch_refused(&other);
+            return Ok(());
+        }
+        let check = (length > 0.).then(|| (other.id.clone(), length));
+        self.switch_in_place(&active, other, at, check)
     }
 
     /// The switch outside the engine's blend (paused, connecting, in an outside player): the
@@ -281,6 +294,12 @@ pub(super) fn switch_start(
 ) -> crate::switch::Start {
     let length = track.duration;
     let kept = kept_guesses(track, at);
+    // Not sure: the best guess, never before what was heard (DESIGN part 21).
+    let fits = kept.is_some();
+    let unsure = |guess: f64| match (&track.catalogue, fits) {
+        (Some(ids), true) => crate::shift_map::unsure_shift(ids, video::is_video(track), at, guess),
+        _ => guess,
+    };
     if length <= 0. {
         // The playing version's own length is not known (old kept data): the same second,
         // never its beginning (a playing song is never reset).
@@ -291,17 +310,17 @@ pub(super) fn switch_start(
             at,
             shift,
             also: kept.map(|k| k.0).filter(|s| (s - shift).abs() >= 10.),
-            here: kept.and_then(|k| k.2),
+            unsure: unsure(shift),
             exact,
             length,
             other_length: kept.map_or(guess, |k| k.3),
             guess,
         },
-        (None, Some((shift, also, here, other_length))) => crate::switch::Start::Kept {
+        (None, Some((shift, also, _, other_length))) => crate::switch::Start::Kept {
             at,
             shift,
             also,
-            here,
+            unsure: unsure(shift),
             exact: false,
             length,
             other_length,

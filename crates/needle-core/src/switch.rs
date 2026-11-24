@@ -25,6 +25,9 @@ use std::{
 };
 
 type Boxed = Box<dyn Source + Send>;
+/// A place this close to the other version's end, or past it, is one it does not have for a
+/// switch (it would end at once): no switch (DESIGN part 21).
+pub const END_MARGIN: f64 = 1.;
 /// Opens a version's sound (on the helper thread).
 pub type Opener = Box<dyn FnOnce() -> Result<Boxed> + Send>;
 
@@ -230,17 +233,19 @@ pub enum Start {
     /// Shifts kept from earlier switches (DESIGN part 20), when the opened stream is still
     /// `other_length` long (±0.5 s; else as `Decide`): only first guesses. The place is checked
     /// by sound at THIS place, near `shift`, then near `also`, then near the same second; the
-    /// first clear match is used. Not sure: `at + shift` (never the same second while a shift
-    /// is known; past its end: it has ended there; before its start: its beginning).
+    /// first clear match is used. Not sure: `at + unsure` (never the same second while a shift
+    /// is known; never before what was heard, DESIGN part 21; past its end: no switch; before
+    /// its start: its beginning).
     ///
     /// `shift` is the best guess: the shift of this item's last switch in this play (turned
-    /// round), else the map's part here or nearest, else an old kept shift. `exact`: the way
-    /// back right after a switch, by the same mapping, with no search.
+    /// round), else the map's part here or nearest, else an old kept shift. `unsure`: the same,
+    /// held so the other is not put before what was heard (`shift_map::unsure_shift`).
+    /// `exact`: the way back right after a switch, by the same mapping, with no search.
     Kept {
         at: f64,
         shift: f64,
         also: Option<f64>,
-        here: Option<f64>,
+        unsure: f64,
         exact: bool,
         length: f64,
         other_length: f64,
@@ -567,11 +572,9 @@ pub fn prepare_listening(
             // Near the same second first, then near the two lengths' difference (an intro or a
             // scene longer than the search's reach, as the owner's 17 s).
             let apart = real.map_or(0., |l| l - heard_length);
-            look(at, &[0., apart], source).unwrap_or(if real.is_none_or(|l| at < l - 0.5) {
-                (true, at.max(0.), 0.)
-            } else {
-                (false, 0., 0.)
-            })
+            // With the same second past its end it has no such place: no switch (DESIGN part
+            // 21: never its beginning).
+            look(at, &[0., apart], source).unwrap_or((true, at.max(0.), 0.))
         };
         let (same_place, start, shift) = match start {
             Start::Same(at) => (true, at.max(0.), 0.),
@@ -589,7 +592,7 @@ pub fn prepare_listening(
                 length: heard_length,
                 other_length,
                 guess,
-                ..
+                unsure,
             } => {
                 if length.is_some_and(|l| (l - other_length).abs() <= 0.5) {
                     if exact {
@@ -603,7 +606,7 @@ pub fn prepare_listening(
                         // at 0:07). Not sure: the best guess, never the same second while a
                         // shift is known (the owner: quick presses "break it").
                         let guesses: Vec<f64> = [Some(shift), also].into_iter().flatten().collect();
-                        look(at, &guesses, &mut source).unwrap_or_else(|| shifted(at, shift))
+                        look(at, &guesses, &mut source).unwrap_or_else(|| shifted(at, unsure))
                     }
                 } else {
                     helper.kept_wrong.store(true, Ordering::SeqCst);
@@ -612,12 +615,13 @@ pub fn prepare_listening(
             }
         };
         mark("place settled");
-        // A place is always held inside the other version's REAL length: at or past its end it
-        // has ended there (nothing is decoded; the item ends as any item); before its start it
-        // starts at its beginning (see `Start::Kept` and the same-second rule).
+        // A place is always held inside the other version's REAL length: at its end or past
+        // it (within [`END_MARGIN`]: it would end at once), it has no such place and the switch
+        // does not happen (DESIGN part 21: the playing version goes on); before its start it
+        // starts at its beginning (see `Start::Kept`).
         if same_place
             && let Some(real) = length
-            && start >= real - 0.05
+            && start >= real - END_MARGIN
         {
             mark("past its end");
             if shift != 0. {
@@ -1478,26 +1482,16 @@ mod tests {
         take(&mut switch, 1000);
         assert!(control.completed(7));
         assert!(control.offset().abs() < 1e-9, "the same place");
-        // 60 s against 20 s at 25 s: the 20 s version has no such second: its beginning.
-        let control = SwitchControl::new(1, RATE);
-        let mut switch = Switch::new(ramp(1., 20), control.clone());
-        take(&mut switch, 2000);
+        // 60 s against 20 s at 25 s: the 20 s version has no such second: no switch (DESIGN
+        // part 21: never its beginning).
         let decide = Start::Decide {
             at: 25.,
             length: 60.,
             guess: 60.,
         };
-        let mut prepared = prepare(8, Box::new(|| Ok(ramp(-1., 20))), decide, 1, RATE, 1.);
+        let prepared = prepare(8, Box::new(|| Ok(ramp(-1., 20))), decide, 1, RATE, 1.);
         ready(&prepared);
-        assert!(!prepared.same_place());
-        control.hand(&mut prepared);
-        take(&mut switch, 1000);
-        assert!(control.completed(8));
-        assert!(
-            control.offset() < -1.5,
-            "from its beginning: {}",
-            control.offset()
-        );
+        assert!(prepared.past_end(), "no such place");
     }
 
     /// The other version that cannot open says why.

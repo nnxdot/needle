@@ -77,6 +77,36 @@ pub fn guesses(ids: &CatalogueIds, heard_is_video: bool, at: f64) -> (Vec<f64>, 
     (out, here)
 }
 
+/// The shift to use for a switch at `at` of the heard version when the check by sound cannot
+/// decide (DESIGN part 21 rule 3): `guess` (the best guess), but never one that puts the other
+/// version before what was heard. Between two parts where the heard version has a scene of its
+/// own (the other's time stands still there), the other goes on where it goes on after that
+/// scene: at most where the next part starts in its time.
+pub fn unsure_shift(ids: &CatalogueIds, heard_is_video: bool, at: f64, guess: f64) -> f64 {
+    // Each part in the heard version's time: its range, and the heard → other shift.
+    let mut parts: Vec<(f64, f64, f64)> = ids
+        .shift_parts
+        .iter()
+        .map(|p| {
+            if heard_is_video {
+                (p.from + p.shift, p.to + p.shift, -p.shift)
+            } else {
+                (p.from, p.to, p.shift)
+            }
+        })
+        .collect();
+    parts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let before = parts.iter().rev().find(|p| p.1 <= at);
+    let after = parts.iter().find(|p| p.0 > at);
+    match (before, after) {
+        // The heard version has more there (its shift drops): a scene of its own.
+        (Some(&(_, _, s_before)), Some(&(from_after, _, s_after))) if s_after < s_before - SAME => {
+            (at + s_before).min(from_after + s_after) - at
+        }
+        _ => guess,
+    }
+}
+
 /// A check by sound found `shift` (the other's place = the heard's + this) for what was heard
 /// from `from` to `to` seconds of the heard version (a video when `heard_is_video`): the map
 /// learns it. Parts that say otherwise for those seconds are cut away; a part with the same
@@ -321,5 +351,18 @@ mod tests {
         // A video changed since (another length): the parts are not used.
         video.duration = 180.;
         assert_eq!(lyrics_clock(&video, 120., true), (0., false));
+    }
+
+    /// A scene of 20 s in the video at 40 s (the song is the video before it, the video - 20 s
+    /// after it): a switch from inside it that cannot be checked puts the song where it goes
+    /// on after the scene (40 s), never before; before the scene, the guess.
+    #[test]
+    fn in_a_scene_the_song_goes_on_after_it() {
+        let map = ids(&[(0., 40., 0.), (40., 100., 20.)], None);
+        assert_eq!(52. + unsure_shift(&map, true, 52., 0.), 40.);
+        assert_eq!(52. + unsure_shift(&map, true, 52., -20.), 40.);
+        assert_eq!(36. + unsure_shift(&map, true, 36., 0.), 36.);
+        // From the song (it has no scene): the guess.
+        assert_eq!(unsure_shift(&map, false, 30., 0.), 0.);
     }
 }
