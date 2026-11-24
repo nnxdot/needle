@@ -407,11 +407,12 @@ pub fn lyrics(
 /// `lyrics`, with whose they are: the library id an edit of them saves to (the item's own, or
 /// for a video showing its song's lyrics, the song's).
 ///
-/// A music video shows its OWN lyrics when it has some (its own saved ones, its source's, or a
-/// lookup by its cleaned title with its own length). Else, when it has a song, the SONG's
-/// lyrics, found by the song's own identity (its row, or what the source's lists gave): timed
-/// when the two lengths are within 2 s, else as plain lines (an intro would light the wrong
-/// line).
+/// A music video with a known song shows the SONG's lyrics (DESIGN part 20), found by the song's
+/// own identity (its row, or what the source's lists gave), as the song shows them: the same
+/// text, the same times (the song's clock), the listener's timing change; an edit is the song's.
+/// The player says how to read them on the video (`PlaybackState::lyrics_shift`, and
+/// `lyrics_timed` false while the pair's shift is not known). A video with no song: its own,
+/// by its cleaned title and its own length.
 pub fn shown_lyrics(
     library: &Library,
     track: &Track,
@@ -436,59 +437,15 @@ fn video_lyrics(
     online: bool,
     plugins: Option<&crate::plugins::PluginHost>,
 ) -> Result<Option<(Lyrics, String)>> {
-    let song = crate::video::song_of(library, track);
-    // Its own, by its own cleaned name (the song's artist when it has none) and its own length.
+    // A known song: its lyrics, as the song shows them (never a second lookup with the video's
+    // own name and length: those would be the song's lines on the video's clock).
+    if let Some(song) = crate::video::song_of(library, track) {
+        return Ok(find_lyrics(library, &song, online, plugins)?.map(|found| (found, song.id)));
+    }
+    // No song: its own, by its own cleaned name and its own length.
     let mut own = track.clone();
     own.title = crate::video::clean_title(&track.title);
-    if own.artist.trim().is_empty()
-        && let Some(song) = &song
-    {
-        own.artist = song.artist.clone();
-    }
-    if let Some(found) = find_lyrics(library, &own, online, plugins)? {
-        return Ok(Some((found, track.id.clone())));
-    }
-    let Some(song) = song else {
-        return Ok(None);
-    };
-    let Some(mut found) = find_lyrics(library, &song, online, plugins)? else {
-        return Ok(None);
-    };
-    if !found.lines.is_empty() && !crate::video::same_length(track.duration, song.duration) {
-        // A shift found by sound (DESIGN part 16): the lines stay timed, moved by it.
-        if let Some(shift) = video_shift(track, &song) {
-            for line in &mut found.lines {
-                line.time += shift;
-                for word in &mut line.words {
-                    word.time += shift;
-                }
-            }
-            return Ok(Some((found, song.id)));
-        }
-        if found.plain.trim().is_empty() {
-            found.plain = found
-                .lines
-                .iter()
-                .map(|l| l.text.as_str())
-                .collect::<Vec<_>>()
-                .join("\n");
-        }
-        found.lines.clear();
-    }
-    Ok(Some((found, song.id)))
-}
-
-/// How far the video's time is from its song's (seconds to add to a song's time), when a
-/// shift found by sound is kept for the pair and the lengths are still those it was found for.
-/// The bridges use it for lyrics timed on a phone (the song's, shown on its video).
-pub fn video_shift(video: &Track, song: &Track) -> Option<f64> {
-    let fits = |track: &Track| {
-        let ids = track.catalogue.as_ref()?;
-        let (this, _) = ids.shift_lengths?;
-        ((this - track.duration).abs() <= 0.5).then_some(ids.other_shift?)
-    };
-    // On the video: the song's place is the video's plus its shift; on the song, the other way.
-    fits(video).map(|s| -s).or_else(|| fits(song))
+    Ok(find_lyrics(library, &own, online, plugins)?.map(|found| (found, track.id.clone())))
 }
 
 fn find_lyrics(
@@ -1909,10 +1866,12 @@ mod video_lyrics_tests {
         })
     }
 
-    /// A video shows its own lyrics when it has some, else its song's (found by the song's own
-    /// name, never the video's "MV" title): timed when the lengths are within 2 s, else plain.
+    /// A video with a known song shows its song's lyrics (DESIGN part 20 rule 1), found by the
+    /// song's own name, never the video's "MV" title: the song's text and the song's times, also
+    /// when the video is longer (the player's `lyrics_shift` reads them on the video); an edit
+    /// is the song's. A video with no song: its own.
     #[test]
-    fn a_video_shows_its_own_lyrics_else_its_songs() {
+    fn a_video_shows_its_songs_lyrics() {
         catalogue::describe_sources([source()]);
         let dir = tempfile::tempdir().unwrap();
         let library = Library::open(dir.path().join("library")).unwrap();
@@ -1936,19 +1895,16 @@ mod video_lyrics_tests {
         let (found, owner) = shown_lyrics(&library, &same, true, None).unwrap().unwrap();
         assert_eq!(found.lines.len(), 2, "the song's timed lyrics");
         assert_eq!(owner, song.id, "an edit is the song's");
-        // A video 20 s longer: the song's lines, untimed.
+        // A video 20 s longer: the song's lines, on the song's times.
         let longer = video("v1", "BANG BANG (Official MV)", 199.);
         lrclib_says(&library, "IVE", "BANG BANG", "", 199., None);
         let (found, owner) = shown_lyrics(&library, &longer, true, None)
             .unwrap()
             .unwrap();
-        assert!(
-            found.lines.is_empty(),
-            "no timing: an intro would light the wrong line"
-        );
-        assert!(found.plain.contains("First line") && found.plain.contains("Second line"));
+        assert_eq!(found.lines.len(), 2);
+        assert!((found.lines[0].time - 10.).abs() < 1e-9, "the song's time");
         assert_eq!(owner, song.id);
-        // A video with lyrics of its own: those first, and an edit is the video's.
+        // Lyrics found by the video's own name and length are never asked for: the song's.
         let own = video("v1", "BANG BANG [Performance Video]", 181.);
         lrclib_says(
             &library,
@@ -1959,8 +1915,8 @@ mod video_lyrics_tests {
             Some("[00:05.00]Its own"),
         );
         let (found, owner) = shown_lyrics(&library, &own, true, None).unwrap().unwrap();
-        assert_eq!(found.lines[0].text, "Its own");
-        assert_eq!(owner, own.id);
+        assert_eq!(found.lines[0].text, "First line");
+        assert_eq!(owner, song.id);
         // A video with no song: its own cleaned name only.
         let mut lone = video("v9", "Solo (Official Video)", 100.);
         lone.catalogue.as_mut().unwrap().song_id.clear();
@@ -2022,7 +1978,7 @@ mod video_lyrics_tests {
         lrclib_says(&library, "LE SSERAFIM", "Made My Night", "", 180., None);
         let (first, owner) = shown_lyrics(&library, &crazy, true, None).unwrap().unwrap();
         assert_eq!(first.lines[0].text, "Crazy line");
-        assert_eq!(owner, crazy.id);
+        assert_eq!(owner, song("s20", "CRAZY", "v20").id, "its song's (DESIGN part 20)");
         assert!(
             shown_lyrics(&library, &night, true, None)
                 .unwrap()
@@ -2043,10 +1999,10 @@ mod video_lyrics_tests {
         );
     }
 
-    /// A shift found by sound is kept for the pair: the song's timed lyrics stay timed on the
-    /// video, moved by it (8 s later on a video with an 8 s intro).
+    /// A video's lyrics keep the song's times, whatever is kept of the pair's shift (the
+    /// player's `lyrics_shift` reads them on the video, DESIGN part 20).
     #[test]
-    fn a_kept_shift_keeps_the_songs_lyrics_timed() {
+    fn a_videos_lyrics_keep_the_songs_times() {
         catalogue::describe_sources([source()]);
         let dir = tempfile::tempdir().unwrap();
         let library = Library::open(dir.path().join("library")).unwrap();
@@ -2081,25 +2037,20 @@ mod video_lyrics_tests {
         });
         video.album.clear();
         lrclib_says(&library, "ILLIT", "Under Arrest", "", 190., None);
-        // No shift known: plain lines (the lengths differ by 8 s).
-        let (plain, _) = shown_lyrics(&library, &video, true, None).unwrap().unwrap();
-        assert!(plain.lines.is_empty());
-        // A shift kept on the video (the song's place is the video's minus 8 s): timed, moved.
+        // No shift known (the lengths differ by 8 s): the song's times.
+        let (first, _) = shown_lyrics(&library, &video, true, None).unwrap().unwrap();
+        assert!((first.lines[0].time - 10.).abs() < 1e-9);
+        // A shift kept on the video (the song's place is the video's minus 8 s): the same.
         let ids = video.catalogue.as_mut().unwrap();
         ids.other_shift = Some(-8.);
         ids.shift_lengths = Some((190., 182.));
         let (timed, owner) = shown_lyrics(&library, &video, true, None).unwrap().unwrap();
         assert_eq!(owner, song.id);
         assert!(
-            (timed.lines[0].time - 18.).abs() < 1e-9,
+            (timed.lines[0].time - 10.).abs() < 1e-9,
             "{}",
             timed.lines[0].time
         );
-        // A shift for other lengths (the video changed): not used.
-        video.duration = 200.;
-        lrclib_says(&library, "ILLIT", "Under Arrest", "", 200., None);
-        let (again, _) = shown_lyrics(&library, &video, true, None).unwrap().unwrap();
-        assert!(again.lines.is_empty());
     }
 }
 
@@ -2245,8 +2196,8 @@ mod test_lyrics_server {
     }
 
     /// The listener's own lyrics for a song with no file: kept in the library, first in the
-    /// order, shown for its video (moved by a kept shift), there after the library opens again,
-    /// gone when deleted.
+    /// order, shown for its video (on the song's times, DESIGN part 20), there after the
+    /// library opens again, gone when deleted.
     #[test]
     fn own_lyrics_need_no_file() {
         let dir = tempfile::tempdir().unwrap();
@@ -2286,8 +2237,8 @@ mod test_lyrics_server {
             .unwrap();
         assert_eq!(owner, song.id, "they belong to the song");
         assert!(
-            (shown.lines[0].time - 11.).abs() < 1e-9,
-            "moved: {}",
+            (shown.lines[0].time - 1.).abs() < 1e-9,
+            "the song's time: {}",
             shown.lines[0].time
         );
         delete_own_lyrics(&library, &song.id).unwrap();

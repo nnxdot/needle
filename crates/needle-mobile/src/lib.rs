@@ -497,6 +497,16 @@ pub struct Playback {
     /// the core that the network changed, so it tries again at once).
     #[uniffi(default = false)]
     pub waiting_for_network: bool,
+    /// Seconds to ADD to `position` for the time on the lyrics' clock (DESIGN part 20): light
+    /// the lyric line (and word) at `position + lyrics_shift`. 0 for a song. On a music video it
+    /// changes from part to part of the video (and moment by moment in a scene the song does not
+    /// have, to hold the line): add it at each frame, never keep an old one.
+    #[uniffi(default = 0.0)]
+    pub lyrics_shift: f64,
+    /// False while the playing video's shift at this place is not known yet: show its lyrics
+    /// with no lit line (as plain lyrics). True in every other case.
+    #[uniffi(default = true)]
+    pub lyrics_timed: bool,
 }
 
 #[derive(Clone, Default, uniffi::Record)]
@@ -1193,6 +1203,15 @@ impl Needle {
         }
     }
 
+    /// Go to this time of the lyrics' clock (a tap on a lyric line: give the line's own time).
+    /// On a music video it is the line's place in the video (DESIGN part 20); on a song, a
+    /// plain `seek`.
+    pub fn seek_lyrics(&self, seconds: f64) {
+        if seconds.is_finite() && seconds >= 0. {
+            self.player.send(Command::SeekLyrics(seconds));
+        }
+    }
+
     pub fn shuffle(&self) {
         self.player.send(Command::Shuffle);
     }
@@ -1261,6 +1280,8 @@ impl Needle {
                 .and_then(needle_core::video::picture_for)
                 .map(Into::into),
             waiting_for_network: state.waiting_for_network,
+            lyrics_shift: state.lyrics_shift,
+            lyrics_timed: state.lyrics_timed,
         }
     }
 

@@ -182,6 +182,13 @@ impl Worker {
         }
     }
 
+    /// The version heard now in Needle's engine (its id), and the copy of what it played (the
+    /// place by sound: also the lyrics' check, see `lyrics_run`).
+    pub(super) fn heard_now(&self) -> Option<(&str, Arc<crate::sound_place::HeardRing>)> {
+        let playing = self.switch.playing.as_ref()?;
+        Some((playing.heard.as_str(), playing.control.listen()))
+    }
+
     /// The playing version's place, after a switch to a version of another length.
     pub(super) fn switched_position(&self, sink: &Sink) -> Option<f64> {
         let playing = self.switch.playing.as_ref()?;
@@ -410,7 +417,7 @@ impl Worker {
                 if let Some(length) = paused.prepared.length() {
                     other.duration = length;
                 }
-                self.learn_shift(&paused.active.track, &mut other, &paused.prepared);
+                self.learn_shift(&paused.active.track, &mut other, &paused.prepared, false);
                 let _ = self.switch_in_place(&paused.active, other, start, None);
             }
         }
@@ -418,12 +425,15 @@ impl Worker {
 
     /// What a switch's check by sound found goes into the pair's map (DESIGN part 20): a clear
     /// place grows the map (and cuts away a kept part that said otherwise there); kept shifts
-    /// that did not fit the opened stream are thrown away.
+    /// that did not fit the opened stream are thrown away. `played_on`: the heard version played
+    /// on from the place found until the other took over, lined up with it by that shift: the
+    /// part covers those seconds too (at most 30 s), so the lyrics are timed where it lands.
     pub(super) fn learn_shift(
         &mut self,
         this: &Track,
         other: &mut Track,
         prepared: &crate::switch::Prepared,
+        played_on: bool,
     ) {
         let checked = prepared.checked();
         if checked.is_none() {
@@ -433,6 +443,11 @@ impl Worker {
             return;
         }
         let (from, to, shift) = checked.unwrap();
+        let to = if played_on {
+            to + prepared.checked_ago().min(30.)
+        } else {
+            to
+        };
         // The map kept so far, while it fits the lengths of now.
         let mut parts = this
             .catalogue
@@ -608,7 +623,7 @@ impl Worker {
             self.keep_pair_lengths(left, &mut other.track);
         }
         if let Some(left) = left {
-            self.learn_shift(&left, &mut other.track, &switching.prepared);
+            self.learn_shift(&left, &mut other.track, &switching.prepared, true);
         }
         // A song and its video are one play (of the song): it goes on. Anything else: the one
         // left behind ends its play here.
@@ -1223,7 +1238,6 @@ mod tests {
         }
         s.rig.until("settled", |w| w.switch.switching.is_none());
         run(&mut s, 5000, "after the presses", &mut check);
-        drop(check);
         let bad: Vec<String> = phases
             .iter()
             .filter(|(_, (off, _, _))| off.abs() >= 0.06)
@@ -1356,8 +1370,294 @@ mod tests {
         // Back, and late again: each from the map, checked.
         switch_to(&mut s, &song.track.id);
         run(&mut s, 2000, "the song, early again", &mut check);
-        drop(check);
         assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    /// Wait (ticking) until `done`, at most `seconds`.
+    fn wait_for(s: &mut Setup, seconds: u64, what: &str, done: impl Fn(&Worker) -> bool) {
+        let until = Instant::now() + Duration::from_secs(seconds);
+        while !done(&s.rig.worker) {
+            assert!(Instant::now() < until, "timed out: {what}");
+            s.rig.worker.tick().unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        s.rig.worker.tick().unwrap();
+    }
+
+    /// The lyrics' clock of the playing item now: (place, lyrics_shift, lyrics_timed).
+    fn lyrics_clock(s: &mut Setup) -> (f64, f64, bool) {
+        s.rig.worker.tick().unwrap();
+        let state = s.rig.state();
+        (state.position, state.lyrics_shift, state.lyrics_timed)
+    }
+
+    /// A song of 60 s and its video of 80 s (a 17 s intro of its own, a 3 s outro), made-up
+    /// sounds: their pair items (`n`), the song's length and the video's song length set.
+    fn intro_pair(n: &str) -> (Setup, ClockedOpener, QueueItem, QueueItem) {
+        use crate::sound_place::recording;
+        let song_sound = recording(60., 91);
+        let video_sound: Vec<f32> = recording(17., 92)
+            .into_iter()
+            .chain(song_sound.iter().copied())
+            .chain(recording(3., 93))
+            .collect();
+        let (s, clocked) = real_time_alone(setup_with(Serve {
+            latency: Some((20, 200)),
+            ..Serve::new(told_wav(&song_sound), "audio/wav")
+        }));
+        videos_sound(&s, told_wav(&video_sound));
+        let (mut song, mut video) = pair_items_as(n, 80.);
+        song.track.duration = 60.;
+        video.track.catalogue.as_mut().unwrap().other_length = 60.;
+        (s, clocked, song, video)
+    }
+
+    /// A video's lyrics follow its song (DESIGN part 20). Until the background check finds the
+    /// place (the song is heard in the video only after its own 17 s intro), the lyrics have no
+    /// lit line; then `lyrics_shift` is -17 (the song's time is the video's - 17 s). It stays
+    /// right after a switch to the song (0) and back (-17), and after a start of the app;
+    /// `seek_lyrics` lands on the video's place for a time of the song.
+    #[test]
+    fn a_videos_lyrics_follow_its_song() {
+        let (mut s, _clocked, song, video) = intro_pair("74");
+        s.rig.run(Command::PlayAt(vec![video.clone()], 0));
+        until_active(&mut s, &video.track.id);
+        tick_for(&mut s, 3000);
+        let (_, shift, timed) = lyrics_clock(&mut s);
+        assert!(!timed && shift == 0., "not known yet: {shift} {timed}");
+        let asked_before = s.served.lock().unwrap().len();
+        wait_for(&mut s, 45, "the place found", |w| {
+            w.lyrics_now(w.queue.active.as_ref(), w.position()).1
+        });
+        let (found_at, shift, _) = lyrics_clock(&mut s);
+        let bytes: u64 = s.served.lock().unwrap()[asked_before..]
+            .iter()
+            .map(|r| match r.range {
+                Some((from, Some(to))) => to + 1 - from,
+                _ => 0,
+            })
+            .sum();
+        println!(
+            "found at {found_at:.1} s of the video; {} KB asked of the song's server",
+            bytes / 1024
+        );
+        assert!(
+            (shift + 17.).abs() < 0.05,
+            "the song is the video - 17 s: {shift}"
+        );
+        assert!(found_at > 17., "only once the song is heard: {found_at}");
+        let check = s.rig.worker.lyrics.check.as_ref().unwrap();
+        println!(
+            "the check's cost: {} open, {:.1} s of the song read, {} checks, {} requests to the song's server, {} links asked",
+            check.shared.opens.load(Ordering::SeqCst),
+            check.shared.read_ms.load(Ordering::SeqCst) as f64 / 1000.,
+            check.shared.checks.load(Ordering::SeqCst),
+            s.served.lock().unwrap().len() - asked_before,
+            s.pair.given.load(Ordering::SeqCst),
+        );
+        // Kept for the pair, on the video now playing.
+        let kept = s
+            .rig
+            .worker
+            .queue
+            .active
+            .as_ref()
+            .unwrap()
+            .track
+            .catalogue
+            .clone()
+            .unwrap();
+        assert!(
+            kept.shift_parts
+                .iter()
+                .any(|p| (p.shift - 17.).abs() < 0.05)
+        );
+        // A tap on the line at the song's 30 s: the video's 47 s.
+        s.rig.run(Command::SeekLyrics(30.));
+        let (place, ..) = lyrics_clock(&mut s);
+        assert!((place - 47.).abs() < 0.3, "the video's 47 s: {place}");
+        // Not covered by the map there yet: no lit line until the check finds it again.
+        wait_for(&mut s, 20, "found again after the seek", |w| {
+            w.lyrics_now(w.queue.active.as_ref(), w.position()).1
+        });
+        let (place, shift, _) = lyrics_clock(&mut s);
+        assert!((shift + 17.).abs() < 0.05, "{shift} at {place}");
+        // To the song: its own clock.
+        tick_for(&mut s, 2000);
+        let (on_video, ..) = lyrics_clock(&mut s);
+        s.rig.run(Command::SwitchVersion);
+        s.rig.until("the song", |w| {
+            w.queue
+                .active
+                .as_ref()
+                .is_some_and(|i| i.track.id == song.track.id)
+                && w.switch.switching.is_none()
+        });
+        let (place, shift, timed) = lyrics_clock(&mut s);
+        assert!(timed && shift == 0., "a song: shift 0 ({shift} {timed})");
+        assert!(
+            place > on_video - 17. && place < on_video - 17. + 12.,
+            "the song's place: {place} (the video was at {on_video})"
+        );
+        // Back to the video: -17 again at once.
+        tick_for(&mut s, 2000);
+        s.rig.run(Command::SwitchVersion);
+        s.rig.until("the video", |w| {
+            w.queue
+                .active
+                .as_ref()
+                .is_some_and(|i| i.track.id == video.track.id)
+                && w.switch.switching.is_none()
+        });
+        let (place, shift, timed) = lyrics_clock(&mut s);
+        assert!(
+            timed && (shift + 17.).abs() < 0.05,
+            "back on the video: {shift} {timed} at {place}"
+        );
+        // Played on (the check grows the map), then a start of the app.
+        tick_for(&mut s, 8000);
+        let (before, ..) = lyrics_clock(&mut s);
+        assert!(!s.rig.worker.handle(Command::Shutdown).unwrap());
+        let library = s.rig.worker.library.clone();
+        let mut again = Worker::new(
+            library,
+            Arc::new(Mutex::new(PlaybackState::default())),
+            Settings::default(),
+            Box::new(super::super::tests::FakeOpener::with(
+                &["Speakers"],
+                Some("Speakers"),
+            )),
+        );
+        again.stream_opener = s.rig.worker.stream_opener.clone();
+        s.rig.worker = again;
+        let (place, shift, timed) = lyrics_clock(&mut s);
+        assert!(
+            (place - before).abs() < 1.,
+            "the place kept: {place} {before}"
+        );
+        assert!(
+            timed && (shift + 17.).abs() < 0.05,
+            "after a start: {shift} {timed}"
+        );
+    }
+
+    /// Low data mode: no background check (the song is not on this device); the lyrics of the
+    /// video have no lit line until a switch finds the place.
+    #[test]
+    fn low_data_mode_finds_the_lyrics_place_only_at_a_switch() {
+        let _quality = crate::video_quality::test_lock();
+        let (mut s, _clocked, song, video) = intro_pair("75");
+        crate::video_quality::set_low_data(&s.rig.worker.library, true).unwrap();
+        s.rig.run(Command::PlayAt(vec![video.clone()], 0));
+        until_active(&mut s, &video.track.id);
+        s.rig.run(Command::Seek(30.));
+        tick_for(&mut s, 10_000);
+        let (_, _, timed) = lyrics_clock(&mut s);
+        let asked = s.served.lock().unwrap().len();
+        let checked = s.rig.worker.lyrics.check.is_some();
+        // At a switch: found by sound.
+        s.rig.run(Command::SwitchVersion);
+        wait_for(&mut s, 30, "the song", |w| {
+            w.queue
+                .active
+                .as_ref()
+                .is_some_and(|i| i.track.id == song.track.id)
+                && w.switch.switching.is_none()
+        });
+        tick_for(&mut s, 1000);
+        s.rig.run(Command::SwitchVersion);
+        wait_for(&mut s, 30, "the video", |w| {
+            w.queue
+                .active
+                .as_ref()
+                .is_some_and(|i| i.track.id == video.track.id)
+                && w.switch.switching.is_none()
+        });
+        let after = lyrics_clock(&mut s);
+        crate::video_quality::set_low_data(&s.rig.worker.library, false).unwrap();
+        assert!(!checked, "no background check");
+        assert_eq!(
+            asked, 0,
+            "nothing asked of the song's server before the switch"
+        );
+        assert!(!timed, "no lit line while not known");
+        assert!(
+            after.2 && (after.1 + 17.).abs() < 0.05,
+            "found at the switch: {after:?}"
+        );
+    }
+
+    /// A scene of 20 s in the video's middle (at 40 s) that the song does not have (DESIGN part
+    /// 20, point 4): the check finds +0 before it; in the scene the lit line stays where it was;
+    /// after it the check finds the new place (the song is the video - 20 s).
+    #[test]
+    fn the_lyrics_follow_across_a_scene() {
+        use crate::sound_place::recording;
+        let (a, b, scene) = (recording(40., 94), recording(60., 95), recording(20., 96));
+        let song_sound: Vec<f32> = a.iter().chain(&b).copied().collect();
+        let video_sound: Vec<f32> = a.iter().chain(&scene).chain(&b).copied().collect();
+        let (mut s, _clocked) = real_time_alone(setup_with(Serve {
+            latency: Some((20, 200)),
+            ..Serve::new(told_wav(&song_sound), "audio/wav")
+        }));
+        videos_sound(&s, told_wav(&video_sound));
+        let (_, mut video) = pair_items_as("76", 120.);
+        video.track.catalogue.as_mut().unwrap().other_length = 100.;
+        s.rig.run(Command::PlayAt(vec![video.clone()], 0));
+        until_active(&mut s, &video.track.id);
+        s.rig.run(Command::Seek(8.));
+        let until = Instant::now() + Duration::from_secs(25);
+        while !s
+            .rig
+            .worker
+            .lyrics_now(s.rig.worker.queue.active.as_ref(), s.rig.worker.position())
+            .1
+        {
+            let w = &s.rig.worker;
+            assert!(
+                Instant::now() < until,
+                "not found before the scene: at {:.1}, check {:?}",
+                w.position(),
+                w.lyrics.check.as_ref().map(|c| (
+                    c.shared.opens.load(Ordering::SeqCst),
+                    c.shared.read_ms.load(Ordering::SeqCst),
+                    c.shared.checks.load(Ordering::SeqCst),
+                    c.shared.active.load(Ordering::SeqCst),
+                ))
+            );
+            s.rig.worker.tick().unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Played on a little: the next checks (the song's copy is read by now) keep it covered.
+        tick_for(&mut s, 5000);
+        let (place, shift, timed) = lyrics_clock(&mut s);
+        assert!(
+            timed && shift.abs() < 0.05 && place < 40.,
+            "+0 before the scene: {shift} {timed} at {place}"
+        );
+        // In the scene: the line held (the song's time stays put, near the scene's start).
+        wait_for(&mut s, 30, "in the scene", |w| w.position() > 50.);
+        let mut held = vec![];
+        while s.rig.worker.position() < 58. {
+            let (place, shift, timed) = lyrics_clock(&mut s);
+            assert!(timed, "held, not unlit, at {place}");
+            held.push(place + shift);
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let (low, high) = held
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(l, h), x| (l.min(*x), h.max(*x)));
+        assert!(
+            high - low < 0.01 && (40. ..46.).contains(&low),
+            "held at {low}..{high}"
+        );
+        // After the scene: the new place.
+        wait_for(&mut s, 30, "after the scene", |w| w.position() > 76.);
+        let (place, shift, timed) = lyrics_clock(&mut s);
+        assert!(
+            timed && (shift + 20.).abs() < 0.05,
+            "-20 after the scene: {shift} at {place}"
+        );
     }
 
     /// A press while it gets ready lets it go: the song never stopped; nothing restarts.

@@ -306,7 +306,7 @@ pub(super) fn kept_guesses(track: &Track, at: f64) -> Option<(f64, Option<f64>, 
 impl Worker {
     /// The other version as fully as it is known (see the notes at the top); a song known only
     /// by its id is asked of its source, on a helper thread.
-    fn known_version(&mut self, other: Track) -> Track {
+    pub(super) fn known_version(&mut self, other: Track) -> Track {
         // A song in the library plays as the listener's own row (its ratings, its plays),
         // which learns its video from here.
         if !video::is_video(&other)
@@ -674,6 +674,8 @@ pub(super) mod tests {
         /// A place among the tests with a real-time output, when it has one.
         pub(in crate::audio) place: Option<super::super::tests::RealTime>,
         pub(in crate::audio) cache: tempfile::TempDir,
+        /// What the songs' server was asked (each request and its range).
+        pub(in crate::audio) served: Arc<Mutex<Vec<crate::sources::link_tests::Served>>>,
     }
 
     /// A worker whose streams come from `Pair` (30 s of sound for the song and for the video).
@@ -684,7 +686,7 @@ pub(super) mod tests {
     /// `setup`, with the fake server answering `how`.
     pub(in crate::audio) fn setup_with(how: Serve) -> Setup {
         crate::catalogue::describe_sources([source()]);
-        let (base, _) = serve(how);
+        let (base, served) = serve(how);
         let pair = Arc::new(Pair {
             base,
             given: AtomicUsize::new(0),
@@ -725,6 +727,7 @@ pub(super) mod tests {
             links,
             place: None,
             cache,
+            served,
         }
     }
 

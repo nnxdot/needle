@@ -198,6 +198,14 @@ pub struct PlaybackState {
     /// dropped, stalled or refused connection, or it stopped until the network is back
     /// (`error` then says so). The apps show it.
     pub waiting_for_network: bool,
+    /// Seconds to ADD to `position` to get the time on the lyrics' clock (DESIGN part 20): the
+    /// lyric line (and word) lit is the one at `position + lyrics_shift`. 0 for a song. On a
+    /// music video, the pair's shift at this place (it changes from part to part of the video,
+    /// and in a scene the song does not have it changes with each moment, to hold the line).
+    pub lyrics_shift: f64,
+    /// False while the playing item is a video whose shift at this place is not known yet:
+    /// show its lyrics with no lit line (DESIGN part 20 rule 4). True in every other case.
+    pub lyrics_timed: bool,
 }
 
 /// An outside player's song, as it plays.
@@ -224,6 +232,9 @@ mod switch_run;
 
 #[path = "audio_rows.rs"]
 mod rows_run;
+
+#[path = "audio_lyrics.rs"]
+mod lyrics_run;
 pub use links::ErrorKind;
 pub use switch_run::SwitchState;
 
@@ -309,6 +320,10 @@ pub enum Command {
     /// paused. With no output open, or the queue played to its end, nothing happens (the next
     /// Play opens a new one).
     ReopenOutput,
+    /// Go to this time of the lyrics' clock (DESIGN part 20 rule 5: a tap on a lyric line): on a
+    /// video, the line's place in the video (the line's time moved back by the shift there); on
+    /// a song, a plain seek.
+    SeekLyrics(f64),
 }
 
 #[derive(Clone)]
@@ -1236,6 +1251,8 @@ struct Worker {
     switch: switch_run::SwitchRun,
     /// A song's pair, found for a row that did not keep one.
     rows: rows_run::RowsRun,
+    /// A video's lyrics' clock: its background check (DESIGN part 20).
+    lyrics: lyrics_run::LyricsRun,
     /// Tests open streamed songs their own way (their own cache and links).
     #[cfg(test)]
     stream_opener: Option<StreamOpener>,
@@ -1357,6 +1374,7 @@ impl Worker {
             clock: video_run::ClockState::default(),
             switch: switch_run::SwitchRun::default(),
             rows: rows_run::RowsRun::default(),
+            lyrics: lyrics_run::LyricsRun::default(),
             #[cfg(test)]
             stream_opener: None,
             stem_mix: Arc::default(),
@@ -1783,6 +1801,7 @@ impl Worker {
     fn seek(&mut self, position: f64) -> Result<()> {
         // A seek is no listening.
         self.heard_at = None;
+        self.lyrics.sought = true;
         // A switched-to version of a length not known before keeps the place only when it fits.
         let position = self.placed(position);
         self.clock.dirty = true;
@@ -2241,6 +2260,11 @@ impl Worker {
         }
     }
     fn handle(&mut self, command: Command) -> Result<bool> {
+        // A time of the lyrics' clock is a place of the playing item (DESIGN part 20).
+        let command = match command {
+            Command::SeekLyrics(seconds) => Command::Seek(self.lyrics_place(seconds)),
+            command => command,
+        };
         // While an outside player plays, it takes what is its to do.
         let command = if self.outside.run.is_some() {
             match self.outside_command(command)? {
@@ -2646,6 +2670,8 @@ impl Worker {
                     })?;
                 }
             }
+            // Made a `Seek` above.
+            Command::SeekLyrics(_) => {}
             Command::ReopenOutput => {
                 // Played to the end: Play starts the song again on a new output anyway.
                 let finished = self.sink.as_ref().is_some_and(|sink| sink.empty())
@@ -3103,6 +3129,7 @@ impl Worker {
         self.take_opened()?;
         self.take_pairs();
         self.switch_tick();
+        self.lyrics_tick();
         self.outside_tick()?;
         if self.last_session_save.elapsed() > Duration::from_secs(10) {
             self.save_session()?;
@@ -3169,6 +3196,8 @@ impl Worker {
         state.loop_range = self.loop_range;
         state.exclusive = self.exclusive();
         state.network_output = self.network().is_some();
+        let lyrics = self.lyrics_now(state.current.as_ref(), position);
+        (state.lyrics_shift, state.lyrics_timed) = lyrics;
         state.waiting_for_network = self.links.network_wait.is_some()
             || state
                 .current

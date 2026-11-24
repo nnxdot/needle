@@ -193,6 +193,8 @@ struct Shared {
     /// A clear match by sound: the shift, for what was heard from .0 to .1 (the heard
     /// version's time), for the pair's map (`shift_map::note`).
     checked: Mutex<Option<(f64, f64, f64)>>,
+    /// When it was found.
+    checked_at: Mutex<Option<std::time::Instant>>,
     /// A kept shift that did not fit the opened stream (to be thrown away).
     kept_wrong: AtomicBool,
     /// Its stream opened (the source gave a link, and the link answered).
@@ -315,6 +317,15 @@ impl Prepared {
             .unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Seconds since the check by sound found its place (0 when it did not).
+    pub fn checked_ago(&self) -> f64 {
+        self.shared
+            .checked_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .map_or(0., |at| at.elapsed().as_secs_f64())
+    }
+
     /// Once ready: a kept shift did not fit (throw it away).
     pub fn kept_wrong(&self) -> bool {
         self.shared.kept_wrong.load(Ordering::SeqCst)
@@ -411,6 +422,7 @@ pub fn prepare_listening(
         found: Mutex::new(None),
         searched: Mutex::new(None),
         checked: Mutex::new(None),
+        checked_at: Mutex::new(None),
         kept_wrong: AtomicBool::new(false),
         opened: AtomicBool::new(false),
         past_end: AtomicBool::new(false),
@@ -484,6 +496,8 @@ pub fn prepare_listening(
                     Some((crate::sound_place::Verdict::Found { shift, .. }, end)) => {
                         *helper.checked.lock().unwrap_or_else(|e| e.into_inner()) =
                             Some((end - crate::sound_place::LISTEN, end, shift));
+                        *helper.checked_at.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(std::time::Instant::now());
                         return Some(shifted(end, shift));
                     }
                     // Too little heard: no search can tell.
@@ -502,7 +516,10 @@ pub fn prepare_listening(
             // where (DESIGN part 16, changed 2026-11-23): the same second, held inside the other
             // version; its beginning only when it has no such second. A later switch on the pair
             // searches again; a found shift is kept.
-            look(&[], source).unwrap_or(if real.is_none_or(|l| at < l - 0.5) {
+            // Near the same second first, then near the two lengths' difference (an intro or a
+            // scene longer than the search's reach, as the owner's 17 s).
+            let apart = real.map_or(0., |l| l - heard_length);
+            look(&[0., apart], source).unwrap_or(if real.is_none_or(|l| at < l - 0.5) {
                 (true, at.max(0.), 0.)
             } else {
                 (false, 0., 0.)
