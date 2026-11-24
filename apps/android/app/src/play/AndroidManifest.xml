@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Google Play build (-PneedleStore=play, PLAY.md): merged over the main manifest, it only
+     takes permissions away. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Google Play updates the app: Needle does not install its own updates. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" tools:node="remove" />
+    <!-- No "All files access": tags are written after Android's own question for those songs
+         (MediaStore.createWriteRequest), and nothing else in the music folders is changed. -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:node="remove" />
+    <!-- No pictures or videos (Android 13 and newer): covers come from inside the songs, from
+         Needle's own store, and from the Cover Art Archive. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" tools:node="remove" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" tools:node="remove" />
+</manifest>

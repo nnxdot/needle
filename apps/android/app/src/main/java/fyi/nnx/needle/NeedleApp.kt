@@ -298,8 +298,9 @@ class NeedleApp : Application() {
                 delay(if (_remoteShown.value) 700 else 1500)
             }
         }
-        // A newer Needle, asked about once a day when that is on (Settings › About).
-        scope.launch(Dispatchers.IO) {
+        // A newer Needle, asked about once a day when that is on (Settings › About). Never in
+        // the Play build: Google Play updates it, and Needle asks nobody.
+        if (!BuildConfig.PLAY) scope.launch(Dispatchers.IO) {
             val prefs = getSharedPreferences("needle", MODE_PRIVATE)
             val last = prefs.getLong("lastUpdateCheck", 0L)
             val now = System.currentTimeMillis()

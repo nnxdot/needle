@@ -212,7 +212,8 @@ enum class SettingsSection(val title: String, val summary: String, val icon: Ima
     Computer("Your computer", "Control Needle there, play its music here", Icons.Rounded.Computer, Color(0xFF9FB4E8)),
     Sync("Sync", "Move history, ratings, and playlists", Icons.Rounded.Sync, Color(0xFFE8C77F)),
     WhatsNew("What's new", "In this version of Needle", Icons.Rounded.NewReleases, Color(0xFFE89FC4)),
-    About("About", "Version, updates, and privacy", Icons.Rounded.Info, Color(0xFF9CC99A)),
+    // The Play build has no update part.
+    About("About", if (fyi.nnx.needle.BuildConfig.PLAY) "Version and privacy" else "Version, updates, and privacy", Icons.Rounded.Info, Color(0xFF9CC99A)),
 }
 
 /** Sections that are pages of their own elsewhere in the app. */
@@ -558,7 +559,7 @@ private fun LibrarySettings(open: (Route) -> Unit) {
         }
     }
     Group("Tools") {
-        LinkRow("Fix my library", "Duplicates, covers, tags, tidy files", Icons.Rounded.Build) { open(Route.FixLibrary) }
+        LinkRow("Fix my library", if (!fyi.nnx.needle.BuildConfig.PLAY) "Duplicates, covers, tags, tidy files" else if (filesChangeable) "Duplicates, covers, tags" else "Duplicates and covers", Icons.Rounded.Build) { open(Route.FixLibrary) }
         Divider()
         LinkRow("Import", "Plays, stars, and playlists from elsewhere", Icons.Rounded.Download) { open(Route.Import) }
         Divider()
@@ -1683,7 +1684,8 @@ private fun AboutPage(open: (Route) -> Unit) {
     }
     var playback by remember { mutableStateOf<PlaybackSettings?>(null) }
     LaunchedEffect(Unit) { playback = withContext(Dispatchers.IO) { runCatching { core.playbackSettings() }.getOrNull() } }
-    Group("Updates") {
+    // The Play build has no update part: Google Play updates Needle.
+    if (!fyi.nnx.needle.BuildConfig.PLAY) Group("Updates") {
         UpdatesRow()
         playback?.let { p ->
             Divider()

@@ -120,8 +120,17 @@ private fun <T> work(work: suspend () -> T, finished: () -> Unit = {}, done: (T)
 
 // ---------- Changing music files needs "All files access"
 
+/**
+ * Whether this Needle can change music files at all. The Play build has no "All files access",
+ * so on Android 10 and newer it offers no tag writing (PLAY.md: Android's own question for the
+ * songs, MediaStore.createWriteRequest, can do it once the core gives the app a song's path and
+ * writes its temporary copy under the song's own type). Android 8 and 9 write as before.
+ */
+val filesChangeable: Boolean get() = !fyi.nnx.needle.BuildConfig.PLAY || Build.VERSION.SDK_INT <= 28
+
 /** Whether Needle may change music files (tags, tidying), which Android asks about once. */
 fun canChangeFiles(context: Context = NeedleApp.instance): Boolean = when {
+    fyi.nnx.needle.BuildConfig.PLAY && Build.VERSION.SDK_INT >= 29 -> false
     Build.VERSION.SDK_INT >= 30 -> Environment.isExternalStorageManager()
     Build.VERSION.SDK_INT <= 28 -> androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED
     else -> false // API 29 uses scoped storage; a raw path does not carry a write grant.
@@ -390,7 +399,18 @@ private fun trashRequest(context: Context, paths: List<String>): android.app.Pen
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FixLibraryScreen() {
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    // The Play build has no Tidy (moving files needs "All files access"), and on Android 10 and
+    // newer no Albums (writing tags needs it there too).
+    val tabs = remember {
+        buildList {
+            add("Duplicates")
+            add("Covers")
+            if (filesChangeable) add("Albums")
+            if (!fyi.nnx.needle.BuildConfig.PLAY) add("Tidy")
+        }
+    }
+    var tabName by rememberSaveable { mutableStateOf(tabs.first()) }
+    val tab = tabs.indexOf(tabName).coerceAtLeast(0)
     // The overview: what is wrong, card by card; a card opens its tool, shows the songs, or
     // fixes them at once.
     // Read again as the library changes; a failure is told in the page's one message.
@@ -401,22 +421,22 @@ fun FixLibraryScreen() {
         health?.let { h ->
             val songs = h.optInt("songs")
             if (songs > 0) item {
-                HealthCards(h, onTab = { tab = it }, onForget = { confirmForget = true })
+                HealthCards(h, onTab = { tabName = it }, onForget = { confirmForget = true })
             }
         }
         item {
             PrimaryTabRow(selectedTabIndex = tab, containerColor = MaterialTheme.colorScheme.background) {
-                listOf("Duplicates", "Covers", "Albums", "Tidy").forEachIndexed { i, label ->
-                    Tab(selected = tab == i, onClick = { tab = i }, text = { Text(label) })
+                tabs.forEachIndexed { i, label ->
+                    Tab(selected = tab == i, onClick = { tabName = label }, text = { Text(label) })
                 }
             }
         }
         item {
             Box(Modifier.padding(top = 8.dp)) {
-                when (tab) {
-                    0 -> Duplicates()
-                    1 -> MissingCovers()
-                    2 -> AlbumProblems()
+                when (tabs[tab]) {
+                    "Duplicates" -> Duplicates()
+                    "Covers" -> MissingCovers()
+                    "Albums" -> AlbumProblems()
                     else -> Tidy()
                 }
             }
@@ -445,7 +465,7 @@ fun FixLibraryScreen() {
 
 /** Fix my library's overview: how much is fine, then a row for each thing wrong. */
 @Composable
-private fun HealthCards(h: org.json.JSONObject, onTab: (Int) -> Unit, onForget: () -> Unit) {
+private fun HealthCards(h: org.json.JSONObject, onTab: (String) -> Unit, onForget: () -> Unit) {
     val songs = h.optInt("songs")
     val fine = h.optInt("fine")
     val open: (Route) -> Unit = { Ui.openRoute.tryEmit(it) }
@@ -462,9 +482,9 @@ private fun HealthCards(h: org.json.JSONObject, onTab: (Int) -> Unit, onForget: 
     // What is wrong, one plain row each (DESIGN.md: nothing is filled), a soft line between.
     class Fix(val number: Int, val label: String, val action: String, val run: () -> Unit)
     val fixes = listOf(
-        Fix(h.optInt("duplicate_copies"), "extra copies of songs", "Show") { onTab(0) },
-        Fix(h.optInt("albums_without_cover"), "albums without a cover", "Find covers") { onTab(1) },
-        Fix(h.optInt("album_issues"), "albums missing a year, track numbers, or album artist", "Fix tags") { onTab(2) },
+        Fix(h.optInt("duplicate_copies"), "extra copies of songs", "Show") { onTab("Duplicates") },
+        Fix(h.optInt("albums_without_cover"), "albums without a cover", "Find covers") { onTab("Covers") },
+        Fix(if (filesChangeable) h.optInt("album_issues") else 0, "albums missing a year, track numbers, or album artist", "Fix tags") { onTab("Albums") },
         Fix(h.optInt("no_genre"), "songs with no genre", "Show them") { open(Route.Rule("No genre", "not exists(genre)")) },
         Fix(h.optInt("no_artist"), "songs with no artist", "Show them") { open(Route.Rule("No artist", "not exists(artist)")) },
         Fix(h.optInt("no_album"), "songs with no album", "Show them") { open(Route.Rule("No album", "not exists(album)")) },
