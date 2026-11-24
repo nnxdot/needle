@@ -996,3 +996,48 @@ fn told_changes_do_not_defeat_the_picture_guard() {
     assert!(end.to_string().contains("sound plays on"), "{end}");
     assert_eq!(source.asked.load(std::sync::atomic::Ordering::SeqCst), 4);
 }
+
+/// `song_files` (for Android's question before a tag write): each song's file in the same
+/// order; "" for a source's song, a song whose file is gone, and an id not in the library.
+#[test]
+fn song_files_give_each_songs_file() {
+    let fake = Fake {
+        id: "bridge-files-test",
+        wait: Duration::ZERO,
+        fails: false,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let needle = needle(&dir);
+    let music = dir.path().join("music");
+    needle_core::demo::create(&music).unwrap();
+    needle_core::scan::import(
+        &needle.library,
+        &music,
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        |_| {},
+    )
+    .unwrap();
+    let mut files = needle.library.search("").unwrap();
+    files.sort_by_key(|t| t.track_number);
+    let source = core::add_to_library(&needle.library, &[fake.song("f1")]).unwrap();
+    std::fs::remove_file(&files[1].path).unwrap();
+    let ids = vec![
+        files[0].id.clone(),
+        source[0].clone(),
+        files[1].id.clone(),
+        "no-such-song".to_string(),
+        files[2].id.clone(),
+    ];
+    let found = needle.song_files(ids).unwrap();
+    assert_eq!(
+        found,
+        vec![
+            files[0].path.clone(),
+            String::new(),
+            String::new(),
+            String::new(),
+            files[2].path.clone()
+        ]
+    );
+    needle.shutdown();
+}
