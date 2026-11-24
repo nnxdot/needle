@@ -346,6 +346,110 @@ fn the_playing_item_downloads_whole_at_once() {
     crate::video_quality::set_low_data(&library, false).unwrap();
 }
 
+/// "Loading now" (DESIGN part 22): a request in flight, or bytes in the last half second; not
+/// while it asks again after a dropped connection (the player waits for the network).
+#[test]
+fn loading_now_is_a_request_or_fresh_bytes() {
+    let mut progress = Progress::default();
+    assert!(!progress.loading_now(), "nothing asked");
+    progress.asking = true;
+    assert!(progress.loading_now(), "a request in flight");
+    progress.asking = false;
+    progress.bytes_at = Some(Instant::now());
+    assert!(
+        progress.loading_now(),
+        "between two parts that follow at once"
+    );
+    progress.bytes_at = Some(Instant::now() - Duration::from_millis(600));
+    assert!(!progress.loading_now(), "half a second after the last byte");
+    progress.asking = true;
+    progress.retrying = true;
+    assert!(
+        !progress.loading_now(),
+        "asking again: waiting for the network"
+    );
+}
+
+/// The seek bar's loading wave (DESIGN part 22): true while the playing item's whole sound comes,
+/// false after it; with Low data mode on, false while it is held a few parts ahead and true
+/// again while the next part comes; false for a song on the device.
+#[test]
+fn sound_loading_follows_the_download() {
+    let _quality = crate::video_quality::test_lock();
+    let data = bytes(20 * CHUNK as usize);
+    let mut how = Serve::new(data.clone(), "audio/mp4");
+    // About 1.5 s for the whole file.
+    how.speed = Some(220 * 1024);
+    let (base, _log) = serve(how);
+    let links = links_for("loading-wave-test", move |id, _| {
+        Ok(Link {
+            url: format!("{base}/{id}"),
+            ..Default::default()
+        })
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let library = crate::database::Library::open(dir.path().join("library")).unwrap();
+    const PLAYER: usize = 0x10ad;
+    // Plays, Low data mode off: loading all the way, then not.
+    crate::video_quality::set_low_data(&library, false).unwrap();
+    let track = catalogue_track("loading-wave-test", "a", "m4a");
+    crate::sources::set_playing(PLAYER, Some(&track));
+    let target = cache_path_in(dir.path(), &track).unwrap();
+    let job = download_with(&track, &target, dir.path(), &no_server, Some(&links)).unwrap();
+    assert_eq!(read_some(&job, 0, 1000), data[..1000]);
+    let (mut seen, started) = (0, Instant::now());
+    while !job.lock().done && started.elapsed() < Duration::from_secs(10) {
+        if crate::sources::sound_loading(&track) {
+            seen += 1;
+        } else {
+            assert!(job.lock().done, "never off while it comes");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(seen > 10, "loading while it came ({seen})");
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(!crate::sources::sound_loading(&track), "whole: not loading");
+    job.release();
+    // Plays, Low data mode on: held a few parts ahead (not loading), then the reader moves on.
+    crate::video_quality::set_low_data(&library, true).unwrap();
+    let held = catalogue_track("loading-wave-test", "b", "m4a");
+    crate::sources::set_playing(PLAYER, Some(&held));
+    let target = cache_path_in(dir.path(), &held).unwrap();
+    let job = download_with(&held, &target, dir.path(), &no_server, Some(&links)).unwrap();
+    assert_eq!(read_some(&job, 0, 1000), data[..1000]);
+    let until = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < until && crate::sources::sound_loading(&held) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!crate::sources::sound_loading(&held), "held: not loading");
+    let received = job.lock().received;
+    assert!(received < data.len() as u64, "held before the end");
+    let reader = {
+        let job = job.clone();
+        let at = received;
+        std::thread::spawn(move || read_some(&job, at, 1000))
+    };
+    let until = Instant::now() + Duration::from_secs(3);
+    let mut again = false;
+    while Instant::now() < until && !again {
+        again = crate::sources::sound_loading(&held);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(again, "loading again while the next part comes");
+    reader.join().unwrap();
+    job.release();
+    job.release();
+    crate::sources::set_playing(PLAYER, None);
+    crate::video_quality::set_low_data(&library, false).unwrap();
+    // A song on the device: never loading.
+    let file = Track {
+        id: "on-device".into(),
+        path: dir.path().join("song.flac").to_string_lossy().into(),
+        ..Default::default()
+    };
+    assert!(!crate::sources::sound_loading(&file));
+}
+
 /// A server that does not send parts answers the first part with the whole file: it is read
 /// whole, in one request.
 #[test]

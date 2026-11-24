@@ -206,6 +206,10 @@ pub struct PlaybackState {
     /// False while the playing item is a video whose shift at this place is not known yet:
     /// show its lyrics with no lit line (DESIGN part 20 rule 4). True in every other case.
     pub lyrics_timed: bool,
+    /// The playing item's sound is being downloaded now (DESIGN part 22: the seek bar's loading
+    /// wave): a request in flight or bytes in the last half second. False when it is whole, held
+    /// (Low data mode's few parts ahead), stopped, on the device, or waiting for the network.
+    pub sound_loading: bool,
 }
 
 /// An outside player's song, as it plays.
@@ -3214,6 +3218,11 @@ impl Worker {
                 .current
                 .as_ref()
                 .is_some_and(|c| c.track.is_streamed() && crate::sources::retrying(&c.track));
+        state.sound_loading = !state.waiting_for_network
+            && state
+                .current
+                .as_ref()
+                .is_some_and(|c| c.track.is_streamed() && crate::sources::sound_loading(&c.track));
         state.stems = self.stems.as_ref().map(|(id, _)| id.clone());
         state.sleep = self.sleep.as_ref().map(|s| SleepState {
             kind: s.kind,

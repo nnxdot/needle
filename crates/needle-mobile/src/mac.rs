@@ -176,6 +176,9 @@ pub struct MacPlayback {
     pub lyrics_shift: f64,
     #[uniffi(default = true)]
     pub lyrics_timed: bool,
+    /// The seek bar's loading wave (see the phones' `Playback::sound_loading`).
+    #[uniffi(default = false)]
+    pub sound_loading: bool,
 }
 
 /// One song up next.
@@ -956,6 +959,7 @@ impl Needle {
             waiting_for_network: s.waiting_for_network,
             lyrics_shift: s.lyrics_shift,
             lyrics_timed: s.lyrics_timed,
+            sound_loading: s.sound_loading,
         }
     }
 

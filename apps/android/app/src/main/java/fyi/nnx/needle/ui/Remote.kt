@@ -53,6 +53,7 @@ fun PcState.asPlayback() = Playback(
     // The computer's lyrics' clock (DESIGN part 20).
     lyricsShift = lyricsShift,
     lyricsTimed = lyricsTimed,
+    soundLoading = soundLoading,
 )
 
 /** Whether the phone is showing (and working) the computer's player just now. */

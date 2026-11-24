@@ -952,6 +952,14 @@ pub fn downloading(track: &Track) -> bool {
     job_of(track).is_some()
 }
 
+/// Whether the song's sound is being downloaded now (DESIGN part 22: the seek bar's loading
+/// wave): a request for it in flight, or bytes in the last half second. False when it is whole,
+/// held (Low data mode's few parts ahead, waiting for its reader), stopped, on the device, or
+/// asking again after a dropped connection.
+pub fn sound_loading(track: &Track) -> bool {
+    job_of(track).is_some_and(|job| job.lock().loading_now())
+}
+
 /// The download under way for a song's stream (in whichever cache folder it goes to: found by
 /// its file's name).
 fn job_of(track: &Track) -> Option<Arc<Download>> {
@@ -1114,6 +1122,10 @@ struct Progress {
     read_to: u64,
     /// Someone waits for the whole song (Keep, a prefetch, a format read from its end).
     want_all: bool,
+    /// A request for a part is in flight now, and when bytes last came (DESIGN part 22: the
+    /// seek bar's loading wave).
+    asking: bool,
+    bytes_at: Option<Instant>,
     /// Requests sent for this song, and how many were refused (403), for the log and checks.
     requests: usize,
     forbidden: usize,
@@ -1155,7 +1167,18 @@ pub fn stream_stats_in(cache: &Path, track: &Track) -> Option<StreamStats> {
         .cloned()
 }
 
+/// Bytes this recent count as "loading now" (between two parts that follow at once).
+const LOADING_GAP: Duration = Duration::from_millis(500);
+
 impl Progress {
+    /// Being downloaded now (DESIGN part 22): a request in flight, or bytes in the last
+    /// [`LOADING_GAP`]; never while it asks again after a dropped or stalled connection (the
+    /// player says it waits for the network).
+    fn loading_now(&self) -> bool {
+        !self.retrying
+            && (self.asking || self.bytes_at.is_some_and(|at| at.elapsed() < LOADING_GAP))
+    }
+
     /// The end of the arrived part that holds `at`.
     fn covered_until(&self, at: u64) -> Option<u64> {
         self.ranges
@@ -1659,7 +1682,11 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
         // Debug test runs: the hard stop for requests to a real service.
         let number = crate::request_cap::ask("sound", &link.url).map_err(anyhow::Error::msg)?;
         let asked_at = Instant::now();
-        job.lock().requests += 1;
+        {
+            let mut progress = job.lock();
+            progress.requests += 1;
+            progress.asking = true;
+        }
         #[cfg(test)]
         crate::switch::mark(format!("ask {} {range}", test_name(&link.url)));
         let mut response = match request.send() {
@@ -1786,6 +1813,7 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
             progress.add(at, at + n as u64);
             progress.received += n as u64;
             progress.retrying = false;
+            progress.bytes_at = Some(Instant::now());
             at += n as u64;
             let stop = progress.readers == 0;
             // A reader waiting well past this download, or this download reaching a part
@@ -1824,6 +1852,8 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
             bail!("The server sent an empty answer for this song");
         }
         let mut progress = job.lock();
+        // This part's answer is in (the next one, when it follows at once, keeps it loading).
+        progress.asking = false;
         // No size was given: the end of the answer is the end of the song (a whole part of
         // a bounded download says nothing yet).
         if progress.total.is_none() && next.is_none() && !(chunked && at - start >= part) {

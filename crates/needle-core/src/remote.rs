@@ -409,6 +409,7 @@ pub fn state(player: &Player) -> Value {
         "queue": queue,
         "lyrics_shift": state.lyrics_shift,
         "lyrics_timed": state.lyrics_timed,
+        "sound_loading": state.sound_loading,
     })
 }
 
