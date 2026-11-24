@@ -95,6 +95,17 @@ enum StreamingTest {
         case "home":
             store.showBig(false)
             store.navigate(.home)
+        case "searchrun":
+            // The Search page's own code for the sources (`SourceSearch.run`), as the page runs it
+            // (a hidden test copy draws no page, so it runs no view's task).
+            let search = SourceSearch()
+            await search.run(arg)
+            let groups = search.arrivals.groups
+            Store.shared.core.logInfo(message: "Streaming test: Search asked \(groups.map(\.source.id)): songs \(groups.map(\.songs.count)), errors \(groups.map { $0.error ?? "-" })")
+        case "homerun":
+            // Home's own code for the sources' shelves.
+            await Streaming.shared.loadHome()
+            Store.shared.core.logInfo(message: "Streaming test: Home shelves \(Streaming.shared.home.map(\.shelf.title))")
         case "songs":
             store.showBig(false)
             store.navigate(.songs)
