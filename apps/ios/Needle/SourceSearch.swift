@@ -95,6 +95,8 @@ final class SourceSearch {
     func run(_ text: String, streaming: Streaming) async {
         let words = text.trimmingCharacters(in: .whitespaces)
         guard !words.isEmpty else { arrivals.clear(); return }
+        // The sources as the core has them now (a plugin may have been published since).
+        await streaming.readSources()
         let sources = streaming.searching
         #if DEBUG
         if sources.isEmpty { streaming.store.core.logInfo(message: "Search: no source to ask (\(streaming.sources.count) on)") }

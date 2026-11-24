@@ -580,7 +580,7 @@ struct RootView: View {
         if let id = value("-disable-plugin") { store.core.setPluginEnabled(id: id, on: false) }
         if let id = value("-enable-plugin") {
             store.core.setPluginEnabled(id: id, on: true)
-            Task { try? await Task.sleep(for: .seconds(2)); store.streaming.refresh() }
+            store.streaming.settleLater(plugin: id, on: true)
         }
         // -sleep <minutes> starts the sleep timer, -speed <times> plays at that speed, and
         // -sheet sleep|speed|timing opens that sheet (timing: the song playing), a few seconds in.

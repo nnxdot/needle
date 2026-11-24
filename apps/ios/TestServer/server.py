@@ -21,7 +21,8 @@ The network faults of DESIGN part 18 (the device's own network is never touched)
 `down=1` closes every picture request with no answer (as no network); `drop=1` cuts each picture
 answer after 200 KB; `stall=1` sends 64 KB of each answer, then nothing while stall is on (at
 most 60 s); `/mode?moved=1` is a changed network: every picture link given so far is refused
-(403) from now on, and the next fresh link works (it may be sent again and again); `trickle=1` sends
+(403) from now on, and the next fresh link works (it may be sent again and again); `searchfail=1` answers every
+search 500; /plugin3 is "Harbour Slow", ready 5 s after it starts; `trickle=1` sends
 each picture answer at about 96 KB/s, so a short test file is still being read when a fault comes.
 
 Run: python3 server.py [port] [media folder]   (8765 and ./media by default). Search answers
@@ -33,7 +34,7 @@ PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
 BASE = f"http://127.0.0.1:{PORT}"
 HERE = os.path.dirname(os.path.abspath(__file__))
 MEDIA = sys.argv[2] if len(sys.argv) > 2 else os.path.join(HERE, "media")
-MODE = {"slow": False, "broken": False, "go": False, "down": False, "drop": False, "stall": False, "trickle": False}
+MODE = {"slow": False, "broken": False, "go": False, "down": False, "drop": False, "stall": False, "trickle": False, "searchfail": False}
 STATS = {"picture_requests": 0, "picture_bytes": 0, "refused": 0, "no_header": 0, "answered_503": 0, "links": 0, "sound_requests": 0,
          "closed": 0, "cut": 0, "stalled": 0, "moved_refused": 0}
 # A changed network (`/mode?moved=1`): the links of each video up to this number are refused.
@@ -172,6 +173,17 @@ LIST2 = dict(LIST, id="offer-test", name="YouTube Music", author="Independent (n
              heavy=True, files=[{"path": "plugin.toml", "sha256": sha(PLUGIN2_TOML)}, {"path": "main.js", "sha256": sha(PLUGIN_JS)}])
 
 
+# A late publish (the sources' race, 2026-11-24): the same source, whose script works 5 s before
+# it is ready, so the core's plugin thread publishes it well after a switch or the start.
+PLUGIN3_TOML = PLUGIN_TOML.replace('id = "harbour-tunes"', 'id = "harbour-slow"').replace('name = "Harbour Tunes"', 'name = "Harbour Slow"')
+PLUGIN3_JS = """// Harbour Slow: ready 5 s after it starts (a test of a late publish).
+const readyAt = Date.now() + 5000;
+while (Date.now() < readyAt) {}
+""" + PLUGIN_JS
+LIST3 = dict(LIST, id="harbour-slow", name="Harbour Slow",
+             files=[{"path": "plugin.toml", "sha256": sha(PLUGIN3_TOML)}, {"path": "main.js", "sha256": sha(PLUGIN3_JS)}])
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -248,6 +260,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         url = urllib.parse.urlparse(self.path)
         path = url.path
         # A second plugin, only to look at its offer (never added by a test): the owner's texts.
+        if path == "/plugin3/list.json":
+            return self.send(LIST3)
+        if path == "/plugin3/plugin.toml":
+            return self.send(PLUGIN3_TOML, "text/plain")
+        if path == "/plugin3/main.js":
+            return self.send(PLUGIN3_JS, "text/javascript")
         if path == "/plugin2/list.json":
             return self.send(LIST2)
         if path == "/plugin2/plugin.toml":
@@ -327,6 +345,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with LOCK:
                 STATS["picture_bytes"] += sent or 0
             return
+        if path == "/search" and MODE["searchfail"]:
+            # A source that answers its search with an error (Search must say so).
+            return self.plain(500)
         if path == "/search":
             time.sleep(0.15)
             q = urllib.parse.parse_qs(url.query).get("q", [""])[0].lower()

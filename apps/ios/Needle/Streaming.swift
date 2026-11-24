@@ -25,6 +25,8 @@ final class Streaming {
     /// A source's Home is being asked (Home keeps "No music yet" away until it answers).
     private(set) var homeLoading = false
     @ObservationIgnored private var homeAsked: Date?
+    /// The reads after a plugin change or the start (see `settle`).
+    @ObservationIgnored private var settling: Task<Void, Never>?
     @ObservationIgnored private var homeFor = ""
     @ObservationIgnored private var songsByID: [String: CatalogueSong] = [:]
     @ObservationIgnored private var albumsByKey: [String: CatalogueAlbum] = [:]
@@ -66,17 +68,53 @@ final class Streaming {
         apple.start(core)
         #endif
         refresh()
+        // The core's plugin thread loads the plugins a moment after the start: read until it
+        // has published them (or 10 s), whatever it takes.
+        settleLater()
     }
 
     /// The sources again (a plugin turned on or off, a sign-in), and the tiles' marks.
     func refresh() {
         Task {
-            let list = await store.load { $0.catalogueSources() } ?? []
-            if list != sources { sources = list }
+            await readSources()
             apple.refresh()
             await readLibraryIDs()
             await readIndex()
         }
+    }
+
+    /// The sources as the core has them now (it reads memory: cheap). Read before each search
+    /// and when Home or Search shows, so no fixed wait decides what is asked. True when the
+    /// list changed.
+    @discardableResult
+    func readSources() async -> Bool {
+        let list = await store.load { $0.catalogueSources() } ?? []
+        guard list != sources else { return false }
+        sources = list
+        return true
+    }
+
+    /// After a plugin is added, turned on or off, or updated, and at the start: the core's plugin
+    /// thread loads it and publishes its source later, however long that takes. The list is
+    /// read every 0.5 s until it agrees (the plugin `id` among the sources when `on` is true,
+    /// gone when false) or 10 s have passed; with no plugin named, for the whole 10 s. Home and
+    /// Search read it again when they show, so a later publish still counts.
+    func settle(plugin id: String? = nil, on: Bool? = nil) async {
+        let began = Date()
+        while !Task.isCancelled, Date().timeIntervalSince(began) < 10 {
+            if await readSources() {
+                apple.refresh()
+                await readIndex()
+            }
+            if let id, let on, sources.contains(where: { $0.id == id }) == on { return }
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+    }
+
+    /// `settle` in its own task (the newest one counts).
+    func settleLater(plugin id: String? = nil, on: Bool? = nil) {
+        settling?.cancel()
+        settling = Task { await settle(plugin: id, on: on) }
     }
 
     // MARK: Which sources may be asked
@@ -279,7 +317,14 @@ final class Streaming {
         #if DEBUG
         if let fake, fake.answers(id), let info = sources.first(where: { $0.id == id }) { return await fake.search(query, source: info) }
         #endif
-        return await store.load { try $0.catalogueSearchSource(source: id, query: query, page: 0) }
+        // A source that could not be asked says so in its group, never a silent nothing.
+        switch await store.attempt({ try $0.catalogueSearchSource(source: id, query: query, page: 0) }) {
+        case .success(let group):
+            return group
+        case .failure(let problem):
+            guard let info = sources.first(where: { $0.id == id }) else { return nil }
+            return CatalogueGroup(source: info, songs: [], albums: [], artists: [], playlists: [], more: false, error: problem.words, videos: [])
+        }
     }
 
     // MARK: Home
@@ -296,6 +341,12 @@ final class Streaming {
         homeLoading = true
         defer { homeLoading = false }
         var shelves: [HomeShelf] = []
+        var answered = false
+        defer {
+            // No source answered (its plugin not loaded yet, no network): asked again the next
+            // time Home shows, not a minute later.
+            if !answered { homeAsked = nil }
+        }
         for source in asked {
             let id = source.id
             var found: [CatalogueShelf]?
@@ -303,6 +354,7 @@ final class Streaming {
             if let fake, fake.answers(id) { found = await fake.home(id) }
             #endif
             if found == nil { found = await store.load { try $0.catalogueHome(source: id) } }
+            if found != nil { answered = true }
             for shelf in (found ?? []).prefix(3) where !(shelf.songs.isEmpty && shelf.albums.isEmpty && shelf.artists.isEmpty && shelf.playlists.isEmpty) {
                 shelves.append(HomeShelf(source: source, shelf: shelf))
             }
