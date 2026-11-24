@@ -599,8 +599,9 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         // The look the listener chose, not the Video look a video stands in with: a song and
-        // its video show the line, or not, alike (PORT-1123 P1).
-        if side == Side::Lyrics || self.chosen_look() == "lyrics" {
+        // its video show the line, or not, alike (PORT-1123 P1). The pane's tab never decides
+        // it: the line's room stays while the Lyrics tab shows the words (below).
+        if self.chosen_look() == "lyrics" {
             return None;
         }
         let current = self.playback.current.as_ref()?;
@@ -613,6 +614,17 @@ impl AppView {
         let paired = needle_core::video::other_version(&current.track).is_some();
         if lyrics.is_none() && !paired {
             return None;
+        }
+        // The Lyrics tab shows the same words beside: the line's text hides, its room stays,
+        // so a tab moves nothing (the owner: "clicking up next changes the view").
+        if side == Side::Lyrics {
+            return Some(
+                div()
+                    .id("big-lyric-line")
+                    .w(px(width))
+                    .h(px(24.))
+                    .into_any_element(),
+            );
         }
         let quiet = lyrics.is_none() || !self.playback.lyrics_timed;
         let line = lyrics
@@ -1146,6 +1158,15 @@ impl AppView {
                     .child(match side {
                         // A short pane (a small window): the side panel's lyrics, which keep the
                         // sung line in view in less room.
+                        // The Lyrics look shows the words already: the pane stays (a tab moves
+                        // nothing) and says where they are.
+                        Side::Lyrics if self.chosen_look() == "lyrics" => div()
+                            .flex_1()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(faint("The words are in the player.", cx))
+                            .into_any_element(),
                         Side::Lyrics => self
                             .lyrics_view(
                                 if height < 420. {

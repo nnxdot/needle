@@ -893,6 +893,10 @@ impl AppView {
                     if how == "lyrics" {
                         v.big_side = super::now_playing::Side::Lyrics;
                     }
+                    // "queue": with the Up next pane open.
+                    if how == "queue" {
+                        v.big_side = super::now_playing::Side::Queue;
+                    }
                     cx.notify();
                 });
             })
