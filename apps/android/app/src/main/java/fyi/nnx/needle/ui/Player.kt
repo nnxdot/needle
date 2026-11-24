@@ -328,7 +328,7 @@ private fun MiniPlayerBody(playing: Boolean, song: Song, onOpen: () -> Unit, col
                         // squeezed); the song and the line share the rest, the line in its middle.
                         info(Modifier.weight(1f))
                         Box(Modifier.weight(1.2f), contentAlignment = Alignment.Center) {
-                            AtPosition { at -> MiniLyrics(lines, at, big = true) }
+                            AtLyrics { at -> MiniLyrics(lines, at, big = true) }
                         }
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
@@ -340,7 +340,7 @@ private fun MiniPlayerBody(playing: Boolean, song: Song, onOpen: () -> Unit, col
                     }
                 }
                 // Close under the song, and clear of the progress wave at the foot.
-                if (under) AtPosition { at -> MiniLyrics(lines, at, big = false, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)) }
+                if (under) AtLyrics { at -> MiniLyrics(lines, at, big = false, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)) }
             }
             // Progress along the foot: a wave while it plays, flat while it rests (Android 16).
             val line = MaterialTheme.colorScheme.primary
@@ -381,8 +381,9 @@ private fun miniLyricLines(song: Song): List<fyi.nnx.needle.core.LyricLine>? {
  * tablet's mini player ([big]), where it can be read from across the room, or under a phone's.
  */
 @Composable
-private fun MiniLyrics(lines: List<fyi.nnx.needle.core.LyricLine>, position: Double, big: Boolean, modifier: Modifier = Modifier, start: Boolean = false) {
-    val now = lines.indexOfLast { it.time <= position + 0.2 }
+private fun MiniLyrics(lines: List<fyi.nnx.needle.core.LyricLine>, position: Double?, big: Boolean, modifier: Modifier = Modifier, start: Boolean = false) {
+    // `position`: the time on the lyrics' clock (DESIGN part 20); none while it is not known.
+    val now = position?.let { at -> lines.indexOfLast { it.time <= at + 0.2 } } ?: -1
     val line = lines.getOrNull(now)?.text?.ifBlank { null } ?: "♪"
     val reduce = reduceMotion()
     AnimatedContent(
@@ -1569,7 +1570,7 @@ private fun LyricLine(lines: List<fyi.nnx.needle.core.LyricLine>, start: Boolean
             .clickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = "Open the lyrics", onClick = onOpen)
             .padding(vertical = 4.dp),
     ) {
-        AtPosition { at -> MiniLyrics(lines, at, big = true, start = start) }
+        AtLyrics { at -> MiniLyrics(lines, at, big = true, start = start) }
     }
 }
 
@@ -2884,8 +2885,14 @@ private fun LyricsPanel(song: Song, position: () -> Double, compact: Boolean = f
     val state = rememberLazyListState()
     // The line sung now, changing only when the line does: the lines are not all redrawn at
     // every tick of the position. Only the line sung, word by word, reads the position itself.
-    val now by remember(lines) { androidx.compose.runtime.derivedStateOf { lines.indexOfLast { it.time <= position() + 0.2 } } }
+    // The lyrics' clock (DESIGN part 20): the place moved by the core's shift; while it is not
+    // known (a video's start), the lyrics show plain, no line lit, the list where it is.
+    val clockState = NeedleApp.instance.playback.collectAsState()
+    val clock: () -> Double? = { clockState.value?.let { p -> if (p.lyricsTimed) position() + p.lyricsShift else null } }
+    val timed by remember { androidx.compose.runtime.derivedStateOf { clockState.value?.lyricsTimed != false } }
+    val now by remember(lines) { androidx.compose.runtime.derivedStateOf { clock()?.let { at -> lines.indexOfLast { it.time <= at + 0.2 } } ?: -1 } }
     val app by NeedleApp.instance.app.collectAsState()
+    val live = app.liveLyrics && timed
     // Scrolled by hand, the lyrics stay where the reader put them for 3 seconds after the finger
     // lets go, then go back to the line sung.
     val dragged by state.interactionSource.collectIsDraggedAsState()
@@ -2897,8 +2904,8 @@ private fun LyricsPanel(song: Song, position: () -> Double, compact: Boolean = f
             reading = false
         }
     }
-    LaunchedEffect(now, app.liveLyrics, reading) {
-        if (app.liveLyrics && now >= 0 && !reading) state.animateScrollToItem((now - 1).coerceAtLeast(0))
+    LaunchedEffect(now, live, reading) {
+        if (live && now >= 0 && !reading) state.animateScrollToItem((now - 1).coerceAtLeast(0))
     }
     val stillLines = reduceMotion()
     // Keeps the screen on while the lyrics show, when that is on.
@@ -2986,12 +2993,12 @@ private fun LyricsPanel(song: Song, position: () -> Double, compact: Boolean = f
           val under = (translated as? Translated.Lines)?.lines
           LazyColumn(Modifier.fillMaxSize(), state = state) {
             itemsIndexed(lines) { i, line ->
-                val lit = !app.liveLyrics || i == now
+                val lit = !live || i == now
                 val alpha by animateFloatAsState(if (lit) 1f else if (i < now) 0.25f else 0.4f, tween(300), label = "line")
-                val grow by animateFloatAsState(if (i == now && app.liveLyrics) 1f else 0.94f, if (stillLines) snap() else spring(dampingRatio = 0.7f, stiffness = 300f), label = "line size")
+                val grow by animateFloatAsState(if (i == now && live) 1f else 0.94f, if (stillLines) snap() else spring(dampingRatio = 0.7f, stiffness = 300f), label = "line size")
                 // Karaoke: the words sung so far are lit, the rest wait.
-                val sung = if (i == now && line.words.isNotEmpty() && app.liveLyrics) {
-                    val at = position()
+                val sung = if (i == now && line.words.isNotEmpty() && live) {
+                    val at = clock() ?: position()
                     androidx.compose.ui.text.buildAnnotatedString {
                         line.words.forEach { word ->
                             withStyle(androidx.compose.ui.text.SpanStyle(color = if (word.time <= at) Color.White else Color.White.copy(alpha = 0.4f))) {
@@ -3018,7 +3025,7 @@ private fun LyricsPanel(song: Song, position: () -> Double, compact: Boolean = f
                             onClickLabel = "Play from this line",
                             onLongClickLabel = "Share as a lyric card",
                             onLongClick = { if (line.text.isNotBlank()) card = line.text },
-                        ) { Controls.seek(line.time) }
+                        ) { seekToLine(song, line.time) }
                         .semantics { if (i == now) stateDescription = "Sung now" }
                         .padding(top = 12.dp, bottom = if (under?.getOrNull(i).isNullOrBlank()) 12.dp else 2.dp),
                 )
@@ -3181,6 +3188,25 @@ internal fun PlayPauseIcon(playing: Boolean, size: Dp) {
 private fun AtPosition(content: @Composable (Double) -> Unit) {
     val playback by NeedleApp.instance.playback.collectAsState()
     content(playback?.position ?: 0.0)
+}
+
+/**
+ * The time on the lyrics' clock (DESIGN part 20): the place moved by the core's shift (a video of
+ * a song shows its song's lyrics at the song's place), read again at each state, never kept. Null
+ * while the core does not know it yet: then no line is lit.
+ */
+internal fun fyi.nnx.needle.core.Playback?.lyricsAt(): Double? = this?.let { if (it.lyricsTimed) it.position + it.lyricsShift else null }
+
+/** As [AtPosition], on the lyrics' clock (null: no lit line). */
+@Composable
+private fun AtLyrics(content: @Composable (Double?) -> Unit) {
+    val playback by NeedleApp.instance.playback.collectAsState()
+    content(playback.lyricsAt())
+}
+
+/** A tap on a lyric line: to that line's time on the lyrics' clock (the core moves it back by the shift). */
+private fun seekToLine(song: Song, time: Double) {
+    if (song.onComputer()) Controls.seek(time) else runCatching { core.seekLyrics(time) }
 }
 
 /**
