@@ -43,6 +43,10 @@ pub struct PcState {
     pub lyrics_shift: f64,
     #[uniffi(default = true)]
     pub lyrics_timed: bool,
+    /// The computer's playing item's sound is being downloaded now (see
+    /// `Playback::sound_loading`): false from a computer that does not say.
+    #[uniffi(default = false)]
+    pub sound_loading: bool,
 }
 
 fn client() -> Result<reqwest::blocking::Client> {
@@ -198,6 +202,7 @@ impl Needle {
                 .unwrap_or_default(),
             lyrics_shift: v["lyrics_shift"].as_f64().unwrap_or(0.),
             lyrics_timed: v["lyrics_timed"].as_bool().unwrap_or(true),
+            sound_loading: v["sound_loading"].as_bool().unwrap_or(false),
         })
     }
 

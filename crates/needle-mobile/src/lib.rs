@@ -507,6 +507,11 @@ pub struct Playback {
     /// with no lit line (as plain lyrics). True in every other case.
     #[uniffi(default = true)]
     pub lyrics_timed: bool,
+    /// The playing item's sound is being downloaded now (DESIGN part 22): run the seek bar's
+    /// loading wave over the dots while it is true; it stops (ends its pass) when false. Ask
+    /// `waveform_shape` again then: the new bars of the shape rise.
+    #[uniffi(default = false)]
+    pub sound_loading: bool,
 }
 
 #[derive(Clone, Default, uniffi::Record)]
@@ -1282,6 +1287,7 @@ impl Needle {
             waiting_for_network: state.waiting_for_network,
             lyrics_shift: state.lyrics_shift,
             lyrics_timed: state.lyrics_timed,
+            sound_loading: state.sound_loading,
         }
     }
 
