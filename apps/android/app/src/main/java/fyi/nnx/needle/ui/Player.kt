@@ -1024,7 +1024,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                 // (the bar's own room): it takes no room, so nothing moves when it comes or goes.
                 // A lyric line stays where it is, above it.
                 Box(Modifier.fillMaxWidth()) {
-                    AtPosition { at -> SeekBar(position = at, duration = song.duration, playing = playing, heights = shape, badge = badge, source = song.source) }
+                    AtPosition { at -> SeekBar(position = at, duration = song.duration, playing = playing, heights = shape.heights, shapeKnown = shape.known, shapeLoading = shape.loading, badge = badge, source = song.source) }
                     androidx.compose.animation.AnimatedVisibility(
                         stopped != null,
                         Modifier.align(Alignment.TopCenter).offset(y = (-4).dp),
@@ -2763,7 +2763,7 @@ private fun OnComputerChip(modifier: Modifier = Modifier) {
  * the song moves only when it lets go.
  */
 @Composable
-private fun SeekBar(position: Double, duration: Double, playing: Boolean, heights: List<Float> = emptyList(), badge: QualityBadge? = null, source: fyi.nnx.needle.core.SongSource? = null) {
+private fun SeekBar(position: Double, duration: Double, playing: Boolean, heights: List<Float> = emptyList(), shapeKnown: Int = heights.size, shapeLoading: Boolean = false, badge: QualityBadge? = null, source: fyi.nnx.needle.core.SongSource? = null) {
     var held by remember { mutableStateOf<Float?>(null) }
     val length = duration.coerceAtLeast(1.0).toFloat()
     // A length not known (a source that does not say, until its player does): no time and no
@@ -2830,7 +2830,7 @@ private fun SeekBar(position: Double, duration: Double, playing: Boolean, height
             val style = seekStyle()
             // The Shape style keeps its bars while held too (its waiting form while not known: A9).
             if (held == null && !focused || style == SeekStyle.Shape) {
-                ProgressLine(shown, playing, accent, Color.White.copy(alpha = 0.24f), heights = heights)
+                ProgressLine(shown, playing, accent, Color.White.copy(alpha = 0.24f), heights = heights, known = shapeKnown, loading = shapeLoading)
                 // A line (thin or thick) has a small white handle where the song is.
                 if (!unknown && (style == SeekStyle.Line || style == SeekStyle.Thick)) {
                     androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(20.dp)) {
