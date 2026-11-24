@@ -11,6 +11,11 @@
 //!   `NEEDLE_E2E_VIDEO_ALL=1` adds a pause, 1.25×, the Look button, the next video, and full
 //!   screen (drawn in the test window as it is: the window does not take the screen).
 //!
+//! - `NEEDLE_E2E_PLACES` ("source/words"): Song <-> Video moves no part (PORT-1123 P1): the
+//!   first music video found plays in the big player; at 3 window sizes, with the immersive
+//!   cover on and off and the Record and Lyrics looks chosen, each part's place in Video and
+//!   in Song is written and compared.
+//!
 //! A line "SHOT <name>" asks the run's script for a picture of the window.
 use super::{AppView, Page, catalogue_ui::CatKind};
 use gpui::{AsyncWindowContext, Context, WeakEntity, Window};
@@ -96,7 +101,14 @@ impl AppView {
         let video = std::env::var("NEEDLE_E2E_VIDEO").ok();
         let switch = std::env::var("NEEDLE_E2E_SWITCH").ok();
         let pages = std::env::var_os("NEEDLE_E2E_PAGES").is_some();
-        if link.is_none() && !replay && video.is_none() && switch.is_none() && !pages {
+        let places = std::env::var("NEEDLE_E2E_PLACES").ok();
+        if link.is_none()
+            && !replay
+            && video.is_none()
+            && switch.is_none()
+            && !pages
+            && places.is_none()
+        {
             return;
         }
         let query = std::env::var("NEEDLE_E2E_QUERY").unwrap_or_default();
@@ -107,7 +119,9 @@ impl AppView {
         let dir = self.library.directory.clone();
         cx.spawn_in(window, async move |view, cx| {
             sleep(cx, 4.).await;
-            if pages {
+            if let Some(what) = places {
+                places_run(&view, cx, &dir, &what).await;
+            } else if pages {
                 list_pages_run(&view, cx, &dir).await;
             } else if let Some(plan) = switch {
                 switch_run(&view, cx, &dir, &plan).await;
@@ -127,6 +141,168 @@ impl AppView {
         })
         .detach();
     }
+}
+
+/// Where each part of the big player's column was last painted (test builds): its name, and
+/// x, y, width, height in pixels (`now_playing::placed`).
+pub static BIG_PLACES: std::sync::Mutex<std::collections::BTreeMap<&'static str, [f32; 4]>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+pub fn note_big_place(name: &'static str, bounds: gpui::Bounds<gpui::Pixels>) {
+    BIG_PLACES.lock().unwrap_or_else(|e| e.into_inner()).insert(
+        name,
+        [
+            f32::from(bounds.origin.x),
+            f32::from(bounds.origin.y),
+            f32::from(bounds.size.width),
+            f32::from(bounds.size.height),
+        ],
+    );
+}
+
+/// The places painted after a fresh frame.
+async fn places_now(
+    view: &View,
+    cx: &mut AsyncWindowContext,
+) -> std::collections::BTreeMap<&'static str, [f32; 4]> {
+    BIG_PLACES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    let _ = view.update_in(cx, |_, window, cx| {
+        window.refresh();
+        cx.notify();
+    });
+    sleep(cx, 0.6).await;
+    BIG_PLACES.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// To one version (video or song) and settled: it plays, no switch is on its way.
+async fn settle_on(view: &View, cx: &mut AsyncWindowContext, video: bool) -> bool {
+    let _ = view.update(cx, |v, cx| {
+        let shown = v
+            .playback
+            .current
+            .as_ref()
+            .is_some_and(|c| needle_core::video::is_video(&c.track));
+        if shown != video {
+            v.press_switch(video);
+        }
+        cx.notify();
+    });
+    let done = wait(view, cx, Duration::from_secs(15), |v, _| {
+        (v.playback.switch == needle_core::audio::SwitchState::None
+            && v.playback
+                .current
+                .as_ref()
+                .is_some_and(|c| needle_core::video::is_video(&c.track) == video))
+        .then_some(())
+    })
+    .await
+    .is_some();
+    // The fade and the chip's fill end.
+    sleep(cx, 1.5).await;
+    done
+}
+
+/// Song <-> Video moves no part (PORT-1123 P1): see `NEEDLE_E2E_PLACES`.
+async fn places_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::Path, what: &str) {
+    let Some((source, words)) = what.split_once('/') else {
+        log(dir, "PLACES: give source/words");
+        return;
+    };
+    let (source, words) = (source.to_string(), words.to_string());
+    let Ok(host) = view.update(cx, |v, _| v.plugins.clone()) else {
+        return;
+    };
+    let found = cx
+        .background_executor()
+        .spawn(async move {
+            catalogue::source(&host, &source)
+                .and_then(|s| s.search(&words, &[catalogue::Kind::Video], 0).ok())
+                .map(|r| r.videos)
+                .unwrap_or_default()
+        })
+        .await;
+    let Some(first) = found.first().cloned() else {
+        log(dir, "PLACES: no video found");
+        return;
+    };
+    let _ = view.update(cx, |v, cx| {
+        v.play_videos(std::slice::from_ref(&first), 0, "From the test");
+        v.big = true;
+        v.big_side = super::now_playing::Side::None;
+        cx.notify();
+    });
+    if wait(view, cx, Duration::from_secs(20), |v, _| {
+        (v.video.frames_shown > 0).then_some(())
+    })
+    .await
+    .is_none()
+    {
+        log(dir, "PLACES: the video's picture did not come");
+    }
+    let mut all_same = true;
+    for (w, h) in [(1280., 820.), (1872., 1040.), (760., 1000.)] {
+        let _ = view.update_in(cx, |_, window, _| {
+            window.resize(gpui::size(gpui::px(w), gpui::px(h)))
+        });
+        sleep(cx, 1.).await;
+        for (immersive, look) in [
+            (true, "cover"),
+            (false, "cover"),
+            (false, "record"),
+            (false, "lyrics"),
+        ] {
+            let _ = view.update(cx, |v, cx| {
+                v.settings.immersive_cover = immersive;
+                v.settings.big_look = look.into();
+                cx.notify();
+            });
+            let to_video = settle_on(view, cx, true).await;
+            let in_video = places_now(view, cx).await;
+            let to_song = settle_on(view, cx, false).await;
+            let in_song = places_now(view, cx).await;
+            let case = format!(
+                "{w}x{h} look={look} immersive={immersive} (settled: video {to_video}, song {to_song})"
+            );
+            if in_video.is_empty() || in_song.is_empty() {
+                all_same = false;
+                log(dir, format!("PLACES {case}: no places painted"));
+                continue;
+            }
+            let names: std::collections::BTreeSet<&str> =
+                in_video.keys().chain(in_song.keys()).copied().collect();
+            for name in names {
+                let (a, b) = (in_video.get(name), in_song.get(name));
+                let off = match (a, b) {
+                    (Some(a), Some(b)) => (0..4).map(|i| (a[i] - b[i]).abs()).fold(0f32, f32::max),
+                    _ => f32::INFINITY,
+                };
+                let same = off < 0.5;
+                all_same &= same;
+                log(
+                    dir,
+                    format!(
+                        "PLACES {case} {name}: video {:?} song {:?} -> {}",
+                        a,
+                        b,
+                        if same {
+                            "same".to_string()
+                        } else {
+                            format!("OFF by {off:.1} px")
+                        }
+                    ),
+                );
+            }
+        }
+    }
+    log(
+        dir,
+        if all_same {
+            "PLACES: every part at the same place in Song and Video"
+        } else {
+            "PLACES: SOME PARTS MOVE"
+        },
+    );
+    let _ = cx.update(|_, cx| cx.quit());
 }
 
 /// Play `songs` from `at` and log how long the first sound took.

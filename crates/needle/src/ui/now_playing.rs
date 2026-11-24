@@ -195,11 +195,24 @@ fn larger_cover(track: &needle_core::model::Track) -> Option<String> {
     super::catalogue_ui::cover_path(&larger)
 }
 
-/// The Video look puts the parts beside the video when the free area is this much wider than
-/// tall (or more).
-const SIDE_BY_SIDE: f32 = 1.8;
-/// The gap round the video and the parts, side by side.
-const SIDE_GAP: f32 = 48.;
+/// One part of the big player's column, with (test builds) its place noted for the check that
+/// Song and Video put every part at the same place (`e2e::BIG_PLACES`). The wrapper takes its
+/// part's own size, so nothing moves.
+fn placed(name: &'static str, part: impl IntoElement) -> Div {
+    let el = div().flex_shrink_0().relative().child(part);
+    #[cfg(debug_assertions)]
+    let el = el.child(
+        canvas(
+            move |bounds, _, _| super::e2e::note_big_place(name, bounds),
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full(),
+    );
+    #[cfg(not(debug_assertions))]
+    let _ = name;
+    el
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Side {
@@ -324,7 +337,8 @@ impl AppView {
         let tint = look.as_ref().map(|l| l.vivid);
         // The Lyrics look shows the words itself: no lyrics beside them too.
         let side = match self.big_side {
-            Side::Lyrics if big_look == "lyrics" => Side::None,
+            // The chosen look, the same for a song and its video (PORT-1123 P1).
+            Side::Lyrics if self.chosen_look() == "lyrics" => Side::None,
             side => side,
         };
         let angle = self.record_angle();
@@ -465,18 +479,16 @@ impl AppView {
         // The picture's place: the pane (a window too narrow for both), the video, the look's
         // stage, the card; on an immersive cover, room (the cover is behind).
         let pane_in_picture = side != Side::None && !pane_beside;
-        // The Video look (DESIGN part 17, the owner's rules of 2026-11-23): the whole frame,
-        // never cut, as large as the free area (the player's area without the pane) lets it be;
-        // a free area 1.8 times wider than tall or more puts the parts beside the video.
+        // The Video look (DESIGN part 17; PORT-1123 P1: Song <-> Video moves no part): the same
+        // column as the song's, every part at the same place; only the picture changes. The
+        // whole frame, never cut, in the room the cover takes.
         let video_here = big_look == "video" && !pane_in_picture;
-        let side_by_side = video_here && area_w / (h - title_h).max(1.) >= SIDE_BY_SIDE;
         // Settings › Appearance › Immersive cover on a video: edge to edge from the top edge,
-        // melting at its foot, only when the whole frame fills the free area's width; else (the
-        // height limits it) a card, as with the setting off.
+        // behind the parts as the immersive cover is, melting at its foot, only when the whole
+        // frame fills the free area's width above the parts; else a card, in the cover's room.
         let melt_room_h = (h - below - 16.).max(150.);
         let melt_video = self.settings.immersive_cover
             && video_here
-            && !side_by_side
             && melt_room_h * self.video_aspect() >= area_w - 1.;
         // The small line at the top lies on the frame there: it hides.
         self.big_opts.video_edge.set(melt_video);
@@ -486,28 +498,13 @@ impl AppView {
             // The picture's room, as wide as the column.
             let room = (h - title_h - below - 16.).max(150.);
             self.big_pane(side, col, room, cx)
+        } else if video_here && melt_video {
+            // Edge to edge: the video is a layer from the top edge (`video_top`); its room here
+            // stays empty, as an immersive cover's does.
+            div().into_any_element()
         } else if video_here {
-            let (room_w, room_h) = match (side_by_side, melt_video) {
-                // Beside the parts: the room left of their column, the window's height.
-                (true, _) => (
-                    (area_w - col - 3. * SIDE_GAP).max(260.),
-                    (h - 2. * title_h).max(150.),
-                ),
-                // From the top edge, the whole width, down to the parts.
-                (false, true) => (area_w, melt_room_h),
-                (false, false) => (
-                    (area_w - 96.).max(260.),
-                    (h - title_h - below - 16.).max(150.),
-                ),
-            };
-            self.video_stage(
-                room_w,
-                room_h,
-                if melt_video { 0. } else { 13. },
-                melt_video,
-                window,
-                cx,
-            )
+            // A card: the whole frame inside the cover's square room, centred.
+            self.video_stage(art, art, 13., false, window, cx)
         } else if !plain {
             div().into_any_element()
         } else if big_look == "lyrics" {
@@ -594,6 +591,9 @@ impl AppView {
                 .children(fade_out)
                 .into_any_element()
         };
+        // Edge to edge: from the top edge, the whole width, behind the parts.
+        let video_top = (video_here && melt_video)
+            .then(|| self.video_stage(area_w, melt_room_h, 0., true, window, cx));
         #[cfg(debug_assertions)]
         drop(picture_part);
         #[cfg(debug_assertions)]
@@ -604,14 +604,20 @@ impl AppView {
             .flex_col()
             .items_center()
             .gap(px(18.))
-            .children(
-                switch.map(|chip| div().w(px(col)).h(px(44.)).mb(px(-10.)).flex().child(chip)),
-            )
-            .child(self.big_title(col, if h < 700. { 26. } else { 32. }, cx))
-            .children(lyric)
-            .child(self.big_seek(col, cx))
-            .child(self.big_buttons(col, cx))
-            .child(self.big_tools(cx));
+            .children(switch.map(|chip| {
+                placed(
+                    "chip",
+                    div().w(px(col)).h(px(44.)).mb(px(-10.)).flex().child(chip),
+                )
+            }))
+            .child(placed(
+                "title",
+                self.big_title(col, if h < 700. { 26. } else { 32. }, cx),
+            ))
+            .children(lyric.map(|l| placed("lyric", l)))
+            .child(placed("seek", self.big_seek(col, cx)))
+            .child(placed("buttons", self.big_buttons(col, cx)))
+            .child(placed("tools", self.big_tools(cx)));
         let column = div()
             .relative()
             .left(px(shift))
@@ -619,67 +625,38 @@ impl AppView {
             .h_full()
             .flex_shrink_0()
             .flex();
-        let column = if side_by_side {
-            // The video at the left, the parts in one column at its right, both centred to
-            // the window's height.
-            column
-                .flex_row()
-                .items_center()
-                .justify_center()
-                .gap(px(SIDE_GAP))
-                .px(px(SIDE_GAP))
-                .pt(px(title_h / 2.))
-                .child(
-                    div()
-                        .flex_shrink()
-                        .min_w_0()
-                        .flex()
-                        .justify_center()
-                        .child(picture),
-                )
-                .child(parts.w(px(col)).flex_shrink_0())
-        } else if video_here {
-            // The parts follow the video directly; the room to spare goes under the tools
-            // (from the top edge) or is shared above and below the whole group (a card).
-            column
-                .flex_col()
-                .items_center()
-                .gap(px(18.))
-                .pb(px(18.))
-                .when(melt_video, |el| el.justify_start())
-                .when(!melt_video, |el| {
-                    el.justify_center()
-                        .child(div().h(px(title_h - 18.)).flex_shrink_0())
-                })
-                .child(div().w_full().flex().justify_center().child(picture))
-                .when(self.visualizer && plain, |el| {
-                    el.child(self.visualizer_strip(art, 40., cx))
-                })
-                .child(parts)
-        } else {
-            column
-                .flex_col()
-                .items_center()
-                .gap(px(18.))
-                .pb(px(18.))
-                .child(div().h(px(title_h - 18.)).flex_shrink_0())
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        // Nothing here clips: a clip cuts the card's and the pane's soft shadows
-                        // into bands (the pane keeps its own content in).
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(picture),
-                )
-                .when(self.visualizer && big_look != "visualizer" && plain, |el| {
-                    el.child(self.visualizer_strip(art, 40., cx))
-                })
-                .child(parts)
-        };
+        let column = column
+            .flex_col()
+            .items_center()
+            .gap(px(18.))
+            .pb(px(18.))
+            .children(video_top.map(|video| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w(px(area_w))
+                    .flex()
+                    .justify_center()
+                    .child(video)
+            }))
+            .child(div().h(px(title_h - 18.)).flex_shrink_0())
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    // Nothing here clips: a clip cuts the card's and the pane's soft shadows
+                    // into bands (the pane keeps its own content in).
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(picture),
+            )
+            .when(self.visualizer && big_look != "visualizer" && plain, |el| {
+                el.child(self.visualizer_strip(art, 40., cx))
+            })
+            .child(parts);
         #[cfg(debug_assertions)]
         drop(column_part);
         #[cfg(debug_assertions)]

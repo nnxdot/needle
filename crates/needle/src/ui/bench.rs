@@ -929,6 +929,21 @@ impl AppView {
             })
             .detach();
         }
+        // For pictures and numbers: the window this size ("760x1000"), right after the start
+        // (NEEDLE_SHOW_SIZE; the test window otherwise opens at the size the data folder kept).
+        if let Some((sw, sh)) = std::env::var("NEEDLE_SHOW_SIZE").ok().and_then(|s| {
+            let (w, h) = s.split_once('x')?;
+            Some((w.trim().parse::<f32>().ok()?, h.trim().parse::<f32>().ok()?))
+        }) {
+            cx.spawn_in(window, async move |view, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                let _ =
+                    view.update_in(cx, |_, window, _| window.resize(gpui::size(px(sw), px(sh))));
+            })
+            .detach();
+        }
         // The glass trial's numbers (NEEDLE_GLASS_BENCH, with NEEDLE_FRAME_LOG): Songs, still
         // for 3 s; 10 s of scrolling up and down under the bar; 5 s still; then the app ends.
         if std::env::var_os("NEEDLE_GLASS_BENCH").is_some() {
