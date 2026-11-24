@@ -204,6 +204,13 @@ fun hasCoverAccess(context: android.content.Context): Boolean {
     }
 }
 
+/**
+ * The Play build on Android 13 and newer: no pictures or videos beside the songs (it has no
+ * picture and video permissions), so nothing promises them (a cover.jpg, a cover.mp4, an
+ * artist's picture in the music folder). Android 8 to 12 read them with the music.
+ */
+val folderPicturesHidden: Boolean get() = fyi.nnx.needle.BuildConfig.PLAY && android.os.Build.VERSION.SDK_INT >= 33
+
 /** What Android 13 and newer ask about for covers beside the songs: pictures and videos. */
 private val coverPermissions = arrayOf(android.Manifest.permission.READ_MEDIA_IMAGES, android.Manifest.permission.READ_MEDIA_VIDEO)
 

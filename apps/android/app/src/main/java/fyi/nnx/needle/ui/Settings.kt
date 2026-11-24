@@ -1156,7 +1156,9 @@ private fun AppearanceSettings(open: (Route) -> Unit) {
         Divider()
         SwitchRow("Immersive cover", "Fills the top of the player, edge to edge", app.immersiveCover, icon = Icons.Rounded.Fullscreen) { on -> update { it.copy(immersiveCover = on) } }
         Divider()
-        SwitchRow("Moving covers", "cover.mp4, .webp, or .gif beside the songs", app.animatedCovers, icon = Icons.Rounded.Movie) { on -> update { it.copy(animatedCovers = on) } }
+        // Where the files beside the songs are not seen (folderPicturesHidden), a music server's
+        // moving covers are the only ones.
+        SwitchRow("Moving covers", if (folderPicturesHidden) "From your music server, where it has them" else "cover.mp4, .webp, or .gif beside the songs", app.animatedCovers, icon = Icons.Rounded.Movie) { on -> update { it.copy(animatedCovers = on) } }
         // Depends on Moving covers: shown only while it is on, under it. Not on a TV (no mobile data).
         if (app.animatedCovers && !isTv()) {
             DependentRow {

@@ -297,7 +297,7 @@ private fun readDoc(html: String, skip: Set<String>): Pair<String, List<DocBlock
             }
             "h3" -> if (!skipping) blocks += DocBlock.Sub(strip(inner))
             "dt" -> question = strip(inner)
-            "dd" -> if (!skipping) blocks += DocBlock.Question(question ?: "", inner.trim()).also { question = null }
+            "dd" -> if (!skipping && question !in skip) blocks += DocBlock.Question(question ?: "", inner.trim()).also { question = null }
             "p" -> if (!skipping) blocks += DocBlock.Para(inner.trim())
             "li" -> if (!skipping) blocks += DocBlock.Item(inner.trim())
         }
@@ -317,8 +317,10 @@ private fun html(text: String): AnnotatedString {
 
 enum class Doc(val file: String, val title: String, val skip: Set<String>) {
     Privacy("privacy.html", "Privacy", emptySet()),
-    // Installing is about computers; the phone app installs from its own page.
-    Help("help.html", "Help", setOf("Installing")),
+    // Installing is about computers; the phone app installs from its own page. A heading or a
+    // question in `skip` is left out: where pictures and videos beside the songs are not seen
+    // (folderPicturesHidden), the answer about moving covers beside the songs.
+    Help("help.html", "Help", if (folderPicturesHidden) setOf("Installing", "Can album covers move?") else setOf("Installing")),
 }
 
 /** Privacy or Help, read from the website's own page that ships inside the app. */

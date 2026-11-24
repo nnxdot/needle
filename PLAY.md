@@ -37,18 +37,38 @@ cd apps/android && ./gradlew :app:bundleRelease -PneedleStore=play [-PneedlePlay
 | 8, 9 (API 26 to 28) | As the website's build: `WRITE_EXTERNAL_STORAGE`, by path. |
 | 10 (API 29) | Not offered: scoped storage, and Android 10 has no question for other apps' files. |
 | 11 (API 30) | Not offered now. Tested: after "Allow" in `MediaStore.createWriteRequest`, a write by the file's path is still refused (EACCES), and so is a rename over it; a reopen of Android's file handle by `/proc/self/fd/N` too. Only a write into the handle itself can work (not tested). |
-| 12 and newer (tested on 16) | Not offered now. Tested: after "Allow", the song can be read and written by its path, and a new `.mp3` beside it can be made and renamed over it. A `.tmp` file beside it is refused (EPERM): Android allows only audio files in a music folder. |
+| 12 and newer (API 31+, tested on 16) | Offered, each write behind Android's own question (`MediaStore.createWriteRequest`): one question for the whole batch, for the files the core's `songFiles` gives (a song with no file is left out of it). "Deny", or the question closed: nothing is written, and a dialog says "Nothing was changed". |
 
-The core writes tags through `<folder>/.needle-<uuid>.tmp`, then renames it over the song
-(`replace_verified` in `crates/needle-core/src/scan.rs`). So on Android 12 and newer, Play tag
-writing needs two core changes: the temporary copy named with the song's own extension
-(`.needle-<uuid>.mp3`), and a call that gives the app each song's path (for the question's list
-of files). Android 11 would also need the core to write into a file handle the app opens.
+How a write goes on Android (both builds, core `replace_verified`): the new tags go into a copy
+`needle-tmp-<uuid>.<the song's own extension>` beside the song, its sound is checked, then it is
+renamed over the song. Android allows an app without "All files access" to make only audio
+files in a music folder, so the copy wears the song's extension.
+
+Tested on the Android 16 emulator (no Android 12 to 15 image on the PC), Play release build:
+
+- After "Allow", the tag is in the file (read back from the file), the song is still one song in
+  Needle, and no `needle-tmp-*` file is left. A batch of 3 songs: one question, all 3 written.
+- During a write, no other app sees a second entry: the folder (read by the shell every 0.05 s
+  over a whole write) and Android's media list (every second) showed only the song.
+- After the rename, Android keeps the song in its media list but marks it "pending", owned by
+  Needle: hidden from every other app (other players, Files) until it is scanned again. Needle
+  asks Android to scan the written files after each write (`MediaScannerConnection.scanFile`), so
+  the song shows again at once. The website build has the same pending entry and no such scan.
+- A copy Needle left (the app stopped in the middle of a write) is pending and owned by Needle:
+  hidden from other apps, never a song in Needle, and removed by Needle's next scan once it is
+  older than 10 minutes (seen: removed at the next start). Android itself removes a pending
+  file after some days.
+- A copy made by another app (made by hand with the shell) is listed by Android as a song for
+  other players; Needle never lists it, and may not remove it (the file stays; Needle writes
+  beside it without trouble).
+- A write took from under 3 s to about 40 s for a 10-minute FLAC on the emulator (the sound check
+  reads the whole song twice).
 
 Never offered in the Play build (they need "All files access"):
 
 - Tidy (moving files into artist and album folders, with their `.lrc` files and folder pictures,
   making and removing folders) and its Undo.
+- On Android 10 and 11: writing tags.
 
 Kept: Duplicates (the copies' files go to the trash with Android's own question,
 `MediaStore.createTrashRequest`), Covers (found online, kept in Needle's own folder), lyrics
@@ -65,8 +85,14 @@ Android 13 and newer hide image and video files from an app with only `READ_MEDI
 - artists' pictures kept in the music folders: not seen.
 
 Still there: covers inside the song files, covers found online (Cover Art Archive), artists'
-pictures from online lookups, and the covers of servers and sources. Android 8 to 12 read
+pictures from online lookups, the covers of servers and sources, and the moving covers of a
+music server. `.lrc` files beside the songs are read (tested on 16). Android 8 to 12 read
 pictures with `READ_EXTERNAL_STORAGE` as before.
+
+So in the Play build on Android 13 and newer (`folderPicturesHidden`), nothing promises them:
+no "Covers beside your songs" card in Settings › Library, Settings › Appearance › Player ›
+Moving covers reads "From your music server, where it has them", and Help leaves out "Can
+album covers move?". On Android 8 to 12 they stay as in the website's build.
 
 A route for folder covers on Android 13 and newer: the folder picker's tree grant (taken as a
 persistable grant), the pictures in it read in Kotlin, and handed to the core's cover cache. The
