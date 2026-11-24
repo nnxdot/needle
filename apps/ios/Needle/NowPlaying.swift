@@ -1365,8 +1365,8 @@ struct PlayerLyricLine: View {
         let centred: Bool
 
         var body: some View {
-            let position = store.position
-            let index = lines.lastIndex(where: { $0.time <= position + 0.2 }) ?? -1
+            // The lyrics' clock (DESIGN part 20); no lit line while it is not known.
+            let index = store.lyricsPosition.map { t in lines.lastIndex(where: { $0.time <= t + 0.2 }) ?? -1 } ?? -1
             let text = index >= 0 ? lines[index].text.trimmingCharacters(in: .whitespaces) : ""
             ZStack {
                 Text(text.isEmpty ? "♪" : text)

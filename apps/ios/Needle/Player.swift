@@ -104,8 +104,8 @@ struct MiniLyricLine: View {
     let lines: [LyricLine]
 
     var body: some View {
-        let position = store.position
-        let index = lines.lastIndex(where: { $0.time <= position + 0.2 }) ?? -1
+        // The lyrics' clock (DESIGN part 20); no lit line while it is not known.
+        let index = store.lyricsPosition.map { t in lines.lastIndex(where: { $0.time <= t + 0.2 }) ?? -1 } ?? -1
         let text = index >= 0 ? lines[index].text.trimmingCharacters(in: .whitespaces) : ""
         ZStack(alignment: .leading) {
             Text(text.isEmpty ? "♪" : text)
@@ -942,8 +942,10 @@ private struct TimedLyrics: View {
 
     var body: some View {
         let reduce = systemReduceMotion || store.app.reduceMotion
-        let position = store.position
-        let current = lines.lastIndex { $0.time <= position + 0.2 } ?? -1
+        // The lyrics' clock (DESIGN part 20). Not known yet (a video's start): plain lyrics, no
+        // lit line, every line readable, the list where it is.
+        let plain = store.lyricsPosition == nil
+        let current = store.lyricsPosition.map { t in lines.lastIndex { $0.time <= t + 0.2 } ?? -1 } ?? -1
         let anchor = UnitPoint(x: stage ? 0.5 : 0, y: stage ? 0.4 : 0.25)
         return ScrollViewReader { reader in
             ScrollView(showsIndicators: false) {
@@ -966,8 +968,8 @@ private struct TimedLyrics: View {
                                     .multilineTextAlignment(stage ? .center : .leading)
                             }
                         }
-                        .opacity(i == current ? 1 : contrast == .increased ? 0.6 : 0.32)
-                        .blur(radius: i == current || reduce || contrast == .increased ? 0 : 1)
+                        .opacity(i == current || plain ? 1 : contrast == .increased ? 0.6 : 0.32)
+                        .blur(radius: i == current || plain || reduce || contrast == .increased ? 0 : 1)
                         // Room for the playing line to grow without going past the edge.
                         .padding(.horizontal, stage ? 8 : 0)
                         .padding(.trailing, stage ? 0 : 16)
@@ -975,9 +977,10 @@ private struct TimedLyrics: View {
                         .frame(maxWidth: .infinity, alignment: stage ? .center : .leading)
                         .id(i)
                         .onTapGesture {
-                            // A tapped line plays: the lyrics follow it again at once.
+                            // A tapped line plays (on the lyrics' clock: on a video, the line's
+                            // place in the video): the lyrics follow it again at once.
                             userScrolled = nil
-                            store.seek(line.time)
+                            store.seekLyrics(line.time)
                         }
                         .contextMenu {
                             if !line.text.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -1004,7 +1007,8 @@ private struct TimedLyrics: View {
                 try? await Task.sleep(for: Self.handScrollPause)
                 guard !Task.isCancelled else { return }
                 userScrolled = nil
-                let now = lines.lastIndex { $0.time <= store.position + 0.2 } ?? -1
+                guard let t = store.lyricsPosition else { return }
+                let now = lines.lastIndex { $0.time <= t + 0.2 } ?? -1
                 guard now >= 0 else { return }
                 withMotion(.spring(response: 0.6, dampingFraction: 0.9)) { reader.scrollTo(now, anchor: anchor) }
             }
@@ -1025,7 +1029,8 @@ private struct KaraokeLine: View {
         // Read here so the line starts again from the core's place at each of its reports.
         let _ = clock.position
         TimelineView(.animation(minimumInterval: 1 / 30, paused: clock.rate == 0)) { context in
-            let position = clock.estimate(at: context.date)
+            // The lyrics' clock between reports (DESIGN part 20): no lit word while not known.
+            let position = store.lyricsEstimate(at: context.date) ?? -.infinity
             line.words.reduce(Text("")) { text, word in
                 Text("\(text)\(Text(word.text).foregroundStyle(word.time <= position ? Color.white : Color.white.opacity(0.4)))")
             }
@@ -1466,7 +1471,7 @@ struct TimingView: View {
                     fix("− 0.2 s", label: "The line starts earlier") { timer?.earlier() }
                     fix("↺ Line", label: "Tap this line again") {
                         timer?.redoLine()
-                        if let i = selected, i < lines.count, let time = lines[i].time, thisSong { store.seek(max(0, time - 2)) }
+                        if let i = selected, i < lines.count, let time = lines[i].time, thisSong { store.seekLyrics(max(0, time - 2)) }
                     }
                     fix("+ 0.2 s", label: "The line starts later") { timer?.later() }
                     Button { if timer?.undo() == true { changed() } } label: {
@@ -1483,7 +1488,8 @@ struct TimingView: View {
                 }
                 .buttonStyle(.glassProminent)
                 .foregroundStyle(colors.onAccent)
-                .disabled(!thisSong || done)
+                // While a video's place on its song is not known, a tap would stamp a wrong time.
+                .disabled(!thisSong || done || store.lyricsPosition == nil)
                 .sensoryFeedback(.impact(weight: .light), trigger: taps) { _, _ in store.app.haptics }
             }
         }
@@ -1521,8 +1527,10 @@ struct TimingView: View {
     }
 
     private func tap() {
-        guard let timer, store.playback?.current?.id == song.id else { return }
-        timer.tap(position: store.position)
+        // The lyrics' clock (DESIGN part 20): a video stamps its song's times; it saves to the
+        // lyrics' owner (`belongsTo`).
+        guard let timer, store.playback?.current?.id == song.id, let at = store.lyricsPosition else { return }
+        timer.tap(position: at)
         taps += 1
         changed()
     }
@@ -1530,7 +1538,7 @@ struct TimingView: View {
     /// Tapping starts again from this line; a tapped line plays from a little before.
     private func choose(_ i: Int, at time: Double?, thisSong: Bool) {
         timer?.select(index: UInt32(i))
-        if let time, thisSong { store.seek(max(0, time - 2)) }
+        if let time, thisSong { store.seekLyrics(max(0, time - 2)) }
         refresh()
     }
 
@@ -1560,7 +1568,8 @@ private struct TimingClock: View {
     let progress: Bool
 
     var body: some View {
-        let position = playing ? store.position : 0
+        // The lyrics' clock, as the stamps are (DESIGN part 20).
+        let position = playing ? (store.lyricsPosition ?? store.position) : 0
         if progress {
             ProgressView(value: min(position, duration), total: max(duration, 1)).tint(store.colors.accent)
         } else {
