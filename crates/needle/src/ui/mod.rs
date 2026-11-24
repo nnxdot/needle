@@ -180,6 +180,9 @@ pub const APP_ID: &str = "fyi.nnx.Needle";
 
 /// The main window's smallest size.
 const MIN_WINDOW: (f32, f32) = (900., 620.);
+/// The room Settings needs beside the side panel: its tab list (189) and a column of 480,
+/// where every card's rows fit.
+const SETTINGS_LEAST: f32 = 189. + 480.;
 
 /// The most tracks one play action queues. Larger libraries play their first 50,000 matches.
 const PLAY_LIMIT: usize = 50_000;
@@ -4236,9 +4239,15 @@ impl Render for AppView {
         };
         let panel_width = self.settings.layout.inspector_width.clamp(280., 340.) + 16.;
         // The side panel shows when the page keeps at least 360 px beside it, so a narrow
-        // window with the sidebar folded away still has room for the queue.
+        // window with the sidebar folded away still has room for the queue. Settings keeps
+        // more: its tab list and a column its cards fit in (else they run past its edge).
+        let least = if self.page == Page::Settings {
+            SETTINGS_LEAST
+        } else {
+            360.
+        };
         let show_panel = self.settings.show_inspector
-            && f32::from(width) - sidebar - panel_width >= 360.
+            && f32::from(width) - sidebar - panel_width >= least
             && self.total > 0
             && (self.page.is_tracks() || self.panel != Panel::Details || self.details_here);
         let shown = show_panel.then_some(self.panel);

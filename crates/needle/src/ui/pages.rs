@@ -427,16 +427,29 @@ impl AppView {
             .as_ref()
             .filter(|(shown, _)| *shown == service)
             .map(|(_, problems)| problems.clone());
-        el.child(
+        // The buttons under the text where both do not fit in the card.
+        el.child(super::widgets::text_and_button(
             div()
                 .flex()
                 .items_center()
                 .gap_3()
-                .child(meta(parts.join(" · "), cx))
+                .child(meta(parts.join(" · "), cx).flex_none())
                 .when_some(
                     queue.sign_in_required.clone().or(queue.last_error.clone()),
-                    |el, error| el.child(faint(error, cx).text_color(p.danger).truncate().flex_1()),
-                )
+                    |el, error| {
+                        el.child(
+                            faint(error, cx)
+                                .text_color(p.danger)
+                                .truncate()
+                                .flex_1()
+                                .min_w_0(),
+                        )
+                    },
+                ),
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
                 // What went wrong, song by song: one reason for every listen (a refused
                 // sign-in) is not the same as a few that the network dropped.
                 .child(
@@ -502,7 +515,7 @@ impl AppView {
                         })),
                     )
                 }),
-        )
+        ))
         .when_some(details, |el, problems| {
             el.child(scrobble_problems_view(&problems, cx))
         })

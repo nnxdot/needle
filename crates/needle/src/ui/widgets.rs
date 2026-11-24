@@ -537,6 +537,22 @@ pub fn setting_row(title: &str, description: &str, control: impl IntoElement, cx
         .child(div().flex_shrink_0().child(control))
 }
 
+/// A card's text and its button(s): on one line where both fit, the text wrapping in its
+/// room; where they do not, the button goes under the text, at the right. Neither runs past
+/// the card's edge at any width.
+pub fn text_and_button(text: impl IntoElement, button: impl IntoElement) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_end()
+        .gap_x_4()
+        .gap_y_2()
+        .child(div().flex_grow().flex_basis(px(240.)).min_w_0().child(text))
+        .child(div().flex_none().child(button))
+}
+
 pub fn small_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     Button::new(id).small().label(label)
 }
