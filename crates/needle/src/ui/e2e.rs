@@ -14,7 +14,8 @@
 //! - `NEEDLE_E2E_PLACES` ("source/words"): Song <-> Video moves no part (PORT-1123 P1): the
 //!   first music video found plays in the big player; at 3 window sizes, with the immersive
 //!   cover on and off and the Record and Lyrics looks chosen, each part's place in Video and
-//!   in Song is written and compared.
+//!   in Song is written and compared, with the side pane closed and on each tab (the tabs move
+//!   nothing, the picture too). Several videos: "source/words|words".
 //!
 //! A line "SHOT <name>" asks the run's script for a picture of the window.
 use super::{AppView, Page, catalogue_ui::CatKind};
@@ -169,10 +170,7 @@ pub fn note_card(w: f32, h: f32, room_w: f32, room_h: f32) {
 }
 
 /// The places painted after a fresh frame.
-async fn places_now(
-    view: &View,
-    cx: &mut AsyncWindowContext,
-) -> std::collections::BTreeMap<&'static str, [f32; 4]> {
+async fn places_now(view: &View, cx: &mut AsyncWindowContext) -> Places {
     BIG_PLACES.lock().unwrap_or_else(|e| e.into_inner()).clear();
     let _ = view.update_in(cx, |_, window, cx| {
         window.refresh();
@@ -210,126 +208,198 @@ async fn settle_on(view: &View, cx: &mut AsyncWindowContext, video: bool) -> boo
     done
 }
 
-/// Song <-> Video moves no part (PORT-1123 P1): see `NEEDLE_E2E_PLACES`.
-async fn places_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::Path, what: &str) {
-    let Some((source, words)) = what.split_once('/') else {
-        log(dir, "PLACES: give source/words");
-        return;
-    };
-    let (source, words) = (source.to_string(), words.to_string());
-    let Ok(host) = view.update(cx, |v, _| v.plugins.clone()) else {
-        return;
-    };
-    let found = cx
-        .background_executor()
-        .spawn(async move {
-            catalogue::source(&host, &source)
-                .and_then(|s| s.search(&words, &[catalogue::Kind::Video], 0).ok())
-                .map(|r| r.videos)
-                .unwrap_or_default()
-        })
-        .await;
-    let Some(first) = found.first().cloned() else {
-        log(dir, "PLACES: no video found");
-        return;
-    };
+type Places = std::collections::BTreeMap<&'static str, [f32; 4]>;
+
+/// The parts of `a` and `b` that are not at the same place (to the pixel), and how many were
+/// compared; `parts_only` leaves the picture out (a song's cover is not its video).
+fn place_offs(a: &Places, b: &Places, parts_only: bool) -> (usize, Vec<String>) {
+    let names: std::collections::BTreeSet<&str> = a
+        .keys()
+        .chain(b.keys())
+        .copied()
+        .filter(|n| !(parts_only && n.starts_with("picture")))
+        .collect();
+    let mut offs = vec![];
+    for name in &names {
+        let off = match (a.get(name), b.get(name)) {
+            (Some(x), Some(y)) => (0..4).map(|i| (x[i] - y[i]).abs()).fold(0f32, f32::max),
+            _ => f32::INFINITY,
+        };
+        if off >= 0.5 {
+            offs.push(format!(
+                "{name} {:?} / {:?} (off by {off:.1} px)",
+                a.get(name),
+                b.get(name)
+            ));
+        }
+    }
+    (names.len(), offs)
+}
+
+/// The places with the side pane closed and on each of its tabs, in turn.
+const TABS: [super::now_playing::Side; 5] = [
+    super::now_playing::Side::None,
+    super::now_playing::Side::Lyrics,
+    super::now_playing::Side::Queue,
+    super::now_playing::Side::Stems,
+    super::now_playing::Side::Lyrics,
+];
+
+async fn places_by_tab(view: &View, cx: &mut AsyncWindowContext) -> Vec<Places> {
+    let mut all = vec![];
+    for side in TABS {
+        let _ = view.update(cx, |v, cx| {
+            v.big_side = side;
+            cx.notify();
+        });
+        all.push(places_now(view, cx).await);
+    }
     let _ = view.update(cx, |v, cx| {
-        v.play_videos(std::slice::from_ref(&first), 0, "From the test");
-        v.big = true;
         v.big_side = super::now_playing::Side::None;
         cx.notify();
     });
-    if wait(view, cx, Duration::from_secs(20), |v, _| {
-        (v.video.frames_shown > 0).then_some(())
-    })
-    .await
-    .is_none()
-    {
-        log(dir, "PLACES: the video's picture did not come");
-    }
+    all
+}
+
+/// Song <-> Video moves no part (PORT-1123 P1), and the pane's tab moves none either: see
+/// `NEEDLE_E2E_PLACES` ("source/words|words": each video found in turn).
+async fn places_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::Path, what: &str) {
+    let Some((source, queries)) = what.split_once('/') else {
+        log(dir, "PLACES: give source/words");
+        return;
+    };
     let mut all_same = true;
-    for (w, h) in [(1280., 820.), (1872., 1040.), (760., 1000.)] {
-        let _ = view.update_in(cx, |_, window, _| {
-            window.resize(gpui::size(gpui::px(w), gpui::px(h)))
+    for words in queries.split('|') {
+        let (source, words) = (source.to_string(), words.to_string());
+        let Ok(host) = view.update(cx, |v, _| v.plugins.clone()) else {
+            return;
+        };
+        let search = words.clone();
+        let found = cx
+            .background_executor()
+            .spawn(async move {
+                catalogue::source(&host, &source)
+                    .and_then(|s| s.search(&search, &[catalogue::Kind::Video], 0).ok())
+                    .map(|r| r.videos)
+                    .unwrap_or_default()
+            })
+            .await;
+        let Some(first) = found.first().cloned() else {
+            log(dir, format!("PLACES: no video found for {words}"));
+            all_same = false;
+            continue;
+        };
+        let _ = view.update(cx, |v, cx| {
+            v.play_videos(std::slice::from_ref(&first), 0, "From the test");
+            v.big = true;
+            v.big_side = super::now_playing::Side::None;
+            cx.notify();
         });
-        sleep(cx, 1.).await;
-        for (immersive, look) in [
-            (true, "cover"),
-            (false, "cover"),
-            (false, "record"),
-            (false, "lyrics"),
-        ] {
-            let _ = view.update(cx, |v, cx| {
-                v.settings.immersive_cover = immersive;
-                v.settings.big_look = look.into();
-                cx.notify();
+        if wait(view, cx, Duration::from_secs(20), |v, _| {
+            (v.video.frames_shown > 0).then_some(())
+        })
+        .await
+        .is_none()
+        {
+            log(dir, "PLACES: the video's picture did not come");
+        }
+        let aspect = view.update(cx, |v, _| v.video_aspect()).unwrap_or(0.);
+        log(
+            dir,
+            format!("PLACES video \"{}\" (shape {aspect:.2})", first.title),
+        );
+        for (w, h) in [(1280., 820.), (1872., 1040.), (760., 1000.), (1336., 1099.)] {
+            let _ = view.update_in(cx, |_, window, _| {
+                window.resize(gpui::size(gpui::px(w), gpui::px(h)))
             });
-            let to_video = settle_on(view, cx, true).await;
-            *CARD.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            let in_video = places_now(view, cx).await;
-            let card = *CARD.lock().unwrap_or_else(|e| e.into_inner());
-            let edge = view
-                .update(cx, |v, _| v.big_opts.video_edge.get())
-                .unwrap_or(false);
-            let to_song = settle_on(view, cx, false).await;
-            let in_song = places_now(view, cx).await;
-            let case = format!(
-                "{w}x{h} look={look} immersive={immersive} (settled: video {to_video}, song {to_song})"
-            );
-            if in_video.is_empty() || in_song.is_empty() {
-                all_same = false;
-                log(dir, format!("PLACES {case}: no places painted"));
-                continue;
-            }
-            // The card video fills its room: its height is the room's, or its width the limit.
-            match (edge, card) {
-                (true, _) => log(dir, format!("PLACES {case} video: edge to edge")),
-                (false, Some([cw, ch, rw, rh])) => {
-                    let fills = (ch - rh).abs() < 0.5 || (cw - rw).abs() < 0.5;
-                    all_same &= fills;
-                    log(
-                        dir,
-                        format!(
-                            "PLACES {case} video card {cw:.0}x{ch:.0} in a room {rw:.0} wide at most, {rh:.0} high -> {}",
-                            if fills { "fills it" } else { "TOO SMALL" }
-                        ),
-                    );
-                }
-                (false, None) => {
+            sleep(cx, 1.).await;
+            for (immersive, look) in [
+                (true, "cover"),
+                (false, "cover"),
+                (false, "record"),
+                (false, "lyrics"),
+            ] {
+                let _ = view.update(cx, |v, cx| {
+                    v.settings.immersive_cover = immersive;
+                    v.settings.big_look = look.into();
+                    cx.notify();
+                });
+                let to_video = settle_on(view, cx, true).await;
+                *CARD.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                let first_video = places_now(view, cx).await;
+                let card = *CARD.lock().unwrap_or_else(|e| e.into_inner());
+                let edge = view
+                    .update(cx, |v, _| v.big_opts.video_edge.get())
+                    .unwrap_or(false);
+                let in_video = places_by_tab(view, cx).await;
+                let to_song = settle_on(view, cx, false).await;
+                let in_song = places_by_tab(view, cx).await;
+                let case = format!(
+                    "{w}x{h} look={look} immersive={immersive} (settled: video {to_video}, song {to_song})"
+                );
+                if first_video.is_empty() || in_video[0].is_empty() || in_song[0].is_empty() {
                     all_same = false;
-                    log(dir, format!("PLACES {case} video: no card drawn"));
+                    log(dir, format!("PLACES {case}: no places painted"));
+                    continue;
                 }
-            }
-            let names: std::collections::BTreeSet<&str> =
-                in_video.keys().chain(in_song.keys()).copied().collect();
-            for name in names {
-                let (a, b) = (in_video.get(name), in_song.get(name));
-                let off = match (a, b) {
-                    (Some(a), Some(b)) => (0..4).map(|i| (a[i] - b[i]).abs()).fold(0f32, f32::max),
-                    _ => f32::INFINITY,
-                };
-                let same = off < 0.5;
-                all_same &= same;
+                // The card video fills its room: its height is the room's, or its width the
+                // limit.
+                match (edge, card) {
+                    (true, _) => log(dir, format!("PLACES {case} video: edge to edge")),
+                    (false, Some([cw, ch, rw, rh])) => {
+                        let fills = (ch - rh).abs() < 0.5 || (cw - rw).abs() < 0.5;
+                        all_same &= fills;
+                        log(
+                            dir,
+                            format!(
+                                "PLACES {case} video card {cw:.0}x{ch:.0} in a room {rw:.0} wide at most, {rh:.0} high -> {}",
+                                if fills { "fills it" } else { "TOO SMALL" }
+                            ),
+                        );
+                    }
+                    (false, None) => {
+                        all_same = false;
+                        log(dir, format!("PLACES {case} video: no card drawn"));
+                    }
+                }
+                // Song <-> Video (parts), the pane closed and on each tab.
+                let mut compared = 0;
+                let mut offs = vec![];
+                for (i, (v, s)) in in_video.iter().zip(&in_song).enumerate() {
+                    let (n, o) = place_offs(v, s, true);
+                    compared += n;
+                    offs.extend(o.into_iter().map(|o| format!("video/song, tab {i}: {o}")));
+                }
+                // The tabs (Lyrics, Up next, Stems, Lyrics) move nothing, the picture too.
+                for (version, by_tab) in [("video", &in_video), ("song", &in_song)] {
+                    for (i, places) in by_tab.iter().enumerate().skip(2) {
+                        let (n, o) = place_offs(&by_tab[1], places, false);
+                        compared += n;
+                        offs.extend(o.into_iter().map(|o| format!("{version}, tab 1/{i}: {o}")));
+                    }
+                }
+                all_same &= offs.is_empty();
                 log(
                     dir,
                     format!(
-                        "PLACES {case} {name}: video {:?} song {:?} -> {}",
-                        a,
-                        b,
-                        if same {
-                            "same".to_string()
+                        "PLACES {case}: {compared} compared, {}",
+                        if offs.is_empty() {
+                            "all the same".to_string()
                         } else {
-                            format!("OFF by {off:.1} px")
+                            format!("{} OFF", offs.len())
                         }
                     ),
                 );
+                for off in offs {
+                    log(dir, format!("PLACES {case} OFF {off}"));
+                }
             }
         }
     }
     log(
         dir,
         if all_same {
-            "PLACES: every part at the same place in Song and Video"
+            "PLACES: every part at the same place in Song and Video, and on every tab"
         } else {
             "PLACES: SOME PARTS MOVE"
         },

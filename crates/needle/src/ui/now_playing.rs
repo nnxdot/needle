@@ -335,12 +335,9 @@ impl AppView {
         // glow), so the words read on any video.
         let look = look.filter(|_| big_look != "video");
         let tint = look.as_ref().map(|l| l.vivid);
-        // The Lyrics look shows the words itself: no lyrics beside them too.
-        let side = match self.big_side {
-            // The chosen look, the same for a song and its video (PORT-1123 P1).
-            Side::Lyrics if self.chosen_look() == "lyrics" => Side::None,
-            side => side,
-        };
+        // The pane's tab changes the pane's content only: an open pane keeps its room on every
+        // tab (with the Lyrics look, its Lyrics tab says the words are in the player).
+        let side = self.big_side;
         let angle = self.record_angle();
         // The record turns while the music plays; the Lyrics look lights its words as they
         // are sung. Neither needs frames otherwise: the line changes come with playback.
@@ -641,7 +638,7 @@ impl AppView {
                     .w(px(area_w))
                     .flex()
                     .justify_center()
-                    .child(video)
+                    .child(placed("picture-top", video))
             }))
             .child(div().h(px(title_h - 18.)).flex_shrink_0())
             .child(
@@ -654,7 +651,7 @@ impl AppView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(picture),
+                    .child(placed("picture", picture)),
             )
             .when(self.visualizer && big_look != "visualizer" && plain, |el| {
                 el.child(self.visualizer_strip(art, 40., cx))
