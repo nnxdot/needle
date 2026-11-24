@@ -53,7 +53,10 @@ Tested on the Android 16 emulator (no Android 12 to 15 image on the PC), Play re
 - After the rename, Android keeps the song in its media list but marks it "pending", owned by
   Needle: hidden from every other app (other players, Files) until it is scanned again. Needle
   asks Android to scan the written files after each write (`MediaScannerConnection.scanFile`), so
-  the song shows again at once. The website build has the same pending entry and no such scan.
+  the song shows again at once. The website build does the same (tested: on 16 the song was
+  hidden after a save before; on 11 it stayed listed with its old tags). After Tidy and its
+  Undo the moved files are new files to Android, pending in the same way: the music folders
+  are scanned after them.
 - A copy Needle left (the app stopped in the middle of a write) is pending and owned by Needle:
   hidden from other apps, never a song in Needle, and removed by Needle's next scan once it is
   older than 10 minutes (seen: removed at the next start). Android itself removes a pending

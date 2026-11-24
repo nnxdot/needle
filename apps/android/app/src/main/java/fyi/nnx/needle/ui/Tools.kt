@@ -106,14 +106,17 @@ import java.util.Date
 
 private fun refresh() {
     NeedleApp.instance.libraryChanged()
-    // The Play build's written files, shown again to every app: after Needle's copy replaces a
+    // The written files, shown again to every app (both builds): after Needle's copy replaces a
     // song, Android keeps the song in its media list as "pending" (seen by Needle only, hidden
     // from other players and Files) until it is scanned again.
     val written = WrittenFiles.take()
     if (written.isNotEmpty()) android.media.MediaScannerConnection.scanFile(NeedleApp.instance, written.toTypedArray(), null, null)
 }
 
-/** The files Android allowed the Play build to change, for `refresh` after the write. */
+/**
+ * The song files a write is about to change (`rememberFileAccess`), or the music folders Tidy
+ * moves files in: scanned by `refresh` after it (a folder with all that is in it).
+ */
 private object WrittenFiles {
     private var paths = emptyList<String>()
 
@@ -242,7 +245,19 @@ fun rememberFileAccess(songIds: List<String> = emptyList()): (then: () -> Unit) 
             }
         }
     }
-    return { then -> if (canChangeFiles(context) || (songIds.isNotEmpty() && runCatching { core.songsArePrivate(songIds) }.getOrDefault(false))) then() else asking = then }
+    // The website's build: the songs' files are noted before the write, as the Play build's
+    // question notes them, so `refresh` scans them after it.
+    return { then ->
+        val write = {
+            scope.launch {
+                val files = withContext(Dispatchers.IO) { runCatching { core.songFiles(songIds).filter { it.isNotEmpty() } }.getOrDefault(emptyList()) }
+                WrittenFiles.set(files)
+                then()
+            }
+            Unit
+        }
+        if (canChangeFiles(context) || (songIds.isNotEmpty() && runCatching { core.songsArePrivate(songIds) }.getOrDefault(false))) write() else asking = write
+    }
 }
 
 // ---------- Tag editor
@@ -960,7 +975,9 @@ private fun Tidy() {
             if (p.moves > 0u) Button(enabled = !busy, onClick = {
                 access {
                     busy = true
-                    work({ core.tidy() }, finished = { busy = false; canUndo = core.canUndoTidy() }) { result ->
+                    // Moved files are new files to Android ("pending" until scanned): the music
+                    // folders are scanned after (`refresh`), as the moves' paths are the core's.
+                    work({ WrittenFiles.set(runCatching { core.folders() }.getOrDefault(emptyList())); core.tidy() }, finished = { busy = false; canUndo = core.canUndoTidy() }) { result ->
                         failures = result.failures
                         showMessage("Moved ${count(result.moved.toInt(), "file")}${if (result.failures.isEmpty()) "" else "; ${result.failures.size} files could not be moved"}")
                         canUndo = core.canUndoTidy()
@@ -974,7 +991,7 @@ private fun Tidy() {
             Card { Text(failure.path, style = MaterialTheme.typography.bodyMedium); Text(failure.reason, color = MaterialTheme.colorScheme.error) }
         }
         if (canUndo) TextButton(onClick = {
-            access { work({ core.undoTidy() }, finished = { canUndo = core.canUndoTidy(); refresh(); round++ }) { back -> showMessage("Put back ${count(back.toInt(), "file")}") } }
+            access { work({ WrittenFiles.set(runCatching { core.folders() }.getOrDefault(emptyList())); core.undoTidy() }, finished = { canUndo = core.canUndoTidy(); refresh(); round++ }) { back -> showMessage("Put back ${count(back.toInt(), "file")}") } }
         }, modifier = Modifier.padding(horizontal = 8.dp)) { Text("Undo the last tidy") }
     }
 }
