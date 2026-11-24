@@ -81,6 +81,8 @@ pub(super) struct LyricsRun {
     /// A seek since the check last found the place: the place jumped, so a part the map does
     /// not cover is not known (the lit line is held only when the video played on into it).
     pub(super) sought: bool,
+    /// The playing item whose pair's map kept beside the library was looked for.
+    filled: Option<String>,
 }
 
 /// A copy of the song as it is read (mono, 8 kHz), from `from` seconds of its time.
@@ -279,6 +281,18 @@ impl Worker {
     /// Each tick: what the check found goes into the pair's map; the check starts for a video
     /// that needs it, and stops when its pair no longer plays.
     pub(super) fn lyrics_tick(&mut self) {
+        // A new playing item: its pair's map kept beside the library, when it has none.
+        let active = self.queue.active.as_ref().map(|a| a.track.id.clone());
+        if active != self.lyrics.filled {
+            self.lyrics.filled = active;
+            let library = self.library.clone();
+            if let Some(item) = self.queue.active.as_mut()
+                && crate::shift_map::fill(&library, &mut item.track)
+            {
+                self.queue.touch();
+                self.clock.dirty = true;
+            }
+        }
         if let Some(check) = self.lyrics.check.as_ref() {
             let found =
                 std::mem::take(&mut *check.shared.found.lock().unwrap_or_else(|e| e.into_inner()));

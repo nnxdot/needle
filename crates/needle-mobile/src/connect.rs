@@ -37,6 +37,12 @@ pub struct PcState {
     pub repeat: String,
     pub current: Option<PcSong>,
     pub up_next: Vec<PcSong>,
+    /// The lyrics' clock of the computer's playing item (see `Playback::lyrics_shift` and
+    /// `lyrics_timed`): 0 and true from a computer that does not say.
+    #[uniffi(default = 0.0)]
+    pub lyrics_shift: f64,
+    #[uniffi(default = true)]
+    pub lyrics_timed: bool,
 }
 
 fn client() -> Result<reqwest::blocking::Client> {
@@ -190,6 +196,8 @@ impl Needle {
                 .as_array()
                 .map(|q| q.iter().map(|s| song(&base, s)).collect())
                 .unwrap_or_default(),
+            lyrics_shift: v["lyrics_shift"].as_f64().unwrap_or(0.),
+            lyrics_timed: v["lyrics_timed"].as_bool().unwrap_or(true),
         })
     }
 

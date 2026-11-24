@@ -50,8 +50,9 @@ fun PcState.asPlayback() = Playback(
     queueVersion = ((current?.id ?: "") + upNext.joinToString { it.id }).hashCode().toULong(),
     loading = false,
     error = null,
-    // The computer does not tell its lyrics' clock yet (DESIGN part 20): the defaults (no shift,
-    // timed), as for a song.
+    // The computer's lyrics' clock (DESIGN part 20).
+    lyricsShift = lyricsShift,
+    lyricsTimed = lyricsTimed,
 )
 
 /** Whether the phone is showing (and working) the computer's player just now. */

@@ -10,6 +10,122 @@
 //! the map's place only when the check cannot decide and a part covers this place) and the
 //! lyrics (the song's lines on the video, part by part).
 use crate::model::{CatalogueIds, ShiftPart, Track};
+use serde::{Deserialize, Serialize};
+
+/// Pairs whose map is kept beside the library (for a pair not in it: a source's video only in
+/// the queue); past it, the pair unused longest goes first.
+pub const KEPT_PAIRS: usize = 300;
+/// The list of the kept pairs (their keys and when each was last used, Unix seconds).
+const KEPT_INDEX: &str = "shift-maps";
+
+/// A pair's map as kept: in the song's time; the video's place = the song's + `song_shift`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct KeptMap {
+    song_length: f64,
+    video_length: f64,
+    song_shift: f64,
+    parts: Vec<ShiftPart>,
+}
+
+/// The key a pair is kept under: its song's id (the same from the song and from its video).
+fn pair_key(track: &Track) -> Option<String> {
+    crate::video::other_version(track)?;
+    Some(format!("shift-map:{}", crate::video::listen_key(track)))
+}
+
+fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+/// Note `key` as used now in the list of kept pairs; the unused longest go past the limit.
+fn note_used(library: &crate::database::Library, key: &str) {
+    let mut index: Vec<(String, i64)> = library
+        .get_json(KEPT_INDEX)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    index.retain(|(k, _)| k != key);
+    index.push((key.to_string(), now()));
+    index.sort_by_key(|(_, used)| std::cmp::Reverse(*used));
+    for (gone, _) in index.drain(KEPT_PAIRS.min(index.len())..) {
+        let _ = library.delete_json(&gone);
+    }
+    let _ = library.set_json(KEPT_INDEX, &index);
+}
+
+/// Keep the pair's map of `track` (as its ids hold it now: they were just written) beside the
+/// library, for good (DESIGN part 20 rule 3). A shift thrown away is forgotten there too.
+pub fn keep(library: &crate::database::Library, track: &Track) {
+    let Some(key) = pair_key(track) else {
+        return;
+    };
+    let video = crate::video::is_video(track);
+    let Some(ids) = track.catalogue.as_ref() else {
+        return;
+    };
+    let (Some(shift), Some((this, other))) = (ids.other_shift, ids.shift_lengths) else {
+        let _ = library.delete_json(&key);
+        return;
+    };
+    let kept = if video {
+        KeptMap {
+            song_length: other,
+            video_length: this,
+            song_shift: -shift,
+            parts: ids.shift_parts.clone(),
+        }
+    } else {
+        KeptMap {
+            song_length: this,
+            video_length: other,
+            song_shift: shift,
+            parts: ids.shift_parts.clone(),
+        }
+    };
+    let known: Option<KeptMap> = library.get_json(&key).ok().flatten();
+    if known.as_ref() == Some(&kept) {
+        return;
+    }
+    let new = known.is_none();
+    let _ = library.set_json(&key, &kept);
+    if new {
+        note_used(library, &key);
+    }
+}
+
+/// A playing item with no map of its pair on it: the one kept beside the library, while the
+/// two lengths are still those it was found for. True when it took one.
+pub fn fill(library: &crate::database::Library, track: &mut Track) -> bool {
+    let Some(key) = pair_key(track) else {
+        return false;
+    };
+    if track
+        .catalogue
+        .as_ref()
+        .is_some_and(|ids| ids.shift_lengths.is_some() && !ids.shift_parts.is_empty())
+    {
+        return false;
+    }
+    let Some(kept) = library.get_json::<KeptMap>(&key).ok().flatten() else {
+        return false;
+    };
+    let video = crate::video::is_video(track);
+    let (this, other, shift) = if video {
+        (kept.video_length, kept.song_length, -kept.song_shift)
+    } else {
+        (kept.song_length, kept.video_length, kept.song_shift)
+    };
+    if (this - track.duration).abs() > 0.5 {
+        return false;
+    }
+    let ids = track.catalogue.get_or_insert_with(Default::default);
+    ids.other_shift = Some(shift);
+    ids.shift_lengths = Some((this, other));
+    ids.shift_parts = kept.parts;
+    note_used(library, &key);
+    true
+}
 
 /// Two shifts closer than this are the same.
 const SAME: f64 = 0.1;
@@ -364,5 +480,76 @@ mod tests {
         assert_eq!(36. + unsure_shift(&map, true, 36., 0.), 36.);
         // From the song (it has no scene): the guess.
         assert_eq!(unsure_shift(&map, false, 30., 0.), 0.);
+    }
+
+    /// A pair's map is kept beside the library for good: a video only in the queue finds it
+    /// again (also from its song); at most `KEPT_PAIRS` pairs, the unused longest go first.
+    #[test]
+    fn a_pairs_map_is_kept_beside_the_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = crate::database::Library::open(dir.path().join("library")).unwrap();
+        let source = crate::catalogue::ItemSource {
+            id: "shift-map-kept-test".into(),
+            name: "Pretend Videos".into(),
+            mark: None,
+            kind: crate::catalogue::SourceKind::Catalogue,
+        };
+        let video = |n: usize| {
+            crate::catalogue::video_track(&crate::catalogue::CatalogueVideo {
+                source: source.clone(),
+                id: format!("v{n}"),
+                title: "A song".into(),
+                duration: 80.,
+                song_id: format!("s{n}"),
+                song_duration: 60.,
+                ..Default::default()
+            })
+        };
+        let mut learnt = video(0);
+        let ids = learnt.catalogue.as_mut().unwrap();
+        ids.other_shift = Some(-17.);
+        ids.shift_lengths = Some((80., 60.));
+        ids.shift_parts = vec![ShiftPart {
+            from: 20.,
+            to: 40.,
+            shift: 17.,
+        }];
+        keep(&library, &learnt);
+        // The same video, fresh from the source: it takes the map.
+        let mut fresh = video(0);
+        assert!(fill(&library, &mut fresh));
+        assert_eq!(
+            fresh.catalogue.as_ref().unwrap().shift_parts,
+            learnt.catalogue.as_ref().unwrap().shift_parts
+        );
+        assert_eq!(fresh.catalogue.as_ref().unwrap().other_shift, Some(-17.));
+        // Its song too, turned round.
+        let mut song = crate::video::other_version(&video(0)).unwrap();
+        song.duration = 60.;
+        assert!(fill(&library, &mut song));
+        assert_eq!(song.catalogue.as_ref().unwrap().other_shift, Some(17.));
+        assert_eq!(
+            song.catalogue.as_ref().unwrap().shift_lengths,
+            Some((60., 80.))
+        );
+        // Another length (the video changed): not taken.
+        let mut changed = video(0);
+        changed.duration = 90.;
+        assert!(!fill(&library, &mut changed));
+        // The limit: the oldest go.
+        for n in 1..=KEPT_PAIRS + 5 {
+            let mut other = video(n);
+            let ids = other.catalogue.as_mut().unwrap();
+            ids.other_shift = Some(-2.);
+            ids.shift_lengths = Some((80., 60.));
+            ids.shift_parts = vec![ShiftPart {
+                from: 0.,
+                to: 8.,
+                shift: 2.,
+            }];
+            keep(&library, &other);
+        }
+        let index: Vec<(String, i64)> = library.get_json(KEPT_INDEX).unwrap().unwrap();
+        assert_eq!(index.len(), KEPT_PAIRS);
     }
 }
