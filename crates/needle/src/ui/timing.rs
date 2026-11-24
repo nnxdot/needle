@@ -138,12 +138,19 @@ impl AppView {
     fn timing_position(&self) -> Option<f64> {
         let timing = self.timing.as_ref()?;
         let current = self.playback.current.as_ref()?;
-        (current.track.id == timing.track.id).then_some(self.playback.position)
+        // The lyrics' clock (DESIGN part 20): a video's place moved to its song's; nothing
+        // while that shift is not known.
+        (current.track.id == timing.track.id && self.playback.lyrics_timed)
+            .then_some(self.playback.position + self.playback.lyrics_shift)
     }
 
     fn timing_tap(&mut self, cx: &mut Context<Self>) {
         let Some(position) = self.timing_position() else {
-            self.notify("Play the song to tap along with it.");
+            self.notify(if self.playback.lyrics_timed {
+                "Play the song to tap along with it."
+            } else {
+                "The video is not lined up with its song yet. Try again in a moment."
+            });
             cx.notify();
             return;
         };
@@ -418,7 +425,7 @@ impl AppView {
                         if let Some(time) = time
                             && this.timing_position().is_some()
                         {
-                            this.player.send(Command::Seek((time - 2.).max(0.)));
+                            this.player.send(Command::SeekLyrics((time - 2.).max(0.)));
                         }
                         cx.notify();
                     }))
@@ -496,7 +503,7 @@ impl AppView {
                             if let Some(time) = t.selected.and_then(|i| t.lines[i].time)
                                 && this.timing_position().is_some()
                             {
-                                this.player.send(Command::Seek((time - 2.).max(0.)));
+                                this.player.send(Command::SeekLyrics((time - 2.).max(0.)));
                             }
                         }
                         window.focus(&this.timing_focus);

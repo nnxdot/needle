@@ -614,7 +614,7 @@ impl AppView {
         if lyrics.is_none() && !paired {
             return None;
         }
-        let quiet = lyrics.is_none();
+        let quiet = lyrics.is_none() || !self.playback.lyrics_timed;
         let line = lyrics
             .and_then(|lyrics| self.lyric_line.and_then(|i| lyrics.lines.get(i)))
             .map(|l| l.text.trim().to_string())

@@ -208,7 +208,7 @@ impl AppView {
         self.photo_loader.now(names);
     }
 
-    /// Keep the sung line in view as playback moves.
+    /// Keep the sung line in view as playback moves (the lyrics' clock: `lyric_line_at`).
     pub(super) fn follow_lyrics(&mut self) {
         let Some((id, Some(lyrics))) = &self.lyrics else {
             return;
@@ -221,7 +221,14 @@ impl AppView {
         {
             return;
         }
-        let line = lyrics.line_at(self.playback.position + 0.15);
+        // The lyrics' clock (DESIGN part 20): a video's place moved by its pair's shift; no lit
+        // line while that shift is not known.
+        let line = lyric_line_at(
+            lyrics,
+            self.playback.position,
+            self.playback.lyrics_shift,
+            self.playback.lyrics_timed,
+        );
         if line != self.lyric_line {
             self.lyric_line = line;
             // Scrolled by hand a moment ago: the lyrics stay where they were put.
@@ -450,7 +457,8 @@ impl AppView {
                 .collect()
         } else {
             let active = self.lyric_line;
-            let position = self.playback.position + 0.1;
+            // The lyrics' clock, for the lit word (DESIGN part 20).
+            let position = self.playback.position + self.playback.lyrics_shift + 0.1;
             let translated: Option<Vec<String>> = self
                 .translation
                 .as_ref()
@@ -546,7 +554,11 @@ impl AppView {
                         },
                     );
                     let line_el = line_el.on_click(
-                        cx.listener(move |this, _, _, _| this.player.send(Command::Seek(time))),
+                        // To the line's place on the lyrics' clock (a video: moved back by the
+                        // shift, DESIGN part 20).
+                        cx.listener(move |this, _, _, _| {
+                            this.player.send(Command::SeekLyrics(time))
+                        }),
                     );
                     // Right-click: the line as a picture to share.
                     let words = line.text.clone();
@@ -774,4 +786,57 @@ fn glide(scroll: &ScrollHandle, line: Option<usize>, dt: f32, cx: &App) -> Glide
     offset.y = px(if done { target } else { next });
     scroll.set_offset(offset);
     if done { Glide::Done } else { Glide::Moving }
+}
+
+/// The sung line on the lyrics' clock (DESIGN part 20): `position` moved by `shift` (a video's
+/// place on its song's clock; 0 for a song), a little early so the line lights as it starts.
+/// None while the shift is not known (`timed` false): the lyrics show as plain text.
+pub(super) fn lyric_line_at(
+    lyrics: &needle_core::media::Lyrics,
+    position: f64,
+    shift: f64,
+    timed: bool,
+) -> Option<usize> {
+    timed
+        .then(|| lyrics.line_at(position + shift + 0.15))
+        .flatten()
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::lyric_line_at;
+
+    fn lyrics() -> needle_core::media::Lyrics {
+        needle_core::media::Lyrics {
+            lines: needle_core::media::parse_lrc("[00:10.00]one\n[00:20.00]two\n[00:30.00]three\n"),
+            plain: String::new(),
+            instrumental: false,
+            source: needle_core::media::LyricsSource::Own,
+            provider: String::new(),
+        }
+    }
+
+    /// A song: its own place picks the line.
+    #[test]
+    fn a_song_picks_by_its_place() {
+        let l = lyrics();
+        assert_eq!(lyric_line_at(&l, 21., 0., true), Some(1));
+        assert_eq!(lyric_line_at(&l, 5., 0., true), None);
+    }
+
+    /// A video 19 s ahead of its song: at its 41 s the song is at 22 s, the second line.
+    #[test]
+    fn a_video_picks_by_its_songs_place() {
+        let l = lyrics();
+        assert_eq!(lyric_line_at(&l, 41., -19., true), Some(1));
+        // Its own place would have picked the last line.
+        assert_eq!(lyric_line_at(&l, 41., 0., true), Some(2));
+    }
+
+    /// The shift not known yet: no lit line at all.
+    #[test]
+    fn no_line_while_the_shift_is_not_known() {
+        let l = lyrics();
+        assert_eq!(lyric_line_at(&l, 21., 0., false), None);
+    }
 }
