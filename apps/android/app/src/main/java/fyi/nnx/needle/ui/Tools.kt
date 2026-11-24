@@ -106,6 +106,20 @@ import java.util.Date
 
 private fun refresh() {
     NeedleApp.instance.libraryChanged()
+    // The Play build's written files, shown again to every app: after Needle's copy replaces a
+    // song, Android keeps the song in its media list as "pending" (seen by Needle only, hidden
+    // from other players and Files) until it is scanned again.
+    val written = WrittenFiles.take()
+    if (written.isNotEmpty()) android.media.MediaScannerConnection.scanFile(NeedleApp.instance, written.toTypedArray(), null, null)
+}
+
+/** The files Android allowed the Play build to change, for `refresh` after the write. */
+private object WrittenFiles {
+    private var paths = emptyList<String>()
+
+    @Synchronized fun set(files: List<String>) { paths = files }
+
+    @Synchronized fun take(): List<String> = paths.also { paths = emptyList() }
 }
 
 /** Runs `work` off the main thread, then `done` with its result (or says what went wrong). */
@@ -121,12 +135,15 @@ private fun <T> work(work: suspend () -> T, finished: () -> Unit = {}, done: (T)
 // ---------- Changing music files needs "All files access"
 
 /**
- * Whether this Needle can change music files at all. The Play build has no "All files access",
- * so on Android 10 and newer it offers no tag writing (PLAY.md: Android's own question for the
- * songs, MediaStore.createWriteRequest, can do it once the core gives the app a song's path and
- * writes its temporary copy under the song's own type). Android 8 and 9 write as before.
+ * Whether this Needle can change music files at all. The Play build has no "All files access":
+ * on Android 12 and newer it asks Android about the songs to change before each write
+ * (`askAndroid`); Android 8 and 9 write as before; Android 10 and 11 offer no tag writing
+ * (PLAY.md: Android 11 refuses a write by path even after "Allow").
  */
-val filesChangeable: Boolean get() = !fyi.nnx.needle.BuildConfig.PLAY || Build.VERSION.SDK_INT <= 28
+val filesChangeable: Boolean get() = !fyi.nnx.needle.BuildConfig.PLAY || Build.VERSION.SDK_INT <= 28 || Build.VERSION.SDK_INT >= 31
+
+/** The Play build on Android 12 and newer: Android's own question before each write. */
+private val askAndroid: Boolean get() = fyi.nnx.needle.BuildConfig.PLAY && Build.VERSION.SDK_INT >= 31
 
 /** Whether Needle may change music files (tags, tidying), which Android asks about once. */
 fun canChangeFiles(context: Context = NeedleApp.instance): Boolean = when {
@@ -149,6 +166,29 @@ fun rememberFileAccess(songIds: List<String> = emptyList()): (then: () -> Unit) 
         val action = pending
         pending = null
         if (granted) action?.invoke() else showMessage("File changes were not allowed. You can grant storage access in app settings and try again.")
+    }
+    var unchanged by remember { mutableStateOf<String?>(null) }
+    // The Play build: Android's own question for exactly these songs' files, one for the whole
+    // batch; "Allow" lets Needle write them until it closes. Anything else writes nothing.
+    val allowed = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        val action = pending
+        pending = null
+        if (result.resultCode == android.app.Activity.RESULT_OK) action?.invoke()
+        else {
+            WrittenFiles.set(emptyList())
+            unchanged = "Android did not allow it, so the files stay as they were."
+        }
+    }
+    val scope = rememberCoroutineScope()
+    // Why nothing was written, over the dialog that asked for the change (a line at the foot
+    // of the page would be hidden behind it).
+    unchanged?.let { why ->
+        GlassAlertDialog(
+            onDismissRequest = { unchanged = null },
+            title = { Text("Nothing was changed") },
+            text = { Text(why) },
+            confirmButton = { TextButton(onClick = { unchanged = null }) { Text("OK") } },
+        )
     }
     asking?.let { then ->
         GlassAlertDialog(
@@ -186,6 +226,21 @@ fun rememberFileAccess(songIds: List<String> = emptyList()): (then: () -> Unit) 
             },
             dismissButton = { TextButton(onClick = { asking = null }) { Text("Not now") } },
         )
+    }
+    if (askAndroid) return { then ->
+        scope.launch {
+            val ask = withContext(Dispatchers.IO) { runCatching { androidQuestion(context, songIds) }.getOrElse { Ask.Failed } }
+            when (ask) {
+                is Ask.None -> then()
+                is Ask.Question -> {
+                    WrittenFiles.set(ask.paths)
+                    pending = then
+                    allowed.launch(IntentSenderRequest.Builder(ask.request.intentSender).build())
+                }
+                is Ask.NotListed -> unchanged = "Android does not list these files yet. Try again in a moment."
+                is Ask.Failed -> unchanged = "Android could not ask about these files."
+            }
+        }
     }
     return { then -> if (canChangeFiles(context) || (songIds.isNotEmpty() && runCatching { core.songsArePrivate(songIds) }.getOrDefault(false))) then() else asking = then }
 }
@@ -386,6 +441,36 @@ private fun IdentifyDialog(id: String, onDone: (changed: Boolean) -> Unit) {
  */
 private fun trashRequest(context: Context, paths: List<String>): android.app.PendingIntent? {
     if (Build.VERSION.SDK_INT < 30 || paths.isEmpty()) return null
+    val uris = mediaUris(context, paths)
+    return if (uris.isEmpty()) null else MediaStore.createTrashRequest(context.contentResolver, uris, true)
+}
+
+/** What the Play build asks Android before a tag write. */
+private sealed interface Ask {
+    /** No question: Needle's own copies, or only songs with no file (the core names those). */
+    data object None : Ask
+    data class Question(val request: android.app.PendingIntent, val paths: List<String>) : Ask
+    /** The files are not in Android's media list yet (a scan of Android's own is under way). */
+    data object NotListed : Ask
+    data object Failed : Ask
+}
+
+/**
+ * The Play build's question before a tag write: "Allow Needle to modify these audio files?" for
+ * the songs' files (the core's `songFiles`; a song with no file is left out). One question for
+ * the whole batch.
+ */
+private fun androidQuestion(context: Context, ids: List<String>): Ask {
+    if (ids.isEmpty() || core.songsArePrivate(ids)) return Ask.None
+    val paths = core.songFiles(ids).filter { it.isNotEmpty() }
+    if (paths.isEmpty()) return Ask.None
+    val uris = mediaUris(context, paths)
+    if (uris.isEmpty()) return Ask.NotListed
+    return Ask.Question(MediaStore.createWriteRequest(context.contentResolver, uris), paths)
+}
+
+/** The songs' entries in Android's media list, by their paths (some may not be in it yet). */
+private fun mediaUris(context: Context, paths: List<String>): List<Uri> {
     val uris = mutableListOf<Uri>()
     paths.chunked(50).forEach { chunk ->
         val where = "${MediaStore.MediaColumns.DATA} IN (${chunk.joinToString(",") { "?" }})"
@@ -393,14 +478,14 @@ private fun trashRequest(context: Context, paths: List<String>): android.app.Pen
             while (c.moveToNext()) uris += android.content.ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, c.getLong(0))
         }
     }
-    return if (uris.isEmpty()) null else MediaStore.createTrashRequest(context.contentResolver, uris, true)
+    return uris
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FixLibraryScreen() {
     // The Play build has no Tidy (moving files needs "All files access"), and on Android 10 and
-    // newer no Albums (writing tags needs it there too).
+    // 11 no Albums (writing tags needs it there).
     val tabs = remember {
         buildList {
             add("Duplicates")
