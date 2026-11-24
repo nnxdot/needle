@@ -777,6 +777,9 @@ impl PluginHost {
             asked_at: std::time::Instant::now(),
         })
         .map_err(|_| anyhow::anyhow!("Plugins are not running"))?;
+        if !why.background() {
+            crate::plugin_calls::listener_sent();
+        }
         match answer.recv_timeout(CATALOGUE_WAIT) {
             Ok(Ok(value)) => Ok(value),
             Ok(Err(error)) => bail!("{error}"),
@@ -867,9 +870,17 @@ fn run(
         );
     };
     loop {
-        // Calls made first in line go before the others that wait.
+        // Calls made first in line go before the others that wait; while the listener's call is
+        // about to come, no background call starts (it would hold the listener up to its end).
         let event = match first_rx.try_recv() {
             Ok(event) => event,
+            Err(_) if let Some(wait) = crate::plugin_calls::background_held() => {
+                match first_rx.recv_timeout(wait) {
+                    Ok(event) => event,
+                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
+                    Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                }
+            }
             Err(_) => crossbeam_channel::select! {
                 recv(first_rx) -> event => match event {
                     Ok(event) => event,

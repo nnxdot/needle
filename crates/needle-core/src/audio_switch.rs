@@ -232,6 +232,14 @@ impl Worker {
         });
     }
 
+    /// No switch on its way (it landed, turned round, failed, was refused, or went in place):
+    /// its list of steps ends; what comes after (the next item's work) is not its step.
+    fn switch_steps_end(&self) {
+        if self.switch.switching.is_none() && self.switch.paused.is_none() {
+            crate::plugin_calls::switch_done();
+        }
+    }
+
     /// The version heard now in Needle's engine (its id), and the copy of what it played (the
     /// place by sound: also the lyrics' check, see `lyrics_run`).
     pub(super) fn heard_now(&self) -> Option<(&str, Arc<crate::sound_place::HeardRing>)> {
@@ -612,6 +620,7 @@ impl Worker {
 
     /// Move a switch on: ready, held for the picture, handed over, ended.
     pub(super) fn switch_tick(&mut self) {
+        self.switch_steps_end();
         self.paused_tick();
         let Some(control) = self.switch.playing.as_ref().map(|p| p.control.clone()) else {
             self.switch.switching = None;
@@ -2055,6 +2064,148 @@ mod tests {
             timed && (shift + 20.).abs() < 0.05,
             "-20 after the scene: {shift} at {place}"
         );
+    }
+
+    /// The way back from Video (the tester, "THIS IS FOR": "When I switch to Video, the button
+    /// to toggle back to cover art disappears"): the video was seen first in a list that does
+    /// not name its song (a search result). After each kind of switch (the blend, paused, while
+    /// the song connects), after a seek, after the state ticks on, and after a start of the app
+    /// with the video playing, the video's other version is its song.
+    #[test]
+    fn a_video_reached_from_its_song_keeps_the_way_back() {
+        let way_back = |s: &mut Setup| {
+            s.rig.worker.tick().unwrap();
+            let state = s.rig.state();
+            state
+                .current
+                .as_ref()
+                .and_then(|c| video::other_version(&c.track))
+                .map(|o| o.id)
+        };
+        for (n, kind) in [("90", "blend"), ("91", "paused"), ("92", "connecting")] {
+            let (mut s, _output) = real_time(setup());
+            let (song, video) = pair_items_as(n, 30.);
+            // A search result: the video with no song named.
+            let mut listed = crate::catalogue::CatalogueVideo {
+                source: song_source(&song.track),
+                id: format!("v{n}"),
+                title: "Girls (Official Video)".into(),
+                duration: 30.,
+                ..Default::default()
+            };
+            listed.song_id.clear();
+            crate::catalogue::remember(&[], &[listed]);
+            match kind {
+                "connecting" => {
+                    *s.pair.call.lock().unwrap() = Duration::from_millis(800);
+                    s.rig.run(Command::PlayAt(vec![song.clone()], 0));
+                    s.rig.run(Command::SwitchVersion);
+                }
+                "paused" => {
+                    s.rig.run(Command::PlayAt(vec![song.clone()], 0));
+                    until_active(&mut s, &song.track.id);
+                    tick_for(&mut s, 500);
+                    s.rig.run(Command::Toggle);
+                    s.rig.run(Command::SwitchVersion);
+                    s.rig.run(Command::Toggle);
+                }
+                _ => {
+                    s.rig.run(Command::PlayAt(vec![song.clone()], 0));
+                    until_active(&mut s, &song.track.id);
+                    tick_for(&mut s, 500);
+                    s.rig.run(Command::SwitchVersion);
+                }
+            }
+            wait_for(&mut s, 15, "the video", |w| {
+                w.queue
+                    .active
+                    .as_ref()
+                    .is_some_and(|i| i.track.id == video.track.id)
+                    && w.switch.switching.is_none()
+            });
+            assert_eq!(
+                way_back(&mut s),
+                Some(song.track.id.clone()),
+                "{kind}: after the switch"
+            );
+            s.rig.run(Command::Seek(5.));
+            tick_for(&mut s, 300);
+            assert_eq!(
+                way_back(&mut s),
+                Some(song.track.id.clone()),
+                "{kind}: after a seek"
+            );
+            if kind == "blend" {
+                // The state ticks on (30 s): the pair lookups, the details, the lyrics' check.
+                let until = Instant::now() + Duration::from_secs(30);
+                while Instant::now() < until {
+                    assert_eq!(
+                        way_back(&mut s),
+                        Some(song.track.id.clone()),
+                        "{kind}: ticking"
+                    );
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                // A start of the app with the video playing.
+                assert!(!s.rig.worker.handle(Command::Shutdown).unwrap());
+                let library = s.rig.worker.library.clone();
+                let mut again = Worker::new(
+                    library,
+                    Arc::new(Mutex::new(PlaybackState::default())),
+                    Settings::default(),
+                    Box::new(super::super::tests::FakeOpener::with(
+                        &["Speakers"],
+                        Some("Speakers"),
+                    )),
+                );
+                again.stream_opener = s.rig.worker.stream_opener.clone();
+                s.rig.worker = again;
+                assert_eq!(
+                    way_back(&mut s),
+                    Some(song.track.id.clone()),
+                    "after a start of the app"
+                );
+                // The same video started directly later, from the list: the pair kept.
+                let mut fresh = crate::catalogue::video_track(&crate::catalogue::CatalogueVideo {
+                    source: song_source(&song.track),
+                    id: format!("v{n}"),
+                    title: "Girls (Official Video)".into(),
+                    duration: 30.,
+                    ..Default::default()
+                });
+                fresh.catalogue.as_mut().unwrap().song_id.clear();
+                s.rig.run(Command::PlayAt(
+                    vec![QueueItem {
+                        track: fresh,
+                        reason: "Search".into(),
+                    }],
+                    0,
+                ));
+                s.rig.until("the video", |w| {
+                    w.queue
+                        .active
+                        .as_ref()
+                        .is_some_and(|i| i.track.id == video.track.id)
+                });
+                assert_eq!(
+                    way_back(&mut s),
+                    Some(song.track.id.clone()),
+                    "started directly"
+                );
+            }
+            drop(s);
+        }
+    }
+
+    /// The source of a catalogue track, for a list's entry.
+    fn song_source(track: &Track) -> crate::catalogue::ItemSource {
+        let (id, _) = track.source().unwrap();
+        crate::catalogue::ItemSource {
+            id: id.to_string(),
+            name: "Pretend Videos".into(),
+            mark: None,
+            kind: crate::catalogue::SourceKind::Catalogue,
+        }
     }
 
     /// A press while it gets ready lets it go: the song never stopped; nothing restarts.
