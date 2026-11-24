@@ -163,6 +163,8 @@ struct PluginLinkSheet: View {
                 self.offer = nil
                 done()
                 store.libraryChanged()
+                // Added or updated: the core loads it on its plugin thread a moment later.
+                store.streaming.settleLater()
                 dismiss()
             case .failure(let problem):
                 error = problem.words

@@ -99,6 +99,8 @@ struct SearchView: View {
             if CommandLine.arguments.contains("-seed-recent") { seedRecent() }
         }
         #endif
+        // The sources as the core has them now, each time Search shows.
+        .task { await store.streaming.readSources() }
         .task(id: store.libraryVersion) {
             genres = await store.load { try $0.genres() } ?? []
             decades = await store.load { try $0.decades() } ?? []

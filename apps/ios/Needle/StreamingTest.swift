@@ -493,7 +493,7 @@ extension Store {
                 core.setPluginEnabled(id: value, on: true)
                 let streaming = streaming
                 Task {
-                    for wait in [1.0, 3.0] { try? await Task.sleep(for: .seconds(wait)); streaming.refresh() }
+                    await streaming.settle(plugin: value, on: true)
                 }
             case "add-plugin-songs":
                 let id = value

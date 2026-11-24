@@ -1097,12 +1097,12 @@ struct PluginView: View {
                         // A plugin that may use more memory for a short time says so first.
                         if on, let extras, extras.heavy { askHeavy = true; return }
                         store.core.setPluginEnabled(id: id, on: on)
-                        Task { await reload() }
+                        Task { await reload(turned: on) }
                     }))
                     .confirmationDialog("Turn on \(plugin.name)?", isPresented: $askHeavy, titleVisibility: .visible) {
                         Button("Turn On") {
                             store.core.setPluginEnabled(id: id, on: true)
-                            Task { await reload() }
+                            Task { await reload(turned: true) }
                         }
                     } message: {
                         Text(extras?.heavyText ?? "")
@@ -1148,20 +1148,16 @@ struct PluginView: View {
         .task { await reload() }
     }
 
-    private func reload() async {
+    /// The plugin as the core has it; after a switch (`turned`), the sources Search and Home ask
+    /// are read until they agree with it (the core's plugin thread publishes a moment later,
+    /// however long that takes; at most 10 s), then the plugin again.
+    private func reload(turned: Bool? = nil) async {
         let id = id
         plugin = await store.load { $0.plugins().first { $0.id == id } } ?? nil
         extras = await store.load { $0.pluginExtras(id: id) } ?? nil
-        // A plugin turned on or off: the sources Search and Home ask, at once and again when the
-        // core has loaded it (its plugin thread does that a moment later).
-        store.streaming.refresh()
-        let streaming = store.streaming
-        Task {
-            for wait in [0.8, 2.5] {
-                try? await Task.sleep(for: .seconds(wait))
-                streaming.refresh()
-            }
-        }
+        guard let turned else { await store.streaming.readSources(); return }
+        await store.streaming.settle(plugin: id, on: turned)
+        plugin = await store.load { $0.plugins().first { $0.id == id } } ?? nil
     }
 }
 

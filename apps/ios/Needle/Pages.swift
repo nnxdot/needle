@@ -159,6 +159,9 @@ struct HomeView: View {
                 return top.map { TopArtist(name: $0.artist, artwork: (pictures[$0.artist] ?? nil) ?? $0.artwork) }
             } ?? []
         }
+        // The sources as the core has them now, each time Home shows (a change starts the next
+        // task: the sources' shelves).
+        .task { await store.streaming.readSources() }
         .task(id: "\(store.libraryVersion)|\(store.streaming.sources.map(\.id))|\(store.streaming.apple.signedIn)") { await store.streaming.loadHome() }
         .refreshable { store.rescan() }
     }
