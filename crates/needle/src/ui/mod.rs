@@ -895,6 +895,8 @@ pub struct AppView {
     lyric_glide_waits: u8,
     /// When the lyrics were last scrolled by hand: they then stay put for 3 seconds.
     lyrics_hand: Option<Instant>,
+    /// The sung line before the last change, and when it changed (the lines' strength fades).
+    lyric_fade: Option<(Option<usize>, Instant)>,
     /// Whether the big (or full screen) lyrics and the side panel's were on screen.
     lyrics_shown: (bool, bool),
     artist_images: std::collections::HashMap<String, Option<String>>,
@@ -1658,6 +1660,7 @@ impl AppView {
             lyric_glide: false,
             lyric_glide_waits: 0,
             lyrics_hand: None,
+            lyric_fade: None,
             lyrics_shown: (false, false),
             artist_images: Default::default(),
             photo_loader,
@@ -2214,9 +2217,25 @@ impl AppView {
                     // again after turning a plugin on, say) must not replace this song's.
                     let current = self.playback.current.as_ref().map(|c| &c.track.id);
                     if current.is_none_or(|current| *current == id) {
+                        #[cfg(debug_assertions)]
+                        {
+                            let n = lyrics.as_ref().map_or(0, |l| l.lines.len());
+                            let shown = id.clone();
+                            super::ui::e2e::note_lyrics(|| {
+                                format!("answer {shown}: {n} timed lines")
+                            });
+                        }
+                        // The same as what is shown (kept on the device, or kept through a
+                        // switch): the line and the scroll stay.
+                        let same = self
+                            .lyrics
+                            .as_ref()
+                            .is_some_and(|(shown, l)| *shown == id && *l == lyrics);
+                        if !same {
+                            self.lyric_line = None;
+                        }
                         self.lyrics = Some((id, lyrics));
                         self.lyrics_owner = owner;
-                        self.lyric_line = None;
                     }
                 }
                 Event::ArtistImage(name, path) => {

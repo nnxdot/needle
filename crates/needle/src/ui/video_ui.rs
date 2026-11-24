@@ -262,6 +262,15 @@ fn heard() -> f64 {
     clock.at(video::host_now_ns()) - clock.output_latency
 }
 
+/// Where the sound is now, as heard (the core's clock, moved on to this moment): `None` where
+/// the app does not follow the core's clock (no video picture here).
+pub(super) fn heard_now() -> Option<f64> {
+    #[cfg(windows)]
+    return offered().then(heard);
+    #[cfg(not(windows))]
+    None
+}
+
 /// What the player says while the song or the picture waits for the network (DESIGN part 18;
 /// the core's words).
 pub(super) const NO_NETWORK: &str = "No connection. Needle tries again when it is back.";
