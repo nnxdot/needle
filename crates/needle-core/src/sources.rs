@@ -947,6 +947,11 @@ pub fn waiting(track: &Track) -> bool {
     job_of(track).is_some_and(|job| job.lock().waiting > 0)
 }
 
+/// Whether the song's stream is downloading now (once it is whole, or never started, false).
+pub fn downloading(track: &Track) -> bool {
+    job_of(track).is_some()
+}
+
 /// The download under way for a song's stream (in whichever cache folder it goes to: found by
 /// its file's name).
 fn job_of(track: &Track) -> Option<Arc<Download>> {
