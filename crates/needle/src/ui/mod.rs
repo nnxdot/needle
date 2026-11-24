@@ -63,6 +63,7 @@ mod remote_ui;
 mod resting;
 mod search_page;
 mod server_search;
+mod shape_wave;
 mod shortcuts_ui;
 mod sound;
 mod sources_ui;
@@ -574,8 +575,9 @@ enum Event {
         Vec<needle_core::find::Recent>,
         Option<search_page::BrowseTiles>,
     ),
-    /// A song's shape for the waveform seek bar: its id and 120 heights, 0 to 1.
-    Waveform(String, Vec<f32>),
+    /// A song's shape for the waveform seek bar: its id, 120 heights (0 to 1), and how much of
+    /// the song it covers (0 to 1; less while a stream downloads).
+    Waveform(String, Vec<f32>, f32),
     /// A song's lyrics translated, one line for each line: its id and the lines.
     Translated(String, Vec<String>),
     Numbers(Box<needle_core::numbers::LibraryNumbers>),
@@ -665,6 +667,14 @@ pub struct AppView {
     browse_switched: (usize, Option<Instant>),
     /// The playing song's shape, for the waveform seek bar: its id and heights.
     waveform: Option<(String, Vec<f32>)>,
+    /// The seek bar's loading wave and rising bars (DESIGN part 22), and this frame's of them
+    /// (the bar at the foot and the wave over it draw the same).
+    shape_motion: shape_wave::ShapeMotion,
+    shape_frame: std::cell::Cell<shape_wave::ShapeFrame>,
+    /// Where the bar at the foot was last drawn, and the entity the wave over it notifies for
+    /// its frames: a frame asked by it alone reuses the page under it (`page_under_view`).
+    foot_bar: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    wave_tick: Option<Entity<WaveTick>>,
     /// Lyrics translated by a plugin, shown under each line while Translate is on.
     translate_lyrics: bool,
     translation: Option<(String, Vec<String>)>,
@@ -1529,6 +1539,10 @@ impl AppView {
             browse_decades: search_page::saved_browse_decades(&library),
             browse_switched: (0, None),
             waveform: None,
+            shape_motion: Default::default(),
+            shape_frame: Default::default(),
+            foot_bar: Default::default(),
+            wave_tick: None,
             translate_lyrics: false,
             translation: None,
             visualizer: false,
@@ -1991,6 +2005,20 @@ impl AppView {
             || playback.current.as_ref().map(|i| &i.track.id)
                 != self.playback.current.as_ref().map(|i| &i.track.id);
         self.playback = playback;
+        #[cfg(debug_assertions)]
+        if bench::fake_sound_loading(self) {
+            events = true;
+        }
+        self.shape_motion.set_loading(self.playback.sound_loading);
+        // While the sound downloads, its shape is asked for twice a second (cheap: the core
+        // measures again only when more has come), so the new bars rise as they come.
+        if self.playback.sound_loading
+            && self.waveform_asked.elapsed() >= Duration::from_millis(500)
+            && let Some(item) = self.playback.current.clone()
+        {
+            self.waveform_asked = Instant::now();
+            self.load_waveform(&item.track);
+        }
         self.settle_queue_drag(cx);
         self.watch_sleep_timer();
         #[cfg(windows)]
@@ -2189,7 +2217,10 @@ impl AppView {
                 Event::HomeYear(year) => self.home_year = year,
                 Event::Found(generation, tab, found) => self.found(generation, tab, found),
                 Event::SearchHome(recent, browse) => self.search_home(recent, browse),
-                Event::Waveform(id, heights) => self.waveform = Some((id, heights)),
+                Event::Waveform(id, heights, until) => {
+                    self.shape_motion.shape(&id, until);
+                    self.waveform = Some((id, heights));
+                }
                 Event::Translated(id, lines) => self.translation = Some((id, lines)),
                 Event::Numbers(numbers) => self.numbers = Some(numbers),
                 Event::GenreMap(spots) => self.genre_spots = std::rc::Rc::new(spots),
@@ -3606,27 +3637,36 @@ impl AppView {
         } else {
             0.
         };
-        let (accent, rest) = (p.accent, p.ink.opacity(0.22));
+        let look = shape_wave::ShapeLook {
+            accent: p.accent,
+            rest: p.ink.opacity(0.22),
+            played,
+        };
+        // The loading wave and the rising bars (DESIGN part 22). The bar at the foot sits in the
+        // page under (a view of its own): while they move, the wave over it (`foot_wave`) draws
+        // it, so a frame for the wave alone reuses the page. The other bars draw it themselves.
+        let foot = id == FOOT_SEEK;
+        let frame = if foot {
+            self.shape_frame.get()
+        } else {
+            self.shape_motion
+                .frame(current.as_deref(), !motion::enabled(cx))
+        };
+        let foot_bar = self.foot_bar.clone();
         let bars = move |heights: Vec<f32>| {
+            let foot_bar = foot_bar.clone();
             canvas(
                 |_, _, _| {},
                 move |b, _, window, _| {
-                    let count = heights.len().max(1);
-                    let step = b.size.width / count as f32;
-                    let bar = (step * 0.62).max(px(1.));
-                    for (i, h) in heights.iter().enumerate() {
-                        let tall = (b.size.height * h.max(0.06)).max(px(2.));
-                        let x = b.left() + step * i as f32;
-                        let y = b.top() + (b.size.height - tall) / 2.;
-                        let color = if (i as f32 + 0.5) / count as f32 <= played {
-                            accent
-                        } else {
-                            rest
-                        };
-                        window.paint_quad(
-                            fill(Bounds::new(point(x, y), size(bar, tall)), color)
-                                .corner_radii(bar / 2.),
-                        );
+                    if foot {
+                        foot_bar.set(Some(b));
+                        if frame.moving() {
+                            return;
+                        }
+                    }
+                    shape_wave::paint(b, &heights, &frame, &look, window);
+                    if frame.moving() {
+                        window.request_animation_frame();
                     }
                 },
             )
@@ -3650,8 +3690,9 @@ impl AppView {
             .flex_1()
             .h(px(height))
             .relative()
-            // Waiting for the shape: the same bars, low and even.
-            .when(!known, |el| el.child(bars(vec![0.06; 120])))
+            // Waiting for the shape: the same bars, low and even (the wave runs over them while
+            // the sound loads).
+            .when(!known, |el| el.child(bars(vec![0.; 120])))
             .children(shape)
             .child(
                 div()
@@ -3662,6 +3703,54 @@ impl AppView {
                     .opacity(0.)
                     .child(self.seek_bar(id, disabled, cx)),
             )
+            .into_any_element()
+    }
+
+    /// The foot bar's shape while its wave or a rise moves, drawn over the page under (which a
+    /// frame for the wave alone reuses), where the bar was last drawn: a small view of its own,
+    /// whose frames notify only it. Nothing is drawn, and no frame asked, when nothing moves.
+    fn foot_wave(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let frame = self.shape_frame.get();
+        let tick = self
+            .wave_tick
+            .get_or_insert_with(|| {
+                cx.new(|_| WaveTick {
+                    shown: Default::default(),
+                })
+            })
+            .clone();
+        let shown = (frame.moving()
+            && self.settings.seek_style == "shape"
+            && !self.length_unknown())
+        .then(|| {
+            let current = self.playback.current.as_ref().map(|c| c.track.id.clone());
+            let heights = self
+                .waveform
+                .as_ref()
+                .filter(|(id, _)| Some(id) == current.as_ref())
+                .map_or_else(|| vec![0.; 120], |(_, h)| h.clone());
+            let duration = self
+                .playback
+                .current
+                .as_ref()
+                .map_or(0., |c| c.track.duration);
+            let p = pal(cx);
+            let look = shape_wave::ShapeLook {
+                accent: p.accent,
+                rest: p.ink.opacity(0.22),
+                played: if duration > 0. {
+                    (self.playback.position / duration).clamp(0., 1.) as f32
+                } else {
+                    0.
+                },
+            };
+            (heights, frame, look, self.foot_bar.clone())
+        });
+        *tick.read(cx).shown.borrow_mut() = shown;
+        div()
+            .absolute()
+            .inset_0()
+            .child(AnyView::from(tick))
             .into_any_element()
     }
 
@@ -3897,6 +3986,7 @@ fn shown_playback(p: &needle_core::audio::PlaybackState) -> impl PartialEq + use
             p.position.floor() as i64,
             p.volume.to_bits(),
             p.loading,
+            p.sound_loading,
         ),
         (
             p.output.clone(),
@@ -3920,8 +4010,49 @@ fn shown_playback(p: &needle_core::audio::PlaybackState) -> impl PartialEq + use
 /// The page under the big player, as its own view (see `AppView::page_under_view`).
 pub struct PageUnder(WeakEntity<AppView>);
 
+/// The foot bar's loading wave, drawn over the page under (`AppView::foot_wave`): what it
+/// draws this frame. Its frames notify only it, so a frame asked by it alone reuses the page.
+pub struct WaveTick {
+    #[allow(clippy::type_complexity)]
+    shown: std::rc::Rc<
+        std::cell::RefCell<
+            Option<(
+                Vec<f32>,
+                shape_wave::ShapeFrame,
+                shape_wave::ShapeLook,
+                std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+            )>,
+        >,
+    >,
+}
+
+impl Render for WaveTick {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let shown = self.shown.borrow().clone();
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let Some((heights, frame, look, bounds)) = &shown else {
+                    return;
+                };
+                if let Some(b) = bounds.get() {
+                    shape_wave::paint(b, heights, frame, look, window);
+                    window.request_animation_frame();
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+}
+
+/// The seek bar at the page's foot (the floating player's), in the page under.
+const FOOT_SEEK: &str = "floating-seek";
+
 impl Render for PageUnder {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(debug_assertions)]
+        bench::PAGE_UNDER_RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.0
             .update(cx, |app, cx| app.page_under(window, cx))
             .unwrap_or_else(|_| div())
@@ -3960,9 +4091,16 @@ impl AppView {
         // At rest it is drawn afresh each frame, its layout and paint kept, so the motion's
         // first frame reuses them too.
         let moving = self.big_moving;
+        // A frame the foot bar's wave alone asked for (nothing else changed): the page is
+        // reused too, and only the wave over the bar is drawn anew.
+        let wave_only = self.shape_frame.get().moving()
+            && self
+                .wave_tick
+                .as_ref()
+                .is_some_and(|tick| window.notified_only(tick.entity_id()));
         let view = AnyView::from(view)
             .cached(StyleRefinement::default().size_full())
-            .fresh(!moving);
+            .fresh(!moving && !wave_only);
         div()
             .flex_1()
             .min_h_0()
@@ -4212,6 +4350,10 @@ impl AppView {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         motion::begin_frame();
+        // This frame's wave and rise, the same for the foot bar and the wave drawn over it.
+        let current = self.playback.current.as_ref().map(|c| c.track.id.as_str());
+        self.shape_frame
+            .set(self.shape_motion.frame(current, !motion::enabled(cx)));
         // Test builds: the frame log (when a run asks for it).
         #[cfg(debug_assertions)]
         let _frame = e2e::FrameMark::new();
@@ -4650,6 +4792,7 @@ impl Render for AppView {
                     })
                     .when(!self.immersive && (!self.big || self.big_moving), |el| {
                         el.child(self.page_under_view(window, cx))
+                            .child(self.foot_wave(cx))
                     })
                     .children(big_over_page),
             )

@@ -1058,3 +1058,91 @@ impl Drop for Slow {
         }
     }
 }
+
+/// Test builds: how many times the page under was drawn afresh (`PageUnder::render`), for the
+/// loading wave's check (a frame the wave alone asks for reuses the page).
+#[cfg(debug_assertions)]
+pub(super) static PAGE_UNDER_RENDERS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Test builds: a made-up download for the seek bar's loading wave (`NEEDLE_SHOW_WAVE`: the
+/// seconds after the start when it begins, say "3"). The playing item's sound is "loading"
+/// (the core's `sound_loading`) and its shape comes in parts, as a stream's does: 30 %, then
+/// 14 % more every 0.85 s until whole; the download ends 0.4 s later. No request is made. The
+/// frame log (`NEEDLE_FRAME_LOG`) gets the steps "wave" and "after", each with how often the
+/// page under was drawn afresh. True when the shape changed (the window draws again).
+#[cfg(debug_assertions)]
+pub(super) fn fake_sound_loading(v: &mut AppView) -> bool {
+    use std::sync::atomic::Ordering;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Instant;
+    static START: OnceLock<Option<(Instant, f32)>> = OnceLock::new();
+    static LAST: Mutex<(f32, u8)> = Mutex::new((-1., 0));
+    let Some((start, delay)) = *START.get_or_init(|| {
+        std::env::var("NEEDLE_SHOW_WAVE")
+            .ok()
+            .and_then(|s| s.parse::<f32>().ok())
+            .map(|d| (Instant::now(), d))
+    }) else {
+        return false;
+    };
+    let Some(item) = v.playback.current.clone() else {
+        return false;
+    };
+    let t = start.elapsed().as_secs_f32() - delay;
+    if t < 0. {
+        return false;
+    }
+    let step = (t / 0.85).floor();
+    let until = (0.30 + 0.14 * step).min(1.);
+    let whole_at = ((1. - 0.30) / 0.14_f32 - 0.001).ceil() * 0.85;
+    let loading = t < whole_at + 0.4;
+    v.playback.sound_loading = loading;
+    // No real asks for this item's shape while it runs.
+    v.waveform_asked = Instant::now();
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    // The frame log's steps: the wave, then 3 s after it, then the rest.
+    let phase = if loading {
+        1
+    } else if t < whole_at + 3.4 {
+        2
+    } else if t < whole_at + 13.4 {
+        3
+    } else {
+        4
+    };
+    if phase != last.1 {
+        let renders = PAGE_UNDER_RENDERS.swap(0, Ordering::Relaxed);
+        gpui::frame_log_note(|| format!("page under drawn afresh {renders} times (step before)"));
+        gpui::frame_log_phase(match phase {
+            1 => "wave",
+            2 => "after the wave (3 s)",
+            3 => "still (10 s)",
+            _ => "done",
+        });
+        last.1 = phase;
+    }
+    if until == last.0 {
+        return false;
+    }
+    last.0 = until;
+    // A made-up shape (the demo's), nothing past what is known.
+    let heights = (0..120)
+        .map(|i| {
+            let i = i as f32;
+            if (i + 0.5) / 120. >= until {
+                return 0.;
+            }
+            let a = (i * 0.31).sin() * 0.18 + (i * 0.07 + 1.).sin() * 0.22 + (i * 1.9).sin() * 0.08;
+            (0.62 + a).clamp(0.28, 1.)
+        })
+        .collect();
+    // The item's real shape (whole, from its file) came at the start: this one starts anew.
+    if until <= 0.30 {
+        v.shape_motion = Default::default();
+        v.shape_motion.set_loading(loading);
+    }
+    v.shape_motion.shape(&item.track.id, until);
+    v.waveform = Some((item.track.id.clone(), heights));
+    true
+}
