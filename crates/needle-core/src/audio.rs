@@ -1883,6 +1883,10 @@ impl Worker {
                 // Nothing plays: the listener waits for it. Else it opens ahead of its turn.
                 let why = if self.sink.as_ref().unwrap().empty() {
                     self.show_loading(&item);
+                    // Its stream's link is the listener's call: it goes first.
+                    if crate::catalogue::is_catalogue_track(&item.track) {
+                        crate::plugin_calls::listener_soon();
+                    }
                     crate::plugin_calls::Why::Listener
                 } else {
                     crate::plugin_calls::Why::Ahead

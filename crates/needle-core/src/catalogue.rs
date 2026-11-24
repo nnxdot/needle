@@ -808,8 +808,18 @@ fn list<T>(value: &Value, key: &str, read: impl Fn(&Value) -> Option<T>) -> Vec<
         .unwrap_or_default()
 }
 
-/// The source's words for a music video (a song's own sound recording is none of these).
-const VIDEO_KINDS: [&str; 5] = ["omv", "uvc", "ugc", "video", "music_video"];
+/// The source's words for a music video (a song's own sound recording is none of these): also
+/// an official upload of a lyric or live video, and an artist's official video the service
+/// files as an episode.
+const VIDEO_KINDS: [&str; 7] = [
+    "omv",
+    "uvc",
+    "ugc",
+    "video",
+    "music_video",
+    "official_source_music",
+    "official_episode",
+];
 
 /// Whether a list item the source gave is a music video, by its `type`.
 fn is_video_item(value: &Value) -> bool {
@@ -905,7 +915,17 @@ pub(crate) fn remember(songs: &[CatalogueSong], videos: &[CatalogueVideo]) {
             seen.clear();
         }
         for song in songs {
-            seen.insert((song.source.id.clone(), song.id.clone()), song.clone());
+            let key = (song.source.id.clone(), song.id.clone());
+            let mut song = song.clone();
+            // A later list that does not name the pair keeps the one seen before.
+            if song.video_id.is_empty()
+                && let Some(before) = seen.get(&key)
+            {
+                song.video_id.clone_from(&before.video_id);
+                song.video_duration = before.video_duration;
+                song.video_cover.clone_from(&before.video_cover);
+            }
+            seen.insert(key, song);
         }
     }
     let mut seen = SEEN_VIDEOS.lock().unwrap_or_else(|e| e.into_inner());
@@ -913,7 +933,15 @@ pub(crate) fn remember(songs: &[CatalogueSong], videos: &[CatalogueVideo]) {
         seen.clear();
     }
     for video in videos {
-        seen.insert((video.source.id.clone(), video.id.clone()), video.clone());
+        let key = (video.source.id.clone(), video.id.clone());
+        let mut video = video.clone();
+        if video.song_id.is_empty()
+            && let Some(before) = seen.get(&key)
+        {
+            video.song_id.clone_from(&before.song_id);
+            video.song_duration = before.song_duration;
+        }
+        seen.insert(key, video);
     }
 }
 
