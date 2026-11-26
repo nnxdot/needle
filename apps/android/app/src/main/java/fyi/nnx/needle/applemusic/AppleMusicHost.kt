@@ -21,8 +21,10 @@ import kotlinx.coroutines.withContext
 
 /** What the Apple Music row in Settings shows besides the core's own status. */
 data class AppleMusicView(
-    /** Apple's sign-in window is open (or about to open). */
+    /** A sign-in is under way: Apple's window is open, or about to open. */
     val signingIn: Boolean = false,
+    /** Apple's sign-in window is on the screen (before it, the page and the pass load). */
+    val windowOpen: Boolean = false,
     /** The player could not start, in plain words. */
     val problem: String? = null,
 )
@@ -73,6 +75,16 @@ object AppleMusicHost : OutsidePlayerHost {
     /** Registered with the core. */
     @Volatile private var registered = false
 
+    /**
+     * The playback service ended during a sign-in: the player goes when the sign-in has ended.
+     * Apple's window covers Needle, so Needle's screen lets the service go, and with nothing
+     * playing Android ends it: the player (and the sign-in window it holds) must outlive it.
+     */
+    private var releaseAfterSignIn = false
+
+    /** The sign-in under way (its number), for its time limit. */
+    private var signInRound = 0
+
     private val _view = MutableStateFlow(AppleMusicView())
     val view: StateFlow<AppleMusicView> = _view.asStateFlow()
 
@@ -85,6 +97,7 @@ object AppleMusicHost : OutsidePlayerHost {
     fun start(context: Context) = onMain {
         this.context = context.applicationContext
         if (stand != null) return@onMain
+        releaseAfterSignIn = false
         if (!registered) {
             registered = true
             runCatching { core().registerOutsidePlayer(PLAYER, this) }
@@ -98,10 +111,33 @@ object AppleMusicHost : OutsidePlayerHost {
             registered = false
             runCatching { core().unregisterOutsidePlayer(PLAYER) }
         }
+        // A sign-in under way keeps its player and window (see releaseAfterSignIn).
+        if (_view.value.signingIn && player != null) {
+            releaseAfterSignIn = true
+            return@onMain
+        }
         stopPlayer()
     }
 
+    /** The sign-in has ended (taken, refused, closed): the player goes if its service did. */
+    private fun signInEnded() {
+        if (!releaseAfterSignIn) return
+        releaseAfterSignIn = false
+        if (!registered) stopPlayer()
+    }
+
+    /** A sign-in that ends with no answer: the row is "Sign in…" again, with why. */
+    private fun signInFailed(why: String) {
+        if (!_view.value.signingIn) return
+        _view.update { it.copy(signingIn = false, windowOpen = false, problem = why) }
+        AppleMusicToken.gate.signingIn = false
+        signInEnded()
+    }
+
     private fun stopPlayer() {
+        // The player and its window go: a sign-in under way ends here, said in words (its
+        // events are not heard after this).
+        signInFailed("Apple's window closed before the sign-in was done.")
         events?.cancel()
         events = null
         focus?.release()
@@ -158,8 +194,9 @@ object AppleMusicHost : OutsidePlayerHost {
             }
             is AppleMusicEvent.Authorized -> {
                 val signingIn = _view.value.signingIn
-                _view.update { it.copy(signingIn = false) }
+                _view.update { it.copy(signingIn = false, windowOpen = false) }
                 AppleMusicToken.gate.signingIn = false
+                signInEnded()
                 // Only a sign-in the listener asked for, or one Needle already keeps, is taken.
                 if (signingIn || AppleMusicToken.gate.signedIn) {
                     val token = event.userToken
@@ -172,9 +209,16 @@ object AppleMusicHost : OutsidePlayerHost {
                 }
             }
             AppleMusicEvent.SignedOut -> Unit
-            is AppleMusicEvent.SignInWindow -> if (!event.open) {
-                _view.update { it.copy(signingIn = false) }
-                AppleMusicToken.gate.signingIn = false
+            is AppleMusicEvent.SignInWindow -> if (event.open) {
+                _view.update { it.copy(windowOpen = true) }
+            } else {
+                // Apple's answer comes just before or just after its window closes: a closed
+                // window with no answer a moment later is a sign-in that was not done.
+                _view.update { it.copy(windowOpen = false) }
+                val round = signInRound
+                main.postDelayed({
+                    if (round == signInRound) signInFailed(lastPlain?.let { "Apple Music: $it" } ?: "Apple's window closed before the sign-in was done.")
+                }, 2000)
             }
             is AppleMusicEvent.State -> {
                 event.volume?.let { volumeWorks = it.applied || p.status.value.volumeAsked >= 0.99 }
@@ -218,8 +262,9 @@ object AppleMusicHost : OutsidePlayerHost {
 
     /** The page could not start: the song asked for fails with the reason; the sign-in ends. */
     private fun failStart(code: AppleMusicErrorCode, plain: String?) {
-        _view.update { it.copy(signingIn = false, problem = plain ?: "Apple Music cannot be reached. Check the network.") }
+        _view.update { it.copy(signingIn = false, windowOpen = false, problem = plain ?: "Apple Music cannot be reached. Check the network.") }
         AppleMusicToken.gate.signingIn = false
+        releaseAfterSignIn = false
         waiting.clear()
         loading?.let { id -> runCatching { core().outsidePlayerState(PLAYER, id, "failed", code.wire, plain) } }
         loading = null
@@ -233,8 +278,15 @@ object AppleMusicHost : OutsidePlayerHost {
     fun signIn() = onMain {
         stand?.let { return@onMain }
         AppleMusicToken.gate.signingIn = true
-        _view.update { it.copy(signingIn = true, problem = null) }
+        lastPlain = null
+        _view.update { it.copy(signingIn = true, windowOpen = false, problem = null) }
         run { p, _ -> p.authorize() }
+        // No window in a minute (the page or the pass did not load, Apple did not answer):
+        // the sign-in ends, said in words, and can be tried again.
+        val round = ++signInRound
+        main.postDelayed({
+            if (round == signInRound && !_view.value.windowOpen) signInFailed("Apple's window did not open. Try again.")
+        }, 60_000)
     }
 
     /** "Sign out": Needle forgets the sign-in (its songs are marked missing), the page Apple's. */

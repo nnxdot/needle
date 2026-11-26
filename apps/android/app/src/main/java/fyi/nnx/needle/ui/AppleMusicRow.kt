@@ -101,7 +101,14 @@ fun AppleMusicRow() {
             }
             !s.signedIn -> Group {
                 // As the servers' row: the state, one short line, Sign in….
-                SettingRow(AppleMusicMark, "Not signed in", if (view.signingIn) "Finish in Apple's window" else "Your Apple Music account") {
+                SettingRow(
+                    AppleMusicMark, "Not signed in",
+                    when {
+                        view.windowOpen -> "Finish in Apple's window"
+                        view.signingIn -> "Opening Apple's window…"
+                        else -> "Your Apple Music account"
+                    },
+                ) {
                     FilledTonalButton(enabled = !view.signingIn, onClick = { AppleMusicToken.again(); AppleMusicHost.signIn() }) {
                         Text(if (view.signingIn) "Signing in…" else "Sign in…")
                     }
