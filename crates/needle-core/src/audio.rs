@@ -210,6 +210,30 @@ pub struct PlaybackState {
     /// wave): a request in flight or bytes in the last half second. False when it is whole, held
     /// (Low data mode's few parts ahead), stopped, on the device, or waiting for the network.
     pub sound_loading: bool,
+    /// The playing song's bitrate in kbps, to show beside its format (see [`playing_bitrate`]).
+    /// None when it is not known (an outside player's song, such as Apple Music's).
+    pub bitrate: Option<u32>,
+}
+
+/// The bitrate in kbps of `track` as it plays, for the player's chip: for a song from a source,
+/// what its stream link said (a plugin's answer), else what the source said of the song (a
+/// Subsonic server's `bitRate`); for a file, what its header said when it was read (lossless
+/// too: FLAC, ALAC and WAV give one; DSD is its rate times its channels), else its size over
+/// its length. None for a song an outside player plays, and when nothing is known.
+pub fn playing_bitrate(track: &Track, outside: bool) -> Option<u32> {
+    if outside {
+        return None;
+    }
+    let said = u32::try_from(track.bitrate).ok().filter(|k| *k > 0);
+    if track.source().is_some() {
+        return crate::sources::link_bitrate(&track.id).or(said);
+    }
+    said.or_else(|| {
+        // A CUE track's size is the whole file's: no guess from it.
+        (track.cue.is_none() && track.file_size > 0 && track.duration > 0.)
+            .then(|| (track.file_size as f64 * 8. / track.duration / 1000.).round() as u32)
+            .filter(|k| *k > 0)
+    })
 }
 
 /// An outside player's song, as it plays.
@@ -787,24 +811,28 @@ impl Queue {
             self.repeat_tail.remove(0)
         })
     }
-    /// Removes and returns upcoming item `index`, discarding the ones before it.
+    /// Removes and returns upcoming item `index` and what follows it, to play. The songs
+    /// before it are not lost: they go to `previous` in playing order after the playing one,
+    /// so Previous walks back through them one by one (and Repeat All's `cycle` is kept by
+    /// the caller).
     fn jump(&mut self, index: usize) -> Option<Vec<QueueItem>> {
-        let items = if self.repeat == Repeat::One {
+        let (skipped, items) = if self.repeat == Repeat::One {
             if index >= self.repeat_tail.len() {
                 return None;
             }
-            let item = self.repeat_tail.drain(..=index).next_back();
-            item.into_iter().collect()
+            let mut skipped: Vec<QueueItem> = self.repeat_tail.drain(..=index).collect();
+            let item = skipped.pop();
+            (skipped, item.into_iter().collect())
         } else {
-            let mut tail = self.tail();
-            if index >= tail.len() {
+            let mut skipped = self.tail();
+            if index >= skipped.len() {
                 return None;
             }
-            tail.split_off(index)
+            let items = skipped.split_off(index);
+            (skipped, items)
         };
-        if let Some(active) = self.active.take() {
-            self.previous.push(active);
-        }
+        self.previous.extend(self.active.take());
+        self.previous.extend(skipped);
         self.touch();
         Some(items)
     }
@@ -1498,7 +1526,7 @@ impl Worker {
     }
     fn fail(&mut self, error: anyhow::Error) {
         crate::logfile::error(format!("Playback: {error:#}"));
-        self.state.lock().unwrap().error = Some(format!("{error:#}"));
+        self.state.lock().unwrap().error = Some(crate::logfile::hide_links(&format!("{error:#}")));
     }
     fn finish_listen(&mut self) {
         if let Some(mut listen) = self.listen.take() {
@@ -3194,6 +3222,10 @@ impl Worker {
             .or_else(|| self.queue.staged.front().cloned());
         state.loading = self.loading.is_some() || self.outside_loading();
         state.outside = self.outside_now();
+        state.bitrate = state
+            .current
+            .as_ref()
+            .and_then(|c| playing_bitrate(&c.track, state.outside.is_some()));
         state.error_kind = self.error_kind(state.error.as_deref());
         state.abilities = state
             .current
@@ -3701,13 +3733,85 @@ mod tests {
         let mut q = queue("a", &["b"], &["c", "d"]);
         assert!(q.jump(3).is_none());
         assert_eq!(ids(&q.jump(1).unwrap()), ["c", "d"]);
-        assert_eq!(ids(&q.previous), ["a"]);
+        // The skipped song is kept, after the one that played.
+        assert_eq!(ids(&q.previous), ["a", "b"]);
         assert!(q.active.is_none());
         let mut q = queue("a", &[], &[]);
         q.repeat = Repeat::One;
         q.repeat_tail = items(&["b", "c", "d"]);
         assert_eq!(ids(&q.jump(1).unwrap()), ["c"]);
         assert_eq!(ids(&q.repeat_tail), ["d"]);
+        assert_eq!(ids(&q.previous), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_jump_keeps_the_skipped_songs_for_previous_in_order() {
+        let mut q = queue("a", &["b"], &["c", "d", "e", "f"]);
+        // Up next is b c d e f; tap e.
+        assert_eq!(ids(&q.jump(3).unwrap()), ["e", "f"]);
+        assert_eq!(ids(&q.previous), ["a", "b", "c", "d"]);
+        // As the player does: the tapped song plays with what follows it.
+        q.load(items(&["e", "f"]));
+        let e = q.pending.pop_front().unwrap();
+        q.started(e);
+        // Previous, again and again: d, c, b, a, each with the rest after it.
+        let mut heard = vec![];
+        while let Some(back) = q.back() {
+            heard.push(back[0].track.id.clone());
+            assert_eq!(ids(&back[1..]).last().map(String::as_str), Some("f"));
+            q.clear_playing();
+            q.hold(back);
+        }
+        assert_eq!(heard, ["d", "c", "b", "a"]);
+        // The way back gave the whole list again, in its order.
+        assert_eq!(ids(&q.active), ["a"]);
+        assert_eq!(ids(&q.tail()), ["b", "c", "d", "e", "f"]);
+    }
+
+    #[test]
+    fn the_playing_bitrate_comes_from_the_header_the_size_or_the_source() {
+        let file = |bitrate: i64, size: i64, duration: f64| Track {
+            id: "f".into(),
+            path: "/music/a.flac".into(),
+            bitrate,
+            file_size: size,
+            duration,
+            ..Default::default()
+        };
+        // The header's (lossless too), else size over length, else nothing.
+        assert_eq!(playing_bitrate(&file(1411, 0, 0.), false), Some(1411));
+        assert_eq!(playing_bitrate(&file(0, 40_000_000, 200.), false), Some(1600));
+        assert_eq!(playing_bitrate(&file(0, 0, 200.), false), None);
+        assert_eq!(playing_bitrate(&file(0, 40_000_000, 0.), false), None);
+        // DSD64 stereo as the scan sets it: its rate times its channels.
+        assert_eq!(playing_bitrate(&file(5644, 0, 0.), false), Some(5644));
+        // A Subsonic server's `bitRate`, on the song.
+        let mut served = file(320, 0, 0.);
+        served.id = "served".into();
+        served.path = crate::sources::path_for("subsonic", "7");
+        assert_eq!(playing_bitrate(&served, false), Some(320));
+        // A source's song says nothing and its file size is no guide: nothing.
+        served.bitrate = 0;
+        served.file_size = 9_000_000;
+        served.duration = 100.;
+        assert_eq!(playing_bitrate(&served, false), None);
+        // An outside player's song (Apple Music): never one.
+        assert_eq!(playing_bitrate(&file(256, 0, 0.), true), None);
+    }
+
+    #[test]
+    fn a_jump_under_repeat_one_keeps_the_skipped_songs() {
+        let mut q = queue("a", &[], &[]);
+        q.repeat = Repeat::One;
+        q.repeat_tail = items(&["b", "c", "d", "e"]);
+        assert_eq!(ids(&q.jump(2).unwrap()), ["d"]);
+        assert_eq!(ids(&q.repeat_tail), ["e"]);
+        assert_eq!(ids(&q.previous), ["a", "b", "c"]);
+        // The last one held: nothing is left held, and nothing is lost.
+        assert_eq!(ids(&q.jump(0).unwrap()), ["e"]);
+        assert!(q.repeat_tail.is_empty());
+        assert_eq!(ids(&q.previous), ["a", "b", "c"]);
+        assert!(q.jump(0).is_none());
     }
 
     // A fake output device: a thread pulls samples from a Rodio sink at 20x
@@ -3951,11 +4055,48 @@ mod tests {
         rig.run(Command::Jump(2));
         rig.until_active("e");
         assert!(rig.state().queue.is_empty());
-        assert_eq!(ids(&rig.worker.queue.previous), ["b", "c"]);
+        // The songs jumped over are kept, in order, for Previous.
+        assert_eq!(ids(&rig.worker.queue.previous), ["b", "c", "x", "d"]);
         rig.run(Command::Previous);
-        rig.until_active("c");
+        rig.until_active("d");
         assert_eq!(ids(rig.state().queue.iter()), ["e"]);
+        rig.run(Command::Previous);
+        rig.until_active("x");
+        assert_eq!(ids(rig.state().queue.iter()), ["d", "e"]);
         assert!(rig.worker.handle(Command::PlayAt(vec![], 0)).is_err());
+    }
+
+    #[test]
+    fn a_jump_keeps_repeat_all_s_list_and_the_shuffled_order() {
+        let opener = FakeOpener::with(&["Speakers"], Some("Speakers"));
+        let mut rig = rig(opener, Settings::default());
+        let list = rig.items(&["a", "b", "c", "d", "e"]);
+        rig.run(Command::Repeat(Repeat::All));
+        rig.run(Command::PlayAt(list, 0));
+        rig.until_active("a");
+        rig.run(Command::Jump(2));
+        rig.until_active("d");
+        assert_eq!(ids(&rig.worker.queue.previous), ["a", "b", "c"]);
+        assert_eq!(ids(&rig.worker.queue.cycle), ["a", "b", "c", "d", "e"]);
+        assert_eq!(ids(&rig.worker.queue.after_end()), ["a", "b", "c", "d", "e"]);
+        // With shuffle on: the skipped songs go back in the order they were shuffled into.
+        let names: Vec<String> = (0..12).map(|n| format!("s{n:02}")).collect();
+        let list = rig.items(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        rig.run(Command::Repeat(Repeat::Off));
+        rig.run(Command::PlayAt(list, 0));
+        rig.until_active("s00");
+        rig.run(Command::Shuffle);
+        let shuffled = ids(rig.state().queue.iter());
+        rig.run(Command::Jump(3));
+        rig.until_active(&shuffled[3]);
+        let previous = ids(&rig.worker.queue.previous);
+        let mut expected = vec!["s00".to_string()];
+        expected.extend_from_slice(&shuffled[..3]);
+        assert_eq!(previous[previous.len() - 4..], expected[..]);
+        assert_eq!(ids(rig.state().queue.iter()), shuffled[4..]);
+        assert_eq!(rig.worker.queue.list().len(), 12);
+        rig.run(Command::Previous);
+        rig.until_active(&shuffled[2]);
     }
 
     #[test]

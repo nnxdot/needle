@@ -55,6 +55,14 @@ pub struct LibraryChoices {
     /// Songs tagged as a compilation, with no album artist, are one album by Various Artists.
     #[uniffi(default = true)]
     pub compilations_various: bool,
+    /// The tools in the pill under the player, in order (see [`Needle::player_tools`]): known
+    /// ones only, each once, at most 4. "More" is not in it: put it last, always. Read from
+    /// `library_choices` before changing it, so a list never set keeps Needle's own.
+    #[uniffi(default = [])]
+    pub player_tools: Vec<String>,
+    /// The heart beside the song's title in the player shows.
+    #[uniffi(default = true)]
+    pub player_heart: bool,
 }
 
 /// One genre on the genre map: as big as `songs`, at (`x` bright, `y` lively), each 0 to 1.
@@ -303,6 +311,8 @@ impl Needle {
             seek_style: s.seek_style.clone(),
             album_grouping: s.album_grouping.clone(),
             compilations_various: s.compilations_various,
+            player_tools: s.player_tools().into_iter().map(String::from).collect(),
+            player_heart: s.player_heart,
         })
     }
 
@@ -334,6 +344,8 @@ impl Needle {
                 s.album_grouping = value.album_grouping.clone();
             }
             s.compilations_various = value.compilations_various;
+            s.player_tools = value.player_tools.clone();
+            s.player_heart = value.player_heart;
         })?;
         if s.album_grouping != before.album_grouping
             || s.compilations_various != before.compilations_various
@@ -472,6 +484,33 @@ impl Needle {
             .iter()
             .map(|b| b.to_string())
             .collect()
+    }
+
+    /// Every tool the pill under the player can show, in Needle's own order: "lyrics",
+    /// "queue", "speakers", "sleep", "speed", "sound", "loop", "video", "timing". At most
+    /// [`Needle::player_tools_max`] are in the pill, then More; the rest are in More.
+    pub fn player_tools(&self) -> Vec<String> {
+        needle_core::model::PLAYER_TOOLS
+            .iter()
+            .map(|t| t.to_string())
+            .collect()
+    }
+
+    /// The most tools the pill holds, More not counted.
+    pub fn player_tools_max(&self) -> u32 {
+        needle_core::model::MAX_PLAYER_TOOLS as u32
+    }
+
+    /// The pill's tools as chosen, cleaned as `library_choices` gives them (for the Mac, which
+    /// reads the raw `player_tools` and `player_heart` in `settings_json`).
+    pub fn chosen_player_tools(&self) -> Result<Vec<String>> {
+        Ok(self
+            .library
+            .settings()?
+            .player_tools()
+            .into_iter()
+            .map(String::from)
+            .collect())
     }
 
     /// Artists in the order chosen: guests after "feat." and both halves of "A & B" (when

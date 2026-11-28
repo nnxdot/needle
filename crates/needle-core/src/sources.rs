@@ -492,6 +492,17 @@ pub struct Link {
     /// of [`CHUNK`] (the default for a catalogue source's link).
     #[serde(default)]
     pub open_ended: bool,
+    /// The stream's bitrate in kbps, when the source says (see [`kbps`]).
+    #[serde(default)]
+    pub bitrate: Option<u32>,
+}
+
+/// A bitrate a source gave, in kbps: a number under 16 000 is kbps already, a bigger one is
+/// bits per second (as YouTube's formats give it). None for none, zero, or nonsense.
+pub fn kbps(number: Option<f64>) -> Option<u32> {
+    let n = number.filter(|n| n.is_finite() && *n > 0.)?;
+    let kbps = if n >= 16_000. { n / 1000. } else { n };
+    Some(kbps.round().min(f64::from(u32::MAX)) as u32).filter(|k| *k > 0)
 }
 
 /// The size of one request for a catalogue source's link: a service may slow down a request
@@ -695,6 +706,17 @@ fn ready_for(plugin: &str, id: &str) -> Option<Link> {
 
 /// The file type each catalogue song's link said, by library id (for the player's chip).
 static LINK_FORMATS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
+/// The bitrate (kbps) each catalogue song's link said, by library id (for the player's chip).
+static LINK_BITRATES: LazyLock<Mutex<HashMap<String, u32>>> = LazyLock::new(Default::default);
+
+/// The bitrate in kbps a catalogue song's link said, once its link came, when it said one.
+pub fn link_bitrate(track_id: &str) -> Option<u32> {
+    LINK_BITRATES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(track_id)
+        .copied()
+}
 
 /// The file type a catalogue song's link said, once its link came.
 pub fn link_format(track_id: &str) -> Option<String> {
@@ -1404,6 +1426,16 @@ fn download_with(
             formats.clear();
         }
         formats.insert(track.id.clone(), format.clone());
+    }
+    {
+        let mut bitrates = LINK_BITRATES.lock().unwrap_or_else(|e| e.into_inner());
+        if bitrates.len() > 10_000 {
+            bitrates.clear();
+        }
+        match link.bitrate {
+            Some(kbps) => bitrates.insert(track.id.clone(), kbps),
+            None => bitrates.remove(&track.id),
+        };
     }
     if let Some(folder) = target.parent() {
         std::fs::create_dir_all(folder)?;

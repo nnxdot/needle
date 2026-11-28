@@ -183,6 +183,11 @@ pub struct MacPlayback {
     /// live frame of a video started directly, in place of a list row's small picture.
     #[uniffi(default = None)]
     pub still: Option<String>,
+    /// The playing song's bitrate in kbps as it plays (see the phones'
+    /// `Playback::bitrate_kbps`): `bitrate` is only what the library row says, 0 for most
+    /// streams.
+    #[uniffi(default = None)]
+    pub bitrate_kbps: Option<u32>,
 }
 
 /// One song up next.
@@ -968,6 +973,7 @@ impl Needle {
                 .current
                 .as_ref()
                 .and_then(|c| needle_core::video::still_of(&c.track)),
+            bitrate_kbps: s.bitrate,
         }
     }
 

@@ -83,16 +83,22 @@ fn write(level: &str, message: &str) {
             .ok();
         log.written = fs::metadata(&path).map_or(0, |m| m.len());
     }
-    let line = format!(
-        "{} {level} {}\n",
-        chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f"),
-        message.replace('\n', "\n    ")
-    );
+    let line = log_line(level, message);
     if let Some(file) = log.file.as_mut()
         && file.write_all(line.as_bytes()).is_ok()
     {
         log.written += line.len() as u64;
     }
+}
+
+/// One line of the log as it is written: the time, the level, and the message with its web
+/// links cut (see [`hide_links`]).
+fn log_line(level: &str, message: &str) -> String {
+    format!(
+        "{} {level} {}\n",
+        chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f"),
+        hide_links(message).replace('\n', "\n    ")
+    )
 }
 
 pub fn info(message: impl AsRef<str>) {
@@ -118,6 +124,7 @@ fn install_panic_hook() {
             .map(|s| s.to_string())
             .or_else(|| info.payload().downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "(no message)".into());
+        let message = hide_links(&message);
         let place = info
             .location()
             .map(|l| format!("{}:{}", l.file(), l.line()))
@@ -155,9 +162,112 @@ fn install_panic_hook() {
     }));
 }
 
+/// Hosts whose name may stay in a log: public services everyone uses, so the log can say
+/// which one failed. A host matches its name or any name under it (`webservice.fanart.tv`).
+/// Any other host (a home Navidrome or Jellyfin server, say) is private and becomes
+/// `<server>`.
+const PUBLIC_HOSTS: &[&str] = &[
+    "fanart.tv",
+    "musicbrainz.org",
+    "coverartarchive.org",
+    "listenbrainz.org",
+    "acoustid.org",
+    "lrclib.net",
+    "deezer.com",
+    "apple.com",
+    "mzstatic.com",
+    "last.fm",
+    "audioscrobbler.com",
+    "wikidata.org",
+    "wikimedia.org",
+    "kpopping.com",
+    "discord.com",
+    "huggingface.co",
+    "github.com",
+    "githubusercontent.com",
+    "nnx.fyi",
+];
+
+/// The web link that starts `rest`, as a log may show it: the scheme and the host for a
+/// public service, `<server>` for any other, and never the path, the query (a Subsonic
+/// link's `u=`, `t=`, `s=`, `p=`), the fragment, the port, or a name and password before an
+/// `@`. Returns the text to write and how many bytes of `rest` it stands for. A link starts
+/// a word: in `xhttps://` there is none.
+fn link_at(rest: &str, previous: char) -> Option<(String, usize)> {
+    if previous.is_alphanumeric() {
+        return None;
+    }
+    let head = rest.get(..8).unwrap_or(rest).to_ascii_lowercase();
+    let scheme = if head.starts_with("https://") {
+        "https"
+    } else if head.starts_with("http://") {
+        "http"
+    } else {
+        return None;
+    };
+    let start = scheme.len() + 3;
+    let end = rest[start..]
+        .find(|c: char| {
+            c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '|' | '(' | ')' | '`')
+        })
+        .map_or(rest.len(), |i| start + i);
+    let link = &rest[start..end];
+    let authority_end = link.find(['/', '?', '#']).unwrap_or(link.len());
+    let authority = &link[..authority_end];
+    let mut out = format!("{scheme}://");
+    if authority.is_empty() {
+        return Some((out, start));
+    }
+    // A name and password before the host (`user:pass@host`) never stay.
+    let host_port = authority.rsplit('@').next().unwrap_or_default();
+    let host = match host_port.strip_prefix('[') {
+        Some(bracketed) => bracketed.split(']').next().unwrap_or_default(),
+        None => host_port.split(':').next().unwrap_or_default(),
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let public = !host.is_empty()
+        && PUBLIC_HOSTS.iter().any(|known| {
+            host == *known
+                || host
+                    .strip_suffix(known)
+                    .is_some_and(|under| under.ends_with('.'))
+        });
+    out.push_str(if public { &host } else { "<server>" });
+    let after = &link[authority_end..];
+    if after.is_empty() || after == "/" {
+        out.push_str(after);
+    } else {
+        out.push_str("/\u{2026}");
+    }
+    Some((out, end))
+}
+
+/// Web links as [`link_at`] writes them, the rest of the text as it is. Every line of the
+/// log goes through this, and so does a crash report as it is written, so a link's sign-in
+/// (a Subsonic link's `u=`, `t=`, `s=`) never reaches a file, even before [`scrub`].
+pub fn hide_links(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut previous = ' ';
+    while let Some(c) = rest.chars().next() {
+        if matches!(c, 'h' | 'H')
+            && let Some((link, used)) = link_at(rest, previous)
+        {
+            out.push_str(&link);
+            rest = &rest[used..];
+            previous = '/';
+            continue;
+        }
+        out.push(c);
+        previous = c;
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
 /// Take out anything that could say who the user is or what their files are called:
-/// paths (with drive letters, UNC, or long-path prefixes), the user's name, and the
-/// computer's name.
+/// paths (with drive letters, UNC, or long-path prefixes), web links (see [`link_at`]), the
+/// user's name, and the computer's name.
 pub fn scrub(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -175,7 +285,10 @@ pub fn scrub(text: &str) -> String {
         {
             return Some(1);
         }
+        // A drive such as C:\ or D:/: one letter, at the start of a word (`abc:/x` and the
+        // `s:/` in `https://` are not drives).
         if b.len() >= 3
+            && !previous.is_alphanumeric()
             && b[0].is_ascii_alphabetic()
             && b[1] == b':'
             && (b[2] == b'\\' || b[2] == b'/')
@@ -185,7 +298,11 @@ pub fn scrub(text: &str) -> String {
         None
     };
     while !rest.is_empty() {
-        if starts_path(rest, previous).is_some() {
+        if let Some((link, used)) = link_at(rest, previous) {
+            out.push_str(&link);
+            rest = &rest[used..];
+            previous = '/';
+        } else if starts_path(rest, previous).is_some() {
             // A path runs to the end of the line, or to a quote or bracket.
             let end = rest
                 .find(['\n', '"', '\'', '<', '>', '|', ')', '('])
@@ -564,6 +681,66 @@ mod tests {
         assert!(out.contains("<path>"));
         assert!(out.contains("audio.rs:120"));
         assert!(out.contains("sink.rs:40"));
+    }
+
+    #[test]
+    fn web_links_keep_a_public_host_only_and_never_a_path_or_query() {
+        // The tester's line: the host stays, the path goes, and it is not `http<path>`.
+        let fanart = "artist pictures for Stubbie: HTTP status server error (503 Service Unavailable) for url (https://webservice.fanart.tv/v3/music/abc?api_key=k)";
+        assert_eq!(
+            scrub(fanart),
+            "artist pictures for Stubbie: HTTP status server error (503 Service Unavailable) for url (https://webservice.fanart.tv/\u{2026})"
+        );
+        // A host that is not a known public service is private.
+        assert_eq!(scrub("https://host/a?b"), "https://<server>/\u{2026}");
+        assert_eq!(scrub("see http://192.168.1.5:4533/x."), "see http://<server>/\u{2026}");
+        assert_eq!(scrub("https://music.apple.com"), "https://music.apple.com");
+        assert_eq!(scrub("(https://lrclib.net/)"), "(https://lrclib.net/)");
+        // A name like a public one is not one.
+        assert_eq!(scrub("https://notfanart.tv/x"), "https://<server>/\u{2026}");
+        assert_eq!(scrub("https://fanart.tv.evil.example/x"), "https://<server>/\u{2026}");
+        // A scheme alone, a name and password before the host, upper case.
+        assert_eq!(scrub("http://"), "http://");
+        assert_eq!(scrub("http:// then"), "http:// then");
+        assert_eq!(
+            scrub("HTTPS://ann:secret@MUSICBRAINZ.ORG/ws/2"),
+            "https://musicbrainz.org/\u{2026}"
+        );
+        // A Subsonic link: the user name, the token and the salt never stay, in the log either.
+        let subsonic = "error sending request for url (https://music.home.example:4533/rest/stream.view?u=ann&t=0123abcd&s=salt99&v=1.16.1&c=Needle&f=json&id=7&p=enc:70617373)";
+        for text in [scrub(subsonic), hide_links(subsonic)] {
+            for private in ["ann", "0123abcd", "salt99", "70617373", "music.home", "4533"] {
+                assert!(!text.contains(private), "{private} in {text}");
+            }
+            assert!(text.contains("(https://<server>/\u{2026})"), "{text}");
+        }
+        // Inside a word, it is not a link.
+        assert_eq!(hide_links("xhttps://a/b"), "xhttps://a/b");
+        // The log keeps paths for the computer's own reading; only links change.
+        assert_eq!(
+            hide_links("C:\\Users\\x\\Music and https://host/a?b"),
+            "C:\\Users\\x\\Music and https://<server>/\u{2026}"
+        );
+    }
+
+    #[test]
+    fn a_drive_is_one_letter_at_the_start_of_a_word() {
+        assert_eq!(scrub("open C:\\Users\\x\\Music"), "open <path>");
+        assert_eq!(scrub("D:/x"), "<path>");
+        assert_eq!(scrub("(d:\\a b) next"), "(<path>) next");
+        // Not a drive: the word stays (what follows may still read as a Unix path).
+        assert!(scrub("abc:/x").starts_with("abc:"), "{}", scrub("abc:/x"));
+        assert_eq!(scrub("key:\\value"), "key:\\value");
+    }
+
+    #[test]
+    fn the_log_file_never_holds_a_link_s_sign_in() {
+        let log = log_line(
+            "WARN ",
+            "A song from Navidrome could not play: for url (https://nas.local/rest/stream.view?u=ann&t=tok123&s=salt456)",
+        );
+        assert!(!log.contains("tok123") && !log.contains("salt456"), "{log}");
+        assert!(log.contains("(https://<server>/\u{2026})"), "{log}");
     }
 
     #[test]

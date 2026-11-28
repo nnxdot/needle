@@ -609,6 +609,11 @@ pub struct Settings {
     /// "favorite", "lyrics", "queue", "speakers", and on Windows and Linux also "volume",
     /// "sleep", "speed", "loop", "sound", and "mini" (see [`MORE_BUTTONS`]). Play always stays.
     pub player_buttons: Vec<String>,
+    /// The tools in the pill under the player, in order, from [`PLAYER_TOOLS`] (see
+    /// [`Settings::player_tools`]). "More" is never in it: the apps always put it last.
+    pub player_tools: Vec<String>,
+    /// The heart beside the song's title in the player shows.
+    pub player_heart: bool,
     /// How the Artists page is ordered: "name", "most_played", "most_songs", or
     /// "recently_added".
     pub artist_order: String,
@@ -693,6 +698,20 @@ pub const PLAYER_BUTTONS: [&str; 9] = [
 /// pitch, the A–B loop, the equalizer, and the mini player. Phones skip them.
 pub const MORE_BUTTONS: [&str; 6] = ["volume", "sleep", "speed", "loop", "sound", "mini"];
 
+/// Every tool the pill under the player can show, in Needle's own order: the lyrics, Up next,
+/// Play on (the speakers), the sleep timer, speed and pitch, the equalizer and sound effects,
+/// the A–B loop, the Song | Video switch, and timing the lyrics. The same words as the
+/// player's buttons where they name the same thing. What is not in the pill stays in More.
+pub const PLAYER_TOOLS: [&str; 9] = [
+    "lyrics", "queue", "speakers", "sleep", "speed", "sound", "loop", "video", "timing",
+];
+
+/// The pill out of the box, as Android's before it could be chosen.
+pub const DEFAULT_PLAYER_TOOLS: [&str; 4] = ["lyrics", "queue", "speakers", "sleep"];
+
+/// The most tools the pill holds, with More after them.
+pub const MAX_PLAYER_TOOLS: usize = 4;
+
 impl Settings {
     /// The speed and pitch kept for every song.
     pub fn tempo(&self) -> crate::tempo::Tempo {
@@ -720,6 +739,20 @@ impl Settings {
             buttons.insert(0, "play");
         }
         buttons
+    }
+    /// The pill's tools: known ones only, each once, at most [`MAX_PLAYER_TOOLS`]. It may be
+    /// empty (only More shows then).
+    pub fn player_tools(&self) -> Vec<&'static str> {
+        let mut tools: Vec<&'static str> = vec![];
+        for name in &self.player_tools {
+            if let Some(known) = PLAYER_TOOLS.iter().find(|t| **t == name.as_str())
+                && !tools.contains(known)
+            {
+                tools.push(known);
+            }
+        }
+        tools.truncate(MAX_PLAYER_TOOLS);
+        tools
     }
 }
 
@@ -777,6 +810,8 @@ impl Default for Settings {
             display_font: "system".into(),
             text_font: "system".into(),
             player_buttons: PLAYER_BUTTONS.iter().map(|b| b.to_string()).collect(),
+            player_tools: DEFAULT_PLAYER_TOOLS.iter().map(|t| t.to_string()).collect(),
+            player_heart: true,
             artist_order: "name".into(),
             album_artists_only: false,
             hide_compilation_artists: false,
@@ -901,3 +936,45 @@ pub const SEEK_STYLES: [&str; 4] = ["shape", "wave", "line", "thick"];
 
 /// The big player's looks, in the order its look button steps through them.
 pub const BIG_LOOKS: [&str; 4] = ["cover", "record", "lyrics", "visualizer"];
+
+#[cfg(test)]
+mod player_tools_tests {
+    use super::*;
+
+    #[test]
+    fn the_pill_keeps_known_tools_once_and_at_most_four() {
+        let s = Settings::default();
+        assert_eq!(s.player_tools(), DEFAULT_PLAYER_TOOLS);
+        assert!(s.player_heart);
+        let s = Settings {
+            player_tools: ["speed", "more", "speed", "eq", "video", "sound", "loop", "sleep"]
+                .map(String::from)
+                .to_vec(),
+            ..Default::default()
+        };
+        assert_eq!(s.player_tools(), ["speed", "video", "sound", "loop"]);
+        let s = Settings {
+            player_tools: vec![],
+            ..Default::default()
+        };
+        assert!(s.player_tools().is_empty());
+        for tool in DEFAULT_PLAYER_TOOLS {
+            assert!(PLAYER_TOOLS.contains(&tool));
+        }
+    }
+
+    #[test]
+    fn settings_from_before_the_pill_could_be_chosen_still_load() {
+        let s: Settings =
+            serde_json::from_str(r#"{ "player_buttons": ["play", "next"], "volume": 0.5 }"#)
+                .unwrap();
+        assert_eq!(s.player_tools(), DEFAULT_PLAYER_TOOLS);
+        assert!(s.player_heart);
+        assert_eq!(s.player_buttons(), ["play", "next"]);
+        let s: Settings =
+            serde_json::from_str(r#"{ "player_tools": ["timing"], "player_heart": false }"#)
+                .unwrap();
+        assert_eq!(s.player_tools(), ["timing"]);
+        assert!(!s.player_heart);
+    }
+}
