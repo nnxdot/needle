@@ -873,8 +873,9 @@ impl AppView {
                         })),
                         cx,
                     ))
-                    .when(self.settings.replay_gain, |el| {
-                        el.child(setting_row(
+                    // A part under a choice opens and closes with it (2.1.0 item 7).
+                    .children(super::motion::reveal("album-gain", self.settings.replay_gain, cx, |cx| {
+                        setting_row(
                             "Keep album dynamics",
                             "Album gain where an album is measured, so quiet songs stay quiet.",
                             Switch::new("album-gain").checked(self.settings.album_gain).on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -883,8 +884,9 @@ impl AppView {
                                 cx.notify();
                             })),
                             cx,
-                        ))
-                    })
+                        )
+                        .into_any_element()
+                    }))
                     .child(self.rest_wrap(super::resting::Tool::Crossfade, setting_row(
                         "Crossfade",
                         "Songs overlap as one ends. Albums stay gapless.",
@@ -906,8 +908,8 @@ impl AppView {
                         ),
                         cx,
                     ), cx))
-                    .when(self.settings.crossfade > 0., |el| {
-                        el.child(setting_row(
+                    .children(super::motion::reveal("smart-mix", self.settings.crossfade > 0., cx, |cx| {
+                        setting_row(
                             "Smart mixes",
                             "The fade starts where the music ends and lasts whole bars.",
                             Switch::new("smart-mix").checked(self.settings.smart_mix).on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -916,8 +918,9 @@ impl AppView {
                                 cx.notify();
                             })),
                             cx,
-                        ))
-                    })
+                        )
+                        .into_any_element()
+                    }))
                     .child(setting_row(
                         "Shuffle stays on",
                         "As in Spotify: the shuffle button turns shuffle on and off, and the song playing goes on.",
@@ -1955,13 +1958,21 @@ impl AppView {
 }
 
 impl AppView {
-    /// Swatches for the interface color, shown when colors from the music are off.
-    pub(super) fn accent_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Swatches for the interface color. Where they cannot act now (`why_off`: colors from the
+    /// music are on, or the theme sets its own), the row stays, greyed and still, and its line
+    /// says why.
+    pub(super) fn accent_settings(
+        &self,
+        why_off: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let p = pal(cx);
+        let off = why_off.is_some();
         setting_row(
             "Color",
-            "Tints the buttons, highlights, and surfaces.",
+            why_off.unwrap_or("Tints the buttons, highlights, and surfaces."),
             div()
+                .when(off, |el| el.opacity(0.4))
                 .flex()
                 .gap_2()
                 .children(
@@ -1988,7 +1999,6 @@ impl AppView {
                                 } else {
                                     gpui::transparent_black()
                                 })
-                                .cursor_pointer()
                                 .child(div().size_full().rounded_full().bg(look.accent))
                                 .tooltip({
                                     let name = name.to_string();
@@ -1997,11 +2007,15 @@ impl AppView {
                                             .build(window, cx)
                                     }
                                 })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.settings.accent_color = hex.clone();
-                                    this.persist_settings();
-                                    cx.notify();
-                                }))
+                                .when(!off, |el| {
+                                    el.cursor_pointer().on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.settings.accent_color = hex.clone();
+                                            this.persist_settings();
+                                            cx.notify();
+                                        },
+                                    ))
+                                })
                                 .into_any_element()
                         }),
                 ),

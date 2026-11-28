@@ -18,6 +18,43 @@ pub(super) const TILE: f32 = 164.;
 /// The room a shelf keeps above and below its tiles, inside the part that scrolls.
 const SHELF_ROOM: f32 = 16.;
 
+/// Home's greeting for an hour of the day (0-23): morning 5-11, afternoon 12-17, evening
+/// 18-21, night 22-4 (a listener at one in the morning is not greeted with "Good evening").
+pub fn greeting(hour: u32) -> &'static str {
+    match hour {
+        5..=11 => "Good morning",
+        12..=17 => "Good afternoon",
+        18..=21 => "Good evening",
+        _ => "Good night",
+    }
+}
+
+/// The greeting for the hour it is now.
+pub fn greeting_now() -> &'static str {
+    greeting(chrono::Local::now().hour())
+}
+
+/// Home is drawn: draw it again at the next full hour, so a Home left open with nothing
+/// changing still turns to the right greeting. One wait at a time.
+fn wake_at_the_hour(cx: &mut Context<AppView>) {
+    thread_local! {
+        static WAITING_FOR: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+    }
+    let now = chrono::Local::now();
+    let wait = 3600 - i64::from(now.minute() * 60 + now.second());
+    let at = now.timestamp() + wait;
+    if WAITING_FOR.with(|w| w.replace(at)) == at {
+        return;
+    }
+    cx.spawn(async move |this, cx| {
+        cx.background_executor()
+            .timer(std::time::Duration::from_secs(wait as u64 + 1))
+            .await;
+        let _ = this.update(cx, |_, cx| cx.notify());
+    })
+    .detach();
+}
+
 impl AppView {
     pub(super) fn load_home(&mut self) {
         self.load_catalogue_home();
@@ -48,12 +85,10 @@ impl AppView {
 
     pub(super) fn home_view(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
-        let hour = chrono::Local::now().hour();
-        let greeting = match hour {
-            5..=11 => "Good morning",
-            12..=17 => "Good afternoon",
-            _ => "Good evening",
-        };
+        // Read on every draw of Home, so a page left open past noon (or past ten at night)
+        // greets for the hour it is now (2.1.0 item 14).
+        let greeting = greeting_now();
+        wake_at_the_hour(cx);
         let empty = Home::default();
         let home = self.home.as_deref().unwrap_or(&empty);
         let days: Vec<(String, String, Vec<Group>, bool, Page)> = self
@@ -794,7 +829,7 @@ fn quick_image(path: &str, size: f32, (top, bottom): (bool, bool), cx: &App) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{Quick, quick_starts};
+    use super::{Quick, greeting, quick_starts};
     use needle_core::browse::{AlbumSummary, Home};
     use needle_core::model::Playlist;
 
@@ -865,5 +900,25 @@ mod tests {
         assert!(Quick::Playlist(Box::new(playlist("p"))).plays("From the playlist p", "x"));
         assert!(Quick::Station.plays("Radio: like “x”", "x"));
         assert!(!Quick::Station.plays("Radio: Someone", "x"));
+    }
+
+    #[test]
+    fn the_greeting_follows_the_hour_and_says_good_night_after_ten() {
+        let at = |hours: std::ops::RangeInclusive<u32>| {
+            hours
+                .map(greeting)
+                .collect::<std::collections::HashSet<_>>()
+        };
+        assert_eq!(at(5..=11).into_iter().collect::<Vec<_>>(), ["Good morning"]);
+        assert_eq!(
+            at(12..=17).into_iter().collect::<Vec<_>>(),
+            ["Good afternoon"]
+        );
+        assert_eq!(
+            at(18..=21).into_iter().collect::<Vec<_>>(),
+            ["Good evening"]
+        );
+        assert_eq!(at(22..=23).into_iter().collect::<Vec<_>>(), ["Good night"]);
+        assert_eq!(at(0..=4).into_iter().collect::<Vec<_>>(), ["Good night"]);
     }
 }
