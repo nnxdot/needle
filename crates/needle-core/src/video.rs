@@ -133,6 +133,7 @@ pub fn parse_video(value: &Value) -> Result<VideoLinks> {
         format: Some(text(&value["sound"], "format").to_lowercase()).filter(|f| !f.is_empty()),
         headers: part.headers,
         open_ended: value["sound"]["open_ended"].as_bool().unwrap_or(false),
+        bitrate: crate::sources::kbps(Some(part.bitrate as f64)),
     });
     let links = VideoLinks {
         id: text(value, "id"),

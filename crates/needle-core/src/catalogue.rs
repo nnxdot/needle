@@ -28,7 +28,8 @@
 //! - `radio(seed)` → a list of songs; `seed` is `#{ kind: "song" | "artist" | "album", id }`.
 //! - `song(id)` → a song.
 //! - `stream(id)` → a link (text, as today's sources), or `#{ url, expires_at, format,
-//!   headers, open_ended }`, or `#{ outside: "<player>", id }` for a song only an outside player
+//!   bitrate, headers, open_ended }` (`bitrate` in kbps, or in bits per second as YouTube's
+//!   formats give it; shown beside the format), or `#{ outside: "<player>", id }` for a song only an outside player
 //!   can play, or `#{ error: "a sentence", retry_after: 300 }` when the song cannot play now
 //!   (the listener reads the sentence as it is; with `retry_after`, the source is not asked
 //!   again for that many seconds). A link is read in bounded parts (`Range: bytes=a-b`) unless
@@ -1289,6 +1290,7 @@ pub fn parse_stream(value: &Value) -> Result<Stream> {
             .map(|f| f.to_lowercase()),
         headers,
         open_ended: value["open_ended"].as_bool().unwrap_or(false),
+        bitrate: crate::sources::kbps(value["bitrate"].as_f64()),
     }))
 }
 
@@ -1935,6 +1937,21 @@ mod tests {
         };
         assert_eq!(link.expires_at, Some(1_700_000_000));
         assert_eq!(link.format.as_deref(), Some("m4a"));
+        assert_eq!(link.bitrate, None);
+        // A bitrate in kbps, or in bits per second as YouTube's formats give it.
+        for (said, kbps) in [
+            (json!(160), Some(160)),
+            (json!(131_687), Some(132)),
+            (json!(0), None),
+            (json!("x"), None),
+        ] {
+            let Stream::Link(link) =
+                parse_stream(&json!({ "url": "https://x/c", "bitrate": said })).unwrap()
+            else {
+                panic!("a link")
+            };
+            assert_eq!(link.bitrate, kbps);
+        }
         assert_eq!(
             link.headers,
             [("User-Agent".to_string(), "test".to_string())]

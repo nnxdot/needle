@@ -73,7 +73,10 @@ mod logcat {
     }
 }
 
+/// Android's log (or the terminal), with web links cut to their host as in Needle's own log:
+/// a Subsonic link's sign-in (`u=`, `t=`, `s=`) never reaches it.
 fn log(error: bool, text: &str) {
+    let text = &needle_core::logfile::hide_links(text);
     #[cfg(target_os = "android")]
     logcat::write(error, text);
     #[cfg(not(target_os = "android"))]
@@ -517,6 +520,10 @@ pub struct Playback {
     /// swap it in. `None` for a song, or while none is known.
     #[uniffi(default = None)]
     pub still: Option<String>,
+    /// The playing song's bitrate in kbps, to show beside its format ("OPUS · 160 kbps")
+    /// where the song's format shows. `None` when it is not known (Apple Music's songs).
+    #[uniffi(default = None)]
+    pub bitrate_kbps: Option<u32>,
 }
 
 #[derive(Clone, Default, uniffi::Record)]
@@ -1297,6 +1304,7 @@ impl Needle {
                 .current
                 .as_ref()
                 .and_then(|c| needle_core::video::still_of(&c.track)),
+            bitrate_kbps: state.bitrate,
         }
     }
 
