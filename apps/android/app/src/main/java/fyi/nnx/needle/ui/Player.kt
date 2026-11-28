@@ -122,6 +122,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -2489,45 +2490,70 @@ private fun SheetPill(icon: ImageVector, label: String, filled: Boolean = false,
 /**
  * The volume: the computer's while playing there, otherwise the phone's own music volume
  * (the same one its buttons change).
+ *
+ * The phone's volume has steps (about 25 on a Pixel). The finger sets the nearest step, and its
+ * own value stays on screen as long as the phone is still on the step that value gives: the
+ * thumb never jumps when the finger lets go. A step changed elsewhere (the buttons, another app)
+ * moves the thumb to it. No gain of Needle's own between the steps: that would fight the
+ * buttons. A phone whose volume is fixed (some cars and DACs) shows it, and the slider does not
+ * move.
  */
 @Composable
 private fun VolumeRow(computer: Boolean) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val audio = remember { context.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager }
     val stream = android.media.AudioManager.STREAM_MUSIC
+    val top = remember { audio.getStreamMaxVolume(stream).coerceAtLeast(1) }
+    val fixed = remember { audio.isVolumeFixed }
+    fun stepOf(v: Float) = kotlin.math.round(v * top).toInt().coerceIn(0, top)
     // Only the computer's volume, not the whole playback, which changes at every tick.
     val playbackState = NeedleApp.instance.playback.collectAsState()
     val pcVolume by remember { androidx.compose.runtime.derivedStateOf { playbackState.value?.volume ?: 1f } }
     var held by remember { mutableStateOf<Float?>(null) }
-    // The phone's volume can change by its buttons, so it is read again every half second.
-    var phone by remember { mutableFloatStateOf(audio.getStreamVolume(stream).toFloat() / audio.getStreamMaxVolume(stream)) }
+    // The phone's step, read again every half second (its buttons change it), and the finger's
+    // last value, shown while that step is still the one it gave.
+    var step by remember { mutableIntStateOf(audio.getStreamVolume(stream)) }
+    var kept by remember { mutableStateOf<Float?>(null) }
     LaunchedEffect(computer) {
         while (!computer) {
-            phone = audio.getStreamVolume(stream).toFloat() / audio.getStreamMaxVolume(stream)
+            val now = audio.getStreamVolume(stream)
+            if (now != step) { step = now; kept = null }
             kotlinx.coroutines.delay(500)
         }
     }
+    val phone = kept?.takeIf { stepOf(it) == step } ?: (step.toFloat() / top)
     val value = held ?: if (computer) pcVolume else phone
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
         Icon(Icons.AutoMirrored.Rounded.VolumeDown, contentDescription = null, tint = Color.White.copy(alpha = 0.7f))
         androidx.compose.material3.Slider(
             modifier = Modifier.weight(1f).padding(horizontal = 8.dp).named("Volume"),
             value = value,
+            enabled = computer || !fixed,
             onValueChange = { v ->
                 held = v
                 if (computer) Controls.volume(v, final = false)
-                else audio.setStreamVolume(stream, (v * audio.getStreamMaxVolume(stream)).toInt(), 0)
+                else {
+                    val want = stepOf(v)
+                    if (want != step) {
+                        audio.setStreamVolume(stream, want, 0)
+                        // What the phone took (it may refuse a step, as over its safe level).
+                        step = audio.getStreamVolume(stream)
+                    }
+                }
             },
             onValueChangeFinished = {
                 val v = held
                 if (computer && v != null) Controls.volume(v, final = true)
-                if (!computer && v != null) phone = v
+                if (!computer && v != null) kept = v
                 held = null
             },
             colors = androidx.compose.material3.SliderDefaults.colors(
                 thumbColor = Color.White,
                 activeTrackColor = Color.White,
                 inactiveTrackColor = Color.White.copy(alpha = 0.25f),
+                disabledThumbColor = Color.White.copy(alpha = 0.5f),
+                disabledActiveTrackColor = Color.White.copy(alpha = 0.5f),
+                disabledInactiveTrackColor = Color.White.copy(alpha = 0.15f),
             ),
         )
         Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = null, tint = Color.White.copy(alpha = 0.7f))
