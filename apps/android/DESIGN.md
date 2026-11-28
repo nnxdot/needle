@@ -372,7 +372,8 @@ The big player (`FullPlayer` in Player.kt) on a phone, a tablet, and an open fol
   end of the list it springs back. Pulled up, the player stays and an Up next card (the sheet's
   top: its handle, "Up next", the count) rises under the finger from its foot, the same way:
   let go past a quarter of its height or thrown up, the Up next sheet opens over it; otherwise
-  it goes back down. A wide player (Up next is its pane) stretches like a rubber band and turns
+  it goes back down. The card fades under the sheet once the sheet is open, and goes at once if
+  the sheet leaves first: closing the sheet (down, a tap outside, back) shows only the player. A wide player (Up next is its pane) stretches like a rubber band and turns
   its pane to Up next. Reduce motion: nothing follows; the sheet opens when the swipe ends.
   Settings › Appearance › Player › Swipe up for Up next (on; kept on the phone) turns it off,
   and the player stretches as before.

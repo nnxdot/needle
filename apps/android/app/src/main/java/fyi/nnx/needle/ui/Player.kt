@@ -770,6 +770,20 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
     val upCard: (Float) -> Float = { up -> if (up <= liftCap) up else liftCap + rubberBand(up - liftCap, stretch) }
     // The finger drives the card now (an upward drag, the swipe on, not a wide player).
     val cardFollows: () -> Boolean = { dragging && pull < 0f && swipeUp.value && !wideNowRef[0] }
+    // The card's own fade, as it goes under the sheet that covers it.
+    val cardShade = remember { androidx.compose.animation.core.Animatable(1f) }
+    // The Up next sheet over the card: settled open (`covered`), it fades out under the sheet's
+    // glass; leaving (dragged down, a tap outside, back), it goes at once, before any of it shows,
+    // so the sheet goes down onto the plain player, the opening's reverse.
+    val cardUnder: (covered: Boolean) -> Unit = { covered ->
+        closer.launch {
+            if (lift.value > 0f && !dragging) {
+                if (covered) cardShade.animateTo(0f, tween(160))
+                lift.snapTo(0f)
+            }
+            cardShade.snapTo(1f)
+        }
+    }
     val letGoUp: (Float) -> Unit = { velocity ->
         val up = -pull
         val wide = wideNowRef[0]
@@ -795,12 +809,11 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                     dragging = false
                     pull = 0f
                     if (open) {
-                        // The sheet comes up over the card, which rises to where the sheet ends;
-                        // once the sheet covers it, it goes.
+                        // The sheet comes up over the card, which rises to where the sheet ends.
+                        // The sheet says when it covers it, or leaves (`cardUnder`): the card goes
+                        // then, never on a clock, so a sheet closed at once shows no card behind.
                         sheet = PlayerSheet.UpNext
                         lift.animateTo(liftCap, flickSpring(), initialVelocity = -velocity)
-                        kotlinx.coroutines.delay(450)
-                        lift.snapTo(0f)
                     } else lift.animateTo(0f, snapBackSpring(), initialVelocity = -velocity)
                 }
             }
@@ -1546,7 +1559,8 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                         count = upNextCount,
                         art = song.shownCover,
                         onAddSongs = { searching = true },
-                        onDismiss = { sheet = null },
+                        onCover = cardUnder,
+                        onDismiss = { sheet = null; cardUnder(false) },
                     )
                     null -> {}
                 }
@@ -1570,7 +1584,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                         .graphicsLayer {
                             val up = if (cardFollows()) upCard(-pull) else lift.value
                             translationY = cap - up
-                            alpha = if (up > 0.5f) 1f else 0f
+                            alpha = if (up > 0.5f) cardShade.value else 0f
                         }
                         .clip(cardShape)
                         .background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.97f))
@@ -2589,9 +2603,19 @@ private fun MoreRow(icon: @Composable () -> Unit, label: String, value: String? 
  */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-private fun UpNextSheet(version: ULong, count: Int, art: String?, onAddSongs: () -> Unit, onDismiss: () -> Unit) {
+private fun UpNextSheet(version: ULong, count: Int, art: String?, onAddSongs: () -> Unit, onCover: (covered: Boolean) -> Unit, onDismiss: () -> Unit) {
     val state = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    // Tells the player where the sheet is, for the swipe's card under it: settled open (it covers
+    // the card), or on its way down (the card must not be there to show).
+    LaunchedEffect(state) {
+        androidx.compose.runtime.snapshotFlow { state.currentValue to state.targetValue }.collect { (now, to) ->
+            when {
+                now == androidx.compose.material3.SheetValue.Expanded && to == androidx.compose.material3.SheetValue.Expanded -> onCover(true)
+                now != androidx.compose.material3.SheetValue.Hidden && to == androidx.compose.material3.SheetValue.Hidden -> onCover(false)
+            }
+        }
+    }
     var acted by remember { mutableStateOf(false) }
     GlassSheet(onDismissRequest = onDismiss, sheetState = state, art = art) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.85f).padding(horizontal = 20.dp)) {
