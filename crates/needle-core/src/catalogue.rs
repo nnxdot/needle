@@ -1939,8 +1939,15 @@ mod tests {
         assert_eq!(link.format.as_deref(), Some("m4a"));
         assert_eq!(link.bitrate, None);
         // A bitrate in kbps, or in bits per second as YouTube's formats give it.
-        for (said, kbps) in [(json!(160), Some(160)), (json!(131_687), Some(132)), (json!(0), None), (json!("x"), None)] {
-            let Stream::Link(link) = parse_stream(&json!({ "url": "https://x/c", "bitrate": said })).unwrap() else {
+        for (said, kbps) in [
+            (json!(160), Some(160)),
+            (json!(131_687), Some(132)),
+            (json!(0), None),
+            (json!("x"), None),
+        ] {
+            let Stream::Link(link) =
+                parse_stream(&json!({ "url": "https://x/c", "bitrate": said })).unwrap()
+            else {
                 panic!("a link")
             };
             assert_eq!(link.bitrate, kbps);

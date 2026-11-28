@@ -3750,7 +3750,8 @@ mod tests {
         // Up next is b c d e f; tap e.
         assert_eq!(ids(&q.jump(3).unwrap()), ["e", "f"]);
         assert_eq!(ids(&q.previous), ["a", "b", "c", "d"]);
-        // As the player does: the tapped song plays with what follows it.
+        // As the player does: the output closes, and the tapped song plays with what follows.
+        q.clear_playing();
         q.load(items(&["e", "f"]));
         let e = q.pending.pop_front().unwrap();
         q.started(e);
@@ -3780,7 +3781,10 @@ mod tests {
         };
         // The header's (lossless too), else size over length, else nothing.
         assert_eq!(playing_bitrate(&file(1411, 0, 0.), false), Some(1411));
-        assert_eq!(playing_bitrate(&file(0, 40_000_000, 200.), false), Some(1600));
+        assert_eq!(
+            playing_bitrate(&file(0, 40_000_000, 200.), false),
+            Some(1600)
+        );
         assert_eq!(playing_bitrate(&file(0, 0, 200.), false), None);
         assert_eq!(playing_bitrate(&file(0, 40_000_000, 0.), false), None);
         // DSD64 stereo as the scan sets it: its rate times its channels.
@@ -4078,7 +4082,10 @@ mod tests {
         rig.until_active("d");
         assert_eq!(ids(&rig.worker.queue.previous), ["a", "b", "c"]);
         assert_eq!(ids(&rig.worker.queue.cycle), ["a", "b", "c", "d", "e"]);
-        assert_eq!(ids(&rig.worker.queue.after_end()), ["a", "b", "c", "d", "e"]);
+        assert_eq!(
+            ids(&rig.worker.queue.after_end()),
+            ["a", "b", "c", "d", "e"]
+        );
         // With shuffle on: the skipped songs go back in the order they were shuffled into.
         let names: Vec<String> = (0..12).map(|n| format!("s{n:02}")).collect();
         let list = rig.items(&names.iter().map(String::as_str).collect::<Vec<_>>());

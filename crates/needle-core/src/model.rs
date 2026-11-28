@@ -947,9 +947,11 @@ mod player_tools_tests {
         assert_eq!(s.player_tools(), DEFAULT_PLAYER_TOOLS);
         assert!(s.player_heart);
         let s = Settings {
-            player_tools: ["speed", "more", "speed", "eq", "video", "sound", "loop", "sleep"]
-                .map(String::from)
-                .to_vec(),
+            player_tools: [
+                "speed", "more", "speed", "eq", "video", "sound", "loop", "sleep",
+            ]
+            .map(String::from)
+            .to_vec(),
             ..Default::default()
         };
         assert_eq!(s.player_tools(), ["speed", "video", "sound", "loop"]);

@@ -197,10 +197,11 @@ fn link_at(rest: &str, previous: char) -> Option<(String, usize)> {
     if previous.is_alphanumeric() {
         return None;
     }
-    let head = rest.get(..8).unwrap_or(rest).to_ascii_lowercase();
-    let scheme = if head.starts_with("https://") {
+    let b = rest.as_bytes();
+    let starts = |p: &[u8]| b.len() >= p.len() && b[..p.len()].eq_ignore_ascii_case(p);
+    let scheme = if starts(b"https://") {
         "https"
-    } else if head.starts_with("http://") {
+    } else if starts(b"http://") {
         "http"
     } else {
         return None;
@@ -250,9 +251,7 @@ pub fn hide_links(text: &str) -> String {
     let mut rest = text;
     let mut previous = ' ';
     while let Some(c) = rest.chars().next() {
-        if matches!(c, 'h' | 'H')
-            && let Some((link, used)) = link_at(rest, previous)
-        {
+        if let Some((link, used)) = link_at(rest, previous) {
             out.push_str(&link);
             rest = &rest[used..];
             previous = '/';
@@ -693,12 +692,18 @@ mod tests {
         );
         // A host that is not a known public service is private.
         assert_eq!(scrub("https://host/a?b"), "https://<server>/\u{2026}");
-        assert_eq!(scrub("see http://192.168.1.5:4533/x."), "see http://<server>/\u{2026}");
+        assert_eq!(
+            scrub("see http://192.168.1.5:4533/x."),
+            "see http://<server>/\u{2026}"
+        );
         assert_eq!(scrub("https://music.apple.com"), "https://music.apple.com");
         assert_eq!(scrub("(https://lrclib.net/)"), "(https://lrclib.net/)");
         // A name like a public one is not one.
         assert_eq!(scrub("https://notfanart.tv/x"), "https://<server>/\u{2026}");
-        assert_eq!(scrub("https://fanart.tv.evil.example/x"), "https://<server>/\u{2026}");
+        assert_eq!(
+            scrub("https://fanart.tv.evil.example/x"),
+            "https://<server>/\u{2026}"
+        );
         // A scheme alone, a name and password before the host, upper case.
         assert_eq!(scrub("http://"), "http://");
         assert_eq!(scrub("http:// then"), "http:// then");
@@ -709,7 +714,14 @@ mod tests {
         // A Subsonic link: the user name, the token and the salt never stay, in the log either.
         let subsonic = "error sending request for url (https://music.home.example:4533/rest/stream.view?u=ann&t=0123abcd&s=salt99&v=1.16.1&c=Needle&f=json&id=7&p=enc:70617373)";
         for text in [scrub(subsonic), hide_links(subsonic)] {
-            for private in ["ann", "0123abcd", "salt99", "70617373", "music.home", "4533"] {
+            for private in [
+                "ann",
+                "0123abcd",
+                "salt99",
+                "70617373",
+                "music.home",
+                "4533",
+            ] {
                 assert!(!text.contains(private), "{private} in {text}");
             }
             assert!(text.contains("(https://<server>/\u{2026})"), "{text}");
