@@ -116,6 +116,7 @@ import fyi.nnx.needle.core.Album
 import fyi.nnx.needle.core.Song
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -1251,14 +1252,28 @@ fun HomeScreen(open: (Route) -> Unit) {
     }
 }
 
-/** Home's title: a greeting for the time of day. */
+/**
+ * Home's title: a greeting for the time of day (5-11 morning, 12-17 afternoon, 18-21 evening,
+ * 22-4 night). The hour is read again each time Home shows and each minute while it does, so a
+ * page left open past noon or a phone woken at night says the right one.
+ */
 @Composable
 private fun greeting(): String {
-    val hour = remember { java.time.LocalTime.now().hour }
+    var hour by remember { androidx.compose.runtime.mutableIntStateOf(java.time.LocalTime.now().hour) }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            while (true) {
+                hour = java.time.LocalTime.now().hour
+                delay(60_000)
+            }
+        }
+    }
     return when (hour) {
         in 5..11 -> "Good morning"
         in 12..17 -> "Good afternoon"
-        else -> "Good evening"
+        in 18..21 -> "Good evening"
+        else -> "Good night"
     }
 }
 
