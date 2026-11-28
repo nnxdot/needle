@@ -186,6 +186,7 @@ private val PhoneFootSide = 10.dp
  * shorter bar of Material 3 Expressive, as Needle had before 2.0), and the mini player as its own
  * bar just above it. The bar keeps clear of the system's navigation bar itself.
  */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun MaterialDock(
     tab: Tab,
