@@ -342,21 +342,47 @@ impl Worker {
         }
     }
 
-    /// The file type a catalogue song's link gave, on the song (the queue's copy and the one
-    /// playing), and on its library row when that has none. For the player's chip.
-    pub(super) fn note_format(&self, item: &mut QueueItem) {
-        if !item.track.format.is_empty() {
+    /// What the player's chip shows of a source song, kept on the song (the queue's copy and
+    /// the one playing): the file type and the bitrate (kbps) its link gave, else what its
+    /// stream on this device says of itself (a cached replay asks for no link; the link's
+    /// facts are gone after a restart, and a catalogue song is often no library row). Its
+    /// library row gets the link's facts when it has none, so a replay after a restart shows
+    /// them too (a file's own guess stays off the row: the link is asked again one day).
+    pub(super) fn note_chip(&self, item: &mut QueueItem) {
+        let id = item.track.id.clone();
+        let file = crate::sources::file_facts(&id).unwrap_or_default();
+        let link_format = crate::sources::link_format(&id);
+        let link_kbps = crate::sources::link_bitrate(&id);
+        let mut row_format = None;
+        if item.track.format.is_empty()
+            && let Some(format) = link_format.clone().or(file.format)
+        {
+            item.track.format = crate::sources::chip_format(&format);
+            row_format = link_format.is_some().then(|| item.track.format.clone());
+        }
+        let mut row_kbps = None;
+        if item.track.bitrate <= 0
+            && let Some(kbps) = link_kbps.or(file.kbps)
+        {
+            item.track.bitrate = i64::from(kbps);
+            row_kbps = link_kbps;
+        }
+        if row_format.is_none() && row_kbps.is_none() {
             return;
         }
-        let Some(format) = crate::sources::link_format(&item.track.id) else {
-            return;
-        };
-        item.track.format = crate::sources::chip_format(&format);
-        if let Ok(Some(mut row)) = self.library.track(&item.track.id)
-            && row.format.is_empty()
-        {
-            row.format = item.track.format.clone();
-            let _ = self.library.upsert(&row);
+        if let Ok(Some(mut row)) = self.library.track(&id) {
+            let mut changed = false;
+            if let Some(format) = row_format.filter(|_| row.format.is_empty()) {
+                row.format = format;
+                changed = true;
+            }
+            if let Some(kbps) = row_kbps.filter(|_| row.bitrate <= 0) {
+                row.bitrate = i64::from(kbps);
+                changed = true;
+            }
+            if changed {
+                let _ = self.library.upsert(&row);
+            }
         }
     }
 }
@@ -424,6 +450,8 @@ mod tests {
                 Ok(Link {
                     url: format!("{base}/{id}"),
                     format: Some("wav".into()),
+                    // A link for an id with "kbps" in it says its bitrate.
+                    bitrate: id.contains("kbps").then_some(256),
                     ..Default::default()
                 })
             } else {
@@ -675,6 +703,58 @@ mod tests {
         assert_eq!(row.format, "WAV");
         assert_eq!(crate::sources::chip_format("m4a"), "AAC");
         assert_eq!(crate::sources::chip_format("webm"), "OPUS");
+    }
+
+    /// A second play from the cache asks for no link, also after a restart (nothing is known
+    /// of its link then): the chip still has the type and the kbps. A library row keeps the
+    /// link's (256 kbps); a catalogue song that is no row gets them from its stream on this
+    /// device (the WAV's type, and its size over its length: 128 kbps).
+    #[test]
+    fn a_cached_second_play_keeps_format_and_kbps() {
+        let mut s = setup("links-kbps-test", |_| plain("No."));
+        let folder = s._cache.path().to_path_buf();
+        for (id, row, again) in [("ok-kbps-row", true, 256), ("ok-kbps-plain", false, 128)] {
+            let song = s.song(id);
+            if row {
+                s.rig.worker.library.upsert(&song.track).unwrap();
+            }
+            let mut list = vec![song.clone()];
+            list.extend(s.rig.items(&["a"]));
+            s.rig.run(Command::PlayAt(list, 0));
+            s.rig.until_active(id);
+            s.rig.run(Command::Toggle);
+            let state = s.rig.state();
+            assert_eq!(state.current.as_ref().unwrap().track.id, id);
+            assert_eq!(state.current.unwrap().track.format, "WAV");
+            assert_eq!(state.bitrate, Some(256), "the link's");
+            if row {
+                let kept = s.rig.worker.library.track(id).unwrap().unwrap();
+                assert_eq!((kept.format.as_str(), kept.bitrate), ("WAV", 256));
+            }
+            let whole = crate::sources::cache_path_in(&folder, &song.track).unwrap();
+            s.rig.until("the whole stream", move |_| whole.is_file());
+            s.rig.run(Command::Stop);
+            // As after a restart: the link and its facts are forgotten.
+            crate::sources::forget_stream_facts(id);
+            let item = if row {
+                QueueItem {
+                    track: s.rig.worker.library.track(id).unwrap().unwrap(),
+                    reason: "test".into(),
+                }
+            } else {
+                s.song(id)
+            };
+            let mut list = vec![item];
+            list.extend(s.rig.items(&["a"]));
+            s.rig.run(Command::PlayAt(list, 0));
+            s.rig.until_active(id);
+            s.rig.run(Command::Toggle);
+            let state = s.rig.state();
+            assert_eq!(s.asked(id), 1, "no link asked for the cached play");
+            assert_eq!(state.current.as_ref().unwrap().track.id, id);
+            assert_eq!(state.current.unwrap().track.format, "WAV");
+            assert_eq!(state.bitrate, Some(again), "{id}");
+        }
     }
 
     /// The network is away (DESIGN part 18): a streamed song that cannot open stops there,

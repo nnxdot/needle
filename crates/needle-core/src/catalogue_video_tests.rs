@@ -76,7 +76,8 @@ fn video_server() -> Videos {
                     "picture": { "url": format!("{base}/picture/v1?n={n}"), "codec": "avc1.4d401f",
                                  "mime": "video/mp4", "width": 1280, "height": 720, "fps": 30,
                                  "bitrate": 900000, "size": 4096 },
-                    "sound": { "url": format!("{base}/sound/v1"), "format": "wav" },
+                    "sound": { "url": format!("{base}/sound/v1"), "format": "wav",
+                               "bitrate": 131687 },
                     "muxed": null,
                 }))
             }
@@ -187,6 +188,9 @@ fn music_videos_from_a_catalogue_source() {
             .any(|h| h.path == "/sound/v1"),
         "the video's own sound"
     );
+    // Its sound part's bitrate (bits per second) is the kbps beside the format while it plays.
+    assert_eq!(sources::link_bitrate(&track.id), Some(132));
+    assert_eq!(crate::audio::playing_bitrate(&track, false), Some(132));
 
     // The picture is handed over (in an app that shows pictures), and renewed: on expiry, and
     // after a refusal; a fresh link refused at once two times in a row is the end, in plain

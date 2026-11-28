@@ -1673,6 +1673,14 @@ pub fn add_to_library(library: &Library, songs: &[CatalogueSong]) -> Result<Vec<
                 track.replay_gain = old.replay_gain;
                 track.replay_peak = old.replay_peak;
                 track.bpm = old.bpm;
+                // The type and bitrate its link gave (the player's chip, `note_chip`) stay
+                // when the list says none.
+                if track.format.is_empty() {
+                    track.format = old.format.clone();
+                }
+                if track.bitrate <= 0 {
+                    track.bitrate = old.bitrate;
+                }
                 // Added again from a list that does not carry its video (an album page, say):
                 // the pair, the page and the ids it had stay.
                 track.catalogue = crate::model::CatalogueIds::merged(
