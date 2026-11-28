@@ -280,7 +280,7 @@ struct SeekLine: View {
                     .frame(minWidth: 32, alignment: .trailing)
             }
             if has, let p, let format = store.playingFormat {
-                QualityBadge(level: p.qualityLevel, format: format, detail: store.playingFormatDetail, small: true)
+                QualityBadge(level: p.qualityLevel, format: format, detail: store.playingFormatDetail, small: true, kbps: p.bitrateKbps)
             }
         }
         .font(.system(size: small ? 9 : 10).monospacedDigit())
@@ -635,7 +635,7 @@ struct SeekBar: View {
                         }
                         // No words known: no badge (never an empty box).
                         if let format, !format.isEmpty, p?.hasSong == true {
-                            QualityBadge(level: level, format: format, detail: formatDetail, light: true)
+                            QualityBadge(level: level, format: format, detail: formatDetail, light: true, kbps: p?.bitrateKbps)
                                 .frame(maxWidth: 180)
                         }
                     }

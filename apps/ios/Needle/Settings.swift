@@ -412,7 +412,13 @@ struct PlaybackSettingsView: View {
                             Spacer()
                             Text(settings.crossfade < 0.5 ? "Off" : "\(Int(settings.crossfade.rounded())) s").foregroundStyle(.secondary).monospacedDigit()
                         }
-                        Slider(value: Binding(get: { Double(settings.crossfade) }, set: { var s = settings; s.crossfade = Float($0.rounded()); save(s) }), in: 0...12, step: 1)
+                        Slider(value: Binding(get: { Double(settings.crossfade) }, set: {
+                            var s = settings
+                            s.crossfade = Float($0.rounded())
+                            // Smart mixes grows in and out as the slider leaves or reaches Off.
+                            let flips = (s.crossfade >= 0.5) != (settings.crossfade >= 0.5)
+                            withAnimation(flips ? Motion.of(.snappy(duration: 0.3)) : nil) { save(s) }
+                        }), in: 0...12, step: 1)
                             .accessibilityLabel("Crossfade")
                         if let line = store.restLine(.crossfade) { Text(line).font(.needle(.footnote)).foregroundStyle(.secondary) }
                     }
@@ -694,7 +700,8 @@ struct EffectsSection: View {
             ForEach(Array(effects.enumerated()), id: \.element.id) { i, effect in
                 VStack(alignment: .leading, spacing: 6) {
                     Toggle(isOn: Binding(get: { effect.on }, set: { on in
-                        effects[i].on = on
+                        // Its sliders grow in and out, never in one frame (issue 7 of 2.1.0).
+                        withAnimation(Motion.of(.snappy(duration: 0.3))) { effects[i].on = on }
                         store.run { try $0.setEffect(plugin: effect.plugin, effect: effect.id, on: on) }
                     })) {
                         Text(effect.name)

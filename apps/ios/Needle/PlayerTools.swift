@@ -257,11 +257,17 @@ struct SpeedSheet: View {
                     }
                 }
                 Toggle("Only for this song", isOn: Binding(get: { tempo.onlyThisSong }, set: { on in change { $0.onlyThisSong = on } }))
-                if available && !tempo.neutral {
-                    Button("As recorded") { change { $0.speed = 1; $0.semitones = 0 } }
-                        .font(.needle(.body).weight(.semibold))
-                        .foregroundStyle(ThemeColors.amber)
-                }
+                // Its room is always kept and it only fades, so the sheet never changes height
+                // while the speed is dragged across 1× (issue 7 of 2.1.0). The sheet is always
+                // dark (it opens from the player), so the light amber as the speed above.
+                let back = available && !tempo.neutral
+                Button("As recorded") { change { $0.speed = 1; $0.semitones = 0 } }
+                    .font(.needle(.body).weight(.semibold))
+                    .foregroundStyle(ThemeColors.amber)
+                    .opacity(back ? 1 : 0)
+                    .allowsHitTesting(back)
+                    .accessibilityHidden(!back)
+                    .animation(Motion.fade(), value: back)
             }
             .tint(colors.accent)
             .disabled(!available)

@@ -23,6 +23,42 @@ enum PlayerButtons {
         return seen
     }
 
+    // MARK: The big player's pill of tools (`player_tools`, 2.1.0, as on the phones)
+
+    /// Every tool the pill can hold, in Needle's own order (the core's `PLAYER_TOOLS`).
+    static let tools = ["lyrics", "queue", "speakers", "sleep", "speed", "sound", "loop", "video", "timing"]
+    /// The most tools in the pill; More always comes after them.
+    static let maxTools = 4
+    /// Needle's own pill.
+    static let defaultTools = ["lyrics", "queue", "speakers", "sleep"]
+
+    /// The pill's tools as chosen: known ones only, each once, at most four (the core cleans
+    /// them the same way).
+    static func chosenTools(_ list: [String]) -> [String] {
+        var seen: [String] = []
+        for name in list where tools.contains(name) && !seen.contains(name) { seen.append(name) }
+        return Array(seen.prefix(maxTools))
+    }
+
+    static func toolName(_ tool: String) -> String {
+        switch tool {
+        case "queue": "Up next"
+        case "speakers": "Play on"
+        case "sound": "Equalizer"
+        case "video": "Video"
+        case "timing": "Time the lyrics"
+        default: name(tool)
+        }
+    }
+
+    static func toolSymbol(_ tool: String) -> String {
+        switch tool {
+        case "video": "play.rectangle"
+        case "timing": "text.badge.checkmark"
+        default: symbol(tool)
+        }
+    }
+
     /// The buttons before the screen, and after it, of a list already chosen.
     static func split(_ list: [String]) -> (before: [String], after: [String]) {
         let cut = (list.lastIndex { ["previous", "play", "next"].contains($0) } ?? 0) + 1
@@ -218,6 +254,8 @@ struct PlayerButtonsEditor: View {
             }
             Text("Drag buttons along the bar, or out of it. Play/Pause always stays.")
                 .font(.needle(.caption)).foregroundStyle(.secondary)
+            Divider().padding(.vertical, 2)
+            BigPlayerToolsEditor()
         }
         .padding(.vertical, 4)
     }
@@ -272,6 +310,102 @@ struct PlayerButtonsEditor: View {
 
     private func save(_ list: [String]) {
         store.set(["player_buttons": PlayerButtons.chosen(list)])
+    }
+}
+
+/// The big player's own buttons (2.1.0, as on the phones): a small copy of its pill of tools,
+/// up to four and then More, which holds the rest; the tools not in it on one line below; and
+/// the heart beside the song's name. A click takes a tool out or puts it at the end; a drag
+/// moves it along.
+struct BigPlayerToolsEditor: View {
+    private var store: Store { .shared }
+
+    var body: some View {
+        let tools = PlayerButtons.chosenTools(store.settings.playerTools)
+        let unused = PlayerButtons.tools.filter { !tools.contains($0) }
+        let full = tools.count >= PlayerButtons.maxTools
+        VStack(alignment: .leading, spacing: 12) {
+            Text("The big player").font(.needle(.callout).weight(.semibold))
+            // The pill.
+            HStack(spacing: 6) {
+                ForEach(tools, id: \.self) { slot($0, in: tools) }
+                Image(systemName: "ellipsis").foregroundStyle(.tertiary).frame(width: 26)
+                    .help("More: every tool not in the pill")
+                    .accessibilityLabel("More, always last")
+            }
+            .frame(minWidth: 160, minHeight: 26, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Capsule().fill(Color.primary.opacity(0.05)))
+            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.1)))
+            .dropTarget(Capsule(), ring: true) { names in
+                guard let name = names.first, PlayerButtons.tools.contains(name), tools.contains(name) || !full else { return false }
+                save(tools.filter { $0 != name } + [name])
+                return true
+            }
+            HStack(spacing: 6) {
+                Text(unused.isEmpty ? "Every tool is in the pill." : full ? "In More (the pill is full):" : "In More:")
+                    .font(.needle(.callout)).foregroundStyle(.secondary)
+                ForEach(unused, id: \.self) { name in
+                    icon(name)
+                        .opacity(full ? 0.45 : 1)
+                        .onTapGesture { if !full { save(tools + [name]) } }
+                        .draggable(name)
+                        .help(full ? "\(PlayerButtons.toolName(name)): take one out of the pill first" : "Add \(PlayerButtons.toolName(name))")
+                        .accessibilityElement()
+                        .accessibilityLabel("Add \(PlayerButtons.toolName(name))")
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityAction { if !full { save(tools + [name]) } }
+                }
+                Spacer()
+                Button("Reset") { store.set(["player_tools": PlayerButtons.defaultTools, "player_heart": true]) }
+                    .disabled(tools == PlayerButtons.defaultTools && store.settings.playerHeart)
+            }
+            .frame(minHeight: 30)
+            .dropTarget(RoundedRectangle(cornerRadius: Radius.small, style: .continuous), outset: 6) { names in
+                guard let name = names.first, tools.contains(name) else { return false }
+                save(tools.filter { $0 != name })
+                return true
+            }
+            Toggle("Heart beside the song's name", isOn: Binding(get: { store.settings.playerHeart }, set: { store.set(["player_heart": $0]) }))
+                .toggleStyle(.switch)
+                .controlSize(.small)
+            Text("Up to \(PlayerButtons.maxTools) tools, then More.")
+                .font(.needle(.caption)).foregroundStyle(.secondary)
+        }
+    }
+
+    /// A tool in the pill: dragged along it or out of it; a click takes it out.
+    private func slot(_ name: String, in tools: [String]) -> some View {
+        icon(name, lit: true)
+            .onTapGesture { save(tools.filter { $0 != name }) }
+            .draggable(name)
+            .dropTarget(RoundedRectangle(cornerRadius: Radius.small, style: .continuous)) { names in
+                guard let moved = names.first, moved != name, PlayerButtons.tools.contains(moved),
+                      tools.contains(moved) || tools.count < PlayerButtons.maxTools else { return false }
+                var next = tools.filter { $0 != moved }
+                next.insert(moved, at: next.firstIndex(of: name) ?? next.count)
+                save(next)
+                return true
+            }
+            .help("\(PlayerButtons.toolName(name)) · drag to move · click to take out")
+            .accessibilityElement()
+            .accessibilityLabel(PlayerButtons.toolName(name))
+            .accessibilityHint("In the big player's pill")
+            .accessibilityAction(named: "Take out") { save(tools.filter { $0 != name }) }
+    }
+
+    private func icon(_ name: String, lit: Bool = false) -> some View {
+        Image(systemName: PlayerButtons.toolSymbol(name))
+            .font(.system(size: 13))
+            .foregroundStyle(lit ? Color.primary : .secondary)
+            .frame(width: 26, height: 26)
+            .background(RoundedRectangle(cornerRadius: Radius.small, style: .continuous).fill(Color.primary.opacity(lit ? 0 : 0.06)))
+            .contentShape(Rectangle())
+    }
+
+    private func save(_ tools: [String]) {
+        store.set(["player_tools": PlayerButtons.chosenTools(tools)])
     }
 }
 

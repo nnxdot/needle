@@ -11,11 +11,14 @@ struct HomePage: View {
     /// For Start fast: how many favorite songs and songs there are, and the song Your station
     /// starts from (as on the Radio page).
     @State private var start = StartData()
+    /// The hour the greeting is for: read again each time Home shows and when Needle comes to
+    /// the front, so a Home left open past noon does not keep "Good morning".
+    @State private var hour = Calendar.current.component(.hour, from: Date())
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 30) {
-                Text(greeting).font(store.display(34)).tracking(store.displayTracking(34))
+                Text(Self.greeting(hour: hour)).font(store.display(34)).tracking(store.displayTracking(34))
                 // There whether music plays or not: it never shows and hides with the player.
                 let quick = quickStarts
                 if !quick.isEmpty { StartFast(items: quick) }
@@ -46,6 +49,10 @@ struct HomePage: View {
             .padding(28)
         }
         .scrollContentBackground(.hidden)
+        .onAppear { hour = Calendar.current.component(.hour, from: Date()) }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            hour = Calendar.current.component(.hour, from: Date())
+        }
         .task(id: Streaming.shared.searching.map(\.id)) { await Streaming.shared.loadHome() }
         .task(id: store.libraryVersion) {
             // Read together and shown together, so Start fast never grows tile by tile.
@@ -80,11 +87,14 @@ struct HomePage: View {
         return items.count >= 2 ? items : []
     }
 
-    private var greeting: String {
-        switch Calendar.current.component(.hour, from: Date()) {
+    /// The greeting for an hour of the day: night runs from 22 to 4, so 1 in the morning is
+    /// not "Good evening".
+    static func greeting(hour: Int) -> String {
+        switch hour {
         case 5..<12: "Good morning"
         case 12..<18: "Good afternoon"
-        default: "Good evening"
+        case 18..<22: "Good evening"
+        default: "Good night"
         }
     }
 }

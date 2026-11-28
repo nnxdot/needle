@@ -205,7 +205,12 @@ struct SoundPane: View {
                         RowToggle(label: effect.name, isOn: Binding(get: { effect.on }, set: { on in
                             let (plugin, id) = (effect.plugin, effect.id)
                             store.run { try $0.setEffect(plugin: plugin, effect: id, on: on) }
-                            Task { try? await Task.sleep(for: .milliseconds(150)); effects = store.core.effects() }
+                            // Its sliders grow in and out (issue 7 of 2.1.0).
+                            Task {
+                                try? await Task.sleep(for: .milliseconds(150))
+                                let next = store.core.effects()
+                                withAnimation(store.motion ? .snappy(duration: 0.3) : nil) { effects = next }
+                            }
                         }))
                         .toggleStyle(.switch).labelsHidden()
                     }

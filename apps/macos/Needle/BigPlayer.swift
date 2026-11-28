@@ -311,7 +311,10 @@ struct BigPlayer: View {
                 ArtistLinks(names: store.playingArtists) { store.big = false; store.setImmersive(false) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if let c = store.current {
+            // The heart's own switch (Settings › Appearance › Player buttons, 2.1.0).
+            if !store.settings.playerHeart {
+                EmptyView()
+            } else if let c = store.current {
                 Heart(on: c.favorite, size: 22 * scale, light: true) { store.toggleFavorite([c]) }
             } else if let id = p.current, !p.shownTitle.isEmpty, VideoShow.shared.songHadHeart {
                 // A video of a song whose song has its heart: the same heart at the same place

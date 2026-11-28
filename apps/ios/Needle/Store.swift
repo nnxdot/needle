@@ -280,7 +280,7 @@ final class Store {
         app = core.appSettings()
         let chosen = (try? core.libraryChoices())
             ?? LibraryChoices(displayFont: "system", textFont: "system", playerButtons: PlayerButtons.all, artistOrder: "name",
-                              albumArtistsOnly: false, artistPictures: true, smartMix: true)
+                              albumArtistsOnly: false, artistPictures: true, smartMix: true, playerTools: PlayerButtons.defaultTools)
         choices = chosen
         NeedleFonts.apply(title: chosen.displayFont, text: chosen.textFont)
         themes = core.themes()

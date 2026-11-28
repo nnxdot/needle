@@ -70,22 +70,26 @@ struct AppearanceSettings: View {
             SettingRow(title: "Colors from the music", detail: "Tint Needle with the cover that plays.", icon: "paintpalette") {
                 SettingSwitch(key: "music_colors", on: s.musicColors)
             }
-            if !s.musicColors {
-                SettingRow(title: "Color", detail: "Buttons, highlights, and surfaces.", icon: "circle.lefthalf.filled") {
-                    HStack(spacing: 4) {
-                        ForEach(Palette.accents, id: \.0) { hex, name in
-                            let color = Color(hex: hex) ?? Color(hex: "#e2b46c")!
-                            Button { store.set(["accent_color": hex]) } label: {
-                                Circle().fill(color).frame(width: 18, height: 18)
-                                    .padding(3)
-                                    .overlay(Circle().strokeBorder(s.accentColor == hex ? Color.primary : .clear, lineWidth: 2))
-                            }
-                            .buttonStyle(.plain)
-                            .help(name)
-                            .accessibilityLabel(name)
+            // Shown always, greyed with the reason while it cannot act (issue 10 of 2.1.0): a
+            // theme file's own accent wins, and Colors from the music takes its place.
+            let accentReason: String? = store.customTheme?.colors["accent"] != nil ? "Set by your theme."
+                : s.musicColors ? "Off while Colors from the music is on." : nil
+            SettingRow(title: "Color", detail: accentReason ?? "Buttons, highlights, and surfaces.", icon: "circle.lefthalf.filled") {
+                HStack(spacing: 4) {
+                    ForEach(Palette.accents, id: \.0) { hex, name in
+                        let color = Color(hex: hex) ?? Color(hex: "#e2b46c")!
+                        Button { store.set(["accent_color": hex]) } label: {
+                            Circle().fill(color).frame(width: 18, height: 18)
+                                .padding(3)
+                                .overlay(Circle().strokeBorder(s.accentColor == hex ? Color.primary : .clear, lineWidth: 2))
                         }
+                        .buttonStyle(.plain)
+                        .help(name)
+                        .accessibilityLabel(name)
                     }
                 }
+                .disabled(accentReason != nil)
+                .opacity(accentReason != nil ? 0.4 : 1)
             }
             SettingRow(title: "Colors from covers", detail: "Album and artist pages take their cover's colors.", icon: "square.on.circle") {
                 SettingSwitch(key: "cover_colors", on: s.coverColors)
