@@ -19,6 +19,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,16 +72,22 @@ val LosslessMark: ImageVector by lazy {
  * is the core's (`Song.quality_level`; "" is a lossy format). `exact`: the exact format ("FLAC
  * 24/96"), shown on a long press as before.
  */
-class QualityBadge(val label: String, val lossless: Boolean, val exact: String)
+class QualityBadge(val label: String, val lossless: Boolean, val exact: String, val kbps: UInt? = null) {
+    /** " · 1,411 kbps" after the label, when the bitrate is known. */
+    val rate: String? get() = kbps?.takeIf { it > 0u }?.let { " · ${"%,d".format(it.toLong())} kbps" }
+}
 
-/** The song's badge; null when its format is not known. */
-fun Song.qualityBadge(): QualityBadge? {
+/**
+ * The song's badge; null when its format is not known. `kbps`: the playing song's bitrate
+ * (`Playback.bitrate_kbps`), shown after the format ("AAC · 256 kbps") when known.
+ */
+fun Song.qualityBadge(kbps: UInt? = null): QualityBadge? {
     val exact = quality.ifEmpty { format }.trim()
     val name = format.trim().ifEmpty { exact }
     return when {
-        qualityLevel == "hi-res-lossless" -> QualityBadge("Hi-Res Lossless", true, exact)
-        qualityLevel == "lossless" -> QualityBadge("Lossless", true, exact)
-        name.isNotEmpty() -> QualityBadge(name, false, exact)
+        qualityLevel == "hi-res-lossless" -> QualityBadge("Hi-Res Lossless", true, exact, kbps)
+        qualityLevel == "lossless" -> QualityBadge("Lossless", true, exact, kbps)
+        name.isNotEmpty() -> QualityBadge(name, false, exact, kbps)
         else -> null
     }
 }
@@ -97,14 +105,38 @@ fun QualityBadgeText(badge: QualityBadge, color: Color, modifier: Modifier = Mod
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onLongClickLabel = "Show the exact format",
-                onLongClick = { showMessage(badge.exact) },
+                onLongClick = { showMessage(badge.exact + badge.rate.orEmpty()) },
                 onClick = {},
             )
-            .semantics { contentDescription = if (badge.exact.isNotEmpty() && badge.exact != badge.label) "${badge.label}, ${badge.exact}" else badge.label },
+            .semantics {
+                val words = if (badge.exact.isNotEmpty() && badge.exact != badge.label) "${badge.label}, ${badge.exact}" else badge.label
+                contentDescription = words + (badge.kbps?.takeIf { it > 0u }?.let { ", ${"%,d".format(it.toLong())} kbps" } ?: "")
+            },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         if (badge.lossless) Icon(LosslessMark, contentDescription = null, tint = color, modifier = Modifier.size(11.dp))
-        Text(badge.label, style = MaterialTheme.typography.labelMedium, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        val style = MaterialTheme.typography.labelMedium
+        val rate = badge.rate
+        if (rate == null) Text(badge.label, style = style, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        else {
+            // One line: the format, then the bitrate where both fit; where they do not, the
+            // bitrate goes and the format stays whole.
+            Layout(content = {
+                Text(badge.label, style = style, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(rate, style = style, color = color, maxLines = 1, softWrap = false)
+            }) { parts, c ->
+                val loose = c.copy(minWidth = 0)
+                val label = parts[0].measure(loose)
+                val tail = parts[1].measure(loose.copy(maxWidth = Constraints.Infinity))
+                val both = label.width + tail.width <= c.maxWidth
+                val w = if (both) label.width + tail.width else label.width
+                val h = if (both) maxOf(label.height, tail.height) else label.height
+                layout(w.coerceAtLeast(c.minWidth), h) {
+                    label.placeRelative(0, (h - label.height) / 2)
+                    if (both) tail.placeRelative(label.width, (h - tail.height) / 2)
+                }
+            }
+        }
     }
 }

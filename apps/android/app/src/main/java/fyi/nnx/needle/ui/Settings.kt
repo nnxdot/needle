@@ -1151,7 +1151,14 @@ private fun AppearanceSettings(open: (Route) -> Unit) {
         val more by NeedleApp.instance.more.collectAsState()
         val chosen = chosenButtons(more.playerButtons)
         ExpandRow(Icons.Rounded.Tune, "Player buttons", "Which buttons the player shows", value = count(chosen.count { it in MainRowPlayerButtons }, "button")) {
-            PlayerButtonsEditor(chosen) { list -> NeedleApp.instance.updateMore { it.copy(playerButtons = list) } }
+            PlayerButtonsEditor(
+                chosen,
+                { list -> NeedleApp.instance.updateMore { it.copy(playerButtons = list) } },
+                more.playerTools,
+                { list -> NeedleApp.instance.updateMore { it.copy(playerTools = list) } },
+                more.playerHeart,
+                { on -> NeedleApp.instance.updateMore { it.copy(playerHeart = on) } },
+            )
         }
         Divider()
         SketchRow(Icons.Rounded.Album, "Cover", "Its shape in the player", listOf(
