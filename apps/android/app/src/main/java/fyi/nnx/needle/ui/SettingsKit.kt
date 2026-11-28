@@ -1,7 +1,10 @@
 package fyi.nnx.needle.ui
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -37,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
@@ -74,18 +78,26 @@ internal fun SettingRow(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     titleColor: Color = Color.Unspecified,
+    // The icon and the control on the title's line, not the row's middle: for a row whose
+    // height changes (one that opens), so they never move as its words wrap.
+    onTitleLine: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
 ) {
+    // Where the title's first line has its middle, beside the 36 dp icon.
+    val lineHeight = MaterialTheme.typography.bodyLarge.lineHeight
+    val line = with(androidx.compose.ui.platform.LocalDensity.current) { if (lineHeight.isSp) lineHeight.toDp() else 24.dp }
+    val iconPad = if (onTitleLine) ((line - 36.dp) / 2).coerceAtLeast(0.dp) else 0.dp
+    val titlePad = if (onTitleLine && icon != null) ((36.dp - line) / 2).coerceAtLeast(0.dp) else 0.dp
     Row(
         modifier
             .fillMaxWidth()
             .heightIn(min = LocalRows.current.height + 4.dp)
             .padding(horizontal = 16.dp, vertical = LocalRows.current.pad),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalAlignment = if (onTitleLine) Alignment.Top else Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        SettingIcon(icon)
-        Column(Modifier.weight(1f)) {
+        if (onTitleLine) Box(Modifier.padding(top = iconPad)) { SettingIcon(icon) } else SettingIcon(icon)
+        Column(Modifier.weight(1f).padding(top = titlePad)) {
             Text(
                 title,
                 style = MaterialTheme.typography.bodyLarge,
@@ -99,13 +111,42 @@ internal fun SettingRow(
                 Text(summary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
-        trailing?.invoke()
+        if (onTitleLine && trailing != null) {
+            Row(
+                Modifier.heightIn(min = maxOf(line, if (icon != null) 36.dp else 0.dp)),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) { trailing() }
+        } else trailing?.invoke()
+    }
+}
+
+/**
+ * A part that shows or hides under a choice (more rows, sliders, a form): it opens downward
+ * with a fade, the rows under it moving with it, and closes the same way; with Reduce motion,
+ * a short fade alone. One rule for every page and sheet. The only height animation of its part:
+ * nothing round it animates its size too, or the two fight and rows draw over each other.
+ */
+@Composable
+internal fun Reveal(visible: Boolean, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    val still = reduceMotion()
+    androidx.compose.animation.AnimatedVisibility(
+        visible,
+        modifier,
+        enter = if (still) fadeIn(tween(150)) else expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+        exit = if (still) fadeOut(tween(120)) else shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+    ) {
+        Column(Modifier.fillMaxWidth()) { content() }
     }
 }
 
 /**
  * A row that opens, with an arrow: closed, it shows its current choice at the right ([value]);
  * open, what is under it ([content]), such as a form or a longer explanation.
+ *
+ * Its words never move as it opens: the value keeps its place (it only fades, open), so the
+ * line never wraps anew, and the icon and the arrow sit on the title's line. The part under it
+ * is a [Reveal], the one height animation.
  */
 @Composable
 internal fun ExpandRow(
@@ -119,27 +160,29 @@ internal fun ExpandRow(
 ) {
     var open by rememberSaveable(key) { mutableStateOf(false) }
     val turn by animateFloatAsState(if (open) 180f else 0f, label = "open")
-    Column(Modifier.animateContentSize()) {
+    val valueShown by animateFloatAsState(if (open && enabled) 0f else 1f, label = "value")
+    Column {
         SettingRow(
             icon, title, summary,
             Modifier
                 .clickable(enabled = enabled, role = Role.Button, onClickLabel = if (open) "Close" else "Open") { open = !open }
                 .semantics { stateDescription = if (open) "Open" else "Closed" },
             enabled = enabled,
+            onTitleLine = true,
         ) {
-            if ((!open || !enabled) && value != null) {
+            if (value != null) {
                 Text(
                     value,
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 140.dp),
+                    modifier = Modifier.widthIn(max = 140.dp).graphicsLayer { alpha = valueShown },
                 )
             }
             Icon(Icons.Rounded.ExpandMore, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.rotate(turn))
         }
-        AnimatedVisibility(open && enabled) {
+        Reveal(open && enabled) {
             // Under the row's words, clear of its icon.
             Column(Modifier.fillMaxWidth().padding(start = if (icon != null) 68.dp else 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 content { open = false }
@@ -293,4 +336,10 @@ internal fun lookCard(theme: fyi.nnx.needle.core.ThemeInfo): LookCard {
 @Composable
 internal fun DependentRow(content: @Composable () -> Unit) {
     Box(Modifier.padding(start = 52.dp)) { content() }
+}
+
+/** A [DependentRow] that opens under its row as that one turns on, and closes as it turns off ([Reveal]). */
+@Composable
+internal fun DependentRow(visible: Boolean, content: @Composable () -> Unit) {
+    Reveal(visible) { DependentRow(content) }
 }

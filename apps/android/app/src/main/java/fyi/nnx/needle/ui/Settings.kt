@@ -27,7 +27,6 @@ import android.os.Environment
 import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
@@ -345,8 +344,9 @@ internal fun Group(title: String? = null, footer: String? = null, content: @Comp
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(RowShape)
-                .animateContentSize(),
+                .clip(RowShape),
+            // No animateContentSize here: a part that shows or hides is a Reveal, the one
+            // height animation; a second one round it lagged behind and cut rows in half.
         ) { content() }
         if (footer != null) {
             Text(
@@ -578,7 +578,7 @@ private fun LibrarySettings(open: (Route) -> Unit) {
             ExpandRow(Icons.Rounded.Info, "What is sent", "Only what a lookup needs") {
                 MoreText("When a song has no lyrics of its own, Needle asks LRCLIB for them with the song's title, artist, album, and length. For an artist's page, Needle asks MusicBrainz for the artist's ID by name, and sends fanart.tv only that ID. Nothing else is sent.")
             }
-            if (p.onlineMedia) {
+            Reveal(p.onlineMedia) {
                 Divider()
                 ArtistPicturesRow()
                 Divider()
@@ -644,12 +644,10 @@ private fun PlaybackSettingsPage() {
         // The playing song cannot have it (an Apple Music song): the setting stays as it is.
         RestNote(Tool.Crossfade)
         // Smart mixes: only while there is a crossfade to time (SETTINGS-STYLE.md, a dependent row).
-        if (fade >= 0.5f) {
-            val more by NeedleApp.instance.more.collectAsState()
-            DependentRow {
-                SwitchRow("Smart mixes", if (off) OffWithUsb else "Fades where the music ends, in whole bars", more.smartMix && !off, enabled = !off, icon = Icons.Rounded.AutoAwesome) { on ->
-                    NeedleApp.instance.updateMore { it.copy(smartMix = on) }
-                }
+        val mixes by NeedleApp.instance.more.collectAsState()
+        DependentRow(fade >= 0.5f) {
+            SwitchRow("Smart mixes", if (off) OffWithUsb else "Fades where the music ends, in whole bars", mixes.smartMix && !off, enabled = !off, icon = Icons.Rounded.AutoAwesome) { on ->
+                NeedleApp.instance.updateMore { it.copy(smartMix = on) }
             }
         }
         Divider()
@@ -779,7 +777,9 @@ private fun SoundSettingsPage() {
     Group("Equalizer", footer = if (s.eq && !off && s.mode == "parametric") "Loads AutoEq (ParametricEQ.txt) or Equalizer APO files." else null) {
         SwitchRow("Equalizer", if (off) OffWithUsb else "Shape the sound", s.eq && !off, enabled = !off, icon = Icons.Rounded.Equalizer) { save(s.copy(eq = it)) }
         RestNote(Tool.Eq)
-        AnimatedVisibility(s.eq && !off) {
+        // A Reveal, not a bare AnimatedVisibility: in a Group (no Column scope) that grew from a
+        // corner, cutting the panel from the left as well as the foot.
+        Reveal(s.eq && !off) {
             Column {
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                     listOf("graphic" to "Ten bands", "parametric" to "Parametric").forEachIndexed { i, (mode, label) ->
@@ -1037,7 +1037,7 @@ private fun AppearanceSettings(open: (Route) -> Unit) {
         LinkRow("New theme", "Your own colors", Icons.Rounded.Add) { open(Route.ThemeEditor(null)) }
         Divider()
         LinkRow("Add a theme file", "From the desktop or needle.nnx.fyi/themes", Icons.Rounded.FileOpen) { tryOpen("file picker") { importTheme.launch(arrayOf("*/*")) } }
-        if (themes.any { it.id == app.theme }) {
+        Reveal(themes.any { it.id == app.theme }) {
             Divider()
             LinkRow("Edit this theme", themes.firstOrNull { it.id == app.theme }?.name, Icons.Rounded.Edit) { open(Route.ThemeEditor(app.theme)) }
         }
@@ -1160,8 +1160,8 @@ private fun AppearanceSettings(open: (Route) -> Unit) {
         // moving covers are the only ones.
         SwitchRow("Moving covers", if (folderPicturesHidden) "From your music server, where it has them" else "cover.mp4, .webp, or .gif beside the songs", app.animatedCovers, icon = Icons.Rounded.Movie) { on -> update { it.copy(animatedCovers = on) } }
         // Depends on Moving covers: shown only while it is on, under it. Not on a TV (no mobile data).
-        if (app.animatedCovers && !isTv()) {
-            DependentRow {
+        if (!isTv()) {
+            DependentRow(app.animatedCovers) {
                 SwitchRow("On mobile data", "Downloads moving covers without Wi-Fi.", app.movingCoversOnMobileData) { on -> update { it.copy(movingCoversOnMobileData = on) } }
             }
         }
@@ -1306,7 +1306,7 @@ private fun ArtistPicturesRow() {
                 NeedleApp.instance.updateMore { it.copy(artistPictures = on) }
                 NeedleApp.instance.artistPicturesAllowed()
             }
-            if (more.artistPictures && (p == null || p.done < p.total)) {
+            Reveal(more.artistPictures && (p == null || p.done < p.total)) {
                 TextButton(
                     onClick = {
                         background { core.checkAllArtistPictures() }
@@ -1315,7 +1315,7 @@ private fun ArtistPicturesRow() {
                     modifier = Modifier.padding(start = 60.dp, bottom = 6.dp),
                 ) { Text("Check all now") }
             }
-            if (more.artistPictures) {
+            Reveal(more.artistPictures) {
                 SwitchRow("Fewer lookups on mobile data", "The search for pictures waits for Wi-Fi on mobile data or a hotspot", more.fewerLookupsOnMetered, icon = Icons.Rounded.DataSaverOn) { on ->
                     NeedleApp.instance.updateMore { it.copy(fewerLookupsOnMetered = on) }
                     NeedleApp.instance.artistPicturesAllowed()
@@ -1503,7 +1503,7 @@ private fun ScrobblingSettings() {
                     }) { Text("Connect") }
                 }
             }
-            AnimatedVisibility(waitingForBrowser || connectingLastfm) {
+            Reveal(waitingForBrowser || connectingLastfm) {
                 Column(Modifier.fillMaxWidth().padding(start = 68.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (waitingForBrowser) {
                         val page = qrPage
@@ -1547,7 +1547,7 @@ private fun ScrobblingSettings() {
                 if (connectingLb) TextButton(onClick = { connectingLb = false }) { Text("Cancel") }
                 else FilledTonalButton(enabled = !busy, onClick = { connectingLb = true }) { Text("Connect") }
             }
-            AnimatedVisibility(connectingLb) {
+            Reveal(connectingLb) {
                 var token by remember { mutableStateOf("") }
                 Column(Modifier.fillMaxWidth().padding(start = 68.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
@@ -1850,7 +1850,7 @@ private fun ScrobbleProblems(service: String, refresh: Int) {
         android.text.format.DateUtils.getRelativeTimeSpanString(seconds * 1000, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS).toString()
     Column(Modifier.fillMaxWidth().padding(start = 56.dp, end = 16.dp, bottom = 8.dp)) {
         TextButton(onClick = { open = !open }) { Text(if (open) "Hide why listens were not sent" else "Why some listens were not sent") }
-        AnimatedVisibility(open) {
+        Reveal(open) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (i in 0 until reasons.length()) {
                     val r = reasons.getJSONObject(i)

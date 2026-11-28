@@ -42,7 +42,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -59,6 +58,9 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -627,8 +629,12 @@ fun NeedleRoot() {
                 }
                 // Messages show above everything, the player too, and clear of the bars below.
                 val bars = with(LocalDensity.current) { barHeight.toDp() }
-                SnackbarHost(
-                    snackbar,
+                // Needle's own host for Material's messages: each fades in and out (over the
+                // player it lies on the song's title, so the two cross-fade there rather than one
+                // taking the other's place in a frame). TalkBack hears it as a polite live region.
+                val message = snackbar.currentSnackbarData
+                AnimatedContent(
+                    message,
                     // Over the player, at the top: at the foot it would cover the player's buttons.
                     if (playerOver && hasSong) {
                         Modifier.align(androidx.compose.ui.Alignment.TopCenter).statusBarsPadding().padding(top = 56.dp)
@@ -641,13 +647,24 @@ fun NeedleRoot() {
                             .then(if (bars == 0.dp) Modifier.navigationBarsPadding() else Modifier)
                             .padding(bottom = bars + 8.dp)
                     },
+                    transitionSpec = {
+                        (fadeIn(tween(if (reduce) 150 else 240)) togetherWith fadeOut(tween(if (reduce) 120 else 200)))
+                            .using(androidx.compose.animation.SizeTransform(clip = false))
+                    },
+                    contentAlignment = androidx.compose.ui.Alignment.Center,
+                    label = "message",
                 ) { data ->
+                    if (data == null) return@AnimatedContent
                     // A tap or a swipe sends it away at once.
                     val swipe = androidx.compose.material3.rememberSwipeToDismissBoxState()
                     LaunchedEffect(swipe.currentValue) {
                         if (swipe.currentValue != androidx.compose.material3.SwipeToDismissBoxValue.Settled) data.dismiss()
                     }
-                    androidx.compose.material3.SwipeToDismissBox(swipe, backgroundContent = {}) {
+                    androidx.compose.material3.SwipeToDismissBox(
+                        swipe,
+                        backgroundContent = {},
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    ) {
                         // On glass, over the page it blurs; over the player (not what the glass
                         // blurs), its solid fill.
                         CompositionLocalProvider(LocalHaze provides if (playerOver && hasSong) null else haze) {

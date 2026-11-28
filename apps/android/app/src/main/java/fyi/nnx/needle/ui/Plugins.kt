@@ -2,7 +2,6 @@ package fyi.nnx.needle.ui
 
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -236,7 +235,7 @@ fun PluginScreen(id: String) {
 @Composable
 private fun ServerSection(plugin: PluginItem) {
     val source = plugin.source ?: return
-    Column(Modifier.animateContentSize()) {
+    Column {
         ServerCard(plugin)
         if (source.signedIn) {
             ServerStats(plugin)
@@ -408,7 +407,7 @@ private fun ServerSignIn(plugin: PluginItem) {
             if (open) TextButton(onClick = { open = false }) { Text("Cancel") }
             else FilledTonalButton(onClick = { open = true }) { Text("Sign in…") }
         }
-        androidx.compose.animation.AnimatedVisibility(open || source.error != null) {
+        Reveal(open || source.error != null) {
             Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (open) {
                     source.fields.forEach { field ->
@@ -562,7 +561,7 @@ fun PluginEffects() {
     val off = soundToolsOff()
     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
         Text("Effects from plugins", style = MaterialTheme.typography.titleSmall, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.padding(start = 8.dp, bottom = 8.dp, top = 8.dp))
-        Column(Modifier.fillMaxWidth().animateContentSize()) {
+        Column(Modifier.fillMaxWidth()) {
             if (list.isEmpty()) {
                 Text(
                     "Plugins can add effects, such as a compressor or reverb. None of your plugins do yet.",
@@ -586,7 +585,8 @@ fun PluginEffects() {
                         NeedleApp.instance.scope.launch { withContext(NeedleApp.instance.saves) { runCatching { core.setEffect(effect.plugin, effect.id, on) } }; delay(300); refresh++ }
                     })
                 }
-                if (shownOn && !off) {
+                // The sliders open under their switch (a Reveal), not in one frame.
+                Reveal(shownOn && !off) {
                     effect.params.forEach { param ->
                         var value by remember(effect.id, param.id, param.value) { mutableStateOf(param.value) }
                         Column(Modifier.padding(horizontal = 16.dp)) {

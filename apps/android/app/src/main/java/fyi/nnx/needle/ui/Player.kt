@@ -2321,7 +2321,7 @@ private fun VideoQualityRows(close: (() -> Unit) -> Unit) {
         else -> "Auto"
     }
     MoreRow({ Icon(Icons.Rounded.HighQuality, contentDescription = null) }, "Video quality", value) { open = !open }
-    androidx.compose.animation.AnimatedVisibility(open) {
+    Reveal(open) {
         Column(Modifier.padding(start = 12.dp)) {
             val choose: (UInt) -> Unit = { height ->
                 close {
