@@ -1124,7 +1124,7 @@ mod tests {
             "headers": { "User-Agent": "test" },
             "picture": { "url": "https://x/p", "codec": "avc1.4d401f", "mime": "video/mp4",
                          "width": 1280, "height": 720, "fps": 30, "bitrate": 900000, "size": 12345 },
-            "sound": { "url": "https://x/s", "format": "M4A" },
+            "sound": { "url": "https://x/s", "format": "M4A", "bitrate": 131687 },
             "muxed": null,
         }))
         .unwrap();
@@ -1141,6 +1141,8 @@ mod tests {
         assert_eq!(picture.expires_at, Some(2000000000));
         let sound = links.sound.unwrap();
         assert_eq!(sound.format.as_deref(), Some("m4a"));
+        // Its bitrate in bits per second, as YouTube lists the format: kbps for the chip.
+        assert_eq!(sound.bitrate, Some(132));
         assert_eq!(sound.headers.len(), 1, "the top headers go with every part");
         assert!(links.muxed.is_none());
         let error = parse_video(&json!({ "error": "Not now.", "retry_after": 60 })).unwrap_err();

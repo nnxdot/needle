@@ -636,6 +636,9 @@ pub(super) mod tests {
         pub(in crate::audio) muxed_only: std::sync::atomic::AtomicBool,
         /// Every picture its videos have (`VideoLinks::pictures`; none unless a test says).
         pub(in crate::audio) pictures: Mutex<Vec<crate::video::PictureLink>>,
+        /// The bitrate (kbps) its songs' links and its videos' sound parts say (none unless a
+        /// test says).
+        pub(in crate::audio) kbps: Mutex<(Option<u32>, Option<u32>)>,
     }
 
     impl Catalogue for Pair {
@@ -674,6 +677,7 @@ pub(super) mod tests {
             Ok(Stream::Link(Link {
                 url: format!("{}/song/{id}", self.base),
                 format: Some(self.format.lock().unwrap().clone()),
+                bitrate: self.kbps.lock().unwrap().0,
                 ..Default::default()
             }))
         }
@@ -719,6 +723,7 @@ pub(super) mod tests {
                             .unwrap_or(&self.base)
                     ),
                     format: Some(self.format.lock().unwrap().clone()),
+                    bitrate: self.kbps.lock().unwrap().1,
                     ..Default::default()
                 }),
                 picture: Some(crate::video::PictureLink {
@@ -777,6 +782,7 @@ pub(super) mod tests {
             video_base: Mutex::new(None),
             muxed_only: Default::default(),
             pictures: Default::default(),
+            kbps: Default::default(),
         });
         let links: Arc<crate::sources::LinkResolver> = {
             let pair = pair.clone();

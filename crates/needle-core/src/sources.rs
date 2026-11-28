@@ -727,6 +727,102 @@ pub fn link_format(track_id: &str) -> Option<String> {
         .cloned()
 }
 
+/// What a source song's stream on this device said when it opened with no link asked (a
+/// cached or kept stream; the link maps above are lost when the app ends): its type by its
+/// first bytes, and its kbps by its size over its length. By library id.
+static FILE_FACTS: LazyLock<Mutex<HashMap<String, FileFacts>>> = LazyLock::new(Default::default);
+
+/// What a stream's file on this device says of itself (see [`file_facts`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FileFacts {
+    /// A file type as a link gives it ("m4a", "webm", ...), for [`chip_format`].
+    pub format: Option<String>,
+    pub kbps: Option<u32>,
+}
+
+/// What the stream of a source song said of itself the last time it opened from this device
+/// with no link asked (a cached replay, a replay after a restart).
+pub fn file_facts(track_id: &str) -> Option<FileFacts> {
+    FILE_FACTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(track_id)
+        .cloned()
+}
+
+/// The file type of a stream by its first bytes, as a link names it.
+fn sniffed_format(head: &[u8]) -> Option<&'static str> {
+    if head.len() >= 8 && &head[4..8] == b"ftyp" {
+        Some("m4a")
+    } else if head.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        Some("webm")
+    } else if head.starts_with(b"OggS") {
+        Some("ogg")
+    } else if head.starts_with(b"fLaC") {
+        Some("flac")
+    } else if head.len() >= 12 && head.starts_with(b"RIFF") && &head[8..12] == b"WAVE" {
+        Some("wav")
+    } else if head.starts_with(b"ID3")
+        || head.len() >= 2 && head[0] == 0xFF && head[1] & 0xE6 == 0xE2
+    {
+        Some("mp3")
+    } else if head.len() >= 2 && head[0] == 0xFF && head[1] & 0xF6 == 0xF0 {
+        Some("aac")
+    } else {
+        None
+    }
+}
+
+/// Note what `path`, the whole stream of `track` on this device, says of itself, for the
+/// player's chip (see [`file_facts`]): `seconds` is its length as its decoder knows it.
+fn note_file_facts(track: &Track, path: &Path, seconds: Option<f64>) {
+    let mut head = [0u8; 12];
+    let read = File::open(path)
+        .and_then(|mut f| {
+            let mut n = 0;
+            while n < head.len() {
+                match f.read(&mut head[n..])? {
+                    0 => break,
+                    got => n += got,
+                }
+            }
+            Ok(n)
+        })
+        .unwrap_or(0);
+    let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let seconds = seconds
+        .filter(|s| s.is_finite() && *s > 0.)
+        .or_else(|| Some(track.duration).filter(|s| s.is_finite() && *s > 0.));
+    let facts = FileFacts {
+        format: sniffed_format(&head[..read]).map(str::to_string),
+        kbps: seconds
+            .map(|s| (size as f64 * 8. / s / 1000.).round() as u32)
+            .filter(|k| *k > 0),
+    };
+    let mut all = FILE_FACTS.lock().unwrap_or_else(|e| e.into_inner());
+    if all.len() > 10_000 {
+        all.clear();
+    }
+    all.insert(track.id.clone(), facts);
+}
+
+/// Tests: as after a restart, nothing is known of a song's link or its file any more.
+#[cfg(test)]
+pub fn forget_stream_facts(track_id: &str) {
+    LINK_FORMATS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(track_id);
+    LINK_BITRATES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(track_id);
+    FILE_FACTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(track_id);
+}
+
 /// How a link's file type reads on the player's chip: the codec people know.
 pub fn chip_format(format: &str) -> String {
     match format.to_ascii_lowercase().as_str() {
@@ -915,7 +1011,7 @@ pub fn cache_path(track: &Track) -> Result<PathBuf> {
 
 /// The file name of a source song's stream: its id's hash, and the song's file type. A
 /// catalogue source's song (and a music video's sound) is always `.audio`: its type comes with
-/// its link, and the player then writes that type on the song for the chip (`note_format`), so
+/// its link, and the player then writes that type on the song for the chip (`note_chip`), so
 /// a name made from it would change while the song downloads, and the stream would no longer
 /// be found (its shape, the whole file, the next play).
 fn file_name(track: &Track) -> Result<(String, String)> {
@@ -2366,7 +2462,13 @@ pub fn open_with_links(
 ) -> Result<Box<dyn Source + Send>> {
     let kept = kept_path_in(cache, track)?;
     if kept.is_file() {
-        return Ok(Box::new(crate::audio_file::decode(&kept)?));
+        let decoder = crate::audio_file::decode(&kept)?;
+        note_file_facts(
+            track,
+            &kept,
+            decoder.total_duration().map(|d| d.as_secs_f64()),
+        );
+        return Ok(Box::new(decoder));
     }
     let target = cache_path_in(cache, track)?;
     // Opened again: an earlier stream of it that gave up is old news.
@@ -2380,12 +2482,20 @@ pub fn open_with_links(
             .append(true)
             .open(&target)
             .and_then(|f| f.set_modified(SystemTime::now()));
+        // No link is asked: what the player's chip shows comes from the file (see
+        // `file_facts`).
         // A fragmented MP4 that says it is 0 seconds long gets its length (see `mp4_layout`).
         if let Some(decoder) = open_fragmented(&target, track.duration) {
+            let seconds = decoder.total_duration().map(|d| d.as_secs_f64());
+            note_file_facts(track, &target, seconds);
             return Ok(decoder);
         }
         match crate::audio_file::decode(&target) {
-            Ok(decoder) => return Ok(Box::new(decoder)),
+            Ok(decoder) => {
+                let seconds = decoder.total_duration().map(|d| d.as_secs_f64());
+                note_file_facts(track, &target, seconds);
+                return Ok(Box::new(decoder));
+            }
             // A kept stream that cannot be read would fail every time, after a restart too:
             // it goes, and the song is fetched again.
             Err(error) => {
@@ -3229,6 +3339,34 @@ mod tests {
         assert!(
             dir.path().join("d.flac.part").exists(),
             "downloads under way stay"
+        );
+    }
+
+    /// A stream on this device names its own type by its first bytes (a cached replay asks for
+    /// no link, so the chip's type comes from there).
+    #[test]
+    fn a_streams_type_is_read_from_its_first_bytes() {
+        let cases: [(&[u8], Option<&str>); 9] = [
+            (b"\0\0\0\x18ftypdash", Some("m4a")),
+            (&[0x1A, 0x45, 0xDF, 0xA3, 0x9F], Some("webm")),
+            (b"OggS\0\x02", Some("ogg")),
+            (b"fLaC\0\0", Some("flac")),
+            (b"RIFF$\0\0\0WAVEfmt ", Some("wav")),
+            (b"ID3\x04\0", Some("mp3")),
+            (&[0xFF, 0xFB, 0x90, 0x64], Some("mp3")),
+            (&[0xFF, 0xF1, 0x50, 0x80], Some("aac")),
+            (b"<html>", None),
+        ];
+        for (head, format) in cases {
+            assert_eq!(sniffed_format(head), format, "{head:?}");
+        }
+        assert_eq!(
+            chip_format(sniffed_format(b"\0\0\0\x18ftypM4A ").unwrap()),
+            "AAC"
+        );
+        assert_eq!(
+            chip_format(sniffed_format(&[0x1A, 0x45, 0xDF, 0xA3]).unwrap()),
+            "OPUS"
         );
     }
 }

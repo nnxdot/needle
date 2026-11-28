@@ -216,8 +216,9 @@ pub struct PlaybackState {
 }
 
 /// The bitrate in kbps of `track` as it plays, for the player's chip: for a song from a source,
-/// what its stream link said (a plugin's answer), else what the source said of the song (a
-/// Subsonic server's `bitRate`); for a file, what its header said when it was read (lossless
+/// what its stream link said (a plugin's answer; a music video's sound part), else what the
+/// song says (a Subsonic server's `bitRate`, or what the player kept on it when it opened: an
+/// earlier link's, or its cached stream's size over its length, see `note_chip`); for a file, what its header said when it was read (lossless
 /// too: FLAC, ALAC and WAV give one; DSD is its rate times its channels), else its size over
 /// its length. None for a song an outside player plays, and when nothing is known.
 pub fn playing_bitrate(track: &Track, outside: bool) -> Option<u32> {
@@ -2060,7 +2061,7 @@ impl Worker {
     /// Puts a decoded song on the output, with its gain, sound tools, and crossfade.
     fn append(&mut self, item: QueueItem, source: Box<dyn Source + Send>) {
         let mut item = item;
-        self.note_format(&mut item);
+        self.note_chip(&mut item);
         self.note_length(&mut item, &*source);
         // The app's own output stays bit-exact: no ReplayGain (DoP would be broken by it).
         let gain = if self.platform.is_some() {

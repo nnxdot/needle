@@ -708,7 +708,7 @@ impl Worker {
             return;
         };
         let mut other = switching.other;
-        self.note_format(&mut other);
+        self.note_chip(&mut other);
         // Its real length (a listed one is a guess), so every bar shows the true total.
         if let Some(length) = switching.prepared.length()
             && (other.track.duration <= 0. || (length - other.track.duration).abs() > 0.5)
@@ -2384,6 +2384,34 @@ mod tests {
             1,
             "one request for both presses"
         );
+    }
+
+    /// The kbps beside the format is the heard version's: the song's link's, the video's sound
+    /// part's once the video is heard, and the song's again after a switch back.
+    #[test]
+    fn a_switch_changes_the_kbps() {
+        let (mut s, _output) = real_time(setup());
+        *s.pair.kbps.lock().unwrap() = (Some(160), Some(132));
+        let (song, video) = pair_items_as("170", 30.);
+        s.rig.run(Command::PlayAt(vec![song.clone()], 0));
+        until_active(&mut s, &song.track.id);
+        tick_for(&mut s, 50);
+        assert_eq!(s.rig.state().bitrate, Some(160));
+        s.rig.run(Command::SwitchVersion);
+        until_active(&mut s, &video.track.id);
+        tick_for(&mut s, 50);
+        let state = s.rig.state();
+        assert_eq!(state.bitrate, Some(132), "the video's sound part's");
+        assert_eq!(
+            state.current.unwrap().track.bitrate,
+            132,
+            "kept on the video"
+        );
+        tick_for(&mut s, 200);
+        s.rig.run(Command::SwitchVersion);
+        until_active(&mut s, &song.track.id);
+        tick_for(&mut s, 50);
+        assert_eq!(s.rig.state().bitrate, Some(160), "the song's again");
     }
 
     /// Into a video with the app's picture hold on (DESIGN part 17): the picture link is the
