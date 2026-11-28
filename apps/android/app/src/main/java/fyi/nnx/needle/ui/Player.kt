@@ -508,6 +508,20 @@ private object PaneChoice {
     }
 }
 
+/**
+ * Swipe up in the player for Up next (Settings › Appearance › Player), on out of the box. The
+ * phone's own choice (as the pane's), not the core's: no other app has the swipe.
+ */
+object SwipeUpQueue {
+    private val prefs get() = NeedleApp.instance.getSharedPreferences("player", android.content.Context.MODE_PRIVATE)
+    val on = kotlinx.coroutines.flow.MutableStateFlow(prefs.getBoolean("swipe_up_queue", true))
+
+    fun set(value: Boolean) {
+        on.value = value
+        prefs.edit().putBoolean("swipe_up_queue", value).apply()
+    }
+}
+
 /** A wide player's parts start this far under the status bar: under the round glass buttons. */
 private val WideTop = 62.dp
 
@@ -715,7 +729,60 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
     val stillPlayer = reduceMotion()
     val stretch = with(density) { 96.dp.toPx() }
     val pulled: (Float) -> Float = { if (it < 0f) rubberBand(it, stretch) else it }
-    val letGo: (Float) -> Unit = { velocity ->
+    // Swipe up for Up next: the Up next card rises under the finger from the player's foot (the
+    // player itself stays), and let go it opens the sheet over itself or goes back down; the
+    // speed counts. A wide player (Up next is its pane) keeps its small stretch and turns its
+    // pane to Up next. Reduce motion: nothing follows the finger; the sheet opens at once.
+    val swipeUpChosen by SwipeUpQueue.on.collectAsState()
+    val swipeUp = androidx.compose.runtime.rememberUpdatedState(swipeUpChosen)
+    val wideNowRef = remember { booleanArrayOf(false) }
+    // The card's rise once the finger has let go (px), and its whole height (the sheet's).
+    val lift = remember { androidx.compose.animation.core.Animatable(0f) }
+    var liftCap by remember { mutableFloatStateOf(1f) }
+    val upCard: (Float) -> Float = { up -> if (up <= liftCap) up else liftCap + rubberBand(up - liftCap, stretch) }
+    // The finger drives the card now (an upward drag, the swipe on, not a wide player).
+    val cardFollows: () -> Boolean = { dragging && pull < 0f && swipeUp.value && !wideNowRef[0] }
+    val letGoUp: (Float) -> Unit = { velocity ->
+        val up = -pull
+        val wide = wideNowRef[0]
+        // A throw up, or let go far enough up (the card's height is its way).
+        val open = with(density) { flickWay(-up, velocity, liftCap) } < 0
+        closer.launch {
+            when {
+                wide -> {
+                    shown.snapTo(pulled(pull))
+                    dragging = false
+                    pull = 0f
+                    if (open) PaneChoice.set(true, SideKind.Queue)
+                    if (stillPlayer) shown.snapTo(0f) else shown.animateTo(0f, snapBackSpring(), initialVelocity = velocity)
+                }
+                stillPlayer -> {
+                    dragging = false
+                    pull = 0f
+                    if (open) sheet = PlayerSheet.UpNext
+                }
+                else -> {
+                    // Taken over where the finger left it, in the same frame.
+                    lift.snapTo(upCard(up))
+                    dragging = false
+                    pull = 0f
+                    if (open) {
+                        // The sheet comes up over the card, which rises to where the sheet ends;
+                        // once the sheet covers it, it goes.
+                        sheet = PlayerSheet.UpNext
+                        lift.animateTo(liftCap, flickSpring(), initialVelocity = -velocity)
+                        kotlinx.coroutines.delay(450)
+                        lift.snapTo(0f)
+                    } else lift.animateTo(0f, snapBackSpring(), initialVelocity = -velocity)
+                }
+            }
+        }
+    }
+    val letGo: (Float) -> Unit = lambda@{ velocity ->
+        if (pull < 0f && swipeUp.value) {
+            letGoUp(velocity)
+            return@lambda
+        }
         val from = pulled(pull)
         val down = with(density) { flickWay(from, velocity, tall) } > 0
         closer.launch {
@@ -771,7 +838,8 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
         Modifier
             .fillMaxSize()
             .onSizeChanged { tall = it.height.toFloat().coerceAtLeast(1f) }
-            .graphicsLayer { translationY = if (dragging) pulled(pull) else shown.value }
+            // Pulled up with Swipe up for Up next on, the player stays where it is (the card rises).
+            .graphicsLayer { translationY = if (dragging) (if (pull < 0f && swipeUp.value && !wideNowRef[0]) 0f else pulled(pull)) else shown.value }
             // Where the player's top is on the screen (for the video's room: measured, not
             // reckoned from the status bar, which a fold's right pane may not report).
             .onGloballyPositioned { playerTop[0] = it.positionInWindow().y }
@@ -794,9 +862,10 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                     horizontal = false,
                     // Caught on its way back: it goes on from where it is.
                     onStart = {
-                        pull = shown.value
+                        // A card going back down is caught where it is, as the player is.
+                        pull = if (lift.value > 0f && shown.value == 0f) -lift.value else shown.value
                         dragging = true
-                        closer.launch { shown.stop() }
+                        closer.launch { shown.stop(); lift.stop(); lift.snapTo(0f) }
                     },
                     onCancel = { letGo(0f) },
                     onEnd = letGo,
@@ -834,6 +903,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
             maxHeight < 540.dp -> PlayerLayout.Short
             else -> PlayerLayout.Tall
         }
+        androidx.compose.runtime.SideEffect { wideNowRef[0] = layout == PlayerLayout.Wide }
         val wideWidth = maxWidth
         val wideHeight = maxHeight
         // A phone turned on its side shows the video large: full screen, until it stands up
@@ -1451,6 +1521,36 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                         onDismiss = { sheet = null },
                     )
                     null -> {}
+                }
+            }
+            // Swipe up for Up next: the card that rises with the finger, over everything in the
+            // player, as tall as the Up next sheet (its top as the sheet's: the handle, the title).
+            // Only drawn while it is up; it takes no touches and TalkBack does not read it.
+            if (swipeUpChosen && !fixed && !stillPlayer) {
+                val insets = androidx.compose.foundation.layout.WindowInsets.safeDrawing
+                val foot = insets.getBottom(density).toFloat()
+                val handle = with(density) { 48.dp.toPx() }
+                val cap = ((constraints.maxHeight - insets.getTop(density) - with(density) { 8.dp.toPx() } - handle - foot) * 0.85f + handle + foot).coerceAtLeast(1f)
+                androidx.compose.runtime.SideEffect { liftCap = cap }
+                val cardShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+                Column(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .widthIn(max = androidx.compose.material3.BottomSheetDefaults.SheetMaxWidth)
+                        .fillMaxWidth()
+                        .height(with(density) { cap.toDp() })
+                        .graphicsLayer {
+                            val up = if (cardFollows()) upCard(-pull) else lift.value
+                            translationY = cap - up
+                            alpha = if (up > 0.5f) 1f else 0f
+                        }
+                        .clip(cardShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.97f))
+                        .clearAndSetSemantics {},
+                ) {
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { androidx.compose.material3.BottomSheetDefaults.DragHandle() }
+                    Text("Up next", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Color.White, modifier = Modifier.padding(start = 24.dp))
+                    Text(if (upNextCount == 1) "1 song" else "$upNextCount songs", style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.66f), modifier = Modifier.padding(start = 24.dp, top = 2.dp))
                 }
             }
         }

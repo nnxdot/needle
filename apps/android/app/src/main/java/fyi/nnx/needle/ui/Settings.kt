@@ -81,6 +81,7 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Swipe
+import androidx.compose.material.icons.rounded.SwipeUp
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.SmartDisplay
@@ -1244,6 +1245,10 @@ private fun AppearanceSettings(open: (Route) -> Unit) {
         SwitchRow("Swipe the cover to skip", "Left for next, right for back", app.swipeCover, icon = Icons.Rounded.Swipe) { on ->
             update { it.copy(swipeCover = on) }
         }
+        Divider()
+        // Kept on the phone (SwipeUpQueue), not in the core's settings: only the phones swipe.
+        val swipeUp by SwipeUpQueue.on.collectAsState()
+        SwitchRow("Swipe up for Up next", "Swipe down still closes the player", swipeUp, icon = Icons.Rounded.SwipeUp) { on -> SwipeUpQueue.set(on) }
         Divider()
         // One setting for both saved values (SETTINGS-STYLE.md, a dependent row): on is either;
         // "While the player shows" is keepScreenOnPlayer, "Only with lyrics" keepScreenOnLyrics

@@ -347,7 +347,13 @@ The big player (`FullPlayer` in Player.kt) on a phone, a tablet, and an open fol
   Motion.kt): let go past a quarter of the way, or thrown faster than 900 dp a second, the thing
   goes on at the finger's speed on a spring with no bounce; otherwise it springs back. A skipped
   song's cover leaves the way it was thrown and the new one comes in from the other side; at the
-  end of the list it springs back. Pulled up, the player stretches like a rubber band.
+  end of the list it springs back. Pulled up, the player stays and an Up next card (the sheet's
+  top: its handle, "Up next", the count) rises under the finger from its foot, the same way:
+  let go past a quarter of its height or thrown up, the Up next sheet opens over it; otherwise
+  it goes back down. A wide player (Up next is its pane) stretches like a rubber band and turns
+  its pane to Up next. Reduce motion: nothing follows; the sheet opens when the swipe ends.
+  Settings › Appearance › Player › Swipe up for Up next (on; kept on the phone) turns it off,
+  and the player stretches as before.
 - Back: the back swipe shows the page behind as the page slides off to the right, under the
   thumb (no easing while it is held), and goes there on release (predictive back); let go early,
   the page slides back.
