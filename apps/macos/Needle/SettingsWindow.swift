@@ -55,6 +55,9 @@ struct SettingsWindow: View {
                 }
             }
             .formStyle(.grouped)
+            // Rows that show under a choice (Smart mixes under Crossfade, Keep album dynamics
+            // under ReplayGain) grow in and out, never in one frame (issue 7 of 2.1.0).
+            .animation(store.motion ? .snappy(duration: 0.3) : nil, value: store.settings)
             .id(tab)
             .navigationTitle(tab)
         }

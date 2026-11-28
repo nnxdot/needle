@@ -1405,6 +1405,9 @@ struct SpeakersView: View {
                 }
             }
         }
+        // "Line them up" grows in and out with the second speaker, never in one frame (issue 7
+        // of 2.1.0).
+        .animation(Motion.of(.snappy(duration: 0.3)), value: chosen.count + (phone ? 1 : 0) > 1)
         .navigationTitle("Play on")
         .navigationBarTitleDisplayMode(.inline)
         // Half height first, on the system's glass, as the other tools of the player.

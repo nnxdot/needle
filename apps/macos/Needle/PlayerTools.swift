@@ -217,13 +217,18 @@ struct SpeedPane: View {
                 Toggle("", isOn: Binding(get: { tempo.onlyThisSong }, set: { on in change { $0.onlyThisSong = on } }))
                     .toggleStyle(.switch).labelsHidden().controlSize(.small).disabled(!available)
             }
-            if available && !tempo.neutral {
-                Button("As recorded") { change { $0.speed = 1; $0.semitones = 0 } }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(colors.accent)
-                    .padding(.top, 4)
-            }
+            // Its room is always kept and it only fades, so the pane never changes height while
+            // the speed goes across 1× (issue 7 of 2.1.0).
+            let back = available && !tempo.neutral
+            Button("As recorded") { change { $0.speed = 1; $0.semitones = 0 } }
+                .buttonStyle(.plain)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(colors.accent)
+                .padding(.top, 4)
+                .opacity(back ? 1 : 0)
+                .allowsHitTesting(back)
+                .accessibilityHidden(!back)
+                .animation(.easeOut(duration: 0.2), value: back)
         }
         .padding(16)
         .frame(width: 290)

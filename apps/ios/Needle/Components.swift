@@ -491,14 +491,19 @@ struct SongRow: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .opacity(notOut ? 0.45 : 1)
-                addButton
-                Menu {
-                    SongMenu(song: song)
-                } label: {
-                    Image(systemName: "ellipsis").frame(width: 44, height: compact ? 36 : 44).contentShape(.rect)
+                // "+" and ••• as one tight group, the dots' end at the row's edge (issue 5 of
+                // 2.1.0): no row gap between them, and their touch areas run into the margin.
+                HStack(spacing: 0) {
+                    addButton
+                    Menu {
+                        SongMenu(song: song)
+                    } label: {
+                        Image(systemName: "ellipsis").frame(width: 36, height: compact ? 36 : 44).contentShape(.rect)
+                    }
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("More for \(song.title)")
                 }
-                .foregroundStyle(.secondary)
-                .accessibilityLabel("More for \(song.title)")
+                .padding(.trailing, -8)
             }
             .contentShape(.rect)
         }

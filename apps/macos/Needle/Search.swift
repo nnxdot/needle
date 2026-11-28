@@ -164,6 +164,14 @@ struct SearchPage: View {
                 .padding(.top, 12)
                 .padding(.bottom, 28)
             }
+            // The results fade out softly under the title and chips, never cut by a straight
+            // line (issue 6 of 2.1.0); at rest they start below the fade.
+            .mask {
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 12)
+                    Rectangle()
+                }
+            }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         #if DEBUG
