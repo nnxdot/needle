@@ -74,6 +74,10 @@ struct HomeView: View {
     @State private var importing = false
     /// In December, the year for Your year in music.
     @State private var reviewYear: Int32?
+    /// The hour the greeting is for: read again each time Home shows and when the app comes
+    /// back, so a Home left open past noon does not keep "Good morning".
+    @State private var hour = Calendar.current.component(.hour, from: Date())
+    @Environment(\.scenePhase) private var phase
 
     /// A greeting, the quick starts, then shelves of covers.
     var body: some View {
@@ -123,7 +127,11 @@ struct HomeView: View {
             .padding(.bottom, 24)
         }
         .overlay(alignment: .top) { ScanPill() }
-        .navigationTitle(greeting)
+        .navigationTitle(Self.greeting(hour: hour))
+        .onAppear { hour = Calendar.current.component(.hour, from: Date()) }
+        .onChange(of: phase) { _, now in
+            if now == .active { hour = Calendar.current.component(.hour, from: Date()) }
+        }
         .themed()
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -174,11 +182,14 @@ struct HomeView: View {
             && store.streaming.home.isEmpty && !store.streaming.homeLoading
     }
 
-    private var greeting: String {
-        switch Calendar.current.component(.hour, from: Date()) {
+    /// The greeting for an hour of the day: night runs from 22 to 4, so 1 in the morning is
+    /// not "Good evening".
+    static func greeting(hour: Int) -> String {
+        switch hour {
         case 5..<12: "Good morning"
         case 12..<18: "Good afternoon"
-        default: "Good evening"
+        case 18..<22: "Good evening"
+        default: "Good night"
         }
     }
 

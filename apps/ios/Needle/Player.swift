@@ -15,16 +15,22 @@ struct MiniPlayer: View {
     @State private var lines: [LyricLine] = []
     /// Presses of Play/Pause here: the buzz is for them, not for a song that ends.
     @State private var presses = 0
+    /// The bar's height as the system gives it (about 48 points in both places).
+    @State private var height: CGFloat = 48
+
+    /// The cover's side.
+    private static let cover: CGFloat = 32
 
     var body: some View {
         let song = store.playback?.current
         let playing = store.isPlaying
+        let fit = Self.fit(height: height)
         HStack(spacing: 10) {
             Button(action: open) {
                 HStack(spacing: 10) {
                     Artwork(path: song?.cover, seed: (song?.album ?? "") + (song?.artist ?? ""), size: 120)
-                        .frame(width: 34, height: 34)
-                        .clipShape(.soft(Corner.smallCover))
+                        .frame(width: Self.cover, height: Self.cover)
+                        .clipShape(.soft(fit.corner))
                         .overlay(alignment: .bottomTrailing) {
                             if store.onComputer {
                                 Image(systemName: "laptopcomputer").font(.system(size: 9, weight: .bold))
@@ -75,9 +81,23 @@ struct MiniPlayer: View {
             }
         }
         .buttonStyle(.plain)
-        .padding(.leading, 6)
+        .padding(.leading, fit.leading)
         .padding(.trailing, 2)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if $0 > Self.cover { height = $0 } }
         .task(id: "\(store.playingID ?? "")|\(store.lyricsVersion)|\(store.app.miniPlayerLyrics)") { await loadLines() }
+    }
+
+    /// Where the cover sits in the capsule: as far from its round end as from its top and
+    /// foot. The room above and below is the bar's height less the cover; the end is a half
+    /// circle, so at the cover's middle the edge is right at the left, but toward its corners
+    /// the curve comes in: 2 points more at the left keeps the gap even all round. The corners
+    /// follow the curve (the capsule's radius less the inset, a little under so the cover
+    /// stays a square with round corners, not a circle; fully concentric would be a circle).
+    static func fit(height: CGFloat) -> (leading: CGFloat, corner: CGFloat) {
+        let inset = max(4, (height - cover) / 2)
+        let leading = inset + 2
+        let corner = min(cover * 0.375, max(Corner.smallCover, height / 2 - leading - 2))
+        return (leading, corner)
     }
 
     private func loadLines() async {
