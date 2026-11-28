@@ -72,6 +72,28 @@ plays and the one main button.
     the time in).
 - Nothing else is filled: no tiles, no filled groups.
 
+## The Material style
+
+Settings › Appearance › Look › Style: **Glass** (the default, everything above) or **Material**,
+apart from the theme and the accent, so every colour choice works with both. Material is plain
+Material 3, as Needle was before 2.0; the pages and what they do are the same, only what floats
+changes. Its parts are in `ui/material/`; each glass part calls them at its start
+(`materialStyle()`), so the glass code is untouched.
+
+- A phone: Material's short navigation bar across the foot (its open tab's icon filled), and the
+  mini player as its own solid bar just above it, in the cover's container colour with "Mini
+  player in the song's color" (else the raised surface). A tablet or TV keeps the side bar, as a
+  solid pane, and the floating player as a solid bar.
+- Sheets, dialogs, and menus: Material's own, solid, with the usual text colours.
+- What `glass` drew (messages, the bar of chosen songs, the player's round buttons, its pill of
+  tools, the Video chip): a solid tonal surface in the same shape; over a cover, the player's
+  secondary container, with no shadow.
+- No blur anywhere and no edge light: nothing is captured for blur at all, so it is also the light
+  choice for a slow phone. The covers' own pictures (the player's blurred cover, an album's top)
+  follow their own settings.
+- The top of a page: the status bar's room in the page's colour, turning to the raised surface
+  with the page's title bar once it has scrolled; no fade.
+
 ## The player
 
 The big player (`FullPlayer` in Player.kt) on a phone, a tablet, and an open foldable.

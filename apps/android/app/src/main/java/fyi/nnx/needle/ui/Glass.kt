@@ -41,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
@@ -103,7 +104,8 @@ fun blurAllowed(large: Boolean = false): Boolean {
     val lowRam = remember {
         context.getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice == true
     }
-    return canBlur && !lowRam && !(large && tv)
+    // The Material style blurs nothing (material/Style.kt).
+    return canBlur && !lowRam && !(large && tv) && !materialStyle()
 }
 
 /** The page is dark (Night, Midnight, a dark cover's scheme). */
@@ -117,11 +119,15 @@ internal fun darkPage(): Boolean = MaterialTheme.colorScheme.background.luminanc
  * glass a white line alone would not show, so there it is a soft dark line with the white light
  * just inside it.
  */
-fun Modifier.edgeLight(shape: Shape, dark: Boolean): Modifier = drawWithCache {
-    val draw = edgeLightOf(shape, dark, size, foot = true)
-    onDrawWithContent {
-        drawContent()
-        draw()
+fun Modifier.edgeLight(shape: Shape, dark: Boolean): Modifier = composed {
+    // The Material style has no edge light (material/Style.kt).
+    if (materialStyle()) return@composed Modifier
+    Modifier.drawWithCache {
+        val draw = edgeLightOf(shape, dark, size, foot = true)
+        onDrawWithContent {
+            drawContent()
+            draw()
+        }
     }
 }
 
@@ -254,6 +260,7 @@ private fun trueGlassStyle(kind: GlassKind, shape: RoundedCornerShape, tint: Col
  */
 @Composable
 fun Modifier.glass(shape: Shape, cover: Color? = null, large: Boolean = false, shadow: Dp = 18.dp, solid: Color? = null, fill: Color? = null, kind: GlassKind? = null): Modifier {
+    if (materialStyle()) return materialSurface(shape, large, shadow, solid, fill)
     val scheme = MaterialTheme.colorScheme
     val dark = darkPage()
     val haze = LocalHaze.current
@@ -372,6 +379,7 @@ fun glassCover(path: String?): Color {
  */
 @Composable
 fun TopEdge(solid: Dp, fade: Dp, scrolled: Boolean, modifier: Modifier = Modifier) {
+    if (materialStyle()) return MaterialTopEdge(solid, scrolled, modifier)
     val page = MaterialTheme.colorScheme.background
     val haze = LocalHaze.current
     val blur = scrolled && haze != null && blurAllowed(large = true)
@@ -499,6 +507,7 @@ fun GlassSheet(
     maxWidth: androidx.compose.ui.unit.Dp = BottomSheetDefaults.SheetMaxWidth,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    if (materialStyle()) return MaterialSheet(onDismissRequest, sheetState, maxWidth, content)
     var blurred by remember { mutableStateOf(false) }
     val shape = BottomSheetDefaults.ExpandedShape
     val shown = sheetState.targetValue != SheetValue.Hidden
@@ -554,7 +563,7 @@ fun GlassSheet(
  */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun StillSheetMotion(still: Boolean, content: @Composable () -> Unit) {
+internal fun StillSheetMotion(still: Boolean, content: @Composable () -> Unit) {
     if (!still) return content()
     val base = MaterialTheme.motionScheme
     val scheme = remember(base) {
@@ -589,6 +598,7 @@ fun GlassAlertDialog(
     text: (@Composable () -> Unit)? = null,
     properties: DialogProperties = DialogProperties(),
 ) {
+    if (materialStyle()) return MaterialAlertDialog(onDismissRequest, confirmButton, modifier, dismissButton, icon, title, text, properties)
     var blurred by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(28.dp)
     AlertDialog(
@@ -626,6 +636,7 @@ fun GlassMenu(
     offset: DpOffset = DpOffset(0.dp, 0.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    if (materialStyle()) return MaterialMenu(expanded, onDismissRequest, modifier, offset, content)
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismissRequest,
