@@ -537,17 +537,24 @@ impl AppView {
                     cx,
                 ),
             )
-            .when(available && !tempo.is_neutral(), |el| {
-                el.child(
-                    div().pt(px(4.)).child(
-                        super::widgets::small_button("tempo-reset", "As recorded")
-                            .ghost()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let only = this.playback.tempo_song_only;
-                                this.set_tempo(Tempo::default(), only, cx);
-                            })),
-                    ),
-                )
+            // "As recorded" keeps its room at 1.0× too, only faded out and still, so the pane
+            // never changes height while the speed is dragged across 1.0× (2.1.0 item 7).
+            .child({
+                let shown = available && !tempo.is_neutral();
+                let button = div().pt(px(4.)).child(
+                    super::widgets::small_button("tempo-reset", "As recorded")
+                        .ghost()
+                        .disabled(!shown)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let only = this.playback.tempo_song_only;
+                            this.set_tempo(Tempo::default(), only, cx);
+                        })),
+                );
+                if shown {
+                    motion::fade(button, "tempo-reset-in", 160, cx, |el, f, _| el.opacity(f))
+                } else {
+                    button.opacity(0.).into_any_element()
+                }
             })
     }
 

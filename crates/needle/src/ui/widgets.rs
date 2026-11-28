@@ -495,13 +495,16 @@ pub fn row_icon(title: &str) -> Option<&'static str> {
 }
 
 /// The start of a settings card: its icon (if it has one), its name, and one line about it.
+/// The icon sits on the name's line, not in the middle of the lines, so it never moves when
+/// the line about it wraps to more or fewer lines (2.1.0 item 3).
 pub fn row_label(title: &str, description: &str, cx: &App) -> Div {
     let p = pal(cx);
     div()
         .flex_1()
         .min_w_0()
         .flex()
-        .items_center()
+        .when(description.is_empty(), |el| el.items_center())
+        .when(!description.is_empty(), |el| el.items_start())
         .gap(px(14.))
         .children(row_icon(title).map(|name| glyph(name).size(px(18.)).text_color(p.ink_2)))
         .child(

@@ -769,9 +769,40 @@ impl AppView {
             | Page::Radio
             | Page::Wrapped(_) => down(&self.page_scroll),
             Page::Artist(_) => down(&self.artist_scroll),
-            page if page.is_grid() => down(&self.grid_scroll.0.borrow().base_handle),
-            _ => down(&self.list_scroll.0.borrow().base_handle),
+            // The library's lists and grids scroll under their page's header, which stays:
+            // the fade at the window's top would lie on that header, not on what moves
+            // (2.1.0 item 6). A grid fades under its header instead (`grid_top_fade`); a
+            // song list scrolls inside its card, under the columns' header.
+            _ => false,
         }
+    }
+
+    /// A library grid scrolled down: a soft edge at its top, under the page's header that
+    /// stays, so the tiles fade out there rather than being cut by a straight line. Only where
+    /// the page has its other soft edges (Windows and Linux, the floating player, no glass).
+    pub(super) fn grid_top_fade(&self, cx: &App) -> Option<AnyElement> {
+        if cfg!(target_os = "macos")
+            || !self.floating()
+            || self.on_glass()
+            || f32::from(self.grid_scroll.0.borrow().base_handle.offset().y) >= -0.5
+        {
+            return None;
+        }
+        let c = theme::pal(cx).canvas;
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(px(14.))
+                .bg(linear_gradient(
+                    180.,
+                    linear_color_stop(c, 0.),
+                    linear_color_stop(c.opacity(0.), 1.),
+                ))
+                .into_any_element(),
+        )
     }
 
     /// Windows and Linux: soft edges on the page, so it fades out under the title bar and

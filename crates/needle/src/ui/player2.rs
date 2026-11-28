@@ -794,14 +794,17 @@ fn place(list: &[&'static str], name: &'static str, before: Option<&'static str>
 
 impl AppView {
     /// Settings › Appearance › Layout › Player buttons: a small copy of the player bar to drag
-    /// buttons in, along, and out of, with the unused ones below it.
+    /// buttons in, along, and out of, with the unused ones below it; then the same for the big
+    /// player's pill of tools, and its heart.
     pub(super) fn player_buttons_row(&self, cx: &mut Context<Self>) -> Div {
         let chosen = chosen_buttons(&self.settings);
         let count = chosen.len();
+        let tools = self.settings.player_tools();
+        let heart = self.settings.player_heart;
         self.expander(
             "player-buttons",
             "Player buttons",
-            "Which buttons the player shows, in which order. The rest are in its ••• menu.",
+            "Which buttons the player shows, in which order, and the big player's tools. The rest are in More.",
             Some(
                 div()
                     .text_size(px(12.5))
@@ -982,11 +985,256 @@ impl AppView {
                                 )),
                             ),
                     )
+                    .child(tools_editor(tools, heart, cx))
                     .into_any_element()
             },
             cx,
         )
     }
+}
+
+/// Every tool the big player's pill can hold (the core's `PLAYER_TOOLS`): its settings name,
+/// icon, and name for people.
+const TOOLS: [(&str, &str, &str); 9] = [
+    ("lyrics", "lyrics", "Lyrics"),
+    ("queue", "queue", "Up next"),
+    ("speakers", "cast", "Play on"),
+    ("sleep", "moon", "Sleep timer"),
+    ("speed", "speed", "Speed and pitch"),
+    ("sound", "eq", "Equalizer and sound tools"),
+    ("loop", "loop", "A–B loop"),
+    ("video", "video", "Song | Video"),
+    ("timing", "edit", "Time the lyrics"),
+];
+
+fn tool_glyph(name: &str) -> &'static str {
+    TOOLS.iter().find(|t| t.0 == name).map_or("blank", |t| t.1)
+}
+
+fn tool_label(name: &str) -> &'static str {
+    TOOLS.iter().find(|t| t.0 == name).map_or("", |t| t.2)
+}
+
+/// A tool being dragged in the big player's part of the editor.
+#[derive(Clone)]
+struct DraggedTool(&'static str);
+
+struct ToolGhost(&'static str);
+
+impl Render for ToolGhost {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = pal(cx);
+        div()
+            .size(px(36.))
+            .rounded_full()
+            .bg(p.raised)
+            .border_1()
+            .border_color(p.accent.opacity(0.6))
+            .shadow_lg()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(glyph(tool_glyph(self.0)).size(px(17.)).text_color(p.ink))
+    }
+}
+
+/// The pill's tools with `name` moved (or added) just before `before`, or at the end. The pill
+/// holds at most `MAX_PLAYER_TOOLS`: a new tool dropped on one of a full pill takes its place
+/// (that one goes back to More); dropped on a full pill elsewhere, nothing changes.
+fn place_tool(
+    list: &[&'static str],
+    name: &'static str,
+    before: Option<&'static str>,
+) -> Vec<String> {
+    let max = needle_core::model::MAX_PLAYER_TOOLS;
+    let mut out: Vec<&'static str> = list.to_vec();
+    if !out.contains(&name) && out.len() >= max {
+        if let Some(at) = before.and_then(|b| out.iter().position(|x| *x == b)) {
+            out[at] = name;
+        }
+    } else {
+        out.retain(|t| *t != name);
+        let at = before
+            .and_then(|b| out.iter().position(|x| *x == b))
+            .unwrap_or(out.len());
+        out.insert(at, name);
+    }
+    out.truncate(max);
+    out.into_iter().map(String::from).collect()
+}
+
+/// The big player's part of Player buttons: a small copy of its pill of tools (More always
+/// last) to drag tools in, along, and out of, the tools not in it below (they stay in More),
+/// and the heart beside the title, shown or hidden.
+fn tools_editor(tools: Vec<&'static str>, heart: bool, cx: &mut Context<AppView>) -> Div {
+    let p = pal(cx);
+    let max = needle_core::model::MAX_PLAYER_TOOLS;
+    let full = tools.len() >= max;
+    let unused: Vec<&'static str> = TOOLS
+        .iter()
+        .map(|t| t.0)
+        .filter(|t| !tools.contains(t))
+        .collect();
+    let chip = |name: &'static str, in_pill: bool, cx: &mut Context<AppView>| {
+        let list = tools.clone();
+        div()
+            .id(SharedString::from(format!(
+                "tool-{}-{name}",
+                if in_pill { "pill" } else { "spare" }
+            )))
+            .size(px(36.))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_grab()
+            .bg(if in_pill {
+                gpui::transparent_black()
+            } else {
+                p.raised
+            })
+            .hover(|s| s.bg(p.raised_hover))
+            .drag_over::<DraggedTool>(move |s, _, _, _| s.border_l_2().border_color(p.accent))
+            .child(glyph(tool_glyph(name)).size(px(17.)).text_color(p.ink))
+            .tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(tool_label(name)).build(window, cx)
+            })
+            .on_drag(DraggedTool(name), |drag: &DraggedTool, _, _, cx| {
+                cx.new(|_| ToolGhost(drag.0))
+            })
+            .when(in_pill, |el| {
+                el.on_drop(cx.listener(move |this, dragged: &DraggedTool, _, cx| {
+                    this.settings.player_tools = place_tool(&list, dragged.0, Some(name));
+                    this.persist_settings();
+                    cx.notify();
+                }))
+            })
+    };
+    let pill_list = tools.clone();
+    let spare_list = tools.clone();
+    div()
+        .mt_2()
+        .pt(px(14.))
+        .border_t_1()
+        .border_color(p.line_soft)
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            div()
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .child("The big player's tools"),
+        )
+        .child(
+            div().flex().justify_center().child(
+                div()
+                    .id("player-tools-pill")
+                    .h(px(52.))
+                    .px(px(10.))
+                    .map(|el| frosted(el, 26., cx))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .drag_over::<DraggedTool>(move |s, _, _, _| s.border_color(p.accent))
+                    .on_drop(cx.listener(move |this, dragged: &DraggedTool, _, cx| {
+                        this.settings.player_tools = place_tool(&pill_list, dragged.0, None);
+                        this.persist_settings();
+                        cx.notify();
+                    }))
+                    .children(tools.iter().map(|t| chip(t, true, cx)))
+                    // More: always there, always last.
+                    .child(
+                        div()
+                            .size(px(36.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(glyph("more").size(px(17.)).text_color(p.ink_3)),
+                    ),
+            ),
+        )
+        .child(
+            div()
+                .id("player-tools-spare")
+                .min_h(px(52.))
+                .p(px(8.))
+                .rounded(px(12.))
+                .border_1()
+                .border_dashed()
+                .border_color(p.line)
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.))
+                .drag_over::<DraggedTool>(move |s, _, _, _| {
+                    s.border_color(p.accent).bg(p.accent_soft)
+                })
+                .on_drop(cx.listener(move |this, dragged: &DraggedTool, _, cx| {
+                    this.settings.player_tools = spare_list
+                        .iter()
+                        .filter(|t| **t != dragged.0)
+                        .map(|t| t.to_string())
+                        .collect();
+                    this.persist_settings();
+                    cx.notify();
+                }))
+                .children(unused.iter().map(|t| chip(t, false, cx))),
+        )
+        .child(super::widgets::text_and_button(
+            div()
+                .text_size(px(12.))
+                .text_color(p.ink_3)
+                .child(if full {
+                    format!(
+                        "The pill holds {max} tools and More. Drop one on a tool in it to swap them; the ones below are in More."
+                    )
+                } else {
+                    format!(
+                        "Up to {max} tools, then More. Drag to move a tool, add one, or take one out; the ones below are in More."
+                    )
+                }),
+            super::widgets::small_button("player-tools-reset", "Put back Needle's tools").on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.settings.player_tools = needle_core::model::DEFAULT_PLAYER_TOOLS
+                        .iter()
+                        .map(|t| t.to_string())
+                        .collect();
+                    this.persist_settings();
+                    cx.notify();
+                }),
+            ),
+        ))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_4()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(div().text_size(px(13.)).child("Heart"))
+                        .child(
+                            div()
+                                .w_full()
+                                .text_size(px(12.))
+                                .text_color(p.ink_3)
+                                .child("The heart beside the song's name in the big player. Hidden, the title takes its room."),
+                        ),
+                )
+                .child(
+                    gpui_component::switch::Switch::new("player-heart")
+                        .checked(heart)
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            this.settings.player_heart = *checked;
+                            this.persist_settings();
+                            cx.notify();
+                        })),
+                ),
+        )
 }
 
 #[cfg(test)]
@@ -1006,6 +1254,35 @@ mod tests {
             super::place(&list, "shuffle", Some("next")),
             ["play", "shuffle", "next"]
         );
+    }
+
+    #[test]
+    fn tools_move_join_and_swap_in_a_full_pill() {
+        let place = super::place_tool;
+        assert_eq!(
+            place(&["lyrics", "queue"], "sleep", None),
+            ["lyrics", "queue", "sleep"]
+        );
+        assert_eq!(
+            place(&["lyrics", "queue"], "queue", Some("lyrics")),
+            ["queue", "lyrics"]
+        );
+        let full = ["lyrics", "queue", "speakers", "sleep"];
+        // A full pill: a new tool dropped on one takes its place; elsewhere nothing changes.
+        assert_eq!(
+            place(&full, "speed", Some("speakers")),
+            ["lyrics", "queue", "speed", "sleep"]
+        );
+        assert_eq!(place(&full, "speed", None), full);
+        // Moving one inside a full pill still works.
+        assert_eq!(
+            place(&full, "sleep", Some("lyrics")),
+            ["sleep", "lyrics", "queue", "speakers"]
+        );
+        // Every tool of the core can be named in the editor.
+        for name in needle_core::model::PLAYER_TOOLS {
+            assert!(super::TOOLS.iter().any(|t| t.0 == name), "{name}");
+        }
     }
 
     #[test]
