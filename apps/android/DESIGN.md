@@ -81,8 +81,8 @@ changes. Its parts are in `ui/material/`; each glass part calls them at its star
 (`materialStyle()`), so the glass code is untouched.
 
 - A phone: Material's short navigation bar across the foot (its open tab's icon filled), and the
-  mini player as its own solid bar just above it, in the cover's container colour with "Mini
-  player in the song's color" (else the raised surface). A tablet or TV keeps the side bar, as a
+  mini player as its own solid bar just above it, a raised surface of the cover's colours with
+  "Mini player in the song's color" (else the page's raised surface). A tablet or TV keeps the side bar, as a
   solid pane, and the floating player as a solid bar.
 - Sheets, dialogs, and menus: Material's own, solid, with the usual text colours.
 - What `glass` drew (messages, the bar of chosen songs, the player's round buttons, its pill of

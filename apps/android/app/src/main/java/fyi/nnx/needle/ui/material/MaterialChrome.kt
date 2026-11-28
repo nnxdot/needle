@@ -230,8 +230,8 @@ internal fun MaterialFloatingPlayer(onOpenPlayer: () -> Unit, modifier: Modifier
 }
 
 /**
- * The mini player on its own solid bar: with "Mini player in the song's color", the cover's
- * container colour (as before 2.0), else the raised surface. Its buttons are the mini player's.
+ * The mini player on its own solid bar: with "Mini player in the song's color", a raised surface
+ * of the cover's colour scheme, else the page's raised surface. Its buttons are the mini player's.
  */
 @Composable
 private fun MaterialMiniBar(onOpen: () -> Unit, modifier: Modifier = Modifier) {
@@ -241,9 +241,12 @@ private fun MaterialMiniBar(onOpen: () -> Unit, modifier: Modifier = Modifier) {
     val colored = app.miniPlayerColored
     CoverTheme(if (colored) art else null) {
         val scheme = MaterialTheme.colorScheme
+        // The mini player's words are the scheme's onSurface (they sit on a clear bar, the dock's in
+        // Glass): a surface of the cover's scheme reads under them; its primaryContainer (a light
+        // tone on many covers) did not.
         Surface(
-            color = if (colored) scheme.primaryContainer else scheme.surfaceContainerHigh,
-            contentColor = if (colored) scheme.onPrimaryContainer else scheme.onSurface,
+            color = if (colored) scheme.surfaceContainerHighest else scheme.surfaceContainerHigh,
+            contentColor = scheme.onSurface,
             shape = DockShape,
             shadowElevation = 3.dp,
             modifier = modifier.fillMaxWidth(),
