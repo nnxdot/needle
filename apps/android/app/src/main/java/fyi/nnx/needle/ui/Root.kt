@@ -497,7 +497,11 @@ fun NeedleRoot() {
                 // under the top of the sheet), rather than stopping at a hard edge. Not on the
                 // album, artist, and playlist pages, which run their cover up under it.
                 val bleeds = stack.last().let { it is Route.AlbumPage || it is Route.AlbumOf || it is Route.Artist || it is Route.Playlist || it is Route.SourceAlbum || it is Route.SourceArtist || it is Route.SourcePlaylist }
-                val edge by androidx.compose.animation.core.animateFloatAsState(if (bleeds) 0f else 1f, tween(200), label = "top edge")
+                // Nor on Search and the Library: their own pinned part (the field and kinds, the bar
+                // of words) stays at the top, and their lists fade under it (Design.kt pinnedFade);
+                // this edge would lie on the pinned part.
+                val pinnedTop = stack.last().let { it == Route.Search || it == Route.Library }
+                val edge by androidx.compose.animation.core.animateFloatAsState(if (bleeds || pinnedTop) 0f else 1f, tween(200), label = "top edge")
                 if (edge > 0f) {
                     val status = if (wide) 0.dp else with(LocalDensity.current) { androidx.compose.foundation.layout.WindowInsets.statusBars.getTop(this).toDp() }
                     TopEdge(status, 20.dp, scrolledPages[shownKey] == true, Modifier.align(androidx.compose.ui.Alignment.TopStart).then(if (wide) Modifier.paneSheet() else Modifier).then(Modifier.alpha(edge)))

@@ -1647,7 +1647,7 @@ fun SearchScreen(open: (Route) -> Unit) {
     val duo = wide && LocalPageWidth.current >= 672.dp
     // How many genre tiles go across (as gridColumns(210.dp) below).
     val across = if (wide) (LocalPageWidth.current / 210.dp).toInt().coerceAtLeast(2) else 2
-    Page("Search") { padding, scroll ->
+    Page("Search", pinned = true) { padding, scroll ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             // The field and the kinds stay at the top while the results scroll.
             RemoteTyping(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) { field ->
@@ -1697,7 +1697,8 @@ fun SearchScreen(open: (Route) -> Unit) {
                 columns = gridColumns(210.dp),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 32.dp + LocalBottomInset.current),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.weight(1f).fillMaxWidth().then(scroll),
+                // Under the pinned field and kinds: the list fades out under them.
+                modifier = Modifier.weight(1f).fillMaxWidth().pinnedFade().then(scroll),
             ) {
                 if (query.isBlank()) {
                     recentSection(recent, { query = it }, open)
