@@ -80,10 +80,10 @@ Material 3, as Needle was before 2.0; the pages and what they do are the same, o
 changes. Its parts are in `ui/material/`; each glass part calls them at its start
 (`materialStyle()`), so the glass code is untouched.
 
-- A phone: Material's short navigation bar across the foot (its open tab's icon filled), and the
-  mini player as its own solid bar just above it, a raised surface of the cover's colours with
-  "Mini player in the song's color" (else the page's raised surface). A tablet or TV keeps the side bar, as a
-  solid pane, and the floating player as a solid bar.
+- A phone: one solid surface across the foot, the dock's mini player on it (cover, words, Play
+  and Next, the lyric line and the progress), and Material's short navigation bar under it (its
+  open tab's icon filled). A tablet or TV keeps the side bar, as a solid pane, and the floating
+  player on a solid raised surface.
 - Sheets, dialogs, and menus: Material's own, solid, with the usual text colours.
 - What `glass` drew (messages, the bar of chosen songs, the player's round buttons, its pill of
   tools, the Video chip): a solid tonal surface in the same shape; over a cover, the player's

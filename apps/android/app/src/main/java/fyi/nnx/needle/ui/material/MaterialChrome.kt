@@ -39,10 +39,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,7 +51,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
-import fyi.nnx.needle.NeedleApp
 
 /*
  * The Material style's parts (Style.kt): what the glass parts in Glass.kt, Dock.kt, and Root.kt
@@ -181,9 +176,10 @@ internal fun materialScrolledBar(): Color = MaterialTheme.colorScheme.surfaceCon
 private val PhoneFootSide = 10.dp
 
 /**
- * In place of a phone's [Dock]: Material's navigation bar across the foot of the screen (the
- * shorter bar of Material 3 Expressive, as Needle had before 2.0), and the mini player as its own
- * bar just above it. The bar keeps clear of the system's navigation bar itself.
+ * In place of a phone's [Dock]: one solid surface across the foot of the screen, the mini player
+ * on it as in the dock (its cover, words, Play and Next, the lyric line and the progress under
+ * them), and Material's navigation bar under it (the shorter bar of Material 3 Expressive, as
+ * Needle had before 2.0). The bar keeps clear of the system's navigation bar itself.
  */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -195,7 +191,8 @@ internal fun MaterialDock(
     animated: AnimatedVisibilityScope?,
     modifier: Modifier,
 ) {
-    Column(modifier.fillMaxWidth()) {
+    val foot = MaterialTheme.colorScheme.surfaceContainer
+    Column(modifier.fillMaxWidth().bleed(PhoneFootSide).background(foot)) {
         val reduce = reduceMotion()
         AnimatedVisibility(
             showPlayer,
@@ -203,10 +200,13 @@ internal fun MaterialDock(
             exit = if (reduce) fadeOut(tween(150)) else fadeOut() + shrinkVertically(),
         ) {
             CompositionLocalProvider(LocalAnimated provides (animated ?: this)) {
-                MaterialMiniBar(onOpenPlayer, Modifier.padding(bottom = 8.dp))
+                // The dock's mini player, its cover as far in from the edge as in the dock.
+                Box(Modifier.padding(start = PhoneFootSide, end = PhoneFootSide, top = 4.dp)) {
+                    MiniPlayer(onOpen = onOpenPlayer, docked = true)
+                }
             }
         }
-        ShortNavigationBar(Modifier.bleed(PhoneFootSide), containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+        ShortNavigationBar(containerColor = foot) {
             Tab.entries.forEach { t ->
                 val chosen = t == tab
                 ShortNavigationBarItem(
@@ -221,37 +221,20 @@ internal fun MaterialDock(
     }
 }
 
-/** In place of a tablet's (and a TV's) [FloatingPlayer]: the mini player on a solid bar, at most 820 dp wide. */
+/**
+ * In place of a tablet's (and a TV's) [FloatingPlayer]: the same mini player on a solid raised
+ * surface in the dock's shape, at most 820 dp wide.
+ */
 @Composable
 internal fun MaterialFloatingPlayer(onOpenPlayer: () -> Unit, modifier: Modifier) {
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        MaterialMiniBar(onOpenPlayer, Modifier.widthIn(max = 820.dp))
-    }
-}
-
-/**
- * The mini player on its own solid bar: with "Mini player in the song's color", a raised surface
- * of the cover's colour scheme, else the page's raised surface. Its buttons are the mini player's.
- */
-@Composable
-private fun MaterialMiniBar(onOpen: () -> Unit, modifier: Modifier = Modifier) {
-    val app by NeedleApp.instance.app.collectAsState()
-    val playback = NeedleApp.instance.playback.collectAsState()
-    val art by remember { derivedStateOf { playback.value?.current?.shownCover } }
-    val colored = app.miniPlayerColored
-    CoverTheme(if (colored) art else null) {
-        val scheme = MaterialTheme.colorScheme
-        // The mini player's words are the scheme's onSurface (they sit on a clear bar, the dock's in
-        // Glass): a surface of the cover's scheme reads under them; its primaryContainer (a light
-        // tone on many covers) did not.
         Surface(
-            color = if (colored) scheme.surfaceContainerHighest else scheme.surfaceContainerHigh,
-            contentColor = scheme.onSurface,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
             shape = DockShape,
             shadowElevation = 3.dp,
-            modifier = modifier.fillMaxWidth(),
+            modifier = Modifier.widthIn(max = 820.dp).fillMaxWidth(),
         ) {
-            MiniPlayer(onOpen = onOpen, docked = true)
+            MiniPlayer(onOpen = onOpenPlayer, docked = true)
         }
     }
 }
