@@ -2621,19 +2621,29 @@ private fun MoreRow(icon: @Composable () -> Unit, label: String, value: String? 
 private fun UpNextSheet(version: ULong, count: Int, art: String?, onAddSongs: () -> Unit, onCover: (covered: Boolean) -> Unit, onDismiss: () -> Unit) {
     val state = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val density = androidx.compose.ui.platform.LocalDensity.current
     // Tells the player where the sheet is, for the swipe's card under it: settled open (it covers
     // the card), or on its way down (the card must not be there to show).
     LaunchedEffect(state) {
         // Leaving counts from the moment it was asked to open (closed while still coming up too).
         var opening = false
-        androidx.compose.runtime.snapshotFlow { state.currentValue to state.targetValue }.collect { (now, to) ->
+        // The highest the sheet's top has come (px): pulled down from there by more than a
+        // little (not a settling spring's few px), the sheet is on its way down under the finger.
+        var highest = Float.MAX_VALUE
+        val slack = with(density) { 24.dp.toPx() }
+        // Told once: the card goes, and stays gone.
+        var left = false
+        val leave = { if (!left) { left = true; onCover(false) } }
+        androidx.compose.runtime.snapshotFlow { Triple(state.currentValue, state.targetValue, runCatching { state.requireOffset() }.getOrNull()) }.collect { (now, to, top) ->
             val hidden = androidx.compose.material3.SheetValue.Hidden
+            if (top != null && to != hidden) highest = minOf(highest, top)
             when {
-                to != hidden -> {
+                to == hidden -> if (opening) leave()
+                top != null && top > highest + slack -> leave()
+                else -> {
                     opening = true
                     if (now == to) onCover(true)
                 }
-                opening -> onCover(false)
             }
         }
     }
