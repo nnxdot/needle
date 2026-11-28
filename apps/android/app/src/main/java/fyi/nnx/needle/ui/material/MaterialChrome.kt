@@ -50,7 +50,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
@@ -177,7 +176,7 @@ internal fun materialScrolledBar(): Color = MaterialTheme.colorScheme.surfaceCon
 
 /**
  * The room Root.kt leaves at each side of a phone's bars (its `padding(horizontal = 10.dp)`): the
- * navigation bar runs out through it, to the screen's edges.
+ * navigation bar runs out through it, to the screen's edges (Adaptive.kt bleed).
  */
 private val PhoneFootSide = 10.dp
 
@@ -252,21 +251,6 @@ private fun MaterialMiniBar(onOpen: () -> Unit, modifier: Modifier = Modifier) {
             MiniPlayer(onOpen = onOpen, docked = true)
         }
     }
-}
-
-/**
- * Lays its content out wider than the room it was given by `x` at each side, centred on it: for a
- * bar that runs to the screen's edges inside a column that keeps a margin.
- */
-private fun Modifier.bleed(x: Dp): Modifier = layout { measurable, constraints ->
-    val px = x.roundToPx()
-    val wider = constraints.copy(
-        minWidth = constraints.minWidth + 2 * px,
-        maxWidth = if (constraints.hasBoundedWidth) constraints.maxWidth + 2 * px else constraints.maxWidth,
-    )
-    val placeable = measurable.measure(wider)
-    val width = (placeable.width - 2 * px).coerceIn(constraints.minWidth, constraints.maxWidth)
-    layout(width, placeable.height) { placeable.place(-px, 0) }
 }
 
 /**
