@@ -48,6 +48,8 @@ fun Dock(
     animated: androidx.compose.animation.AnimatedVisibilityScope?,
     modifier: Modifier = Modifier,
 ) {
+    // The Material style: a navigation bar, the mini player above it (material/MaterialChrome.kt).
+    if (materialStyle()) return MaterialDock(tab, choose, showPlayer, onOpenPlayer, animated, modifier)
     // With a song in it, the glass takes the cover's colour from the left (Glass.kt).
     val cover = playingGlassCover()
     Column(modifier.fillMaxWidth().glass(DockShape, cover = if (showPlayer) cover else null)) {
@@ -141,6 +143,7 @@ private fun DockTabs(tab: Tab, choose: (Tab) -> Unit) {
  */
 @Composable
 fun FloatingPlayer(onOpenPlayer: () -> Unit, modifier: Modifier = Modifier) {
+    if (materialStyle()) return MaterialFloatingPlayer(onOpenPlayer, modifier)
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Box(Modifier.widthIn(max = 820.dp).fillMaxWidth().glass(DockShape, cover = playingGlassCover())) {
             MiniPlayer(onOpen = onOpenPlayer, docked = true)

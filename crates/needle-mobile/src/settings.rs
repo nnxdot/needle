@@ -156,6 +156,11 @@ pub struct AppSettings {
     /// The player shows the song's format ("FLAC 24/48") between the times under the seek bar.
     #[uniffi(default = true)]
     pub format_chip: bool,
+    /// Android: how bars, sheets, and buttons are drawn: "glass" (the Needle look) or
+    /// "material" (plain Material 3, no blur). Empty or missing (older files): glass.
+    #[serde(default)]
+    #[uniffi(default = "glass")]
+    pub ui_style: String,
 }
 
 impl Default for AppSettings {
@@ -196,6 +201,7 @@ impl Default for AppSettings {
             usb_bit_perfect: false,
             keep_screen_on_player: false,
             format_chip: true,
+            ui_style: "glass".into(),
         }
     }
 }

@@ -1057,6 +1057,9 @@ private fun AppearanceSettings(open: (Route) -> Unit) {
     Group("Look") {
         LookCards(BuiltInLooks + themes.map(::lookCard), app.theme) { id -> update { it.copy(theme = id) } }
         Divider()
+        // Glass or Material, with any theme (material/MaterialChrome.kt).
+        StyleRow(app.uiStyle) { id -> update { it.copy(uiStyle = id) } }
+        Divider()
         LinkRow("New theme", "Your own colors", Icons.Rounded.Add) { open(Route.ThemeEditor(null)) }
         Divider()
         LinkRow("Add a theme file", "From the desktop or needle.nnx.fyi/themes", Icons.Rounded.FileOpen) { tryOpen("file picker") { importTheme.launch(arrayOf("*/*")) } }
