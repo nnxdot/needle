@@ -185,6 +185,22 @@ fun SideBar(tab: Tab, page: Route, onTab: (Tab) -> Unit, open: (Route) -> Unit, 
             }
         }
         val list = rememberLazyListState()
+        // The Playlists heading reads where the list is cut: while it would be under the list's
+        // foot (below it, or in its fade), it stays under the list as its own row, and the list's
+        // copy waits; scrolled up into full view, it is the list's again. The list's foot is then
+        // above it, so the pinned heading is never faded nor drawn over rows.
+        val fadePx = with(androidx.compose.ui.platform.LocalDensity.current) { FadeCut.toPx() }
+        val pinPlaylists by remember {
+            androidx.compose.runtime.derivedStateOf {
+                val info = list.layoutInfo
+                val label = info.visibleItemsInfo.firstOrNull { it.key == PlaylistsLabel }
+                when {
+                    label == null -> info.visibleItemsInfo.isNotEmpty() && info.visibleItemsInfo.last().index < PlaylistsLabelAt
+                    else -> list.canScrollForward && label.offset + label.size > info.viewportEndOffset - fadePx
+                }
+            }
+        }
+        val pinned = pinPlaylists && words > 0f
         LazyColumn(Modifier.weight(1f).fadeCut(list.canScrollBackward, list.canScrollForward), list) {
             item { SideRow("Home", Icons.Outlined.Home, tab == Tab.Home && page == Route.Home, words) { show(Tab.Home, Route.Home) } }
             // The iPhone's Radio tab: your station and quick mixes.
@@ -197,7 +213,11 @@ fun SideBar(tab: Tab, page: Route, onTab: (Tab) -> Unit, open: (Route) -> Unit, 
             item { SideRow("Favorites", Icons.Outlined.FavoriteBorder, page == Route.Favorites, words) { library(Route.Favorites) } }
             item { SideRow("Recently added", Icons.Outlined.Schedule, page == Route.RecentlyAdded, words) { library(Route.RecentlyAdded) } }
             item { SideRow("Listening history", Icons.Outlined.BarChart, page == Route.History, words) { library(Route.History) } }
-            item { SideLabel("Playlists", words) { Ui.sheet.value = Sheet.NewPlaylist(emptyList()) } }
+            item(key = PlaylistsLabel) {
+                Box(Modifier.graphicsLayer { alpha = if (pinned) 0f else 1f }) {
+                    SideLabel("Playlists", words) { Ui.sheet.value = Sheet.NewPlaylist(emptyList()) }
+                }
+            }
             val mine = playlists.orEmpty()
             if (playlists != null && mine.isEmpty() && words > 0f) {
                 item {
@@ -224,6 +244,7 @@ fun SideBar(tab: Tab, page: Route, onTab: (Tab) -> Unit, open: (Route) -> Unit, 
                 }
             }
         }
+        if (pinned) SideLabel("Playlists", words) { Ui.sheet.value = Sheet.NewPlaylist(emptyList()) }
         // The library's tools and Settings, at the foot.
         Column(Modifier.padding(top = 6.dp, bottom = 8.dp)) {
             SideRow("Add music folder", Icons.Outlined.CreateNewFolder, false, words) { show(tab, Route.SettingsPage(SettingsSection.Library)) }
@@ -249,12 +270,19 @@ private fun OverPage(room: androidx.compose.ui.unit.Dp, bar: @Composable () -> U
     Box(Modifier.fillMaxHeight().width(room).wrapContentWidth(Alignment.Start, unbounded = true)) { bar() }
 }
 
+/** How tall the list's faded edges are. */
+private val FadeCut = 28.dp
+
+/** The Playlists heading's key in the side bar's list, and its place there (the rows above it). */
+private const val PlaylistsLabel = "playlists-label"
+private const val PlaylistsLabelAt = 10
+
 /** The list's edges fade where rows go on past them, so a row cut in half looks soft (a short TV). */
 private fun Modifier.fadeCut(above: Boolean, below: Boolean): Modifier = this
     .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
     .drawWithContent {
         drawContent()
-        val fade = 28.dp.toPx()
+        val fade = FadeCut.toPx()
         if (above) {
             drawRect(Brush.verticalGradient(0f to Color.Transparent, 1f to Color.Black, endY = fade), size = Size(size.width, fade), blendMode = BlendMode.DstIn)
         }

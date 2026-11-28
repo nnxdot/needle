@@ -87,7 +87,11 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.AvTimer
+import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.SyncAlt
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.material.icons.rounded.Bedtime
@@ -330,15 +334,42 @@ private fun MiniPlayerBody(playing: Boolean, song: Song, onOpen: () -> Unit, col
                 ) {
                     if (inBar) {
                         // The buttons take the room they need (a floating player's five never
-                        // squeezed); the song and the line share the rest, the line in its middle.
-                        info(Modifier.weight(1f))
-                        Box(Modifier.weight(1.2f), contentAlignment = Alignment.Center) {
-                            AtLyrics { at -> MiniLyrics(lines, at, big = true) }
+                        // squeezed); the song and the line share the rest (1 to 1.2), the line in
+                        // its middle. The song never has less than a third of the bar: the line
+                        // gives way first, and goes where less than 96 dp would be left for it.
+                        androidx.compose.ui.layout.Layout(
+                            content = {
+                                info(Modifier)
+                                Box(contentAlignment = Alignment.Center) {
+                                    AtLyrics { at -> MiniLyrics(lines, at, big = true) }
+                                }
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) { buttons() }
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { parts, c ->
+                            val gap = 12.dp.roundToPx()
+                            val w = c.maxWidth
+                            val buttonsP = parts[2].measure(c.copy(minWidth = 0, minHeight = 0))
+                            val rest = (w - buttonsP.width - gap).coerceAtLeast(0)
+                            var infoW = maxOf(((rest - gap) / 2.2f).toInt(), w / 3).coerceAtMost(rest)
+                            var lineW = rest - infoW - gap
+                            val lineShows = lineW >= 96.dp.roundToPx()
+                            if (!lineShows) {
+                                infoW = rest
+                                lineW = 0
+                            }
+                            val infoP = parts[0].measure(androidx.compose.ui.unit.Constraints(minWidth = infoW, maxWidth = infoW, maxHeight = c.maxHeight))
+                            val lineP = if (lineShows) parts[1].measure(androidx.compose.ui.unit.Constraints(minWidth = lineW, maxWidth = lineW, maxHeight = c.maxHeight)) else null
+                            val h = maxOf(infoP.height, buttonsP.height, lineP?.height ?: 0)
+                            layout(w, h) {
+                                infoP.placeRelative(0, (h - infoP.height) / 2)
+                                lineP?.placeRelative(infoW + gap, (h - lineP.height) / 2)
+                                buttonsP.placeRelative(w - buttonsP.width, (h - buttonsP.height) / 2)
+                            }
                         }
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) { buttons() }
                     } else {
                         info(Modifier.weight(1f))
                         buttons()
@@ -502,6 +533,20 @@ private object PaneChoice {
         this.open.value = open
         this.tab.value = tab
         prefs.edit().putBoolean("pane_open", open).putString("pane_tab", tab.name).apply()
+    }
+}
+
+/**
+ * Swipe up in the player for Up next (Settings › Appearance › Player), on out of the box. The
+ * phone's own choice (as the pane's), not the core's: no other app has the swipe.
+ */
+object SwipeUpQueue {
+    private val prefs get() = NeedleApp.instance.getSharedPreferences("player", android.content.Context.MODE_PRIVATE)
+    val on = kotlinx.coroutines.flow.MutableStateFlow(prefs.getBoolean("swipe_up_queue", true))
+
+    fun set(value: Boolean) {
+        on.value = value
+        prefs.edit().putBoolean("swipe_up_queue", value).apply()
     }
 }
 
@@ -712,7 +757,60 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
     val stillPlayer = reduceMotion()
     val stretch = with(density) { 96.dp.toPx() }
     val pulled: (Float) -> Float = { if (it < 0f) rubberBand(it, stretch) else it }
-    val letGo: (Float) -> Unit = { velocity ->
+    // Swipe up for Up next: the Up next card rises under the finger from the player's foot (the
+    // player itself stays), and let go it opens the sheet over itself or goes back down; the
+    // speed counts. A wide player (Up next is its pane) keeps its small stretch and turns its
+    // pane to Up next. Reduce motion: nothing follows the finger; the sheet opens at once.
+    val swipeUpChosen by SwipeUpQueue.on.collectAsState()
+    val swipeUp = androidx.compose.runtime.rememberUpdatedState(swipeUpChosen)
+    val wideNowRef = remember { booleanArrayOf(false) }
+    // The card's rise once the finger has let go (px), and its whole height (the sheet's).
+    val lift = remember { androidx.compose.animation.core.Animatable(0f) }
+    var liftCap by remember { mutableFloatStateOf(1f) }
+    val upCard: (Float) -> Float = { up -> if (up <= liftCap) up else liftCap + rubberBand(up - liftCap, stretch) }
+    // The finger drives the card now (an upward drag, the swipe on, not a wide player).
+    val cardFollows: () -> Boolean = { dragging && pull < 0f && swipeUp.value && !wideNowRef[0] }
+    val letGoUp: (Float) -> Unit = { velocity ->
+        val up = -pull
+        val wide = wideNowRef[0]
+        // A throw up, or let go far enough up (the card's height is its way).
+        val open = with(density) { flickWay(-up, velocity, liftCap) } < 0
+        closer.launch {
+            when {
+                wide -> {
+                    shown.snapTo(pulled(pull))
+                    dragging = false
+                    pull = 0f
+                    if (open) PaneChoice.set(true, SideKind.Queue)
+                    if (stillPlayer) shown.snapTo(0f) else shown.animateTo(0f, snapBackSpring(), initialVelocity = velocity)
+                }
+                stillPlayer -> {
+                    dragging = false
+                    pull = 0f
+                    if (open) sheet = PlayerSheet.UpNext
+                }
+                else -> {
+                    // Taken over where the finger left it, in the same frame.
+                    lift.snapTo(upCard(up))
+                    dragging = false
+                    pull = 0f
+                    if (open) {
+                        // The sheet comes up over the card, which rises to where the sheet ends;
+                        // once the sheet covers it, it goes.
+                        sheet = PlayerSheet.UpNext
+                        lift.animateTo(liftCap, flickSpring(), initialVelocity = -velocity)
+                        kotlinx.coroutines.delay(450)
+                        lift.snapTo(0f)
+                    } else lift.animateTo(0f, snapBackSpring(), initialVelocity = -velocity)
+                }
+            }
+        }
+    }
+    val letGo: (Float) -> Unit = lambda@{ velocity ->
+        if (pull < 0f && swipeUp.value) {
+            letGoUp(velocity)
+            return@lambda
+        }
         val from = pulled(pull)
         val down = with(density) { flickWay(from, velocity, tall) } > 0
         closer.launch {
@@ -768,7 +866,8 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
         Modifier
             .fillMaxSize()
             .onSizeChanged { tall = it.height.toFloat().coerceAtLeast(1f) }
-            .graphicsLayer { translationY = if (dragging) pulled(pull) else shown.value }
+            // Pulled up with Swipe up for Up next on, the player stays where it is (the card rises).
+            .graphicsLayer { translationY = if (dragging) (if (pull < 0f && swipeUp.value && !wideNowRef[0]) 0f else pulled(pull)) else shown.value }
             // Where the player's top is on the screen (for the video's room: measured, not
             // reckoned from the status bar, which a fold's right pane may not report).
             .onGloballyPositioned { playerTop[0] = it.positionInWindow().y }
@@ -791,9 +890,10 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                     horizontal = false,
                     // Caught on its way back: it goes on from where it is.
                     onStart = {
-                        pull = shown.value
+                        // A card going back down is caught where it is, as the player is.
+                        pull = if (lift.value > 0f && shown.value == 0f) -lift.value else shown.value
                         dragging = true
-                        closer.launch { shown.stop() }
+                        closer.launch { shown.stop(); lift.stop(); lift.snapTo(0f) }
                     },
                     onCancel = { letGo(0f) },
                     onEnd = letGo,
@@ -805,6 +905,9 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
         // cover's place; chosen in More.
         val choices by NeedleApp.instance.more.collectAsState()
         val bigLook = choices.bigLook.takeIf { it in BigLooks } ?: "cover"
+        // The pill's tools as chosen (Settings › Appearance › Player buttons, the core's
+        // `player_tools`), those that work for this song here: the rest are in More.
+        val pillShown = chosenPillTools(choices.playerTools).filter { toolHere(it, song, hasOther) }
         val optedOut by VideoUi.optedOut
         // The Video look: the picture in the cover's place (in every layout, the same room).
         val videoLook = videoPlays && optedOut != song.id
@@ -828,6 +931,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
             maxHeight < 540.dp -> PlayerLayout.Short
             else -> PlayerLayout.Tall
         }
+        androidx.compose.runtime.SideEffect { wideNowRef[0] = layout == PlayerLayout.Wide }
         val wideWidth = maxWidth
         val wideHeight = maxHeight
         // A phone turned on its side shows the video large: full screen, until it stands up
@@ -1050,11 +1154,11 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                             VersionSwitch(glassTint, Modifier.align(Alignment.BottomStart).offset(y = 2.dp), comesLate = pairLate)
                         }
                     }
-                    SongTitle(song, favorite.takeIf { !song.onComputer() && !notInLibrary }, toggleFavorite, size, { openArtistOf(song, open) }) { a -> openSongArtist(song, a, open) }
+                    SongTitle(song, favorite.takeIf { !song.onComputer() && !notInLibrary && choices.playerHeart }, toggleFavorite, size, { openArtistOf(song, open) }) { a -> openSongArtist(song, a, open) }
                 }
             }
             val head: @Composable () -> Unit = {
-                PlayerHead(song, favorite.takeIf { !song.onComputer() && !notInLibrary }, toggleFavorite)
+                PlayerHead(song, favorite.takeIf { !song.onComputer() && !notInLibrary && choices.playerHeart }, toggleFavorite)
             }
             val line: @Composable (Boolean, Modifier) -> Unit = { start, modifier ->
                 LyricLine(timedLines.orEmpty(), start, openLyrics, modifier)
@@ -1062,7 +1166,10 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
             val seek: @Composable () -> Unit = {
                 val shape = rememberShape(song)
                 // The quality badge between the times (Settings › Appearance › Player › Song format).
-                val badge = if (look.formatChip) song.qualityBadge() else null
+                // With the song's bitrate after it, when the core knows it ("AAC · 256 kbps"): read
+                // only when it changes, not at each tick of the position.
+                val kbps by remember(song.id) { derivedStateOf { playbackState.value?.takeIf { it.current?.id == song.id }?.bitrateKbps } }
+                val badge = if (look.formatChip) song.qualityBadge(kbps) else null
                 // The line of a stop or a failed switch floats in the empty band above the bar
                 // (the bar's own room): it takes no room, so nothing moves when it comes or goes.
                 // A lyric line stays where it is, above it.
@@ -1093,18 +1200,30 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
             }
             // On a wide screen, Lyrics and Up next show in the pane.
             val wideNow = layout == PlayerLayout.Wide
+            val lyricsOn = if (wideNow) paneShown && paneTab == SideKind.Lyrics else panel == Panel.Lyrics
+            val onLyrics: () -> Unit = { if (wideNow) showPane(SideKind.Lyrics) else panel = if (panel == Panel.Lyrics) Panel.Cover else Panel.Lyrics }
+            val onUpNext: () -> Unit = { if (wideNow) showPane(SideKind.Queue) else sheet = PlayerSheet.UpNext }
+            val loopOn = looping.isNotEmpty() || loopStart != null
             val pill: @Composable (Modifier) -> Unit = { modifier ->
+                // The chosen tools, in the chosen order; More always last (it has the others).
+                val tools = pillShown.map { name ->
+                    when (name) {
+                        "lyrics" -> PillTool(name, LyricsIcon, "Lyrics", lyricsOn, if (lyricsOn) "Showing" else "Hidden", onLyrics)
+                        "queue" -> PillTool(name, Icons.AutoMirrored.Rounded.QueueMusic, "Up next", if (wideNow) paneShown && paneTab == SideKind.Queue else sheet == PlayerSheet.UpNext, null, onUpNext)
+                        "speakers" -> PillTool(name, Icons.Rounded.Cast, "Play on", song.onComputer() || networkOutput, null) { Ui.sheet.value = Sheet.PlayOn }
+                        "sleep" -> PillTool(name, if (sleeping != null) Icons.Rounded.Bedtime else Icons.Outlined.Bedtime, "Sleep timer", sleeping != null, if (sleeping != null) "On" else "Off", openSleep)
+                        "speed" -> PillTool(name, Icons.Rounded.Speed, "Speed and pitch", false, null) { Ui.sheet.value = Sheet.SpeedPitch }
+                        "sound" -> PillTool(name, Icons.Rounded.Equalizer, "Equalizer", false, null) { open(Route.SettingsPage(SettingsSection.Sound)) }
+                        "loop" -> PillTool(name, Icons.Rounded.SyncAlt, "A-B loop", loopOn, loopText, onLoop)
+                        "video" -> PillTool(name, if (song.isVideo) Icons.Rounded.MusicNote else Icons.Rounded.Movie, if (song.isVideo) "Switch to the song" else "Switch to the video", song.isVideo, null) { core.switchVersion() }
+                        else -> PillTool(name, Icons.Rounded.AvTimer, "Time the lyrics", false, null) { open(Route.Timing(song.id)) }
+                    }
+                }
                 ToolsPill(
-                    lyrics = if (wideNow) paneShown && paneTab == SideKind.Lyrics else panel == Panel.Lyrics,
-                    upNext = if (wideNow) paneShown && paneTab == SideKind.Queue else sheet == PlayerSheet.UpNext,
-                    playOn = song.onComputer() || networkOutput,
-                    sleep = sleeping != null,
-                    more = sheet == PlayerSheet.More || looping.isNotEmpty() || loopStart != null,
+                    tools = tools,
+                    // A loop that runs lights More while the loop is in it.
+                    more = sheet == PlayerSheet.More || ("loop" !in pillShown && loopOn),
                     cover = glassTint,
-                    onLyrics = { if (wideNow) showPane(SideKind.Lyrics) else panel = if (panel == Panel.Lyrics) Panel.Cover else Panel.Lyrics },
-                    onUpNext = { if (wideNow) showPane(SideKind.Queue) else sheet = PlayerSheet.UpNext },
-                    onPlayOn = { Ui.sheet.value = Sheet.PlayOn },
-                    onSleep = openSleep,
                     onMore = { sheet = PlayerSheet.More },
                     modifier = modifier,
                 )
@@ -1409,8 +1528,13 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                         // The pill of tools is on every layout but a wide one side by side; on a
                         // wide one Up next is the pane, which has no Add songs.
                         tools = layout != PlayerLayout.Wide || tallArea,
+                        // What the pill shows here (More has the rest); none where there is no pill.
+                        pill = if (layout != PlayerLayout.Wide || tallArea) pillShown.toSet() else emptySet(),
+                        lyricsOn = lyricsOn,
                         // A wide window (not a phone on its side): two short columns.
                         twoColumns = wideWidth >= 600.dp && wideHeight >= 480.dp,
+                        onLyrics = onLyrics,
+                        onUpNext = onUpNext,
                         onSleep = openSleep,
                         onLoop = onLoop,
                         onFull = { Ui.fullVisualizer.value = true },
@@ -1425,6 +1549,39 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                         onDismiss = { sheet = null },
                     )
                     null -> {}
+                }
+            }
+            // Swipe up for Up next: the card that rises with the finger, over everything in the
+            // player, as tall as the Up next sheet (its top as the sheet's: the handle, the title).
+            // Only drawn while it is up; it takes no touches and TalkBack does not read it.
+            if (swipeUpChosen && !fixed && !stillPlayer) {
+                val insets = androidx.compose.foundation.layout.WindowInsets.safeDrawing
+                val foot = insets.getBottom(density).toFloat()
+                val handle = with(density) { 48.dp.toPx() }
+                val cap = ((constraints.maxHeight - insets.getTop(density) - with(density) { 8.dp.toPx() } - handle - foot) * 0.85f + handle + foot).coerceAtLeast(1f)
+                androidx.compose.runtime.SideEffect { liftCap = cap }
+                val cardShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+                Column(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .widthIn(max = 640.dp)
+                        .fillMaxWidth()
+                        .height(with(density) { cap.toDp() })
+                        .graphicsLayer {
+                            val up = if (cardFollows()) upCard(-pull) else lift.value
+                            translationY = cap - up
+                            alpha = if (up > 0.5f) 1f else 0f
+                        }
+                        .clip(cardShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.97f))
+                        .clearAndSetSemantics {},
+                ) {
+                    // The sheet's handle (32 x 4, 22 dp above and below), drawn: Material's is experimental.
+                    Box(Modifier.fillMaxWidth().padding(vertical = 22.dp), contentAlignment = Alignment.Center) {
+                        Box(Modifier.size(width = 32.dp, height = 4.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)))
+                    }
+                    Text("Up next", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Color.White, modifier = Modifier.padding(start = 24.dp))
+                    Text(if (upNextCount == 1) "1 song" else "$upNextCount songs", style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.66f), modifier = Modifier.padding(start = 24.dp, top = 2.dp))
                 }
             }
         }
@@ -1882,22 +2039,30 @@ private fun GlassRound(icon: ImageVector, label: String, cover: Color, on: Boole
     }
 }
 
+/** One tool in the pill: its name (the core's), icon, words for TalkBack, whether it is on, and its tap. */
+private class PillTool(val name: String, val icon: ImageVector, val label: String, val on: Boolean, val state: String?, val onClick: () -> Unit)
+
 /**
- * The tools: one glass pill in the dock's shape, five icons and no names (Lyrics, Up next, Play
- * on, Sleep timer, More). One that is on, or open, is in the accent.
+ * Whether the pill's tool `name` works for this song here (one that does not is left out of
+ * the pill and of More): the speed, the equalizer, and timing the lyrics are the phone's own
+ * (not for a song playing on the computer); Song | Video only for an item that has both.
+ */
+private fun toolHere(name: String, song: Song, hasOther: Boolean): Boolean = when (name) {
+    "speed", "sound", "timing" -> !song.onComputer()
+    "video" -> hasOther && fyi.nnx.needle.video.VideoClock.offered()
+    else -> true
+}
+
+/**
+ * The tools: one glass pill in the dock's shape, icons and no names: the chosen tools in the
+ * chosen order (Settings › Appearance › Player buttons; out of the box Lyrics, Up next, Play on,
+ * Sleep timer), then More, always last. One that is on, or open, is in the accent.
  */
 @Composable
 private fun ToolsPill(
-    lyrics: Boolean,
-    upNext: Boolean,
-    playOn: Boolean,
-    sleep: Boolean,
+    tools: List<PillTool>,
     more: Boolean,
     cover: Color,
-    onLyrics: () -> Unit,
-    onUpNext: () -> Unit,
-    onPlayOn: () -> Unit,
-    onSleep: () -> Unit,
     onMore: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1910,10 +2075,7 @@ private fun ToolsPill(
             .glass(shape, cover = cover, shadow = 14.dp, solid = PlayerGlassSolid, fill = PlayerGlassFill),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        PillCell(LyricsIcon, "Lyrics", lyrics, if (lyrics) "Showing" else "Hidden", onLyrics)
-        PillCell(Icons.AutoMirrored.Rounded.QueueMusic, "Up next", upNext, null, onUpNext)
-        PillCell(Icons.Rounded.Cast, "Play on", playOn, null, onPlayOn)
-        PillCell(if (sleep) Icons.Rounded.Bedtime else Icons.Outlined.Bedtime, "Sleep timer", sleep, if (sleep) "On" else "Off", onSleep)
+        tools.forEach { t -> androidx.compose.runtime.key(t.name) { PillCell(t.icon, t.label, t.on, t.state, t.onClick) } }
         PillCell(Icons.Rounded.MoreHoriz, "More", more, null, onMore)
     }
 }
@@ -2117,11 +2279,13 @@ private fun speakerInUse(song: Song, network: Boolean): String {
  * More (the pill's last icon, and the menu at the top), a glass sheet in one short page:
  * - the song: its cover, its name, and its stars under it;
  * - four pills, two by two: Playlist, Radio, the album's name, the artist's name;
- * - the player: the look (Cover, Record, Lyrics, Visualizer) as one row of choices, the A-B loop,
- *   Speed and pitch, Full screen; and where the layout has no pill of tools (`tools` off), the
- *   Sleep timer and Play on too (Add songs is in Up next, on the phone's sheet and in the pane);
+ * - the player: the look (Cover, Record, Lyrics, Visualizer) as one row of choices, Full screen,
+ *   and each of the pill's tools that is not in the pill here (`pill`; out of the box Song |
+ *   Video, the A-B loop, Speed and pitch, the Equalizer): where the layout has no pill of tools
+ *   (`tools` off) the Sleep timer and Play on too, but not Lyrics and Up next (round buttons at
+ *   the top there; Add songs is in Up next, on the phone's sheet and in the pane);
  * - under a thin line, the rare ones: Edit tags (or for a server's song, Keep on this phone and
- *   Save to my music), Time the lyrics, and the commands of plugins.
+ *   Save to my music), Time the lyrics (when not in the pill), and the commands of plugins.
  * A song playing on the computer: its cover and name only, then the player's rows.
  * On a wide window (`twoColumns`): two short columns, at most 720 dp across in all: the song at
  * the left, the player at the right.
@@ -2139,7 +2303,11 @@ private fun PlayerMoreSheet(
     loopText: String,
     speaker: String,
     tools: Boolean,
+    pill: Set<String>,
+    lyricsOn: Boolean,
     twoColumns: Boolean,
+    onLyrics: () -> Unit,
+    onUpNext: () -> Unit,
     onSleep: () -> Unit,
     onLoop: () -> Unit,
     onFull: () -> Unit,
@@ -2239,7 +2407,7 @@ private fun PlayerMoreSheet(
             SongFileRows(song, { then, work -> act(then, work) }) { icon, label, click -> MoreRow({ Icon(icon, contentDescription = null) }, label, onClick = click) }
             // Every song (a server's, a source's, Apple Music's, in the library or not: A8): the
             // core saves to whose lyrics show (`Lyrics.belongs_to`).
-            MoreRow({ Icon(LyricsIcon, contentDescription = null) }, "Time the lyrics", rest = restNote(Tool.TimingEditor)) { act { open(Route.Timing(song.id)) } }
+            if ("timing" !in pill) MoreRow({ Icon(LyricsIcon, contentDescription = null) }, "Time the lyrics", rest = restNote(Tool.TimingEditor)) { act { open(Route.Timing(song.id)) } }
             // A video's own page on its source.
             if (video) song.source?.let { s -> openIn(s.name, song.webUrl) }?.let { (label, url) ->
                 MoreRow({ Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null) }, label) { act { openInBrowser(url) } }
@@ -2259,21 +2427,23 @@ private fun PlayerMoreSheet(
         // While a video plays its picture is a look of its own, first.
         val looks = if (videoOffered) listOf("video") + BigLooks else BigLooks
         Segments(looks.map { lookName(it) }, looks.indexOf(bigLook), 40.dp, Modifier.padding(top = 6.dp, bottom = 4.dp)) { onLook(looks[it]) }
+        // Nothing is lost: the tools not in the pill (all of them where there is no pill) have
+        // their rows here. Where there is no pill, Lyrics and Up next are round buttons at the top.
+        if (tools && "lyrics" !in pill) MoreRow({ Icon(LyricsIcon, contentDescription = null) }, "Lyrics", if (lyricsOn) "Showing" else null) { act(work = onLyrics) }
+        if (tools && "queue" !in pill) MoreRow({ Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = null) }, "Up next") { act(then = true, work = onUpNext) }
         // Song | Video, as a row too.
-        if (other != null && fyi.nnx.needle.video.VideoClock.offered()) {
+        if (other != null && fyi.nnx.needle.video.VideoClock.offered() && "video" !in pill) {
             MoreRow({ Icon(if (other.isVideo) Icons.Rounded.Movie else Icons.Rounded.MusicNote, contentDescription = null) }, if (other.isVideo) "Switch to the video" else "Switch to the song") { act { core.switchVersion() } }
         }
-        MoreRow({ Text("A-B", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }, "A-B loop", loopText, rest = restNote(Tool.AbLoop)) { act(work = onLoop) }
-        if (mine) MoreRow({ Icon(Icons.Rounded.Speed, contentDescription = null) }, "Speed and pitch", speed, rest = restNote(Tool.Speed)) { act(then = true) { Ui.sheet.value = Sheet.SpeedPitch } }
+        if ("loop" !in pill) MoreRow({ Text("A-B", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false) }, "A-B loop", loopText, rest = restNote(Tool.AbLoop)) { act(work = onLoop) }
+        if (mine && "speed" !in pill) MoreRow({ Icon(Icons.Rounded.Speed, contentDescription = null) }, "Speed and pitch", speed, rest = restNote(Tool.Speed)) { act(then = true) { Ui.sheet.value = Sheet.SpeedPitch } }
+        if (mine && "sound" !in pill) MoreRow({ Icon(Icons.Rounded.Equalizer, contentDescription = null) }, "Equalizer", rest = restNote(Tool.Eq)) { act { open(Route.SettingsPage(SettingsSection.Sound)) } }
         MoreRow({ Icon(Icons.Rounded.Fullscreen, contentDescription = null) }, "Full screen") { act(work = onFull) }
         // DESIGN part 19: the video's quality, only while its picture shows and it offers two
         // heights or more (a TV plays a video as its sound: no row there).
         if (videoOffered) VideoQualityRows { act(work = it) }
-        // Nothing is lost: where the pill of tools is not on the screen, its rows stay here.
-        if (!tools) {
-            MoreRow({ Icon(Icons.Rounded.Bedtime, contentDescription = null) }, "Sleep timer", sleepText) { act(then = true, work = onSleep) }
-            MoreRow({ Icon(Icons.Rounded.Cast, contentDescription = null) }, "Play on", speaker, rest = restNote(Tool.Speakers)) { act(then = true, work = onPlayOn) }
-        }
+        if ("sleep" !in pill) MoreRow({ Icon(Icons.Rounded.Bedtime, contentDescription = null) }, "Sleep timer", sleepText) { act(then = true, work = onSleep) }
+        if ("speakers" !in pill) MoreRow({ Icon(Icons.Rounded.Cast, contentDescription = null) }, "Play on", speaker, rest = restNote(Tool.Speakers)) { act(then = true, work = onPlayOn) }
     }
     GlassSheet(onDismissRequest = onDismiss, sheetState = state, art = song.shownCover, maxWidth = if (twoColumns) 720.dp else androidx.compose.material3.BottomSheetDefaults.SheetMaxWidth) {
         // Scrolled where it is taller than the screen (a phone on its side, a TV, large text).

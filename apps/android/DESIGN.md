@@ -107,9 +107,12 @@ The big player (`FullPlayer` in Player.kt) on a phone, a tablet, and an open fol
   on the picture. The Visualizer look adds Full screen beside More.
 - **Under the cover, in order:** the title (bold, 30 sp; a long one ends with …, it never slides
   and never loses its first letters) with the artist under it and the heart in the accent at its
-  right; the lyric line (bold, centred, as the mini player's; a tap opens
+  right (it can be hidden: Settings › Appearance › Player › Player buttons, the core's
+  `player_heart`); the lyric line (bold, centred, as the mini player's; a tap opens
   the lyrics; none for a song without timed lyrics, and the parts close up); the seek bar in the
-  chosen style, what has played in the accent, the times under it and the format between them;
+  chosen style, what has played in the accent, the times under it and the format between them
+  (with the bitrate after it when the core knows it, "AAC · 256 kbps"; on one line: where both
+  do not fit, the bitrate goes and the format stays whole);
   the main buttons in the chosen order, plain icons with no circles, Shuffle and Repeat in the
   accent with a small dot while on, Play in the style chosen in Settings › Appearance › Player ›
   Buttons; the tools.
@@ -122,16 +125,22 @@ The big player (`FullPlayer` in Player.kt) on a phone, a tablet, and an open fol
   glass pill 68 high; Play in it a small pill of 68 x 54 in the accent, no shadow). An older
   Round, Minimal, or Expressive is Accent. The press, the Play/Pause change, the focus ring
   (in the button's shape), and TalkBack's names are the same in each.
-- **The tools:** one glass pill in the dock's shape, five icons, no names: Lyrics, Up next, Play
-  on, Sleep timer, More. One that is on or open is in the accent.
+- **The tools:** one glass pill in the dock's shape, icons, no names: the chosen tools in the
+  chosen order (Settings › Appearance › Player › Player buttons, the core's `player_tools`, the
+  same on every app; at most 4 from Lyrics, Up next, Play on, Sleep timer, Speed and pitch,
+  Equalizer, A-B loop, Song | Video, Time the lyrics; out of the box the first four), then More,
+  always last. A tool that does not work for the song here is left out (Song | Video only for an
+  item that has both; the phone's own tools not for a song playing on the computer). One that is
+  on or open is in the accent.
 - **More** (a glass sheet, one short page that fits a phone with no scroll): the song (its cover,
   its name, its stars under it); four pills two by two on a faint flat fill (Playlist, Radio, the
   album's name, the artist's name; a screen reader says the whole job); the look (Cover, Record,
-  Lyrics, Visualizer) as one row of choices, the A-B loop, Speed and pitch (the speed at the
-  right), Full screen; under a thin line the rare ones, each only where it applies: Edit tags (or
-  Keep on this phone and Save to my music), Time the lyrics, the plugins' commands. Sleep timer
-  and Play on are in the pill of tools; where the layout has no pill (a wide one side by side),
-  they stay in More, after Full screen. Add songs is in Up next (the phone's sheet, the wide
+  Lyrics, Visualizer) as one row of choices, then each tool not in the pill (out of the box Song |
+  Video, the A-B loop, Speed and pitch with the speed at the right, the Equalizer), Full screen,
+  and the Sleep timer and Play on when not in the pill; under a thin line the rare ones, each
+  only where it applies: Edit tags (or Keep on this phone and Save to my music), Time the lyrics
+  (when not in the pill), the plugins' commands. Where the layout has no pill (a wide one side by
+  side), every tool but Lyrics and Up next (round buttons at the top there) is in More. Add songs is in Up next (the phone's sheet, the wide
   player's pane), not in More. Play next, Add to queue, and Select stay in the menu of a song in
   a list only. A song playing on the computer: its cover and name, then the player's rows. On a
   wide window (600 dp and over, not a phone on its side) More is two short columns, at most
@@ -360,7 +369,13 @@ The big player (`FullPlayer` in Player.kt) on a phone, a tablet, and an open fol
   Motion.kt): let go past a quarter of the way, or thrown faster than 900 dp a second, the thing
   goes on at the finger's speed on a spring with no bounce; otherwise it springs back. A skipped
   song's cover leaves the way it was thrown and the new one comes in from the other side; at the
-  end of the list it springs back. Pulled up, the player stretches like a rubber band.
+  end of the list it springs back. Pulled up, the player stays and an Up next card (the sheet's
+  top: its handle, "Up next", the count) rises under the finger from its foot, the same way:
+  let go past a quarter of its height or thrown up, the Up next sheet opens over it; otherwise
+  it goes back down. A wide player (Up next is its pane) stretches like a rubber band and turns
+  its pane to Up next. Reduce motion: nothing follows; the sheet opens when the swipe ends.
+  Settings › Appearance › Player › Swipe up for Up next (on; kept on the phone) turns it off,
+  and the player stretches as before.
 - Back: the back swipe shows the page behind as the page slides off to the right, under the
   thumb (no easing while it is held), and goes there on release (predictive back); let go early,
   the page slides back.

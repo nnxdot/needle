@@ -103,29 +103,48 @@ class NeedleApp : Application() {
     /** The app's own look and behaviour (Settings › Appearance). */
     val app: StateFlow<AppSettings> = _app
 
+    // A stand-in, shown only until the saved choices are read (onCreate). It is never saved:
+    // a LibraryChoices made from nothing has an empty pill (`player_tools`), so saving it would
+    // empty the pill on every app (see updateMore).
     private val _more = MutableStateFlow(
         fyi.nnx.needle.core.LibraryChoices(
             displayFont = "poster", textFont = "system",
             playerButtons = listOf("shuffle", "previous", "play", "next", "repeat", "favorite", "lyrics", "queue", "speakers"),
             artistOrder = "name", albumArtistsOnly = false, artistPictures = true, smartMix = true,
+            playerTools = listOf("lyrics", "queue", "speakers", "sleep"), playerHeart = true,
         ),
     )
+    /** The saved choices have been read into [more]: only then is it the base of a change saved. */
+    @Volatile private var moreRead = false
     /**
      * Needle 2.0's library choices, kept with the computer's settings (the same names on every
-     * system): the fonts, the player's buttons, the artists' order, Artist pictures, Smart mixes.
+     * system): the fonts, the player's buttons, the pill's tools and the heart, the artists'
+     * order, Artist pictures, Smart mixes.
      */
     val more: StateFlow<fyi.nnx.needle.core.LibraryChoices> = _more
 
     fun updateMore(change: (fyi.nnx.needle.core.LibraryChoices) -> fyi.nnx.needle.core.LibraryChoices) {
+        val overSaved = moreRead
         val before = _more.value
         val next = change(before)
         _more.value = next
         scope.launch(saves) {
-            runCatching { core.setLibraryChoices(next) }
+            // Always over the saved choices, never over the stand-in: a change made before they
+            // were read is made again over them once they are (and kept unsaved if they cannot be).
+            val (base, saving) = if (overSaved) before to next else {
+                if (!moreRead) {
+                    val saved = runCatching { core.libraryChoices() }.getOrNull() ?: return@launch
+                    _more.value = saved
+                    moreRead = true
+                }
+                val read = _more.value
+                read to change(read).also { _more.value = it }
+            }
+            runCatching { core.setLibraryChoices(saving) }
             // A new rule for albums moves songs between albums, and the artists the core leaves
             // out change: the lists are read again, once the choice is saved.
-            if (next.albumGrouping != before.albumGrouping || next.compilationsVarious != before.compilationsVarious ||
-                next.hideCompilationArtists != before.hideCompilationArtists
+            if (saving.albumGrouping != base.albumGrouping || saving.compilationsVarious != base.compilationsVarious ||
+                saving.hideCompilationArtists != base.hideCompilationArtists
             ) libraryChanged()
         }
     }
@@ -171,7 +190,7 @@ class NeedleApp : Application() {
         NativeBridge.initAndroid(this)
         core = Needle.newQuiet(File(filesDir, "needle").absolutePath)
         _app.value = core.appSettings()
-        runCatching { core.libraryChoices() }.getOrNull()?.let { _more.value = it }
+        runCatching { core.libraryChoices() }.getOrNull()?.let { _more.value = it; moreRead = true }
         // The title font chosen before 2.0 (the app's own setting) moves to the library's
         // choices once; the app's is left empty after.
         _app.value.titleFont.takeIf { it.isNotEmpty() }?.let { old ->
