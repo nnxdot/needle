@@ -8,6 +8,8 @@ import SwiftUI
 /// of tools. On an iPad the layout comes from the shape of the player's area (the window less
 /// the side pane): taller than wide, the phone's layout; wider, side by side.
 struct NowPlayingView: View {
+    /// Where Swipe up for Up next is kept (this device only).
+    static let swipeUpKey = "player-swipe-up-queue"
     @Environment(Store.self) private var store
     @Environment(WindowState.self) private var window
     @Environment(\.dismiss) private var dismiss
@@ -31,6 +33,11 @@ struct NowPlayingView: View {
     @State private var swipe: CGFloat = 0
     /// The pull on the cover goes sideways (true) or not (false), from its start; nil between.
     @State private var swipeSideways: Bool?
+    /// Settings › Appearance › The player › Swipe up for Up next (2.1.0, on at first; kept on
+    /// this device, as Apple Music's own gesture).
+    @AppStorage(NowPlayingView.swipeUpKey) private var swipeUpQueue = true
+    /// How far a swipe up has lifted the player (negative), before it opens Up next.
+    @State private var lift: CGFloat = 0
     /// Counts the covers thrown, so only the last throw brings the next cover in.
     @State private var coverThrows = 0
     /// The player's size: how far a thrown cover goes, and how far a pull closes.
@@ -152,6 +159,8 @@ struct NowPlayingView: View {
                     }
                 }
                 .padding(.trailing, paneOpen ? 12 : 0)
+                // A swipe up on the cover lifts the player with the finger, then Up next opens.
+                .offset(y: lift)
                 .animation(Motion.fade(.easeInOut(duration: 0.3)), value: beside)
                 // Song ↔ Video: the cover and the picture change places with one fade (0.25 s;
                 // none with Reduce motion), never a black flash.
@@ -381,7 +390,7 @@ struct NowPlayingView: View {
                     } else if immersive {
                         Color.clear
                             .contentShape(.rect)
-                            .gesture(store.app.swipeCover ? skipDrag : nil)
+                            .gesture(coverDrags ? skipDrag : nil)
                     } else if look == "video" {
                         // The whole frame in the left column, under the top buttons' row: edge to
                         // edge only where the immersive cover is and the frame is as wide as the
@@ -389,7 +398,7 @@ struct NowPlayingView: View {
                         VideoStage(song: song, seed: seed, lift: store.app.immersiveCover ? safeTop + 50 : nil)
                             .padding(.top, 50)
                             .contentShape(.rect)
-                            .gesture(store.app.swipeCover ? skipDrag : nil)
+                            .gesture(coverDrags ? skipDrag : nil)
                     } else {
                         let side = max(120, min(tall * 0.62, area.width * 0.46, area.height - 40))
                         besideLook(song, seed: seed, side: side)
@@ -437,12 +446,12 @@ struct NowPlayingView: View {
         case "record":
             RecordDisc(side: side, spinning: store.playback?.playing == true && !reduceMotion) { Artwork(path: song?.cover, seed: seed, size: 700) }
                 .offset(x: swipe)
-                .gesture(store.app.swipeCover ? skipDrag : nil)
+                .gesture(coverDrags ? skipDrag : nil)
         case "visualizer":
             VisualizerBars().frame(width: side, height: side * 0.7)
                 .contentShape(.rect)
                 .offset(x: swipe)
-                .gesture(store.app.swipeCover ? skipDrag : nil)
+                .gesture(coverDrags ? skipDrag : nil)
         default:
             cover(song, seed: seed).frame(width: side, height: side)
         }
@@ -455,7 +464,7 @@ struct NowPlayingView: View {
         if immersive {
             Color.clear
                 .contentShape(.rect)
-                .gesture(store.app.swipeCover ? skipDrag : nil)
+                .gesture(coverDrags ? skipDrag : nil)
                 .accessibilityHidden(true)
         } else if look == "video" && wholePlayerVideo {
             // P7: the picture is drawn behind the whole player; here only the room to tap (the
@@ -463,7 +472,7 @@ struct NowPlayingView: View {
             Color.clear
                 .contentShape(.rect)
                 .onTapGesture { VideoShow.shared.toggleWhole(reduce: reduceMotion) }
-                .gesture(store.app.swipeCover ? skipDrag : nil)
+                .gesture(coverDrags ? skipDrag : nil)
                 .accessibilityHidden(true)
         } else if look == "video" {
             // The whole frame: edge to edge from the screen's top where the immersive cover is
@@ -474,7 +483,7 @@ struct NowPlayingView: View {
                 .padding(.bottom, Self.chipRoom)
                 .contentShape(.rect)
                 .offset(x: swipe)
-                .gesture(store.app.swipeCover ? skipDrag : nil)
+                .gesture(coverDrags ? skipDrag : nil)
         } else {
             GeometryReader { g in
                 // Sized from the room the area leaves, never a fixed size: as large as fits.
@@ -484,12 +493,12 @@ struct NowPlayingView: View {
                     case "record":
                         RecordDisc(side: side, spinning: store.playback?.playing == true && !reduceMotion) { Artwork(path: song?.cover, seed: seed, size: 700) }
                             .offset(x: swipe)
-                            .gesture(store.app.swipeCover ? skipDrag : nil)
+                            .gesture(coverDrags ? skipDrag : nil)
                     case "visualizer":
                         VisualizerBars().frame(width: side, height: side * 0.7)
                             .contentShape(.rect)
                             .offset(x: swipe)
-                            .gesture(store.app.swipeCover ? skipDrag : nil)
+                            .gesture(coverDrags ? skipDrag : nil)
                     default:
                         cover(song, seed: seed).frame(width: side, height: side)
                     }
@@ -695,7 +704,7 @@ struct NowPlayingView: View {
             .scaleEffect(playing || round || reduceMotion ? 1 : 0.9)
             .offset(x: swipe)
             .animation(reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.8), value: playing)
-            .gesture(store.app.swipeCover ? skipDrag : nil)
+            .gesture(coverDrags ? skipDrag : nil)
             .accessibilityHidden(true)
     }
 
@@ -792,19 +801,34 @@ struct NowPlayingView: View {
             }
     }
 
+    /// The cover takes a drag: sideways to skip, up for Up next (each with its switch).
+    private var coverDrags: Bool { store.app.swipeCover || swipeUpQueue }
+
     /// Sideways on the cover: it follows the finger, and a long enough pull or a flick plays the
-    /// next or the last song.
+    /// next or the last song. Up (Swipe up for Up next): the player lifts a little with the
+    /// finger, and a long enough pull or a flick up opens Up next (the pane beside the player in
+    /// a wide window); else it settles back. Down is left alone: the player's own pull closes it.
     private var skipDrag: some Gesture {
         DragGesture(minimumDistance: 20, coordinateSpace: .global)
             .onChanged { g in
                 if swipeSideways == nil { swipeSideways = abs(g.translation.width) > abs(g.translation.height) }
-                guard swipeSideways == true else { return }
+                if swipeSideways == false {
+                    guard swipeUpQueue, !Motion.reduced else { return }
+                    let up = min(0, g.translation.height)
+                    lift = Motion.rubberBand(up, limit: 70)
+                    return
+                }
+                guard store.app.swipeCover else { return }
                 swipe = g.translation.width
             }
             .onEnded { g in
                 let wasSideways = swipeSideways == true
                 swipeSideways = nil
-                guard wasSideways else { return }
+                guard wasSideways else {
+                    swipedUp(g)
+                    return
+                }
+                guard store.app.swipeCover else { return }
                 let pulled = g.translation.width, speed = g.velocity.width
                 // As on every system: over 28% of the cover's width, or a flick of 800 points a
                 // second, unless the finger flicks back the other way.
@@ -817,6 +841,23 @@ struct NowPlayingView: View {
                     withAnimation(Motion.thrown(speed, over: -swipe, duration: 0.4, bounce: 0.1)) { swipe = 0 }
                 }
             }
+    }
+
+    /// A vertical drag on the cover ended: Up next opens after a pull up of 70 points or a flick
+    /// up (unless the finger flicked back down); else the player settles back.
+    private func swipedUp(_ g: DragGesture.Value) {
+        let pulled = g.translation.height, speed = g.velocity.height
+        let opens = swipeUpQueue && ((pulled < -70 && speed < 500) || speed < -700)
+        if opens {
+            if wide {
+                withMotion(.smooth(duration: 0.3)) { side = "queue" }
+            } else {
+                showQueue = true
+            }
+        }
+        if lift != 0 {
+            withAnimation(Motion.thrown(speed, over: -lift, duration: 0.35)) { lift = 0 }
+        }
     }
 
     /// The cover leaves the way it was thrown; then the song changes and the next cover comes in

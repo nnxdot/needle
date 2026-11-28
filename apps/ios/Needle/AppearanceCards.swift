@@ -117,6 +117,10 @@ struct AppearanceView: View {
                 }
                 toggle("Volume slider", "Under the controls.", "speaker.wave.2.fill", .gray, \.volumeSlider)
                 toggle("Swipe the cover to skip", "Next or last song.", "hand.draw.fill", .gray, \.swipeCover)
+                // Kept on this device (2.1.0), as Video glow.
+                Toggle(isOn: $swipeUpQueue) {
+                    SettingLabel(title: "Swipe up for Up next", detail: "On the cover, as down closes the player.", icon: "hand.point.up.left.fill", tint: .gray)
+                }
                 toggle("Open the player on play", "When you choose a song.", "arrow.up.forward.app.fill", .gray, \.openPlayerOnPlay)
                 // One row, with when under it while on (issue 11 of 2.1.0, as on Android). The two
                 // saved switches stay: "While the player shows" is the player's, "Only with
@@ -204,6 +208,7 @@ struct AppearanceView: View {
     }
 
     @AppStorage(VideoShow.glowKey) private var videoGlow = true
+    @AppStorage(NowPlayingView.swipeUpKey) private var swipeUpQueue = true
 
     private func toggle(_ title: String, _ detail: String, _ icon: String, _ tint: Color, _ key: WritableKeyPath<AppSettings, Bool>) -> some View {
         // Animated, so a row that shows under a switch (On mobile data, Softness) grows in.
