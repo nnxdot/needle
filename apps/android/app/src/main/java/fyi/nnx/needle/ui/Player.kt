@@ -378,15 +378,30 @@ private fun MiniPlayerBody(playing: Boolean, song: Song, onOpen: () -> Unit, col
                 // Close under the song, and clear of the progress wave at the foot.
                 if (under) AtLyrics { at -> MiniLyrics(lines, at, big = false, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)) }
             }
-            // Progress along the foot: a wave while it plays, flat while it rests (Android 16).
-            val line = MaterialTheme.colorScheme.primary
-            val track = androidx.compose.material3.LocalContentColor.current.copy(alpha = 0.15f)
-            val at = Modifier.align(Alignment.BottomCenter).padding(horizontal = 14.dp).height(6.dp)
-            AtPosition { position ->
-                val progress = if (song.duration > 0) (position / song.duration).toFloat().coerceIn(0f, 1f) else 0f
-                ProgressLine(progress, playing, line, track, at, big = false)
-            }
+            // Progress along the foot, in the seek bar's style (Settings › Appearance › Seek bar),
+            // low: a wave while it plays and flat while it rests, a line, a thick line, or the
+            // song's shape. The same on the dock's glass and on Material's solid foot.
+            MiniProgress(song, playing, Modifier.align(Alignment.BottomCenter).padding(horizontal = 14.dp).height(6.dp))
         }
+    }
+}
+
+/**
+ * The mini player's progress: its own part, so the song's shape coming in (Shape style) and the
+ * position moving redraw only this, not the bar. Played in the bar's accent (the song's with "Mini
+ * player in the song's color"); the rest a faint line of the bar's text colour, so it shows on a
+ * dark or light foot, glass or solid.
+ */
+@Composable
+private fun MiniProgress(song: Song, playing: Boolean, modifier: Modifier) {
+    val style = seekStyle()
+    val line = MaterialTheme.colorScheme.primary
+    // The shape's thin bars want a little more of the faint colour than a whole line does.
+    val track = androidx.compose.material3.LocalContentColor.current.copy(alpha = if (style == SeekStyle.Shape) 0.24f else 0.15f)
+    val shape = rememberShape(song)
+    AtPosition { position ->
+        val progress = if (song.duration > 0) (position / song.duration).toFloat().coerceIn(0f, 1f) else 0f
+        ProgressLine(progress, playing, line, track, modifier, big = false, style = style, heights = shape.heights, known = shape.known, loading = shape.loading)
     }
 }
 

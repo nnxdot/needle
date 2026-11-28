@@ -66,8 +66,8 @@ fun ProgressLine(
 ) {
     val moving = playing && !reduceMotion()
     when (style) {
-        // The mini player is too small for the shape: a fine line there.
-        SeekStyle.Shape -> if (big) Shape(progress, heights, color, track, modifier, known, loading) else Bar(progress, 3.dp, color, track, modifier)
+        // The mini player's is the same shape, low (its foot's 6 dp, the bars' round ends inside).
+        SeekStyle.Shape -> if (big) Shape(progress, heights, color, track, modifier, known, loading) else Shape(progress, heights, color, track, modifier, known, loading, shapeHeight = 6.dp)
         SeekStyle.Wave -> {
             val wave by animateFloatAsState(if (moving) 1f else 0f, tween(400), label = "wave")
             LinearWavyProgressIndicator(
@@ -102,7 +102,7 @@ fun ProgressLine(
  * never another style (PORT-1123 A9).
  */
 @Composable
-fun Shape(progress: Float, heights: List<Float>, color: Color, track: Color, modifier: Modifier = Modifier, known: Int = heights.size, loading: Boolean = false) {
+fun Shape(progress: Float, heights: List<Float>, color: Color, track: Color, modifier: Modifier = Modifier, known: Int = heights.size, loading: Boolean = false, shapeHeight: Dp = 36.dp) {
     val bars = heights.ifEmpty { QuietShape }
     val count = bars.size
     val knownBars = if (heights.isEmpty()) 0 else known.coerceIn(0, count)
@@ -133,12 +133,16 @@ fun Shape(progress: Float, heights: List<Float>, color: Color, track: Color, mod
             if (!waveOn && !fading && moves.rises.isEmpty()) break
         }
     }
-    androidx.compose.foundation.Canvas(modifier.fillMaxWidth().height(36.dp)) {
+    // A low one (the mini player's) keeps its bars' round ends inside its height.
+    val low = shapeHeight < 20.dp
+    androidx.compose.foundation.Canvas(modifier.fillMaxWidth().height(shapeHeight)) {
         val now = frame.longValue.takeIf { it > 0L } ?: nowMs()
         val step = size.width / count
-        val bar = (step * 0.62f).coerceAtLeast(1f)
+        val bar = (step * 0.62f).coerceAtLeast(1f).let { if (low) it.coerceAtMost(size.height / 2f) else it }
         val played = progress.coerceIn(0f, 1f) * size.width
-        val dot = 0.12f * size.height
+        // The bars' height, less their round ends where those must stay inside.
+        val room = if (low) (size.height - bar).coerceAtLeast(0f) else size.height
+        val dot = 0.12f * room
         // The wave's head, in bars: from 4 before the known end to past the bar's end, at a steady
         // 46 bars a second (the demo), again and again; its strength fades out when it ends.
         val waveStrength = when {
@@ -153,7 +157,7 @@ fun Shape(progress: Float, heights: List<Float>, color: Color, track: Color, mod
             var tall: Float
             var ink = if (x <= played) color else track
             if (i < knownBars) {
-                val full = (0.12f + h.coerceIn(0f, 1f) * 0.88f) * size.height
+                val full = (0.12f + h.coerceIn(0f, 1f) * 0.88f) * room
                 val rise = moves.rises.lastOrNull { i >= it.from && i < it.to }
                 tall = full
                 if (rise != null) {
@@ -175,8 +179,9 @@ fun Shape(progress: Float, heights: List<Float>, color: Color, track: Color, mod
                 // brightens (20 % to 50 % white).
                 val d = (i - head) / 2.6f
                 val lift = if (waveStrength > 0f) kotlin.math.exp(-d * d) * waveStrength else 0f
-                tall = dot + lift * 0.42f * size.height
-                if (lift > 0.01f && x > played) ink = Color.White.copy(alpha = 0.2f + 0.3f * lift)
+                tall = dot + lift * 0.42f * room
+                // (A low one sits on any page's colour, a light one too: in its own colour there.)
+                if (lift > 0.01f && x > played) ink = (if (low) color else Color.White).copy(alpha = 0.2f + 0.3f * lift)
             }
             drawLine(
                 ink,
