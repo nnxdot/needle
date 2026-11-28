@@ -452,12 +452,25 @@ private fun background(then: () -> Unit = {}, work: () -> Unit) {
 
 // ---------- Library
 
+/** The phone's Downloads folder, by path: Needle reads it as any other (its own row, as Music's). */
+internal val downloadsPath: String
+    get() = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).path
+
 /**
  * A folder chosen in Android's picker, as a path Needle can read ("primary:Music" is the
  * phone's own Music folder; other volumes, like an SD card, have their own id).
+ *
+ * The picker's Downloads shortcut is another provider (the downloads provider), whose folders
+ * have no path in their id but "raw:" ones; its folders are in the Downloads folder, so any other
+ * of its folders is taken as the Downloads folder itself. (Android 11 and newer refuse the
+ * Downloads root in the picker: the Use the Downloads folder row adds it.)
  */
 internal fun treePath(uri: Uri): String? {
     val id = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull() ?: return null
+    if (uri.authority == "com.android.providers.downloads.documents") {
+        val raw = id.removePrefix("raw:").takeIf { id.startsWith("raw:") && File(it).isDirectory }
+        return raw ?: downloadsPath
+    }
     val volume = id.substringBefore(':')
     val rest = id.substringAfter(':', "")
     val root = if (volume == "primary") Environment.getExternalStorageDirectory().path else "/storage/$volume"
@@ -500,11 +513,20 @@ private fun LibrarySettings(open: (Route) -> Unit) {
             }
             Divider()
         }
-        LinkRow("Add a folder", "On the phone or an SD card", Icons.Rounded.CreateNewFolder) { tryOpen("file picker") { pick.launch(null) } }
+        val downloads = downloadsPath
+        val downloadsIn = folders?.contains(downloads) != false
+        LinkRow("Add a folder", if (downloadsIn) "On the phone or an SD card" else "On the phone or an SD card; Downloads has its own row", Icons.Rounded.CreateNewFolder) { tryOpen("file picker") { pick.launch(null) } }
         if (folders?.contains(music) == false) {
             Divider()
             LinkRow("Use the Music folder", "The usual place for music files", Icons.Rounded.LibraryMusic) {
                 background(then = { NeedleApp.instance.libraryChanged() }) { core.addFolder(music) }
+            }
+        }
+        // Android's picker cannot choose the Downloads folder itself (since Android 11): its own row.
+        if (!downloadsIn) {
+            Divider()
+            LinkRow("Use the Downloads folder", "Music you downloaded", Icons.Rounded.Download) {
+                background(then = { NeedleApp.instance.libraryChanged() }) { core.addFolder(downloads) }
             }
         }
     }
