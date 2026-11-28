@@ -2624,10 +2624,16 @@ private fun UpNextSheet(version: ULong, count: Int, art: String?, onAddSongs: ()
     // Tells the player where the sheet is, for the swipe's card under it: settled open (it covers
     // the card), or on its way down (the card must not be there to show).
     LaunchedEffect(state) {
+        // Leaving counts from the moment it was asked to open (closed while still coming up too).
+        var opening = false
         androidx.compose.runtime.snapshotFlow { state.currentValue to state.targetValue }.collect { (now, to) ->
+            val hidden = androidx.compose.material3.SheetValue.Hidden
             when {
-                now == androidx.compose.material3.SheetValue.Expanded && to == androidx.compose.material3.SheetValue.Expanded -> onCover(true)
-                now != androidx.compose.material3.SheetValue.Hidden && to == androidx.compose.material3.SheetValue.Hidden -> onCover(false)
+                to != hidden -> {
+                    opening = true
+                    if (now == to) onCover(true)
+                }
+                opening -> onCover(false)
             }
         }
     }
