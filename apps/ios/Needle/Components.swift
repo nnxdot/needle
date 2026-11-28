@@ -401,7 +401,7 @@ struct SongRow: View {
                 if let number {
                     Group {
                         if playing { Image(systemName: "waveform").symbolEffect(.variableColor.iterative, isActive: store.isPlaying) }
-                        else { Text("\(number)") }
+                        else { Text("\(number)").lineLimit(1).minimumScaleFactor(0.6) } // 126, 1203: one line, smaller, never wrapped
                     }
                     .font(.needle(.subheadline).monospacedDigit()).foregroundStyle(playing ? lit : AnyShapeStyle(.secondary))
                     .frame(width: numberWidth)
@@ -470,7 +470,7 @@ struct SongRow: View {
                 if let number {
                     Group {
                         if playing { Image(systemName: "waveform").symbolEffect(.variableColor.iterative, isActive: store.isPlaying) }
-                        else { Text("\(number)") }
+                        else { Text("\(number)").lineLimit(1).minimumScaleFactor(0.6) } // 126, 1203: one line, smaller, never wrapped
                     }
                     .font(.needle(.subheadline).monospacedDigit()).foregroundStyle(playing ? lit : AnyShapeStyle(.secondary))
                     .frame(width: 24)

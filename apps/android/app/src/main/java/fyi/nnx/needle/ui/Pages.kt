@@ -505,6 +505,8 @@ internal fun LazyListScope.songList(
     // Keys that follow each song, so a row moved with a remote keeps its focus as it moves.
     val keys = songKeys(list)
     reorder?.keys = keys
+    // One width for the whole list's numbers: a 3-digit track 126 must not wrap (2.1.0 report).
+    val digits = if (numbered) (list.maxOfOrNull { it.trackNumber } ?: 0).toString().length else 2
     itemsIndexed(list, key = { i, _ -> keys[i] }) { i, song ->
         // A list that changes in place (a playlist's): its rows slide when one goes or moves.
         val moving = if (reorder != null || remove != null) Modifier.movingRow(this, reorder) else Modifier
@@ -512,6 +514,7 @@ internal fun LazyListScope.songList(
             SongRow(
                 song, isPlaying?.invoke(song) ?: (playing == song.id), open,
                 number = numbered,
+                numberDigits = digits,
                 remove = remove?.let { r -> { r(i) } },
                 trailing = reorder?.let { r -> { DragHandle(r, i) } },
                 place = list.place(i),

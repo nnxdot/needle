@@ -682,6 +682,8 @@ fun SongRow(
     open: ((Route) -> Unit)?,
     modifier: Modifier = Modifier,
     number: Boolean = false,
+    /** The digits of the list's longest track number, so every row's number column is as wide. */
+    numberDigits: Int = 2,
     divider: Boolean = true,
     remove: (() -> Unit)? = null,
     /** Shown at the end instead of the menu, such as a handle to drag the row by. */
@@ -748,14 +750,24 @@ fun SongRow(
             horizontalArrangement = Arrangement.spacedBy(rows.gap),
         ) {
             if (number) {
-                Box(Modifier.width(22.dp)) {
+                // As wide as the list's longest number (126 on a long album or playlist), the same
+                // on every row so the titles line up; never less than the old two digits' 22 dp.
+                val numberStyle = MaterialTheme.typography.bodyLarge
+                val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+                val density = androidx.compose.ui.platform.LocalDensity.current
+                val numberWidth = remember(numberDigits, numberStyle, density) {
+                    with(density) { measurer.measure("0".repeat(numberDigits.coerceAtLeast(2)), numberStyle).size.width.toDp() }
+                }.coerceAtLeast(22.dp)
+                Box(Modifier.width(numberWidth)) {
                     if (playing) {
                         PlayingBars(isPlaying)
                     } else {
                         Text(
                             if (song.trackNumber > 0) song.trackNumber.toString() else "–",
-                            style = MaterialTheme.typography.bodyLarge,
+                            style = numberStyle,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }
