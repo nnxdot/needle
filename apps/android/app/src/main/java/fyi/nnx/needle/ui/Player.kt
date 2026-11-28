@@ -333,15 +333,42 @@ private fun MiniPlayerBody(playing: Boolean, song: Song, onOpen: () -> Unit, col
                 ) {
                     if (inBar) {
                         // The buttons take the room they need (a floating player's five never
-                        // squeezed); the song and the line share the rest, the line in its middle.
-                        info(Modifier.weight(1f))
-                        Box(Modifier.weight(1.2f), contentAlignment = Alignment.Center) {
-                            AtLyrics { at -> MiniLyrics(lines, at, big = true) }
+                        // squeezed); the song and the line share the rest (1 to 1.2), the line in
+                        // its middle. The song never has less than a third of the bar: the line
+                        // gives way first, and goes where less than 96 dp would be left for it.
+                        androidx.compose.ui.layout.Layout(
+                            content = {
+                                info(Modifier)
+                                Box(contentAlignment = Alignment.Center) {
+                                    AtLyrics { at -> MiniLyrics(lines, at, big = true) }
+                                }
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) { buttons() }
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { parts, c ->
+                            val gap = 12.dp.roundToPx()
+                            val w = c.maxWidth
+                            val buttonsP = parts[2].measure(c.copy(minWidth = 0, minHeight = 0))
+                            val rest = (w - buttonsP.width - gap).coerceAtLeast(0)
+                            var infoW = maxOf(((rest - gap) / 2.2f).toInt(), w / 3).coerceAtMost(rest)
+                            var lineW = rest - infoW - gap
+                            val lineShows = lineW >= 96.dp.roundToPx()
+                            if (!lineShows) {
+                                infoW = rest
+                                lineW = 0
+                            }
+                            val infoP = parts[0].measure(androidx.compose.ui.unit.Constraints(minWidth = infoW, maxWidth = infoW, maxHeight = c.maxHeight))
+                            val lineP = if (lineShows) parts[1].measure(androidx.compose.ui.unit.Constraints(minWidth = lineW, maxWidth = lineW, maxHeight = c.maxHeight)) else null
+                            val h = maxOf(infoP.height, buttonsP.height, lineP?.height ?: 0)
+                            layout(w, h) {
+                                infoP.placeRelative(0, (h - infoP.height) / 2)
+                                lineP?.placeRelative(infoW + gap, (h - lineP.height) / 2)
+                                buttonsP.placeRelative(w - buttonsP.width, (h - buttonsP.height) / 2)
+                            }
                         }
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) { buttons() }
                     } else {
                         info(Modifier.weight(1f))
                         buttons()
