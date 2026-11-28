@@ -91,6 +91,7 @@ import androidx.compose.material.icons.rounded.AvTimer
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.SyncAlt
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.material.icons.rounded.Bedtime
@@ -1563,7 +1564,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                 Column(
                     Modifier
                         .align(Alignment.BottomCenter)
-                        .widthIn(max = androidx.compose.material3.BottomSheetDefaults.SheetMaxWidth)
+                        .widthIn(max = 640.dp)
                         .fillMaxWidth()
                         .height(with(density) { cap.toDp() })
                         .graphicsLayer {
@@ -1575,7 +1576,10 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                         .background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.97f))
                         .clearAndSetSemantics {},
                 ) {
-                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { androidx.compose.material3.BottomSheetDefaults.DragHandle() }
+                    // The sheet's handle (32 x 4, 22 dp above and below), drawn: Material's is experimental.
+                    Box(Modifier.fillMaxWidth().padding(vertical = 22.dp), contentAlignment = Alignment.Center) {
+                        Box(Modifier.size(width = 32.dp, height = 4.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)))
+                    }
                     Text("Up next", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Color.White, modifier = Modifier.padding(start = 24.dp))
                     Text(if (upNextCount == 1) "1 song" else "$upNextCount songs", style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.66f), modifier = Modifier.padding(start = 24.dp, top = 2.dp))
                 }
