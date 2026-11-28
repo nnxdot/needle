@@ -1216,8 +1216,19 @@ private fun AppearanceSettings(open: (Route) -> Unit) {
             update { it.copy(swipeCover = on) }
         }
         Divider()
-        SwitchRow("Keep the screen on", "While the player shows, lyrics or not", app.keepScreenOnPlayer, icon = Icons.Rounded.LightMode) { on ->
-            update { it.copy(keepScreenOnPlayer = on) }
+        // One setting for both saved values (SETTINGS-STYLE.md, a dependent row): on is either;
+        // "While the player shows" is keepScreenOnPlayer, "Only with lyrics" keepScreenOnLyrics
+        // alone, as the two separate rows saved them, so no one's choice changes.
+        val screenOn = app.keepScreenOnPlayer || app.keepScreenOnLyrics
+        SwitchRow("Keep the screen on", if (!screenOn || app.keepScreenOnPlayer) "While the player shows" else "While the lyrics show", screenOn, icon = Icons.Rounded.LightMode) { on ->
+            update { it.copy(keepScreenOnPlayer = on, keepScreenOnLyrics = false) }
+        }
+        DependentRow(screenOn) {
+            Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
+                Segments(listOf(true to "While the player shows", false to "Only with lyrics"), app.keepScreenOnPlayer || !screenOn) { whole ->
+                    update { it.copy(keepScreenOnPlayer = whole, keepScreenOnLyrics = !whole) }
+                }
+            }
         }
     }
     Group("Backdrop") {
@@ -1300,8 +1311,6 @@ private fun AppearanceSettings(open: (Route) -> Unit) {
     }
     Group("Lyrics") {
         SwitchRow("Live lyrics", "The line playing is lit and in view", app.liveLyrics, icon = LyricsIcon) { on -> update { it.copy(liveLyrics = on) } }
-        Divider()
-        SwitchRow("Keep the screen on", "While the lyrics show", app.keepScreenOnLyrics, icon = Icons.Rounded.LightMode) { on -> update { it.copy(keepScreenOnLyrics = on) } }
         Divider()
         SwitchRow("Lyrics in the mini player", "Mid-bar on a tablet, under it on a phone", app.miniPlayerLyrics, icon = Icons.Rounded.Subtitles) { on -> update { it.copy(miniPlayerLyrics = on) } }
     }
