@@ -173,6 +173,8 @@ fun NeedleRoot() {
     }
     val playingArt by remember { androidx.compose.runtime.derivedStateOf { playbackState.value?.current?.shownCover } }
     val reduce = reduceMotion()
+    // The Material style: nothing blurs, so nothing is captured for it (material/Style.kt).
+    val material = materialStyle()
     // A foldable half closed (Fold.kt): held as a book, the library at the left of the crease
     // and the player at its right; standing as a laptop (tabletop), the pages above the crease
     // and the bar of controls below it. Flat or closed, the screen is used whole, by its width.
@@ -431,7 +433,7 @@ fun NeedleRoot() {
                     contentWindowInsets = androidx.compose.material3.ScaffoldDefaults.contentWindowInsets.only(
                         androidx.compose.foundation.layout.WindowInsetsSides.Horizontal,
                     ),
-                    modifier = Modifier.then(aboveCrease).then(if (wide) Modifier.paneSheet() else Modifier).nestedScroll(pageScroll).hazeSource(haze),
+                    modifier = Modifier.then(aboveCrease).then(if (wide) Modifier.paneSheet() else Modifier).nestedScroll(pageScroll).then(if (material) Modifier else Modifier.hazeSource(haze)),
                 ) { padding ->
                     androidx.compose.animation.core.rememberTransition(pageMotion, label = "page").AnimatedContent(
                         transitionSpec = {
@@ -536,9 +538,11 @@ fun NeedleRoot() {
                                 footRoom = if (footHolds == holds) maxOf(footRoom, it.height) else it.height
                                 footHolds = holds
                             }
-                            .navigationBarsPadding()
+                            // The Material style's navigation bar keeps clear of the system's bar
+                            // itself, and sits on the screen's foot (material/MaterialChrome.kt).
+                            .then(if (material && !wide) Modifier else Modifier.navigationBarsPadding())
                             .padding(horizontal = if (wide) 20.dp else 10.dp)
-                            .padding(bottom = FootGap)
+                            .padding(bottom = if (material && !wide) 0.dp else FootGap)
                             // The bars themselves: a page's flying cover passes under them.
                             .onGloballyPositioned { coverClip.foot = it },
                     ) {

@@ -183,6 +183,8 @@ val LocalPageUnder = androidx.compose.runtime.staticCompositionLocalOf<() -> Flo
  * first 20 dp, edge to edge, rather than being cut at a hard line under the pinned part.
  */
 fun Modifier.pinnedFade(): Modifier = composed {
+    // The Material style: the list goes under the pinned part plainly (material/Style.kt).
+    if (materialStyle()) return@composed this
     val under = LocalPageUnder.current
     this
         .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
@@ -239,7 +241,8 @@ fun Page(
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.background,
                     // No band once scrolled: one quiet background, no lines between the parts.
-                    scrolledContainerColor = MaterialTheme.colorScheme.background,
+                    // The Material style: Material's raised bar once scrolled, and no fade.
+                    scrolledContainerColor = if (materialStyle()) materialScrolledBar() else MaterialTheme.colorScheme.background,
                 ),
             )
         },
@@ -248,7 +251,7 @@ fun Page(
         androidx.compose.runtime.CompositionLocalProvider(LocalPageUnder provides under) {
             content(padding, Modifier.nestedScroll(behavior.nestedScrollConnection))
         }
-        if (pinned) return@Scaffold
+        if (pinned || materialStyle()) return@Scaffold
         // Once the list runs under the bar, it fades into it rather than stopping at a hard line
         // (the soft scroll edge, as under the status bar: Root.kt). Read only as it is drawn, so
         // scrolling does not compose the page again.

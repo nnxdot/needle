@@ -69,7 +69,7 @@ fn c(value: u32) -> Hsla {
     rgb(value).into()
 }
 
-/// Colors to choose from when colors from the music are off ("" is Needle's amber).
+/// Colors to choose from when colors from the music are off ("" is Needle's own accent).
 pub const ACCENTS: [(&str, &str); 8] = [
     ("", "Needle"),
     ("#e5484d", "Red"),

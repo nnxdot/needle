@@ -600,8 +600,17 @@ impl AppView {
                 |this, on, _| this.settings.music_colors = on,
                 cx,
             )))
-            .when(!s.music_colors && self.accent_choice_applies(cx), |el| {
-                el.child(self.accent_settings(cx))
+            // The Color row stays where it cannot act, greyed, with the reason (2.1.0 item 10):
+            // hidden, nobody knows it is there.
+            .child({
+                let why_off = if !self.accent_choice_applies(cx) {
+                    Some("Set by your theme.")
+                } else if s.music_colors {
+                    Some("Off while Colors from the music is on: the covers give the colors.")
+                } else {
+                    None
+                };
+                self.accent_settings(why_off, cx)
             })
             .child(setting_row(
                 "Film grain",
@@ -958,7 +967,8 @@ impl AppView {
                                     .text_color(p.ink)
                                     .truncate()
                                     .child(if titles {
-                                        "Good evening"
+                                        // The greeting Home shows now, in each font.
+                                        super::home::greeting_now()
                                     } else {
                                         "Harbor Lights · Mara Quinn · 3:48"
                                     }),

@@ -152,6 +152,51 @@ fn probe(cell: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>) -> impl Int
         .size_full()
 }
 
+/// One of the pill's tools as it shows now (see `AppView::tool_face`).
+struct ToolFace {
+    icon: &'static str,
+    label: String,
+    /// What it is set to, or its key, after its name.
+    value: Option<String>,
+    on: bool,
+    /// It can act now (Video needs a song with a video).
+    ready: bool,
+}
+
+/// A bitrate as the format pill shows it: "1,411 kbps", "256 kbps".
+pub fn kbps_text(kbps: u32) -> String {
+    let digits = kbps.to_string();
+    let mut out = String::new();
+    for (i, d) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(d);
+    }
+    format!("{out} kbps")
+}
+
+/// Whether a format pill of `chars` characters (10.5 points, the mark before it) fits between
+/// the two times under a seek bar `width` wide.
+fn badge_fits(chars: usize, width: f32) -> bool {
+    chars as f32 * 6.2 + 24. <= width - 2. * 56.
+}
+
+/// The id of a tool's row in More.
+fn more_id(name: &str) -> &'static str {
+    match name {
+        "lyrics" => "big-more-lyrics",
+        "queue" => "big-more-queue",
+        "speakers" => "big-more-speakers",
+        "sleep" => "big-more-sleep",
+        "speed" => "big-more-speed",
+        "sound" => "big-more-sound",
+        "loop" => "big-more-loop",
+        "video" => "big-more-video",
+        _ => "big-more-timing",
+    }
+}
+
 /// How long More takes to open and to close.
 const MORE_MS: f32 = 140.;
 
@@ -565,28 +610,34 @@ impl AppView {
                         )
                     }),
             )
-            .child(
-                div()
-                    .id("big-favorite")
-                    .flex_shrink_0()
-                    .size(px(40.))
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(super::glass::hover_fill(&p)))
-                    .child(self.heart(&id, favorite, 22., p.accent, cx))
-                    .tooltip(tip(if favorite {
-                        "Remove from favorites"
-                    } else {
-                        "Add to favorites"
-                    }))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_rating(std::slice::from_ref(&id), if favorite { 0 } else { 5 });
-                        cx.notify();
-                    })),
-            )
+            // Settings › Appearance › Player buttons › Heart: hidden, the title takes its room.
+            .when(self.settings.player_heart, |el| {
+                el.child(
+                    div()
+                        .id("big-favorite")
+                        .flex_shrink_0()
+                        .size(px(40.))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(super::glass::hover_fill(&p)))
+                        .child(self.heart(&id, favorite, 22., p.accent, cx))
+                        .tooltip(tip(if favorite {
+                            "Remove from favorites"
+                        } else {
+                            "Add to favorites"
+                        }))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_rating(
+                                std::slice::from_ref(&id),
+                                if favorite { 0 } else { 5 },
+                            );
+                            cx.notify();
+                        })),
+                )
+            })
             .into_any_element()
     }
 
@@ -679,10 +730,22 @@ impl AppView {
         } else {
             String::new()
         };
-        // The quality badge (its level from the core; the exact format on hover).
-        let format = current
-            .filter(|_| self.big_opts.format_chip)
-            .and_then(|c| super::badge::quality_badge("big-format", &c.track, 10.5, p.ink_2));
+        // The quality badge (its level from the core; the exact format on hover), and the
+        // bitrate after it when the core knows it ("Lossless · 1,411 kbps"). Where the two would
+        // not fit between the times, the kbps go, never the format.
+        let format = current.filter(|_| self.big_opts.format_chip).and_then(|c| {
+            let badge = super::badge::quality_badge("big-format", &c.track, 10.5, p.ink_2)?;
+            let label = super::badge::level(&c.track).map_or(0, |l| l.label().chars().count());
+            let kbps = self
+                .playback
+                .bitrate
+                .map(kbps_text)
+                .filter(|k| badge_fits(label + 3 + k.chars().count(), width));
+            Some(match kbps {
+                Some(k) => badge.child(div().whitespace_nowrap().child(format!("· {k}"))),
+                None => badge,
+            })
+        });
         div()
             .w(px(width))
             .flex()
@@ -908,11 +971,145 @@ impl AppView {
         row.into_any_element()
     }
 
-    /// The one glass pill of tools at the foot: Lyrics, Up next, Play on, Sleep timer, More,
-    /// a thin line, and the volume. A tool that is on or open is in the accent.
+    /// One of the pill's tools by its settings name (`model::PLAYER_TOOLS`): its icon, its
+    /// name, what it is set to now, whether it is on or open, and whether it can act now.
+    fn tool_face(&self, name: &str) -> ToolFace {
+        let face = |icon, label: &str, value: Option<String>, on| ToolFace {
+            icon,
+            label: label.to_string(),
+            value,
+            on,
+            ready: true,
+        };
+        let side = self.big_side;
+        match name {
+            "lyrics" => face(
+                "lyrics",
+                "Lyrics",
+                Some("Ctrl+L".into()),
+                side == Side::Lyrics,
+            ),
+            "queue" => face(
+                "queue",
+                "Up next",
+                Some("Ctrl+J".into()),
+                side == Side::Queue,
+            ),
+            "speakers" => match self.current_speaker() {
+                Some(s) => face("cast", &format!("Playing on {}", s.name), None, true),
+                None => face("cast", "Play on another speaker", None, false),
+            },
+            "sleep" => match self.playback.sleep {
+                Some(s) => face(
+                    "moon-fill",
+                    "Sleep timer",
+                    Some(format!("{} left", super::player_tools::clock(s.remaining))),
+                    true,
+                ),
+                None => face("moon", "Sleep timer", None, false),
+            },
+            "speed" => {
+                let tempo = self.playback.tempo;
+                face(
+                    "speed",
+                    "Speed and pitch",
+                    Some(format!("{:.1}×", tempo.speed)),
+                    !tempo.is_neutral(),
+                )
+            }
+            "sound" => face("eq", "Equalizer and sound tools", None, false),
+            "loop" => {
+                let looping = self.playback.loop_range.is_some();
+                face(
+                    "loop",
+                    "A-B loop",
+                    Some(
+                        if looping {
+                            "On"
+                        } else if self.loop_start.is_some() {
+                            "A set"
+                        } else {
+                            "Off"
+                        }
+                        .into(),
+                    ),
+                    looping || self.loop_start.is_some(),
+                )
+            }
+            "video" => {
+                let other = self.other_version();
+                let to_video = other.as_ref().map(needle_core::video::is_video);
+                ToolFace {
+                    ready: other.is_some(),
+                    ..face(
+                        "video",
+                        match to_video {
+                            Some(true) => "Switch to the video",
+                            Some(false) => "Switch to the song",
+                            None => "No video for this song",
+                        },
+                        None,
+                        to_video == Some(false),
+                    )
+                }
+            }
+            _ => ToolFace {
+                ready: self.playback.current.is_some(),
+                ..face("edit", "Time the lyrics", None, false)
+            },
+        }
+    }
+
+    /// The other version of what plays (its video, or the song of a video), where this app
+    /// shows videos.
+    fn other_version(&self) -> Option<needle_core::model::Track> {
+        if !super::video_ui::offered() {
+            return None;
+        }
+        needle_core::video::other_version(&self.playback.current.as_ref()?.track)
+    }
+
+    /// A press on one of the pill's tools (in the pill, or in More for one not in it).
+    fn run_tool(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let mouse = window.mouse_position();
+        match name {
+            "lyrics" | "queue" => {
+                let side = if name == "lyrics" {
+                    Side::Lyrics
+                } else {
+                    Side::Queue
+                };
+                self.big_side = if self.big_side == side {
+                    Side::None
+                } else {
+                    side
+                };
+            }
+            "speakers" => self.open_speaker_menu(mouse - point(px(0.), px(14.)), cx),
+            "sleep" => self.open_tool(Tool::Sleep, mouse - point(px(0.), px(16.)), cx),
+            "speed" => self.open_tool(Tool::Speed, mouse, cx),
+            "sound" => {
+                self.big = false;
+                self.navigate(super::Page::Sound, window, cx);
+            }
+            "loop" => self.step_loop(),
+            "video" => {
+                if let Some(other) = self.other_version() {
+                    self.press_switch(needle_core::video::is_video(&other));
+                }
+            }
+            _ => self.open_timing(window, cx),
+        }
+        cx.notify();
+    }
+
+    /// The one glass pill of tools at the foot: the listener's tools (Settings › Appearance ›
+    /// Player buttons; out of the box Lyrics, Up next, Play on, Sleep timer), More always last,
+    /// a thin line, and the volume. A tool that is on or open is in the accent; one that
+    /// cannot act now (Video, for a song with none) is faint.
     pub(super) fn big_tools(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
-        let tool = |id: &'static str, icon: &'static str, label: String, on: bool, _cx: &App| {
+        let tool = |id: SharedString, icon: &'static str, label: String, on: bool| {
             div()
                 .id(id)
                 .size(px(36.))
@@ -930,15 +1127,38 @@ impl AppView {
                 )
                 .tooltip(tip(label))
         };
-        let side = self.big_side;
-        let speaker = self.current_speaker();
-        let sleep = self.playback.sleep;
         // Full screen: the tools rest with the top strip.
         let rest = if self.immersive {
             self.big_opts.rest
         } else {
             1.
         };
+        let chosen = self.settings.player_tools();
+        let tools: Vec<AnyElement> = chosen
+            .into_iter()
+            .map(|name| {
+                let face = self.tool_face(name);
+                let label = match &face.value {
+                    Some(value) => format!("{} · {value}", face.label),
+                    None => face.label.clone(),
+                };
+                let button = tool(
+                    SharedString::from(format!("big-tool-{name}")),
+                    face.icon,
+                    label,
+                    face.on,
+                );
+                if face.ready {
+                    button
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| this.run_tool(name, window, cx)),
+                        )
+                        .into_any_element()
+                } else {
+                    button.opacity(0.4).cursor_default().into_any_element()
+                }
+            })
+            .collect();
         big_glass(div(), 26., cx)
             .opacity(rest)
             .id("big-tools")
@@ -948,82 +1168,13 @@ impl AppView {
             .flex()
             .items_center()
             .gap(px(4.))
+            .children(tools)
             .child(
                 tool(
-                    "big-tool-lyrics",
-                    "lyrics",
-                    "Lyrics · Ctrl+L".into(),
-                    side == Side::Lyrics,
-                    cx,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.big_side = if this.big_side == Side::Lyrics {
-                        Side::None
-                    } else {
-                        Side::Lyrics
-                    };
-                    cx.notify();
-                })),
-            )
-            .child(
-                tool(
-                    "big-tool-queue",
-                    "queue",
-                    "Up next · Ctrl+J".into(),
-                    side == Side::Queue,
-                    cx,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.big_side = if this.big_side == Side::Queue {
-                        Side::None
-                    } else {
-                        Side::Queue
-                    };
-                    cx.notify();
-                })),
-            )
-            .child(
-                tool(
-                    "big-tool-speakers",
-                    "cast",
-                    match &speaker {
-                        Some(s) => format!("Playing on {}", s.name),
-                        None => "Play on another speaker".into(),
-                    },
-                    speaker.is_some(),
-                    cx,
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    let position = window.mouse_position() - point(px(0.), px(14.));
-                    this.open_speaker_menu(position, cx)
-                })),
-            )
-            .child(
-                tool(
-                    "big-tool-sleep",
-                    if sleep.is_some() { "moon-fill" } else { "moon" },
-                    match sleep {
-                        Some(s) => format!(
-                            "Sleep timer · {} left",
-                            super::player_tools::clock(s.remaining)
-                        ),
-                        None => "Sleep timer".into(),
-                    },
-                    sleep.is_some(),
-                    cx,
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    let position = window.mouse_position() - point(px(0.), px(16.));
-                    this.open_tool(Tool::Sleep, position, cx);
-                })),
-            )
-            .child(
-                tool(
-                    "big-tool-more",
+                    "big-tool-more".into(),
                     "more",
                     "More".into(),
                     self.big_opts.more.is_some(),
-                    cx,
                 )
                 .relative()
                 .child(probe(self.big_opts.more_pill.clone()))
@@ -1450,8 +1601,6 @@ impl AppView {
             .child(faint("Look", cx).text_size(px(11.5)).pt_1())
             .child(looks);
         // The player's rows.
-        let looping = self.playback.loop_range.is_some();
-        let speed = self.settings.tempo().speed;
         // Video quality, while a video's picture shows and it offers more than one (DESIGN
         // part 19): its choices open as the song's menu does its playlists.
         if let Some(value) = self.quality_value()
@@ -1471,40 +1620,31 @@ impl AppView {
                 })),
             );
         }
+        // The pill's tools that are not in it, in Needle's order (what the listener took out
+        // of the pill is here, so nothing is lost). One that cannot act now is left out (Video
+        // for a song with none, Time the lyrics with nothing playing).
+        let pill = self.settings.player_tools();
+        for name in needle_core::model::PLAYER_TOOLS
+            .into_iter()
+            .filter(|t| !pill.contains(t))
+        {
+            let face = self.tool_face(name);
+            if !face.ready {
+                continue;
+            }
+            body = body.child(
+                row(more_id(name), face.icon, face.label, face.value, cx).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        // The A-B loop steps in place, its state on the row.
+                        if name != "loop" {
+                            this.close_big_more();
+                        }
+                        this.run_tool(name, window, cx);
+                    },
+                )),
+            );
+        }
         body = body
-            .child(
-                row(
-                    "big-more-loop",
-                    "loop",
-                    "A-B loop".into(),
-                    Some(if looping {
-                        "On".into()
-                    } else if self.loop_start.is_some() {
-                        "A set".into()
-                    } else {
-                        "Off".into()
-                    }),
-                    cx,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.step_loop();
-                    cx.notify();
-                })),
-            )
-            .child(
-                row(
-                    "big-more-speed",
-                    "speed",
-                    "Speed and pitch".into(),
-                    Some(format!("{speed:.1}×")),
-                    cx,
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.close_big_more();
-                    let position = window.mouse_position();
-                    this.open_tool(Tool::Speed, position, cx);
-                })),
-            )
             .child(
                 row(
                     "big-more-full",
@@ -1561,19 +1701,6 @@ impl AppView {
                     ),
                 );
             }
-            body = body.child(
-                row(
-                    "big-more-timing",
-                    "lyrics",
-                    "Time the lyrics".into(),
-                    None,
-                    cx,
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.close_big_more();
-                    this.open_timing(window, cx);
-                })),
-            );
             if let Some((label, url)) = super::catalogue_ui::track_page(track) {
                 body = body.child(
                     row("big-more-open", "external", label, None, cx)
@@ -1742,7 +1869,7 @@ fn small_cover(path: Option<&str>, seed: &str, cx: &App) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{main_buttons, trio_of};
+    use super::{badge_fits, kbps_text, main_buttons, trio_of};
 
     /// The big player's buttons follow the listener's order; Shuffle and Repeat, when the
     /// list has none, sit at the two ends; Trio takes Play and its neighbours in that order.
@@ -1758,5 +1885,17 @@ mod tests {
         assert_eq!(trio_of(&names), 1..4);
         let names = ["play", "next", "repeat", "shuffle", "previous"];
         assert_eq!(trio_of(&names), 0..2);
+    }
+
+    #[test]
+    fn the_bitrate_reads_with_thousands_and_goes_first_when_tight() {
+        assert_eq!(kbps_text(1411), "1,411 kbps");
+        assert_eq!(kbps_text(256), "256 kbps");
+        assert_eq!(kbps_text(12345), "12,345 kbps");
+        // "Hi-Res Lossless · 5,644 kbps" fits a wide column, not the narrowest.
+        assert!(badge_fits(28, 560.));
+        assert!(!badge_fits(28, 260.));
+        // The format alone still fits the narrowest column.
+        assert!(badge_fits("Hi-Res Lossless".len(), 260.));
     }
 }

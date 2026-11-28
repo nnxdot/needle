@@ -2025,6 +2025,7 @@ impl AppView {
             .flex()
             .flex_col()
             .child(with_scrollbar(list, &self.grid_scroll))
+            .children(self.grid_top_fade(cx))
             .children(self.letter_bar(columns, cx))
             // Measure the grid on the sheet, so the A–Z bar's letters fit what is really
             // there; draw again when it changed.
