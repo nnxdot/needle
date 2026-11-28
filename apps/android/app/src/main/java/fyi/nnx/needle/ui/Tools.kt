@@ -1308,7 +1308,8 @@ fun SpeakersSheet(context: Context) {
             }
             if (list != null && list.isEmpty()) Explain("No speakers found. Chromecast, DLNA, and AirPlay speakers on the same Wi-Fi show here.")
             val playing = chosen.filterValues { it }.keys.toList() + (if (phone) listOf("") else emptyList())
-            if (timing) {
+            // Each part opens under the speakers and the sheet grows with it (a Reveal), not in one frame.
+            Reveal(timing) {
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
                 Text("Speaker timing", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = Edge))
                 Explain("Move a late or early speaker's slider.")
@@ -1332,11 +1333,16 @@ fun SpeakersSheet(context: Context) {
                         )
                     }
                 }
-            } else if (playing.size > 1) {
+            }
+            // The speakers as they were while two or more played, so the part keeps its rows as it closes.
+            val lastLined = remember { arrayOf(playing) }
+            if (playing.size > 1) lastLined[0] = playing
+            val lined = if (playing.size > 1) playing else lastLined[0]
+            Reveal(!timing && playing.size > 1) {
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
                 Text("Line them up", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = Edge))
                 Explain("Hold back any that plays early, until they sound as one.")
-                playing.forEach { id ->
+                lined.forEach { id ->
                     val label = if (id.isEmpty()) "This phone" else list?.firstOrNull { it.id == id }?.name ?: "Speaker"
                     val ms = delays[id] ?: 0
                     Column(Modifier.padding(horizontal = Edge)) {

@@ -355,7 +355,7 @@ fun UsbBitPerfect() {
             )
         }
         // A dependent row (SETTINGS-STYLE.md): only while Bit-perfect USB is on.
-        if (app.usbBitPerfect) {
+        Reveal(app.usbBitPerfect) {
             val letGo by fyi.nnx.needle.UsbDriver.letGo.collectAsState()
             Divider()
             SwitchRow(

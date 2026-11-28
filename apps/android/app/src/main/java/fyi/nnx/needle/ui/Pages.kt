@@ -116,6 +116,7 @@ import fyi.nnx.needle.core.Album
 import fyi.nnx.needle.core.Song
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -1251,14 +1252,28 @@ fun HomeScreen(open: (Route) -> Unit) {
     }
 }
 
-/** Home's title: a greeting for the time of day. */
+/**
+ * Home's title: a greeting for the time of day (5-11 morning, 12-17 afternoon, 18-21 evening,
+ * 22-4 night). The hour is read again each time Home shows and each minute while it does, so a
+ * page left open past noon or a phone woken at night says the right one.
+ */
 @Composable
 private fun greeting(): String {
-    val hour = remember { java.time.LocalTime.now().hour }
+    var hour by remember { androidx.compose.runtime.mutableIntStateOf(java.time.LocalTime.now().hour) }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            while (true) {
+                hour = java.time.LocalTime.now().hour
+                delay(60_000)
+            }
+        }
+    }
     return when (hour) {
         in 5..11 -> "Good morning"
         in 12..17 -> "Good afternoon"
-        else -> "Good evening"
+        in 18..21 -> "Good evening"
+        else -> "Good night"
     }
 }
 
@@ -1647,7 +1662,7 @@ fun SearchScreen(open: (Route) -> Unit) {
     val duo = wide && LocalPageWidth.current >= 672.dp
     // How many genre tiles go across (as gridColumns(210.dp) below).
     val across = if (wide) (LocalPageWidth.current / 210.dp).toInt().coerceAtLeast(2) else 2
-    Page("Search") { padding, scroll ->
+    Page("Search", pinned = true) { padding, scroll ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             // The field and the kinds stay at the top while the results scroll.
             RemoteTyping(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) { field ->
@@ -1697,7 +1712,8 @@ fun SearchScreen(open: (Route) -> Unit) {
                 columns = gridColumns(210.dp),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 32.dp + LocalBottomInset.current),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.weight(1f).fillMaxWidth().then(scroll),
+                // Under the pinned field and kinds: the list fades out under them.
+                modifier = Modifier.weight(1f).fillMaxWidth().pinnedFade().then(scroll),
             ) {
                 if (query.isBlank()) {
                     recentSection(recent, { query = it }, open)

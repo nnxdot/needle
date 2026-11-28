@@ -634,9 +634,10 @@ fun SongMenu(
     open: ((Route) -> Unit)?,
     shown: Boolean,
     remove: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
     onShown: (Boolean) -> Unit,
 ) {
-    IconButton(onClick = { onShown(true) }) {
+    IconButton(onClick = { onShown(true) }, modifier = modifier) {
         Icon(Icons.Rounded.MoreVert, contentDescription = "More", tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     if (shown) SongSheet(song, open, remove) { onShown(false) }
@@ -740,7 +741,9 @@ fun SongRow(
             ),
     ) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = rows.height).padding(start = if (place == null) Edge else 14.dp, end = 4.dp),
+            // In a panel the row's end is the panel's: the menu's dots line up under the "All 20 ›"
+            // above it. On the page, they sit at the page's margin.
+            Modifier.fillMaxWidth().heightIn(min = rows.height).padding(start = if (place == null) Edge else 14.dp, end = if (place == null) 4.dp else 0.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(rows.gap),
         ) {
@@ -816,20 +819,23 @@ fun SongRow(
                     maxLines = 1,
                 )
             }
-            // A source's song not in the library yet: its "+" adds it (as on the computer), so
-            // the songs that are not the listener's are plain to see in any list.
-            if (!choosing && song.isSourceRow() && !notOut) {
-                SourceSongs.of(song.id)?.let { s ->
-                    IconButton(onClick = { addSourceSongs(listOf(s)) }) {
+            // The buttons at the row's end, as one compact group with no row gap between them:
+            // a source's song not in the library yet has a "+" that adds it (as on the computer),
+            // so the songs that are not the listener's are plain to see in any list; then the menu.
+            // Drawn 40 and 32 dp wide; each still takes a whole finger (48 dp) to touch.
+            val adds = if (!choosing && song.isSourceRow() && !notOut) SourceSongs.of(song.id) else null
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (adds != null) {
+                    IconButton(onClick = { addSourceSongs(listOf(adds)) }, modifier = Modifier.size(40.dp)) {
                         Icon(androidx.compose.material.icons.Icons.Rounded.Add, contentDescription = "Add to library", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-            }
-            when {
-                // The row is the one stop that chooses; the box only shows it.
-                choosing -> androidx.compose.material3.Checkbox(chosen, onCheckedChange = null, modifier = Modifier.padding(12.dp))
-                trailing != null -> trailing()
-                else -> SongMenu(song, open, menu, remove) { menu = it }
+                when {
+                    // The row is the one stop that chooses; the box only shows it.
+                    choosing -> androidx.compose.material3.Checkbox(chosen, onCheckedChange = null, modifier = Modifier.padding(12.dp))
+                    trailing != null -> trailing()
+                    else -> SongMenu(song, open, menu, remove, Modifier.size(width = 32.dp, height = 40.dp)) { menu = it }
+                }
             }
         }
         if (divider && place == null) {

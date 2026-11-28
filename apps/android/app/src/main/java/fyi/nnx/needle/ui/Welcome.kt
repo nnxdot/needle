@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Folder
@@ -130,6 +131,11 @@ fun WelcomeGuide(open: (Route) -> Unit) {
                         val music = File(android.os.Environment.getExternalStorageDirectory(), android.os.Environment.DIRECTORY_MUSIC).path
                         Choice(Icons.Rounded.LibraryMusic, "In this phone's Music folder", "The usual place for music files") {
                             NeedleApp.instance.scope.launch(Dispatchers.IO) { runCatching { core.addFolder(music) }.onFailure { showMessage(it.message ?: "Could not add that folder") } }
+                            step = 2
+                        }
+                        // The picker cannot choose the Downloads folder itself (Android 11 and newer).
+                        Choice(Icons.Rounded.Download, "In the Downloads folder", "Music you downloaded") {
+                            NeedleApp.instance.scope.launch(Dispatchers.IO) { runCatching { core.addFolder(downloadsPath) }.onFailure { showMessage(it.message ?: "Could not add that folder") } }
                             step = 2
                         }
                         Choice(Icons.Rounded.Folder, "In another folder", "On the phone or an SD card") { tryOpen("file picker") { pick.launch(null) } }

@@ -66,6 +66,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -170,8 +172,45 @@ fun Modifier.softLine(start: androidx.compose.ui.unit.Dp = 0.dp, end: androidx.c
 fun groupColor(): Color = Color.Transparent
 
 /**
+ * How far a page's list has run up under its top (0 at its top, 1 a little way in), for a page
+ * whose list sits under a part of its own that stays (`Page(pinned = true)`): see [pinnedFade].
+ */
+val LocalPageUnder = androidx.compose.runtime.staticCompositionLocalOf<() -> Float> { { 0f } }
+
+/**
+ * The top of a list that runs under a pinned part of its page (Search's field and kinds, the
+ * Library's bar of words): once it has scrolled, what goes up fades out into the page over its
+ * first 20 dp, edge to edge, rather than being cut at a hard line under the pinned part.
+ */
+fun Modifier.pinnedFade(): Modifier = composed {
+    val under = LocalPageUnder.current
+    this
+        .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+        .drawWithContent {
+            drawContent()
+            val a = under().coerceIn(0f, 1f)
+            if (a > 0f) {
+                val h = 20.dp.toPx()
+                drawRect(
+                    androidx.compose.ui.graphics.Brush.verticalGradient(
+                        0f to Color.Black.copy(alpha = 1f - a),
+                        0.5f to Color.Black.copy(alpha = 1f - a * 0.4f),
+                        1f to Color.Black,
+                        startY = 0f,
+                        endY = h,
+                    ),
+                    size = androidx.compose.ui.geometry.Size(size.width, h),
+                    blendMode = androidx.compose.ui.graphics.BlendMode.DstIn,
+                )
+            }
+        }
+}
+
+/**
  * A page: its bold title shrinks into a bar as the content scrolls, on the page's own colour.
- * `content` gets the padding and the scroll to hand to its list.
+ * `content` gets the padding and the scroll to hand to its list. `pinned`: the page keeps a part
+ * of its own at the top (a field, a bar of words) over its list: no fade under the title bar,
+ * which would lie on that part; the list fades under it instead ([pinnedFade]).
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -180,6 +219,7 @@ fun Page(
     subtitle: String? = null,
     actions: @Composable RowScope.() -> Unit = {},
     navigation: @Composable () -> Unit = {},
+    pinned: Boolean = false,
     content: @Composable (padding: PaddingValues, scroll: Modifier) -> Unit,
 ) {
     val behavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -204,7 +244,11 @@ fun Page(
             )
         },
     ) { padding ->
-        content(padding, Modifier.nestedScroll(behavior.nestedScrollConnection))
+        val under = remember(behavior) { { behavior.state.overlappedFraction } }
+        androidx.compose.runtime.CompositionLocalProvider(LocalPageUnder provides under) {
+            content(padding, Modifier.nestedScroll(behavior.nestedScrollConnection))
+        }
+        if (pinned) return@Scaffold
         // Once the list runs under the bar, it fades into it rather than stopping at a hard line
         // (the soft scroll edge, as under the status bar: Root.kt). Read only as it is drawn, so
         // scrolling does not compose the page again.

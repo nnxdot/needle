@@ -521,6 +521,10 @@ fun GlassSheet(
         sheetMaxWidth = maxWidth,
         shape = shape,
         containerColor = windowFill(MaterialTheme.colorScheme.surfaceContainerLow, blurred, shown),
+        // Set, not derived: Material takes the text's colour from `contentColorFor(containerColor)`,
+        // and the see-through fill is no colour of the scheme, so that gave the sheet window's
+        // default, black: dark words on the dark glass wherever the page behind was blurred.
+        contentColor = MaterialTheme.colorScheme.onSurface,
         // No room kept for the status bar inside the sheet: it never reaches it (see `tallest`).
         contentWindowInsets = { androidx.compose.foundation.layout.WindowInsets.safeDrawing.only(androidx.compose.foundation.layout.WindowInsetsSides.Bottom) },
         // The glass's tint and edge light are drawn from the handle's row, which moves with the

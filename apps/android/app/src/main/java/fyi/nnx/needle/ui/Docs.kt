@@ -1,6 +1,5 @@
 package fyi.nnx.needle.ui
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -202,7 +201,7 @@ fun WhatsNewPage() {
                             Text(count(release.lines.size, "change"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Icon(Icons.Rounded.ExpandMore, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.rotate(turn))
                         }
-                        AnimatedVisibility(expanded) { Column { Divider(); Changes(release) } }
+                        Reveal(expanded) { Divider(); Changes(release) }
                     }
                 }
             }
@@ -370,7 +369,7 @@ private fun Question(question: String, answer: AnnotatedString) {
             Text(question, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
             Icon(Icons.Rounded.ExpandMore, contentDescription = null, modifier = Modifier.rotate(turn))
         }
-        AnimatedVisibility(open) {
+        Reveal(open) {
             Text(answer, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 10.dp))
         }
     }
