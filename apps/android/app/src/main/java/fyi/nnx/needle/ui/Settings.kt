@@ -179,6 +179,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -1042,44 +1043,76 @@ private fun AppearanceSettings(open: (Route) -> Unit) {
             LinkRow("Edit this theme", themes.firstOrNull { it.id == app.theme }?.name, Icons.Rounded.Edit) { open(Route.ThemeEditor(app.theme)) }
         }
     }
-    // A theme of your own sets its accent itself, so these would do nothing while it is on.
+    // A theme of your own sets its accent itself: the row stays, greyed, and says so.
     val ownTheme = app.theme !in listOf("night", "midnight", "day", "light")
     Group("Accent") {
-        if (ownTheme) {
-            SettingRow(Icons.Rounded.Palette, "Set by your theme", "Choose Night, Midnight, or Day to pick one")
-        } else {
-            SettingRow(Icons.Rounded.Palette, "Accent", "Where no cover gives the color")
-            val swatches = listOf(
-                "" to Color(0xFFE2B46C), "#E5484D" to Color(0xFFE5484D), "#E93D82" to Color(0xFFE93D82),
-                "#8E4EC6" to Color(0xFF8E4EC6), "#3E63DD" to Color(0xFF3E63DD), "#0090FF" to Color(0xFF0090FF),
-                "#12A594" to Color(0xFF12A594), "#46A758" to Color(0xFF46A758), "#F76B15" to Color(0xFFF76B15),
-            )
-            // What TalkBack calls each one.
-            val names = listOf("Amber", "Red", "Pink", "Purple", "Blue", "Sky blue", "Teal", "Green", "Orange")
-            // Each a full finger's width to tap, onto a second line where the screen is narrow.
-            androidx.compose.foundation.layout.FlowRow(
-                Modifier.fillMaxWidth().padding(start = 60.dp, end = 12.dp, bottom = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+        // The wallpaper's colours are one of the accents (Android 12 and newer), first in the row:
+        // a chosen accent always won over the old "Colors from your wallpaper" switch, so the two
+        // can no longer fight. The saved switch is kept: the Wallpaper swatch sets it, any other
+        // colour clears it, so a choice made before still shows as chosen.
+        val wallpaperOffered = Build.VERSION.SDK_INT >= 31
+        val wallpaperChosen = wallpaperOffered && app.wallpaperColors && app.accentColor.isBlank()
+        SettingRow(
+            Icons.Rounded.Palette,
+            "Accent",
+            when {
+                ownTheme -> "Set by your theme. Choose Night, Midnight, or Day to pick one"
+                app.ambientColors -> "While a song plays, the song's colors are used"
+                else -> "Where no cover gives the color"
+            },
+            enabled = !ownTheme,
+        )
+        val swatches = listOf(
+            "" to Color(0xFFE2B46C), "#E5484D" to Color(0xFFE5484D), "#E93D82" to Color(0xFFE93D82),
+            "#8E4EC6" to Color(0xFF8E4EC6), "#3E63DD" to Color(0xFF3E63DD), "#0090FF" to Color(0xFF0090FF),
+            "#12A594" to Color(0xFF12A594), "#46A758" to Color(0xFF46A758), "#F76B15" to Color(0xFFF76B15),
+        )
+        // What TalkBack calls each one.
+        val names = listOf("Gold, Needle's own", "Red", "Pink", "Purple", "Blue", "Sky blue", "Teal", "Green", "Orange")
+        val light = MaterialTheme.colorScheme.background.luminance() > 0.5f
+        val wallpaper = if (wallpaperOffered) {
+            remember(light) {
+                if (Build.VERSION.SDK_INT >= 31) {
+                    (if (light) androidx.compose.material3.dynamicLightColorScheme(context) else androidx.compose.material3.dynamicDarkColorScheme(context)).primary
+                } else Color.Gray
+            }
+        } else null
+        @Composable
+        fun Swatch(color: Color, chosen: Boolean, name: String, mark: ImageVector?, onChoose: () -> Unit) {
+            Box(
+                Modifier
+                    .size(46.dp)
+                    .clip(CircleShape)
+                    .selectable(chosen, enabled = !ownTheme, role = Role.RadioButton, onClick = onChoose)
+                    .semantics { contentDescription = name },
+                contentAlignment = Alignment.Center,
             ) {
-                swatches.forEachIndexed { n, (id, color) ->
-                    val chosen = app.accentColor.equals(id, ignoreCase = true)
-                    Box(
-                        Modifier
-                            .size(46.dp)
-                            .clip(CircleShape)
-                            .selectable(chosen, role = Role.RadioButton) { update { it.copy(accentColor = id) } }
-                            .semantics { contentDescription = names[n] },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Box(
-                            Modifier.size(30.dp).clip(CircleShape).background(color)
-                                .border(if (chosen) 2.dp else 0.dp, MaterialTheme.colorScheme.onSurface, CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (chosen) Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                        }
+                Box(
+                    Modifier.size(30.dp).clip(CircleShape).background(color)
+                        .border(if (chosen) 2.dp else 0.dp, MaterialTheme.colorScheme.onSurface, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    when {
+                        chosen -> Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        mark != null -> Icon(mark, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                     }
                 }
+            }
+        }
+        // Each a full finger's width to tap, onto a second line where the screen is narrow.
+        // Greyed with a theme of your own, which sets the accent.
+        androidx.compose.foundation.layout.FlowRow(
+            Modifier.fillMaxWidth().padding(start = 60.dp, end = 12.dp, bottom = 10.dp).alpha(if (ownTheme) 0.38f else 1f),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            if (wallpaper != null) {
+                Swatch(wallpaper, wallpaperChosen, "Wallpaper", Icons.Rounded.Wallpaper) {
+                    update { it.copy(accentColor = "", wallpaperColors = true) }
+                }
+            }
+            swatches.forEachIndexed { n, (id, color) ->
+                val chosen = app.accentColor.equals(id, ignoreCase = true) && !(id.isEmpty() && wallpaperChosen)
+                Swatch(color, chosen, names[n], null) { update { it.copy(accentColor = id, wallpaperColors = false) } }
             }
         }
     }
@@ -1088,11 +1121,9 @@ private fun AppearanceSettings(open: (Route) -> Unit) {
         Divider()
         SwitchRow("Colors from the music", "The whole app takes the song's colors", app.ambientColors, icon = Icons.Rounded.AutoAwesome) { on -> update { it.copy(ambientColors = on) } }
         Divider()
+        // Not greyed while Colors from the music is on: it still gives the dock's glass the
+        // song's colour from the left (playingGlassCover), which the music's colours do not.
         SwitchRow("Mini player in the song's color", "Otherwise it matches the page", app.miniPlayerColored, icon = Icons.Rounded.SmartDisplay) { on -> update { it.copy(miniPlayerColored = on) } }
-        if (Build.VERSION.SDK_INT >= 31) {
-            Divider()
-            SwitchRow("Colors from your wallpaper", "In place of Needle's amber", app.wallpaperColors, icon = Icons.Rounded.Wallpaper) { on -> update { it.copy(wallpaperColors = on) } }
-        }
     }
     Group("Player") {
         val more by NeedleApp.instance.more.collectAsState()
