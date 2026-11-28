@@ -350,7 +350,10 @@ The big player (`FullPlayer` in Player.kt) on a phone, a tablet, and an open fol
 - On album and playlist pages, the cover shrinks toward its top and fades as the page scrolls;
   the artist picture moves slower than the page. A bar with the name fades in once the top has
   gone.
-- Progress is a wave while music plays and a flat line while it rests.
+- Progress is a wave while music plays and a flat line while it rests. The mini player's progress
+  takes the seek bar's style (Settings › Appearance › Seek bar) at its own low size: the wave, a
+  line, a thick line, or the song's shape in short bars; the same in the Glass and Material
+  styles.
 - Presses shrink the moment the finger is down (covers and tiles to 0.96, round buttons to 0.92,
   in 100 ms) and spring back with no bounce (`pressScale`). Every button of the player (Play/Pause,
   the skips, the toggles), the mini player's, and Home's Play press the same way. Nothing bounces
@@ -372,7 +375,8 @@ The big player (`FullPlayer` in Player.kt) on a phone, a tablet, and an open fol
   end of the list it springs back. Pulled up, the player stays and an Up next card (the sheet's
   top: its handle, "Up next", the count) rises under the finger from its foot, the same way:
   let go past a quarter of its height or thrown up, the Up next sheet opens over it; otherwise
-  it goes back down. A wide player (Up next is its pane) stretches like a rubber band and turns
+  it goes back down. The card fades under the sheet once the sheet is open, and goes at once if
+  the sheet leaves first: closing the sheet (down, a tap outside, back) shows only the player. A wide player (Up next is its pane) stretches like a rubber band and turns
   its pane to Up next. Reduce motion: nothing follows; the sheet opens when the swipe ends.
   Settings › Appearance › Player › Swipe up for Up next (on; kept on the phone) turns it off,
   and the player stretches as before.

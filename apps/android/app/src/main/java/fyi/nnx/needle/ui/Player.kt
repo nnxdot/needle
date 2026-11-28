@@ -378,15 +378,30 @@ private fun MiniPlayerBody(playing: Boolean, song: Song, onOpen: () -> Unit, col
                 // Close under the song, and clear of the progress wave at the foot.
                 if (under) AtLyrics { at -> MiniLyrics(lines, at, big = false, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)) }
             }
-            // Progress along the foot: a wave while it plays, flat while it rests (Android 16).
-            val line = MaterialTheme.colorScheme.primary
-            val track = androidx.compose.material3.LocalContentColor.current.copy(alpha = 0.15f)
-            val at = Modifier.align(Alignment.BottomCenter).padding(horizontal = 14.dp).height(6.dp)
-            AtPosition { position ->
-                val progress = if (song.duration > 0) (position / song.duration).toFloat().coerceIn(0f, 1f) else 0f
-                ProgressLine(progress, playing, line, track, at, big = false)
-            }
+            // Progress along the foot, in the seek bar's style (Settings › Appearance › Seek bar),
+            // low: a wave while it plays and flat while it rests, a line, a thick line, or the
+            // song's shape. The same on the dock's glass and on Material's solid foot.
+            MiniProgress(song, playing, Modifier.align(Alignment.BottomCenter).padding(horizontal = 14.dp).height(6.dp))
         }
+    }
+}
+
+/**
+ * The mini player's progress: its own part, so the song's shape coming in (Shape style) and the
+ * position moving redraw only this, not the bar. Played in the bar's accent (the song's with "Mini
+ * player in the song's color"); the rest a faint line of the bar's text colour, so it shows on a
+ * dark or light foot, glass or solid.
+ */
+@Composable
+private fun MiniProgress(song: Song, playing: Boolean, modifier: Modifier) {
+    val style = seekStyle()
+    val line = MaterialTheme.colorScheme.primary
+    // The shape's thin bars want a little more of the faint colour than a whole line does.
+    val track = androidx.compose.material3.LocalContentColor.current.copy(alpha = if (style == SeekStyle.Shape) 0.24f else 0.15f)
+    val shape = rememberShape(song)
+    AtPosition { position ->
+        val progress = if (song.duration > 0) (position / song.duration).toFloat().coerceIn(0f, 1f) else 0f
+        ProgressLine(progress, playing, line, track, modifier, big = false, style = style, heights = shape.heights, known = shape.known, loading = shape.loading)
     }
 }
 
@@ -770,6 +785,20 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
     val upCard: (Float) -> Float = { up -> if (up <= liftCap) up else liftCap + rubberBand(up - liftCap, stretch) }
     // The finger drives the card now (an upward drag, the swipe on, not a wide player).
     val cardFollows: () -> Boolean = { dragging && pull < 0f && swipeUp.value && !wideNowRef[0] }
+    // The card's own fade, as it goes under the sheet that covers it.
+    val cardShade = remember { androidx.compose.animation.core.Animatable(1f) }
+    // The Up next sheet over the card: settled open (`covered`), it fades out under the sheet's
+    // glass; leaving (dragged down, a tap outside, back), it goes at once, before any of it shows,
+    // so the sheet goes down onto the plain player, the opening's reverse.
+    val cardUnder: (covered: Boolean) -> Unit = { covered ->
+        closer.launch {
+            if (lift.value > 0f && !dragging) {
+                if (covered) cardShade.animateTo(0f, tween(160))
+                lift.snapTo(0f)
+            }
+            cardShade.snapTo(1f)
+        }
+    }
     val letGoUp: (Float) -> Unit = { velocity ->
         val up = -pull
         val wide = wideNowRef[0]
@@ -795,12 +824,11 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                     dragging = false
                     pull = 0f
                     if (open) {
-                        // The sheet comes up over the card, which rises to where the sheet ends;
-                        // once the sheet covers it, it goes.
+                        // The sheet comes up over the card, which rises to where the sheet ends.
+                        // The sheet says when it covers it, or leaves (`cardUnder`): the card goes
+                        // then, never on a clock, so a sheet closed at once shows no card behind.
                         sheet = PlayerSheet.UpNext
                         lift.animateTo(liftCap, flickSpring(), initialVelocity = -velocity)
-                        kotlinx.coroutines.delay(450)
-                        lift.snapTo(0f)
                     } else lift.animateTo(0f, snapBackSpring(), initialVelocity = -velocity)
                 }
             }
@@ -1546,7 +1574,8 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                         count = upNextCount,
                         art = song.shownCover,
                         onAddSongs = { searching = true },
-                        onDismiss = { sheet = null },
+                        onCover = cardUnder,
+                        onDismiss = { sheet = null; cardUnder(false) },
                     )
                     null -> {}
                 }
@@ -1570,7 +1599,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                         .graphicsLayer {
                             val up = if (cardFollows()) upCard(-pull) else lift.value
                             translationY = cap - up
-                            alpha = if (up > 0.5f) 1f else 0f
+                            alpha = if (up > 0.5f) cardShade.value else 0f
                         }
                         .clip(cardShape)
                         .background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.97f))
@@ -2589,9 +2618,35 @@ private fun MoreRow(icon: @Composable () -> Unit, label: String, value: String? 
  */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-private fun UpNextSheet(version: ULong, count: Int, art: String?, onAddSongs: () -> Unit, onDismiss: () -> Unit) {
+private fun UpNextSheet(version: ULong, count: Int, art: String?, onAddSongs: () -> Unit, onCover: (covered: Boolean) -> Unit, onDismiss: () -> Unit) {
     val state = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    // Tells the player where the sheet is, for the swipe's card under it: settled open (it covers
+    // the card), or on its way down (the card must not be there to show).
+    LaunchedEffect(state) {
+        // Leaving counts from the moment it was asked to open (closed while still coming up too).
+        var opening = false
+        // The highest the sheet's top has come (px): pulled down from there by more than a
+        // little (not a settling spring's few px), the sheet is on its way down under the finger.
+        var highest = Float.MAX_VALUE
+        val slack = with(density) { 24.dp.toPx() }
+        // Told once: the card goes, and stays gone.
+        var left = false
+        val leave = { if (!left) { left = true; onCover(false) } }
+        androidx.compose.runtime.snapshotFlow { Triple(state.currentValue, state.targetValue, runCatching { state.requireOffset() }.getOrNull()) }.collect { (now, to, top) ->
+            val hidden = androidx.compose.material3.SheetValue.Hidden
+            if (top != null && to != hidden) highest = minOf(highest, top)
+            when {
+                to == hidden -> if (opening) leave()
+                top != null && top > highest + slack -> leave()
+                else -> {
+                    opening = true
+                    if (now == to) onCover(true)
+                }
+            }
+        }
+    }
     var acted by remember { mutableStateOf(false) }
     GlassSheet(onDismissRequest = onDismiss, sheetState = state, art = art) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.85f).padding(horizontal = 20.dp)) {
