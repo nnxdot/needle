@@ -327,6 +327,9 @@ struct BigButton: View {
 /// pointer's hover and a long press show the exact format.
 struct QualityBadge: View {
     let song: Song
+    /// The song's bitrate as it plays (the core's `bitrate_kbps`): " · 1,411 kbps" after the
+    /// words, dropped when there is no room for it (never the words cut); nothing when unknown.
+    var kbps: UInt32? = nil
 
     var body: some View {
         let exact = song.quality.isEmpty ? song.format.uppercased() : song.quality
@@ -335,6 +338,7 @@ struct QualityBadge: View {
         case "lossless": "Lossless"
         default: song.format.isEmpty ? exact : song.format.uppercased()
         }
+        let rate = kbps.flatMap { $0 > 0 ? "\($0.formatted()) kbps" : nil }
         if !word.isEmpty {
             HStack(spacing: 4) {
                 ZStack {
@@ -342,7 +346,14 @@ struct QualityBadge: View {
                     Circle().frame(width: 3, height: 3)
                 }
                 .frame(width: 10, height: 10)
-                Text(word)
+                if let rate {
+                    ViewThatFits(in: .horizontal) {
+                        Text("\(word) · \(rate)").lineLimit(1)
+                        Text(word).lineLimit(1)
+                    }
+                } else {
+                    Text(word)
+                }
             }
             .font(.needle(.caption2).weight(.bold))
             .padding(.horizontal, 7).padding(.vertical, 2)
@@ -350,7 +361,7 @@ struct QualityBadge: View {
             .contentShape(.capsule)
             .help(exact)
             .contextMenu { Text(exact) }
-            .accessibilityLabel(word == exact ? word : "\(word), \(exact)")
+            .accessibilityLabel((word == exact ? word : "\(word), \(exact)") + (rate.map { ", \($0)" } ?? ""))
         }
     }
 }
@@ -447,7 +458,7 @@ struct SeekBar: View {
                         SourceMark(source: source, size: 11)
                     }
                     // The quality badge (PORT-1123 A6).
-                    if let song = store.playback?.current { QualityBadge(song: song) }
+                    if let song = store.playback?.current { QualityBadge(song: song, kbps: store.playback?.bitrateKbps) }
                 }
                 Spacer()
                 Text(duration > 0 ? "-" + clock(max(0, duration - position)) : " ")

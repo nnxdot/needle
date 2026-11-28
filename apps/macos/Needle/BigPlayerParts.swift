@@ -295,30 +295,22 @@ struct MainButtons: View {
 
 // MARK: - The pill of tools
 
-/// The pill of tools: ONE glass pill, icons with no names (Lyrics, Up next, Play on, Sleep
-/// timer, More), a thin line, and the volume. A tool that is on or open is in the accent.
+/// The pill of tools: ONE glass pill, icons with no names (the tools chosen in Settings ›
+/// Appearance › Player buttons, `player_tools`: Lyrics, Up next, Play on, and Sleep timer at
+/// first; then More, always, with the rest), a thin line, and the volume. A tool that is on or
+/// open is in the accent.
 struct ToolsPill: View {
     private var store: Store { .shared }
-    /// The panes of Play on and the sleep timer (their own here: the bar's, under the big
-    /// player, opens from `Store.tool`).
+    /// The panes of Play on, the sleep timer, and Speed and pitch (their own here: the bar's,
+    /// under the big player, opens from `Store.tool`).
     @State private var speakers = false
     @State private var sleep = false
+    @State private var speed = false
 
     var body: some View {
         let colors = store.colors
-        let running = store.sleep
-        let speaker = store.settings.outputDevice?.hasPrefix("speaker") == true
         HStack(spacing: 0) {
-            tool("quote.bubble", "Lyrics", help: "Lyrics · ⌘L", on: store.bigPane == .lyrics) { store.toggleBigPane(.lyrics, animated: true) }
-            tool("list.bullet", "Up next", help: "Up next · ⌘J", on: store.bigPane == .queue) { store.toggleBigPane(.queue, animated: true) }
-                .dropTarget(Circle(), outset: 4) { ids in store.enqueue(ids); return true }
-            tool("airplayaudio", "Play on", help: speaker ? "Playing on another speaker" : "Play on another speaker", on: speaker || speakers) { speakers.toggle() }
-                .popover(isPresented: $speakers, arrowEdge: .top) { SpeakersPicker().environment(store).themedPane().closesOnEsc { speakers = false } }
-                .rests(Resting.now?.needleSpeakers == false)
-            tool(running == nil ? "moon" : "moon.fill", "Sleep timer",
-                 help: running.map { "Sleep timer · \(sleepClock($0.remaining)) left" } ?? "Sleep timer", on: running != nil || sleep) { sleep.toggle() }
-                .accessibilityValue(running.map { "\(sleepClock($0.remaining)) left" } ?? "Off")
-                .popover(isPresented: $sleep, arrowEdge: .top) { SleepPane().themedPane().closesOnEsc { sleep = false } }
+            ForEach(PlayerButtons.chosenTools(store.settings.playerTools), id: \.self) { chosen($0) }
             tool("ellipsis", "More", help: "More", on: store.bigMore == .pill) {
                 withAnimation(store.motion ? .easeOut(duration: 0.2) : nil) { store.bigMore = store.bigMore == nil ? .pill : nil }
             }
@@ -332,6 +324,61 @@ struct ToolsPill: View {
         .frame(height: 46)
         .playerGlass(Capsule())
         .tint(colors.accent)
+    }
+
+    /// One chosen tool, as the bar's button of the same name does it.
+    @ViewBuilder
+    private func chosen(_ name: String) -> some View {
+        switch name {
+        case "lyrics":
+            tool("quote.bubble", "Lyrics", help: "Lyrics · ⌘L", on: store.bigPane == .lyrics) { store.toggleBigPane(.lyrics, animated: true) }
+        case "queue":
+            tool("list.bullet", "Up next", help: "Up next · ⌘J", on: store.bigPane == .queue) { store.toggleBigPane(.queue, animated: true) }
+                .dropTarget(Circle(), outset: 4) { ids in store.enqueue(ids); return true }
+        case "speakers":
+            let speaker = store.settings.outputDevice?.hasPrefix("speaker") == true
+            tool("airplayaudio", "Play on", help: speaker ? "Playing on another speaker" : "Play on another speaker", on: speaker || speakers) { speakers.toggle() }
+                .popover(isPresented: $speakers, arrowEdge: .top) { SpeakersPicker().environment(store).themedPane().closesOnEsc { speakers = false } }
+                .rests(Resting.now?.needleSpeakers == false)
+        case "sleep":
+            let running = store.sleep
+            tool(running == nil ? "moon" : "moon.fill", "Sleep timer",
+                 help: running.map { "Sleep timer · \(sleepClock($0.remaining)) left" } ?? "Sleep timer", on: running != nil || sleep) { sleep.toggle() }
+                .accessibilityValue(running.map { "\(sleepClock($0.remaining)) left" } ?? "Off")
+                .popover(isPresented: $sleep, arrowEdge: .top) { SleepPane().themedPane().closesOnEsc { sleep = false } }
+        case "speed":
+            tool("gauge.with.dots.needle.67percent", "Speed and pitch", help: "Speed and pitch · \(speedName(store.tempo.speed))", on: !store.tempo.neutral || speed) { speed.toggle() }
+                .popover(isPresented: $speed, arrowEdge: .top) { SpeedPane().themedPane().closesOnEsc { speed = false } }
+                .rests(Resting.now?.speed == false)
+        case "sound":
+            // The equalizer is a page: the big player makes way for it, as the bar's button.
+            tool("slider.vertical.3", "Equalizer", help: "Equalizer and sound tools", on: false) { leave { store.navigate(.sound) } }
+                .rests(Resting.now?.eqAndEffects == false)
+        case "loop":
+            let looping = store.playback?.loopStart != nil
+            tool("arrow.left.and.right", "A-B loop", help: looping ? "Clear the A-B loop" : store.loopStart != nil ? "Set point B" : "A-B loop: set point A",
+                 on: looping || store.loopStart != nil) { store.loopButton() }
+                .disabled(store.playback?.hasSong != true)
+                .rests(Resting.now?.abLoop == false)
+        case "video":
+            // The Video chip's switch: only for an item that has both a song and a video.
+            let show = VideoShow.shared
+            tool("play.rectangle", "Video", help: show.lit ? "Show the song" : "Show the video", on: show.lit) { show.press(toVideo: !show.lit) }
+                .disabled(!show.hasPair)
+                .opacity(show.hasPair ? 1 : 0.4)
+        default:
+            tool("text.badge.checkmark", "Time the lyrics", help: "Time the lyrics", on: false) { leave { store.navigate(.timing) } }
+                .disabled(store.current == nil)
+                .rests(Resting.now?.lyricsTimingEditor == false || VideoShow.shared.playingVideo)
+        }
+    }
+
+    /// Closes the big player, then opens a page.
+    private func leave(_ then: () -> Void) {
+        store.bigMore = nil
+        store.big = false
+        store.setImmersive(false)
+        then()
     }
 
     private func tool(_ symbol: String, _ label: String, help: String, on: Bool, action: @escaping () -> Void) -> some View {
@@ -414,6 +461,8 @@ struct BigMore: View {
     private var store: Store { .shared }
     @Environment(\.openWindow) private var openWindow
     @State private var speed = false
+    @State private var speakers = false
+    @State private var sleep = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -573,6 +622,28 @@ struct BigMore: View {
             row("gauge.with.dots.needle.67percent", "Speed and pitch", detail: speedName(tempo.speed), help: "Speed and pitch") { speed.toggle() }
                 .popover(isPresented: $speed, arrowEdge: .leading) { SpeedPane().themedPane().closesOnEsc { speed = false } }
                 .rests(Resting.now?.speed == false)
+        }
+        // Every tool not in the pill is here too (Settings › Appearance › Player buttons; the
+        // Video chip above the title is always there for Video).
+        let inPill = Set(PlayerButtons.chosenTools(store.settings.playerTools))
+        if !inPill.contains("lyrics") {
+            row("quote.bubble", "Lyrics", detail: "⌘L") { close(); store.toggleBigPane(.lyrics, animated: true) }
+        }
+        if !inPill.contains("queue") {
+            row("list.bullet", "Up next", detail: "⌘J") { close(); store.toggleBigPane(.queue, animated: true) }
+        }
+        if !inPill.contains("speakers") {
+            row("airplayaudio", "Play on") { speakers.toggle() }
+                .popover(isPresented: $speakers, arrowEdge: .leading) { SpeakersPicker().environment(store).themedPane().closesOnEsc { speakers = false } }
+                .rests(Resting.now?.needleSpeakers == false)
+        }
+        if !inPill.contains("sleep") {
+            row(store.sleep == nil ? "moon" : "moon.fill", "Sleep timer", detail: store.sleep.map { sleepClock($0.remaining) } ?? "Off") { sleep.toggle() }
+                .popover(isPresented: $sleep, arrowEdge: .leading) { SleepPane().themedPane().closesOnEsc { sleep = false } }
+        }
+        if !inPill.contains("sound") {
+            row("slider.vertical.3", "Equalizer") { leave { store.navigate(.sound) } }
+                .rests(Resting.now?.eqAndEffects == false)
         }
         // A music video's picture: Video quality (only with two heights or more).
         VideoQualityRow()

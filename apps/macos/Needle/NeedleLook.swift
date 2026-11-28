@@ -78,23 +78,34 @@ struct QualityBadge: View {
     /// Over the big player's dark colours: white.
     var light = false
     var small = false
+    /// The playing song's bitrate (the core's `bitrate_kbps`, 2.1.0): " · 1,411 kbps" after the
+    /// words where there is room, else left out (never the words cut); nothing when unknown.
+    var kbps: UInt32? = nil
 
     var body: some View {
         let words = QualityWords.of(level, format: format)
+        let rate = kbps.flatMap { $0 > 0 ? "\($0.formatted()) kbps" : nil }
         let ink: Color = light ? .white.opacity(0.7) : store.colors.ink2
         HStack(spacing: 4) {
             if !level.isEmpty { RecordMark().frame(width: small ? 8 : 9, height: small ? 8 : 9) }
-            Text(words).lineLimit(1)
+            if let rate {
+                ViewThatFits(in: .horizontal) {
+                    Text("\(words) · \(rate)").lineLimit(1).fixedSize()
+                    Text(words).lineLimit(1).fixedSize()
+                }
+            } else {
+                Text(words).lineLimit(1)
+            }
         }
         .font(.system(size: small ? 10 : 10.5, weight: .semibold))
         .foregroundStyle(ink)
         .padding(.horizontal, small ? 6 : 7)
         .padding(.vertical, small ? 1 : 1.5)
         .overlay(Capsule().strokeBorder(ink.opacity(0.55), lineWidth: 1))
-        .fixedSize()
+        .fixedSize(horizontal: rate == nil, vertical: true)
         .help(detail ?? words)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Quality, \(words)")
+        .accessibilityLabel("Quality, \(words)" + (rate.map { ", \($0)" } ?? ""))
         .accessibilityValue(detail ?? "")
     }
 }

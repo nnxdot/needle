@@ -258,7 +258,7 @@ struct NowPlayingView: View {
     @State private var pillShown = true
 
     private func moreSheet(_ song: Song?, close: @escaping () -> Void, after: @escaping (@escaping () -> Void) -> Void, width: CGFloat = 720) -> MoreSheet {
-        MoreSheet(song: song, loop: loop, pillShown: pillShown, setLoop: setLoop, stopLoop: stopLoop,
+        MoreSheet(song: song, loop: loop, pillShown: pillShown, lyrics: toggleLyrics, queue: toggleQueue, setLoop: setLoop, stopLoop: stopLoop,
                   setLook: setLook, fullScreen: { if look == "video" { VideoShow.shared.fullScreen = true } else { showVisualizer = true } },
                   close: close, after: after, width: width)
     }
@@ -522,7 +522,7 @@ struct NowPlayingView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 translateButton
-                if !(song?.onComputer ?? false), chosen.contains("favorite") { heart(song) }
+                if !(song?.onComputer ?? false), PlayerButtons.heart(store.choices) { heart(song) }
             }
             .padding(.horizontal, 26)
             .padding(.top, 8)
@@ -579,7 +579,9 @@ struct NowPlayingView: View {
                 ToolsPill(lyricsOn: paneOpen ? side == "lyrics" : lyricsInPlace,
                           queueOn: paneOpen ? side == "queue" : showQueue,
                           moreOn: showMore,
-                          lyrics: toggleLyrics, queue: toggleQueue, more: { showMore = true })
+                          lyrics: toggleLyrics, queue: toggleQueue, more: { showMore = true },
+                          loop: loop, setLoop: setLoop, stopLoop: stopLoop,
+                          videoOn: look == "video" && VideoShow.shared.showsVideo(store.playback), setLook: setLook)
                     .padding(.top, compact ? 12 : 20)
                     .padding(.bottom, 10)
             }
@@ -600,7 +602,7 @@ struct NowPlayingView: View {
                 artistButton(song).font(.scaled(size * 0.55, relativeTo: .body))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if !(song?.onComputer ?? false), chosen.contains("favorite") { heart(song) }
+            if !(song?.onComputer ?? false), PlayerButtons.heart(store.choices) { heart(song) }
         }
     }
 
@@ -1081,8 +1083,10 @@ struct RoundGlass: View {
     }
 }
 
-/// The pill of tools: one glass pill in the dock's shape, five icons with no names (Lyrics, Up
-/// next, Play on, Sleep timer, More); one that is on or open is in the accent.
+/// The pill of tools: one glass pill in the dock's shape, icons with no names: the tools chosen
+/// in Settings › Appearance › Player buttons (`player_tools`; Lyrics, Up next, Play on, and Sleep
+/// timer at first), then More, always, with the rest. One that is on or open is in the accent;
+/// one the playing song cannot use is greyed.
 struct ToolsPill: View {
     @Environment(Store.self) private var store
     @Environment(WindowState.self) private var window
@@ -1093,18 +1097,17 @@ struct ToolsPill: View {
     let lyrics: () -> Void
     let queue: () -> Void
     let more: () -> Void
+    var loop: [Double] = []
+    var setLoop: (Double, Double) -> Void = { _, _ in }
+    var stopLoop: () -> Void = {}
+    /// The video's picture is the look now (with "video" in the pill).
+    var videoOn = false
+    var setLook: (String) -> Void = { _ in }
 
     var body: some View {
-        let sleeping = store.sleep
         HStack(spacing: 0) {
-            tool("quote.bubble", "Lyrics", on: lyricsOn, action: lyrics)
-            tool("list.bullet", "Up Next", on: queueOn, action: queue)
-            tool("airplayaudio", "Play on", on: store.onComputer) { window.sheet = .speakers }
-                .toolPopover(["speakers"])
-            if !store.onComputer {
-                tool(sleeping == nil ? "moon" : "moon.fill", "Sleep timer", on: sleeping != nil) { window.sheet = .sleep }
-                    .accessibilityValue(sleeping.map { "\(sleepClock($0.remaining)) left" } ?? "Off")
-                    .toolPopover(["sleep"])
+            ForEach(PlayerButtons.chosenTools(store.choices.playerTools), id: \.self) { name in
+                chosenTool(name)
             }
             tool("ellipsis", "More", on: moreOn, action: more)
         }
@@ -1112,19 +1115,93 @@ struct ToolsPill: View {
         .glassEffect(.regular.tint((store.coverColor ?? .clear).opacity(0.22)), in: .capsule)
     }
 
+    /// One chosen tool. On the computer's player only Lyrics, Up next, and Play on act; the
+    /// others are greyed there, as one the playing song cannot use.
+    @ViewBuilder
+    private func chosenTool(_ name: String) -> some View {
+        let song = store.playback?.current
+        let pc = store.onComputer
+        switch name {
+        case "lyrics":
+            tool("quote.bubble", "Lyrics", on: lyricsOn, action: lyrics)
+        case "queue":
+            tool("list.bullet", "Up Next", on: queueOn, action: queue)
+        case "speakers":
+            tool("airplayaudio", "Play on", on: pc) { window.sheet = .speakers }
+                .toolPopover(["speakers"])
+        case "sleep":
+            let sleeping = store.sleep
+            tool(sleeping == nil ? "moon" : "moon.fill", "Sleep timer", on: sleeping != nil) { window.sheet = .sleep }
+                .accessibilityValue(sleeping.map { "\(sleepClock($0.remaining)) left" } ?? "Off")
+                .toolPopover(["sleep"])
+                .disabled(pc)
+        case "speed":
+            tool("gauge.with.dots.needle.67percent", "Speed and pitch", on: !store.tempo.neutral) { window.sheet = .speed }
+                .accessibilityValue(speedName(store.tempo.speed))
+                .toolPopover(["speed"])
+                .disabled(pc || store.resting(.speed))
+        case "sound":
+            // The equalizer is a page of Settings: the player makes way for it.
+            tool("slider.vertical.3", "Equalizer", on: false) { window.opening = .settingsSound }
+                .disabled(pc || store.resting(.eq))
+        case "loop":
+            Menu {
+                if let song {
+                    let at = min(store.position, max(0, song.duration - 1))
+                    Button("Start here (\(clock(at)))") { setLoop(at, loop.count == 2 ? max(loop[1], at + 1) : min(song.duration, at + 30)) }
+                    if loop.count == 2 {
+                        Button("End here (\(clock(at)))") { setLoop(loop[0], max(loop[0] + 1, at)) }
+                        Button("Stop repeating", role: .destructive, action: stopLoop)
+                    }
+                }
+            } label: {
+                toolIcon("repeat.1", on: loop.count == 2)
+            }
+            .buttonStyle(Pressable.sign)
+            .accessibilityLabel("A-B loop")
+            .accessibilityValue(loop.count == 2 ? "\(clock(loop[0])) to \(clock(loop[1]))" : "Off")
+            .disabled(pc || song == nil || store.resting(.abLoop))
+        case "video":
+            // The video's picture, or back to the look chosen; only while a video can show.
+            tool("play.rectangle", "Video", on: videoOn) { setLook(videoOn ? store.choices.bigLook : "video") }
+                .disabled(pc || !VideoShow.shared.showsVideo(store.playback))
+        default:
+            tool("text.badge.checkmark", "Time the lyrics", on: false) { if let song { window.sheet = .timing(song) } }
+                .disabled(pc || song == nil || store.resting(.timingEditor))
+        }
+    }
+
+    private func toolIcon(_ symbol: String, on: Bool) -> some View {
+        PillIcon(symbol: symbol, on: on)
+    }
+
     private func tool(_ symbol: String, _ label: String, on: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 21, weight: on ? .semibold : .regular))
-                .foregroundStyle(on ? store.colors.accent : .white.opacity(contrast.sign(0.9)))
-                .contentTransition(.symbolEffect(.replace))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(.rect)
+            PillIcon(symbol: symbol, on: on)
         }
         .buttonStyle(Pressable.sign)
         .hoverEffect(.highlight)
         .accessibilityLabel(label)
         .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+/// A tool's icon in the pill: in the accent while on, greyed while it cannot act.
+private struct PillIcon: View {
+    @Environment(Store.self) private var store
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.isEnabled) private var enabled
+    let symbol: String
+    let on: Bool
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 21, weight: on ? .semibold : .regular))
+            .foregroundStyle(on ? store.colors.accent : .white.opacity(contrast.sign(0.9)))
+            .opacity(enabled ? 1 : 0.35)
+            .contentTransition(.symbolEffect(.replace))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(.rect)
     }
 }
 
@@ -1395,8 +1472,11 @@ struct MoreSheet: View {
     @Environment(WindowState.self) private var window
     let song: Song?
     let loop: [Double]
-    /// The pill of tools is on the screen: Sleep timer and Play on are there, not here.
+    /// The pill of tools is on the screen: its chosen tools are there; the others are here.
     let pillShown: Bool
+    /// Lyrics and Up next, for when they are not in the pill.
+    let lyrics: () -> Void
+    let queue: () -> Void
     let setLoop: (Double, Double) -> Void
     let stopLoop: () -> Void
     let setLook: (String) -> Void
@@ -1624,12 +1704,23 @@ struct MoreSheet: View {
             }
             row("arrow.up.left.and.arrow.down.right", "Full screen") { after(fullScreen) }
         }
-        // Where the pill of tools is not on the screen, its Sleep timer and Play on are here.
-        if !pillShown {
-            if !store.onComputer {
-                row(store.sleep == nil ? "moon" : "moon.fill", "Sleep timer", detail: store.sleep.map { sleepClock($0.remaining) } ?? "Off") { after { window.sheet = .sleep } }
-            }
+        // Every tool not in the pill is here (Settings › Appearance › Player buttons). Side by
+        // side there is no pill: Lyrics and Up next are round buttons at the top then.
+        let inPill: Set<String> = pillShown ? Set(PlayerButtons.chosenTools(store.choices.playerTools)) : []
+        if pillShown {
+            if !inPill.contains("lyrics") { row("quote.bubble", "Lyrics") { after(lyrics) } }
+            if !inPill.contains("queue") { row("list.bullet", "Up Next") { after(queue) } }
+        }
+        if !inPill.contains("sleep"), !store.onComputer {
+            row(store.sleep == nil ? "moon" : "moon.fill", "Sleep timer", detail: store.sleep.map { sleepClock($0.remaining) } ?? "Off") { after { window.sheet = .sleep } }
+        }
+        if !inPill.contains("speakers") {
             row("airplayaudio", "Play on") { after { window.sheet = .speakers } }
+        }
+        if !inPill.contains("sound"), !store.onComputer {
+            RestingRow(tool: .eq) {
+                row("slider.vertical.3", "Equalizer") { after { window.opening = .settingsSound } }
+            }
         }
     }
 

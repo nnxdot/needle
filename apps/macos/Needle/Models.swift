@@ -273,6 +273,10 @@ struct NeedleSettings: Decodable, Equatable {
     var displayFont = "system"
     var textFont = "system"
     var playerButtons = PlayerButtons.core
+    /// The big player's pill of tools, in order (`player_tools`, 2.1.0; More always after it).
+    var playerTools = PlayerButtons.defaultTools
+    /// The heart beside the song's name in the big player.
+    var playerHeart = true
     var artistOrder = "name"
     var albumArtistsOnly = false
     /// The Artists page leaves out artists whose every song is on a Various Artists album.
