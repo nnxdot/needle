@@ -653,6 +653,10 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
     // song has none.
     val songOfVideo = song.isVideo && hasOther
     val notInLibrary = if (song.isVideo) !songOfVideo else rememberNotInLibrary(song)
+    // A source signed in with likes (YouTube Music's account): the heart likes the song there,
+    // in the library or not.
+    val sourcesNow by Sources.list.collectAsState()
+    val likesOn = remember(sourcesNow, song.source?.id) { sourcesNow.firstOrNull { it.id == song.source?.id }?.takeIf { it.canLike } }
     var hearting by remember { mutableStateOf(false) }
     // The library's own answer, read off the main thread.
     LaunchedEffect(song.id, version) {
@@ -686,10 +690,17 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                             showMessage("Add the song to your library to keep its heart.")
                         } else {
                             favorite = it
-                            showMessage(if (it) "Added to favorites" else "Taken out of favorites")
+                            showMessage(
+                                when {
+                                    likesOn != null && notInLibrary -> if (it) "Liked on ${likesOn.name}" else "No longer liked on ${likesOn.name}"
+                                    it -> "Added to favorites"
+                                    else -> "Taken out of favorites"
+                                },
+                            )
                         }
                     }
-                    .onFailure { favorite = was; showMessage("Could not change favorites: ${it.message}") }
+                    // The heart goes back; the core's line says why ("<source> did not take the like.").
+                    .onFailure { favorite = was; showMessage(if (likesOn != null) it.message ?: "${likesOn.name} did not take the like." else "Could not change favorites: ${it.message}") }
                 hearting = false
                 NeedleApp.instance.libraryChanged()
             }
@@ -1182,11 +1193,11 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                             VersionSwitch(glassTint, Modifier.align(Alignment.BottomStart).offset(y = 2.dp), comesLate = pairLate)
                         }
                     }
-                    SongTitle(song, favorite.takeIf { !song.onComputer() && !notInLibrary && choices.playerHeart }, toggleFavorite, size, { openArtistOf(song, open) }) { a -> openSongArtist(song, a, open) }
+                    SongTitle(song, favorite.takeIf { !song.onComputer() && (!notInLibrary || likesOn != null) && choices.playerHeart }, toggleFavorite, size, { openArtistOf(song, open) }) { a -> openSongArtist(song, a, open) }
                 }
             }
             val head: @Composable () -> Unit = {
-                PlayerHead(song, favorite.takeIf { !song.onComputer() && !notInLibrary && choices.playerHeart }, toggleFavorite)
+                PlayerHead(song, favorite.takeIf { !song.onComputer() && (!notInLibrary || likesOn != null) && choices.playerHeart }, toggleFavorite)
             }
             val line: @Composable (Boolean, Modifier) -> Unit = { start, modifier ->
                 LyricLine(timedLines.orEmpty(), start, openLyrics, modifier)
@@ -2409,7 +2420,8 @@ private fun PlayerMoreSheet(
                             MorePill(Icons.Rounded.Radio, "Radio", "Start radio", Modifier.weight(1f)) { act { sourceRadio(fromSource.source.id, "song", song.sourceItemId, song.title) } }
                         }
                     } else if (!outside) {
-                        if (!video) MorePill(Icons.AutoMirrored.Rounded.PlaylistAdd, "Playlist", "Add to a playlist", Modifier.weight(1f)) {
+                        // A playing music video too: the core keeps it for playlists (in order, as a video).
+                        MorePill(Icons.AutoMirrored.Rounded.PlaylistAdd, "Playlist", "Add to a playlist", Modifier.weight(1f)) {
                             act(then = true) { Ui.sheet.value = Sheet.AddToPlaylist(listOf(song.id)) }
                         }
                         MorePill(Icons.Rounded.Radio, "Radio", "Start radio", Modifier.weight(1f)) { act { startRadioFrom(song) } }

@@ -185,6 +185,8 @@ fun PluginScreen(id: String) {
             }
         }
         if (plugin.source != null) item { ServerSection(plugin) }
+        // A catalogue source that signs in on its service's own page (YouTube Music's Google).
+        item { SourceAccount(plugin.id) }
         val standalone = plugin.commands.filter { !it.forSongs }
         if (standalone.isNotEmpty() && plugin.enabled) {
             item {

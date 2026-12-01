@@ -1623,7 +1623,9 @@ fun SearchScreen(open: (Route) -> Unit) {
     val answers = remember { SourceAnswers() }
     val sourceUi = remember { SourceSearchUi() }
     var sourceTick by remember { androidx.compose.runtime.mutableIntStateOf(0) }
-    LaunchedEffect(query) {
+    // A source's sign-in or sign-out asks it again at once (its answers are the account's now).
+    val accounts = accountsKey()
+    LaunchedEffect(query, accounts) {
         sourceUi.expanded.clear()
         if (query.isBlank()) {
             answers.clear()

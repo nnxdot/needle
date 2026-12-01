@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -772,7 +773,8 @@ fun SongRow(
                     }
                 }
             } else {
-                Box(Modifier.size(rows.cover), contentAlignment = Alignment.Center) {
+                // A music video in a playlist: its wide picture (16:9), as a video shows elsewhere.
+                Box(if (song.isVideo) Modifier.height(rows.cover).aspectRatio(16f / 9f) else Modifier.size(rows.cover), contentAlignment = Alignment.Center) {
                     Cover(song.shownCover, Modifier.fillMaxSize(), SmallCoverShape, seed = song.album + song.artist)
                     if (playing) {
                         Box(Modifier.fillMaxSize().clip(SmallCoverShape).background(Color.Black.copy(alpha = 0.45f)))

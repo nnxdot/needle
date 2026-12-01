@@ -267,7 +267,8 @@ fun CatalogueSong.asSong(): Song {
         trackNumber = track,
         format = format,
         artwork = cover.ifEmpty { null },
-        rating = 0,
+        // Liked on the service (a signed-in source with likes): the heart starts filled.
+        rating = if (liked == true) 5 else 0,
         source = source,
         webUrl = webUrl,
         sourceItemId = id,
