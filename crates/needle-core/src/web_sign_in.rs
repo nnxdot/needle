@@ -461,11 +461,15 @@ pub(crate) fn said_changed(plugin: &str) {
         .insert(plugin.to_string());
 }
 
-/// The plugins that called `answers_changed()` since the last time.
-pub(crate) fn take_said() -> Vec<String> {
-    std::mem::take(&mut *SAID.lock().unwrap_or_else(|e| e.into_inner()))
-        .into_iter()
-        .collect()
+/// The plugins that called `answers_changed()` since the last time, of those `mine` says are
+/// this plugin host's (another host's stay for it).
+pub(crate) fn take_said(mine: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut all = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    let taken: Vec<String> = all.iter().filter(|id| mine(id)).cloned().collect();
+    for id in &taken {
+        all.remove(id);
+    }
+    taken
 }
 
 /// A sign-in or sign-out handles the plugin's changes itself.
@@ -598,17 +602,24 @@ pub(crate) fn site_changed_sentence(name: &str, now: Option<&str>) -> String {
 }
 
 /// Messages for the listener from the plugin thread's reads (sent after the event).
-static NOTICES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static NOTICES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
-pub(crate) fn tell(sentence: String) {
+/// A sentence for the listener about the plugin `plugin`.
+pub(crate) fn tell(plugin: &str, sentence: String) {
     NOTICES
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .push(sentence);
+        .push((plugin.to_string(), sentence));
 }
 
-pub(crate) fn take_notices() -> Vec<String> {
-    std::mem::take(&mut *NOTICES.lock().unwrap_or_else(|e| e.into_inner()))
+/// The sentences about the plugins `mine` says are this plugin host's.
+pub(crate) fn take_notices(mine: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut all = NOTICES.lock().unwrap_or_else(|e| e.into_inner());
+    let (taken, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut *all)
+        .into_iter()
+        .partition(|(plugin, _)| mine(plugin));
+    *all = kept;
+    taken.into_iter().map(|(_, sentence)| sentence).collect()
 }
 
 #[cfg(test)]

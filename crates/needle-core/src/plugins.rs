@@ -365,6 +365,9 @@ pub enum PluginEvent {
     },
     /// Fetch a source's whole list of songs again.
     SourceSync(String),
+    /// Read the songs of a source's account playlists that wait (see
+    /// `server_playlists::Server::songs_later`), one at a time beside the plugin thread.
+    ReadPlaylists(String),
     /// Refresh everything: the whole list, every cover again, and songs no longer on the
     /// server leave the library (see `sources::apply_with`).
     SourceRefresh(String),
@@ -662,7 +665,7 @@ impl PluginHost {
                 }
             });
         }
-        let own = host.tx.clone();
+        let own = (host.tx.clone(), host.first.clone());
         std::thread::Builder::new()
             .name("needle-plugins".into())
             // JavaScript checks its stack limit against this thread's stack (see `js`).
@@ -772,6 +775,61 @@ impl PluginHost {
             Err(_) => bail!("The music source did not answer in time"),
         }
     }
+    /// Read the songs of an account playlist that wait (see
+    /// `server_playlists::Server::songs_later`) now: it goes first, in the listener's line; one
+    /// read already under way is not read twice. Returns when its songs are there; `Err` with a
+    /// plain line when they cannot be read now (the source rests, no network). A playlist not
+    /// waiting returns at once. Waits up to a minute: call off the interface's thread.
+    pub fn read_playlist_now(&self, library: &Library, playlist_id: &str) -> Result<()> {
+        let waiting = |library: &Library| {
+            library
+                .playlist_by_id(playlist_id)
+                .ok()
+                .flatten()
+                .and_then(|p| p.server)
+                .filter(|s| s.songs_waiting)
+        };
+        let Some(link) = waiting(library) else {
+            return Ok(());
+        };
+        if let Some(rest) = crate::sources::rest_line(&link.plugin) {
+            bail!(rest.message);
+        }
+        let key = (link.plugin.clone(), link.id.clone());
+        {
+            let mut r = reading();
+            r.failed.remove(&key);
+            if r.now.as_ref() != Some(&key) && !r.asked.contains(&key) {
+                r.asked.push(key.clone());
+            }
+        }
+        wake_readers();
+        let _ = self
+            .tx
+            .send(PluginEvent::ReadPlaylists(link.plugin.clone()));
+        let until = std::time::Instant::now() + READ_WAIT;
+        let mut r = reading();
+        loop {
+            if let Some(why) = r.failed.remove(&key) {
+                bail!(why);
+            }
+            drop(r);
+            if waiting(library).is_none() {
+                return Ok(());
+            }
+            r = reading();
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                bail!("Its songs could not be read now. Try again in a moment.");
+            }
+            r = READING
+                .1
+                .wait_timeout(r, left.min(Duration::from_millis(500)))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
     pub fn plugins(&self) -> Vec<PluginInfo> {
         self.infos.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
@@ -792,6 +850,10 @@ impl PluginHost {
         function: &str,
         args: Vec<serde_json::Value>,
     ) -> Result<serde_json::Value> {
+        // While the source rests (it asked Needle to wait), it is not asked: its line at once.
+        if let Some(rest) = crate::sources::rest_line(plugin) {
+            return Err(rest.into());
+        }
         let (reply, answer) = crossbeam_channel::bounded(1);
         // What the listener pressed, typed or opened goes before the others that wait (the
         // one under way ends first: a plugin does one thing at a time); work ahead and pair
@@ -835,7 +897,7 @@ impl PluginHost {
 fn run(
     library: Library,
     (first_rx, rx): (Receiver<PluginEvent>, Receiver<PluginEvent>),
-    tx: Sender<PluginEvent>,
+    (tx, first_tx): (Sender<PluginEvent>, Sender<PluginEvent>),
     infos: Arc<Mutex<Vec<PluginInfo>>>,
     effects: Arc<crate::effects::Registry>,
     actions: Arc<dyn Fn(HostAction) + Send + Sync>,
@@ -1154,7 +1216,9 @@ fn run(
                     None => Err(format!(
                         "Turn on the plugin {plugin} in Settings › Plugins to use it"
                     )),
-                    Some(target) => catalogue_answer(target, &function, args),
+                    Some(target) => crate::plugin_calls::as_why(why, || {
+                        catalogue_answer(target, &function, args)
+                    }),
                 };
                 crate::plugin_calls::end(&function, why, asked_at, started, &answer);
                 let _ = reply.send(answer);
@@ -1221,11 +1285,13 @@ fn run(
                         // plugin thread, which answers the calls), then the playlists leave
                         // Needle (not the service), then the plugin signs out.
                         crate::server_playlists::signing_out(&library, &plugin, true);
-                        let (library, tx) = (library.clone(), tx.clone());
+                        wake_readers();
+                        let (library, tx, first) = (library.clone(), tx.clone(), first_tx.clone());
                         std::thread::spawn(move || {
+                            // The listener's sign-out: in the listener's line.
                             let server = crate::plugin_playlists::PluginPlaylists::new(
                                 &plugin,
-                                plugin_call(tx.clone(), plugin.clone()),
+                                plugin_call(tx.clone(), Some(first), plugin.clone()),
                             );
                             let _ = crate::server_playlists::sync(&library, &plugin, &server, true);
                             let _ = crate::server_playlists::forget(&library, &plugin);
@@ -1355,13 +1421,16 @@ fn run(
                         .catalogue
                         .as_ref()
                         .map_or_else(|| plugin.clone(), |c| c.name.clone());
+                    // Changes made in Needle are the listener's: in the listener's line. A full
+                    // sync (a sign-in, Update now) lists in the background line.
+                    let first = only_edited.then(|| first_tx.clone());
                     let make = {
                         let (tx, plugin) = (tx.clone(), plugin.clone());
                         move || -> Box<dyn SyncedServer> {
                             Box::new(AccountPlaylists {
                                 server: crate::plugin_playlists::PluginPlaylists::new(
                                     &plugin,
-                                    plugin_call(tx, plugin.clone()),
+                                    plugin_call(tx, first, plugin.clone()),
                                 ),
                                 plugin,
                                 name,
@@ -1369,6 +1438,13 @@ fn run(
                         }
                     };
                     sync_playlists(&library, &actions, &tx, plugin, only_edited, Box::new(make));
+                }
+            }
+            PluginEvent::ReadPlaylists(plugin) => {
+                if web_plugin(&mut loaded, &plugin).is_some()
+                    && crate::web_sign_in::account(&plugin).can().playlists
+                {
+                    read_waiting(&library, &actions, &tx, &first_tx, plugin);
                 }
             }
             PluginEvent::SourceSyncPage { plugin, page } => {
@@ -1514,11 +1590,12 @@ fn run(
             }
         }
         // What the plugin thread's reads have to tell the listener (a site that changed).
-        for sentence in crate::web_sign_in::take_notices() {
+        let mine = |id: &str| loaded.iter().any(|p| p.info.manifest.id == id);
+        for sentence in crate::web_sign_in::take_notices(mine) {
             actions(HostAction::Notify(sentence));
         }
         // Plugins that said their answers changed during this event (a session that ended).
-        let said = crate::web_sign_in::take_said();
+        let said = crate::web_sign_in::take_said(mine);
         if !said.is_empty() {
             for id in said {
                 if let Some(target) = loaded
@@ -1547,11 +1624,12 @@ fn web_plugin<'a>(loaded: &'a mut [Loaded], id: &str) -> Option<&'a mut Loaded> 
     })
 }
 
-/// A plugin's answers changed: what the core kept of them goes, and so does the plugin's own
-/// cache (it may hold the account's answers); the apps load them again.
+/// A plugin's answers changed: what the core kept of them goes; the apps load them again. The
+/// plugin's own cache stays: the core cannot tell an account's answers there from the ones that
+/// are the same for everyone (a visitor id, a player script), so the plugin keeps the account's
+/// apart and deletes them itself.
 fn web_answers_changed(plugin: &Loaded) {
     crate::web_sign_in::changed(&plugin.info.manifest.id);
-    let _ = std::fs::remove_dir_all(plugin.info.folder.join(crate::plugin_net::CACHE_FOLDER));
 }
 
 /// The site a plugin's account belongs to (`old`) is not the one it may sign in to now: it is
@@ -1580,7 +1658,7 @@ fn sign_out_for_site(plugin: &mut Loaded, library: &Library, old: &str, now: Opt
     }
     let sentence = crate::web_sign_in::site_changed_sentence(&plugin.info.manifest.name, now);
     crate::web_sign_in::set_error(&id, Some(sentence.clone()));
-    crate::web_sign_in::tell(sentence);
+    crate::web_sign_in::tell(&id, sentence);
 }
 
 /// A web sign-in: the plugin's `sign_in` with the cookie text, then its `catalogue()` again.
@@ -1732,6 +1810,10 @@ trait SyncedServer: crate::server_playlists::Server + Send {
     fn signed_in(&self) -> bool;
     /// Its name, for the listener's notes.
     fn name(&self) -> String;
+    /// Its songs' covers come a few at a time (see `crate::cover_line`), not all at once.
+    fn covers_later(&self) -> bool {
+        false
+    }
 }
 
 impl SyncedServer for crate::subsonic::Subsonic {
@@ -1776,6 +1858,18 @@ impl crate::server_playlists::Server for AccountPlaylists {
     fn account(&self) -> String {
         self.server.account()
     }
+    fn songs_later(&self) -> bool {
+        self.server.songs_later()
+    }
+    fn listed_remote(
+        &self,
+        entry: &crate::server_playlists::Listed,
+    ) -> Option<crate::server_playlists::Remote> {
+        self.server.listed_remote(entry)
+    }
+    fn paused(&self) -> bool {
+        self.server.paused()
+    }
 }
 
 impl SyncedServer for AccountPlaylists {
@@ -1785,19 +1879,31 @@ impl SyncedServer for AccountPlaylists {
     fn name(&self) -> String {
         self.name.clone()
     }
+    fn covers_later(&self) -> bool {
+        true
+    }
 }
 
 /// Ask a plugin one of its catalogue functions from a thread beside the plugin thread (a
 /// playlist sync), in the line of background calls.
-fn plugin_call(tx: Sender<PluginEvent>, plugin: String) -> crate::plugin_playlists::Call {
+fn plugin_call(
+    tx: Sender<PluginEvent>,
+    first: Option<Sender<PluginEvent>>,
+    plugin: String,
+) -> crate::plugin_playlists::Call {
     Arc::new(move |function: &str, args: Vec<serde_json::Value>| {
         let (reply, answer) = crossbeam_channel::bounded(1);
-        tx.send(PluginEvent::Catalogue {
+        // The listener's read (a playlist opened or played) goes in the listener's line.
+        let (line, why) = match &first {
+            Some(first) => (first, crate::plugin_calls::Why::Listener),
+            None => (&tx, crate::plugin_calls::Why::Ahead),
+        };
+        line.send(PluginEvent::Catalogue {
             plugin: plugin.clone(),
             function: function.into(),
             args,
             reply,
-            why: crate::plugin_calls::Why::Ahead,
+            why,
             asked_at: std::time::Instant::now(),
         })
         .map_err(|_| "Plugins are not running".to_string())?;
@@ -1808,6 +1914,166 @@ fn plugin_call(tx: Sender<PluginEvent>, plugin: String) -> crate::plugin_playlis
 }
 
 type MakeServer = Box<dyn FnOnce() -> Box<dyn SyncedServer> + Send>;
+
+// ---- Account playlists whose songs wait ---------------------------------------------------------
+
+/// The gap between two background reads of a source's playlists.
+#[cfg(not(test))]
+const READ_GAP: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const READ_GAP: Duration = Duration::from_millis(50);
+/// After a pass where some could not be read: the wait before the next (at most three passes).
+#[cfg(not(test))]
+const READ_AGAIN: Duration = Duration::from_secs(60);
+#[cfg(test)]
+const READ_AGAIN: Duration = Duration::from_millis(300);
+/// How long the listener's read waits for its playlist.
+const READ_WAIT: Duration = Duration::from_secs(60);
+
+/// What the readers share: the sources with a reader, the playlists the listener asked for
+/// (source, server id), the one being read, and the listener's reads that failed (with why).
+#[derive(Default)]
+struct Reading {
+    running: BTreeSet<String>,
+    asked: Vec<(String, String)>,
+    now: Option<(String, String)>,
+    failed: HashMap<(String, String), String>,
+    done: u64,
+}
+
+static READING: std::sync::LazyLock<(Mutex<Reading>, std::sync::Condvar)> =
+    std::sync::LazyLock::new(Default::default);
+
+fn reading() -> std::sync::MutexGuard<'static, Reading> {
+    READING.0.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Readers and waiters look again (a sign-out, a listener's ask, a read that ended).
+fn wake_readers() {
+    READING.1.notify_all();
+}
+
+/// Wait at most `wait` for a change (a listener's ask for `plugin`, a sign-out).
+fn rest_a_while(plugin: &str, wait: Duration) {
+    let state = reading();
+    let _ = READING
+        .1
+        .wait_timeout_while(state, wait, |r| !r.asked.iter().any(|(p, _)| p == plugin));
+}
+
+/// The next playlist of `plugin` whose songs wait, not among `skip`.
+fn next_waiting(
+    library: &Library,
+    plugin: &str,
+    skip: &std::collections::HashSet<String>,
+) -> Option<String> {
+    library
+        .playlists()
+        .ok()?
+        .into_iter()
+        .filter_map(|p| p.server)
+        .find(|s| s.plugin == plugin && s.songs_waiting && !skip.contains(&s.id))
+        .map(|s| s.id)
+}
+
+/// Read the songs of `plugin`'s account playlists that wait, one at a time beside the plugin
+/// thread: the listener's (opened or played) first and at once, in the listener's line; the
+/// others in the background line, [`READ_GAP`] apart. Stops at a sign-out, while the source
+/// rests (and goes on when the rest ends), and when none waits.
+fn read_waiting(
+    library: &Library,
+    actions: &Arc<dyn Fn(HostAction) + Send + Sync>,
+    tx: &Sender<PluginEvent>,
+    first: &Sender<PluginEvent>,
+    plugin: String,
+) {
+    if !reading().running.insert(plugin.clone()) {
+        wake_readers();
+        return;
+    }
+    let (library, actions, tx, first) =
+        (library.clone(), actions.clone(), tx.clone(), first.clone());
+    std::thread::spawn(move || {
+        let mut failed: std::collections::HashSet<String> = Default::default();
+        let mut passes = 0;
+        loop {
+            if !crate::web_sign_in::account(&plugin).can().playlists
+                || crate::server_playlists::is_signing_out(&library, &plugin)
+            {
+                break;
+            }
+            if let Some(rest) = crate::sources::resting(&plugin) {
+                rest_a_while(&plugin, Duration::from_secs(rest.retry_after.unwrap_or(1)));
+                continue;
+            }
+            let asked = {
+                let mut r = reading();
+                let at = r.asked.iter().position(|(p, _)| *p == plugin);
+                at.map(|at| r.asked.remove(at).1)
+            };
+            let (id, listener) = match asked {
+                Some(id) => (id, true),
+                None => match next_waiting(&library, &plugin, &failed) {
+                    Some(id) => (id, false),
+                    None if failed.is_empty() || passes >= 2 => break,
+                    None => {
+                        passes += 1;
+                        rest_a_while(&plugin, READ_AGAIN);
+                        failed.clear();
+                        continue;
+                    }
+                },
+            };
+            reading().now = Some((plugin.clone(), id.clone()));
+            let call = plugin_call(tx.clone(), listener.then(|| first.clone()), plugin.clone());
+            let server = crate::plugin_playlists::PluginPlaylists::new(&plugin, call);
+            let result = crate::server_playlists::read_one(&library, &plugin, &server, &id);
+            let still = library
+                .playlist_by_id(&crate::server_playlists::playlist_id(&plugin, &id))
+                .ok()
+                .flatten()
+                .and_then(|p| p.server)
+                .is_some_and(|s| s.songs_waiting);
+            {
+                let mut r = reading();
+                r.now = None;
+                r.done += 1;
+                if still {
+                    failed.insert(id.clone());
+                    if listener {
+                        let why = match &result {
+                            Err(error) => format!("{error:#}"),
+                            Ok(_) => crate::sources::rest_line(&plugin)
+                                .map(|rest| rest.message)
+                                .unwrap_or_else(|| {
+                                    "Its songs could not be read now. Try again in a moment.".into()
+                                }),
+                        };
+                        r.failed.insert((plugin.clone(), id.clone()), why);
+                    }
+                }
+            }
+            wake_readers();
+            if let Ok(report) = &result {
+                let told = actions.clone();
+                crate::cover_line::add(
+                    &library,
+                    report.covers.clone(),
+                    listener,
+                    Arc::new(move || told(HostAction::LibraryChanged)),
+                );
+                if report.changed() {
+                    actions(HostAction::LibraryChanged);
+                }
+            }
+            if !listener {
+                rest_a_while(&plugin, READ_GAP);
+            }
+        }
+        reading().running.remove(&plugin);
+        wake_readers();
+    });
+}
 
 fn sync_playlists(
     library: &Library,
@@ -1867,12 +2133,24 @@ fn sync_playlists(
                 if report.changed() {
                     actions(HostAction::LibraryChanged);
                 }
-                if !report.covers.is_empty()
+                if server.covers_later() {
+                    let told = actions.clone();
+                    crate::cover_line::add(
+                        &library,
+                        report.covers.clone(),
+                        false,
+                        Arc::new(move || told(HostAction::LibraryChanged)),
+                    );
+                } else if !report.covers.is_empty()
                     && crate::sources::fetch_covers(&library, &report.covers, || {
                         actions(HostAction::LibraryChanged)
                     }) > 0
                 {
                     actions(HostAction::LibraryChanged);
+                }
+                // Playlists whose songs wait: read one at a time, beside.
+                if report.songs_waiting > 0 {
+                    let _ = tx.send(PluginEvent::ReadPlaylists(plugin.clone()));
                 }
             }
             Err(error) => {

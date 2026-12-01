@@ -8,6 +8,7 @@ pub mod cast;
 pub mod catalogue;
 #[cfg(test)]
 mod catalogue_tests;
+pub mod cover_line;
 pub mod crossfade;
 pub mod cue;
 pub mod database;

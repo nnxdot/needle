@@ -56,6 +56,10 @@ pub struct Remote {
     /// What the service lets the listener do to it, when it says (see
     /// `ServerPlaylist::rights`).
     pub rights: Option<crate::model::PlaylistRights>,
+    /// Only its list entry is known: its songs are read later (see `ServerPlaylist::songs_waiting`).
+    pub songs_waiting: bool,
+    /// How many songs its list entry says it has.
+    pub listed_count: usize,
 }
 
 impl Remote {
@@ -127,6 +131,21 @@ pub trait Server {
     /// The server and person signed in ("" when not known): what waits for a server is
     /// dropped when the next sign-in is to another.
     fn account(&self) -> String;
+    /// Its playlists' songs are read later, one playlist at a time (a plugin source's account:
+    /// see `crate::plugin_playlists`). A full sync then only lists them: a new or changed one
+    /// becomes a playlist whose songs wait (`ServerPlaylist::songs_waiting`), read by
+    /// [`read_one`].
+    fn songs_later(&self) -> bool {
+        false
+    }
+    /// A playlist as its list entry says it, before its songs are read (for `songs_later`).
+    fn listed_remote(&self, _entry: &Listed) -> Option<Remote> {
+        None
+    }
+    /// The server asked to be left alone for a while: a sync stops at once, and goes on later.
+    fn paused(&self) -> bool {
+        false
+    }
 }
 
 /// What a sync changed.
@@ -150,6 +169,8 @@ pub struct Report {
     /// What waits for the server, and why: for the person when they made the change, not at each
     /// try again.
     pub waits: Vec<String>,
+    /// Playlists whose songs wait to be read (see `Server::songs_later`).
+    pub songs_waiting: usize,
 }
 
 impl Report {
@@ -327,6 +348,7 @@ pub fn sync(
         report: Report::default(),
         sign_outs: sign_outs(library, plugin),
         misses: 0,
+        only: None,
     };
     run.check_account()?;
     let listed = server.playlists().map_err(anyhow::Error::new)?;
@@ -338,6 +360,47 @@ pub fn sync(
             .push("The server stopped answering; your playlist changes wait for it".into());
     }
     Ok(run.report)
+}
+
+/// Read one playlist whose songs wait (see `Server::songs_later`): its songs, as a sync reads a
+/// playlist that changed on the server. No other playlist is asked about or changed. A
+/// playlist not waiting, or gone from Needle, is not read.
+pub fn read_one(library: &Library, plugin: &str, server: &dyn Server, id: &str) -> Result<Report> {
+    let _one = SYNCING.lock().unwrap_or_else(|e| e.into_inner());
+    if is_signing_out(library, plugin) {
+        return Ok(Report::default());
+    }
+    let needle = playlist_id(plugin, id);
+    let Some(link) = library
+        .playlist_by_id(&needle)?
+        .and_then(|p| p.server)
+        .filter(|s| s.plugin == plugin && s.songs_waiting)
+    else {
+        return Ok(Report::default());
+    };
+    let mut run = Run {
+        library,
+        plugin,
+        server,
+        db: library.connection()?,
+        report: Report::default(),
+        sign_outs: sign_outs(library, plugin),
+        misses: 0,
+        only: Some(id.to_string()),
+    };
+    let entry = Listed {
+        id: id.to_string(),
+        read_only: link.read_only,
+        changed: link.changed.clone(),
+        song_count: None,
+    };
+    run.all(&[entry], false)?;
+    Ok(run.report)
+}
+
+/// The plain line while a playlist's songs are read.
+pub fn still_loading(name: &str) -> String {
+    format!("“{name}” is still loading its songs. Try again in a moment.")
 }
 
 /// One sync under way.
@@ -352,12 +415,15 @@ struct Run<'a> {
     sign_outs: u64,
     /// Requests in a row that reached no server.
     misses: usize,
+    /// Only this playlist (see [`read_one`]): no other is asked about, added or removed.
+    only: Option<String>,
 }
 
 impl Run<'_> {
-    /// Stop here: the source began signing out, or the server stopped answering.
+    /// Stop here: the source began signing out, the server stopped answering, or it asked to
+    /// be left alone for a while.
     fn stop(&self) -> bool {
-        self.misses >= STOP_AFTER || self.signed_out()
+        self.misses >= STOP_AFTER || self.signed_out() || self.server.paused()
     }
 
     fn signed_out(&self) -> bool {
@@ -421,7 +487,9 @@ impl Run<'_> {
         // name, songs, and comment). One that changed there, or that the server would not
         // delete, comes back at once. One the server could not be asked about waits.
         let key = deleted_key(plugin);
-        let deleted: Vec<ServerPlaylist> = {
+        let deleted: Vec<ServerPlaylist> = if self.only.is_some() {
+            vec![]
+        } else {
             let _write = writing();
             Library::get_json_on(&self.db, &key)?.unwrap_or_default()
         };
@@ -534,7 +602,28 @@ impl Run<'_> {
             if only_edited && !back.contains(id) && !edited {
                 continue;
             }
-            if !only_edited
+            // A server whose songs are read later: listed only; a new or changed playlist waits
+            // for its songs (read one at a time, see `read_one`).
+            if self.only.is_none() && self.server.songs_later() && !edited && !back.contains(id) {
+                let waiting = local
+                    .as_ref()
+                    .and_then(|l| l.server.as_ref())
+                    .is_some_and(|s| s.songs_waiting);
+                if waiting {
+                    self.report.songs_waiting += 1;
+                } else if local.as_ref().is_some_and(|l| same_as_listed(l, entry)) {
+                } else if let Some(mut listed) = self.server.listed_remote(entry) {
+                    listed.songs_waiting = true;
+                    match &local {
+                        None => self.add_new(id, &listed, vec![])?,
+                        Some(local) => self.mark_waiting(local, &listed)?,
+                    }
+                    self.report.songs_waiting += 1;
+                }
+                continue;
+            }
+            if self.only.is_none()
+                && !only_edited
                 && !back.contains(id)
                 && !edited
                 && local.as_ref().is_some_and(|l| same_as_listed(l, entry))
@@ -566,8 +655,11 @@ impl Run<'_> {
             }
         }
 
-        // Gone from the server.
+        // Gone from the server (not known when only one playlist was read).
         for (id, playlist) in ours {
+            if self.only.is_some() {
+                break;
+            }
             if on_server.contains_key(id.as_str()) || gone.contains(&id) {
                 continue;
             }
@@ -640,6 +732,28 @@ impl Run<'_> {
         Ok(())
     }
 
+    /// A playlist in Needle that changed on a server whose songs are read later: its songs wait
+    /// (it is read by `read_one`). Its name, rights and count are the list's now.
+    fn mark_waiting(&mut self, local: &Playlist, listed: &Remote) -> Result<()> {
+        let _write = writing();
+        let tx = immediate(&mut self.db)?;
+        let Some(mut now) = Library::playlist_on(&tx, &local.id)? else {
+            return Ok(());
+        };
+        if now.edited_here() {
+            return Ok(());
+        }
+        if let Some(link) = now.server.as_mut() {
+            link.songs_waiting = true;
+            link.listed_count = listed.listed_count;
+            // The list's mark: given back by the read, so an unchanged one is not read again.
+            link.changed = listed.changed.clone();
+        }
+        Library::store_playlist_on(&tx, &now)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// One playlist that is both in Needle and on the server.
     fn sync_one(&mut self, local: &Playlist, remote: &Remote, theirs: Vec<String>) -> Result<()> {
         let base = local.server.clone().unwrap_or_default();
@@ -668,7 +782,12 @@ impl Run<'_> {
                 || remote.read_only != base.read_only
                 || remote.append_only != base.append_only
                 || remote.rights != base.rights;
-            if shown || remote.changed != base.changed || remote.unread != base.unread {
+            // A playlist whose songs waited is stored once read, even unchanged (it waits no more).
+            if shown
+                || base.songs_waiting
+                || remote.changed != base.changed
+                || remote.unread != base.unread
+            {
                 let version = server_version(self.plugin, local, remote, theirs);
                 self.commit(local, version, Pulled(None))?;
                 if shown {
@@ -1158,6 +1277,12 @@ fn link(plugin: &str, remote: &Remote, songs: Vec<String>) -> ServerPlaylist {
         unread: remote.unread.clone(),
         pushed_over: None,
         rights: remote.rights,
+        songs_waiting: remote.songs_waiting,
+        listed_count: if remote.songs_waiting {
+            remote.listed_count
+        } else {
+            0
+        },
     }
 }
 
@@ -1171,6 +1296,13 @@ pub(crate) fn refuse_append_only(
     name: &str,
     songs: &[String],
 ) -> Result<Option<String>> {
+    // Its songs not read yet: no change of its name or songs until they are.
+    if let Some(link) = stored.server.as_ref()
+        && link.songs_waiting
+        && (name != stored.name || songs != stored.track_ids)
+    {
+        return Ok(Some(still_loading(&stored.name)));
+    }
     if let Some(link) = stored.server.as_ref()
         && let Some(rights) = link.rights
     {

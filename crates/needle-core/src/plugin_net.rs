@@ -12,6 +12,9 @@ use std::{
 
 /// The most web requests one plugin may make in a minute.
 pub const REQUESTS_PER_MINUTE: usize = 60;
+/// Of those, the most its background work may make (a playlist read, a link got ready, a
+/// pair looked for): the rest is kept for what the listener does.
+pub const BACKGROUND_PER_MINUTE: usize = 30;
 /// The most web requests one plugin may make in a day (24 hours, sliding).
 pub const REQUESTS_PER_DAY: usize = 2_000;
 /// The biggest answer `http_request` gives a plugin.
@@ -38,6 +41,8 @@ const DAY_MS: i64 = 24 * 60 * MINUTE_MS;
 pub struct Budget {
     /// When each request of the last day was made, oldest first.
     made: VecDeque<i64>,
+    /// When each background request of the last minute was made, oldest first.
+    background: VecDeque<i64>,
 }
 
 /// Which limit a refused request hit.
@@ -51,6 +56,22 @@ impl Budget {
     /// Count a request made at `now`, or refuse it (and count nothing) when the plugin has
     /// used its minute's or its day's requests.
     pub fn spend(&mut self, now: i64) -> Result<(), OverBudget> {
+        self.spend_as(now, false)
+    }
+
+    /// As [`Budget::spend`], for background work (`background`): it may use at most
+    /// [`BACKGROUND_PER_MINUTE`] of the minute, so the listener's own requests always have room.
+    pub fn spend_as(&mut self, now: i64, background: bool) -> Result<(), OverBudget> {
+        while self
+            .background
+            .front()
+            .is_some_and(|&at| at <= now - MINUTE_MS)
+        {
+            self.background.pop_front();
+        }
+        if background && self.background.len() >= BACKGROUND_PER_MINUTE {
+            return Err(OverBudget::Minute);
+        }
         while self.made.front().is_some_and(|&at| at <= now - DAY_MS) {
             self.made.pop_front();
         }
@@ -67,7 +88,27 @@ impl Budget {
             return Err(OverBudget::Minute);
         }
         self.made.push_back(now);
+        if background {
+            self.background.push_back(now);
+        }
         Ok(())
+    }
+
+    /// The seconds until a request of this kind has room again (at least 1).
+    pub fn wait_seconds(&self, now: i64, background: bool) -> u64 {
+        let window: Vec<i64> = if background && self.background.len() >= BACKGROUND_PER_MINUTE {
+            self.background.iter().copied().collect()
+        } else {
+            self.made
+                .iter()
+                .copied()
+                .filter(|&at| at > now - MINUTE_MS)
+                .collect()
+        };
+        let oldest = window.first().copied().unwrap_or(now);
+        ((oldest + MINUTE_MS - now).max(0) as u64)
+            .div_ceil(1000)
+            .max(1)
     }
 }
 
@@ -79,16 +120,24 @@ fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-/// Count one request of `plugin` (named `name` in the message), or refuse it.
+/// Count one request of `plugin` (named `name` in the message), or refuse it with a plain
+/// line: Needle's own wait, never the service's. Background work (see
+/// `plugin_calls::Why::background`, the call under way on this thread) has its own share.
 pub fn spend(plugin: &str, name: &str) -> Result<(), String> {
+    let background = crate::plugin_calls::why_now().background();
+    let now = now_ms();
     let mut all = BUDGETS.lock().unwrap_or_else(|e| e.into_inner());
-    match all.entry(plugin.to_string()).or_default().spend(now_ms()) {
+    let budget = all.entry(plugin.to_string()).or_default();
+    match budget.spend_as(now, background) {
         Ok(()) => Ok(()),
-        Err(OverBudget::Minute) => Err(format!(
-            "{name} made too many web requests: at most {REQUESTS_PER_MINUTE} a minute. Try again in a minute."
-        )),
+        Err(OverBudget::Minute) => {
+            let seconds = budget.wait_seconds(now, background);
+            Err(format!(
+                "Needle is waiting a moment: too many requests to {name} in a minute. Try again in {seconds} s."
+            ))
+        }
         Err(OverBudget::Day) => Err(format!(
-            "{name} made too many web requests: at most {REQUESTS_PER_DAY} a day. Try again tomorrow."
+            "Needle is waiting: too many requests to {name} today (at most {REQUESTS_PER_DAY}). Try again tomorrow."
         )),
     }
 }
@@ -526,5 +575,28 @@ mod tests {
         assert_eq!(cache_get(folder, "other", 5), None);
         let big = Value::String("x".repeat(MAX_CACHE_VALUE));
         assert!(cache_set(folder, "big", &big, 10, 0).is_err());
+    }
+
+    /// Background work has half the minute: the listener's requests always have room.
+    #[test]
+    fn background_work_leaves_room_for_the_listener() {
+        let mut budget = Budget::default();
+        let start = 1_000_000;
+        for i in 0..BACKGROUND_PER_MINUTE {
+            assert_eq!(budget.spend_as(start + i as i64, true), Ok(()));
+        }
+        assert_eq!(budget.spend_as(start + 100, true), Err(OverBudget::Minute));
+        let wait = budget.wait_seconds(start + 100, true);
+        assert!((59..=60).contains(&wait), "{wait}");
+        for i in 0..(REQUESTS_PER_MINUTE - BACKGROUND_PER_MINUTE) {
+            assert_eq!(
+                budget.spend_as(start + 200 + i as i64, false),
+                Ok(()),
+                "{i}"
+            );
+        }
+        assert_eq!(budget.spend_as(start + 300, false), Err(OverBudget::Minute));
+        // A minute later, both have room again.
+        assert_eq!(budget.spend_as(start + MINUTE_MS + 300, true), Ok(()));
     }
 }

@@ -624,6 +624,22 @@ pub struct PlaylistPage {
     pub more: bool,
     #[serde(default)]
     pub videos: Vec<CatalogueVideo>,
+    /// This page's songs and music videos in one list, in the playlist's own order (`songs`
+    /// and `videos` are the same items, apart). Empty from a source that gives none: then
+    /// `songs` and `videos` are all there is.
+    #[serde(default)]
+    pub rows: Vec<PlaylistRow>,
+    /// How many of the playlist's items the service says cannot play here (on its last page).
+    #[serde(default)]
+    pub unavailable: u32,
+}
+
+/// One item of a playlist page: a song or a music video.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PlaylistRow {
+    Song(CatalogueSong),
+    Video(CatalogueVideo),
 }
 
 /// One row of a home page.
@@ -1199,12 +1215,39 @@ pub fn parse_artist(source: &ItemSource, value: &Value) -> Result<ArtistPage> {
 
 pub fn parse_playlist(source: &ItemSource, value: &Value) -> Result<PlaylistPage> {
     let (songs, videos) = songs_and_videos(source, value, "songs");
+    // The one list, in the playlist's order: the rows of `songs` (songs and videos), each as
+    // read above; videos given apart come after them.
+    let mut rows: Vec<PlaylistRow> = vec![];
+    for item in value["songs"].as_array().into_iter().flatten() {
+        let id = text(item, "id").unwrap_or_default();
+        if is_video_item(item) {
+            if let Some(video) = videos.iter().find(|v| v.id == id) {
+                rows.push(PlaylistRow::Video(video.clone()));
+            }
+        } else if let Some(song) = songs.iter().find(|s| s.id == id) {
+            rows.push(PlaylistRow::Song(song.clone()));
+        }
+    }
+    for video in &videos {
+        let listed = rows
+            .iter()
+            .any(|r| matches!(r, PlaylistRow::Video(v) if v.id == video.id));
+        if !listed {
+            rows.push(PlaylistRow::Video(video.clone()));
+        }
+    }
+    rows.truncate(MAX_ITEMS * 2);
     Ok(PlaylistPage {
         playlist: playlist_from(source, value)
             .ok_or_else(|| anyhow!("The source gave no playlist"))?,
         songs,
         more: value["more"].as_bool().unwrap_or(false),
         videos,
+        rows,
+        unavailable: value["unavailable"]
+            .as_u64()
+            .unwrap_or(0)
+            .min(u32::MAX as u64) as u32,
     })
 }
 
@@ -1334,6 +1377,10 @@ impl PluginCatalogue {
         if !can {
             bail!("{} cannot do that", self.info.name);
         }
+        // While it rests (it asked, or Needle's own budget is used up): its line at once.
+        if let Some(rest) = crate::sources::rest_line(&self.info.id) {
+            return Err(rest.into());
+        }
         let value = self
             .host
             .catalogue_call(&self.info.id, function, args)
@@ -1342,6 +1389,10 @@ impl PluginCatalogue {
                 retry_after: None,
             })?;
         if let Some(error) = page_error(&value) {
+            // It asked to be left alone for a while: kept, so nothing asks it meanwhile.
+            if let Some(seconds) = error.retry_after {
+                crate::sources::rest(&self.info.id, seconds, &error.message);
+            }
             return Err(error.into());
         }
         Ok(value)

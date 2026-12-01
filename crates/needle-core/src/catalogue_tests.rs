@@ -692,7 +692,10 @@ function run(command, ids) {
             .find(|t| t.contains("too many"))
             .cloned()
     });
-    assert!(refused.contains("at most 60 a minute"), "{refused}");
+    assert!(
+        refused.contains("too many requests to") && refused.contains("in a minute"),
+        "{refused}"
+    );
     assert_eq!(
         hits.lock().unwrap().len(),
         60,
@@ -904,6 +907,9 @@ mod signin_tests;
 
 #[path = "catalogue_account_tests.rs"]
 mod account_tests;
+
+#[path = "catalogue_burst_tests.rs"]
+mod burst_tests;
 
 /// The listener's call (a search typed, a song pressed) goes before background calls that wait
 /// (pair lookups, links ahead): it waits only for the one under way, not for every slow call
