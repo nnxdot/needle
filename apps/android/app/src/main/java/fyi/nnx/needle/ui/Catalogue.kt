@@ -183,7 +183,8 @@ fun openIn(sourceName: String, url: String): Pair<String, String>? = url.takeIf 
 
 @Composable
 fun SourceAlbumScreen(route: Route.SourceAlbum, open: (Route) -> Unit) {
-    val page = rememberSourcePage(route) { Sources.api.album(route.source, route.id) }
+    // Read again at once when the source's account changes (a sign-in or a sign-out).
+    val page = rememberSourcePage(route, accountKey(route.source)) { Sources.api.album(route.source, route.id) }
     val load = page.load
     val came = (load as? SourceLoad.Came)?.value
     val songs = came?.songs.orEmpty()
@@ -271,7 +272,7 @@ private fun sourceLength(songs: List<Song>): String? {
 
 @Composable
 fun SourcePlaylistScreen(route: Route.SourcePlaylist, open: (Route) -> Unit) {
-    val page = rememberSourcePage(route) { Sources.api.playlist(route.source, route.id, 0u) }
+    val page = rememberSourcePage(route, accountKey(route.source)) { Sources.api.playlist(route.source, route.id, 0u) }
     val load = page.load
     val first = (load as? SourceLoad.Came)?.value
     // Later pages come at the end, so nothing shown moves.
@@ -334,7 +335,7 @@ fun SourcePlaylistScreen(route: Route.SourcePlaylist, open: (Route) -> Unit) {
 
 @Composable
 fun SourceArtistScreen(route: Route.SourceArtist, open: (Route) -> Unit) {
-    val page = rememberSourcePage(route) { Sources.api.artist(route.source, route.id) }
+    val page = rememberSourcePage(route, accountKey(route.source)) { Sources.api.artist(route.source, route.id) }
     val load = page.load
     val came = (load as? SourceLoad.Came)?.value
     val source = Sources.named(route.source)
@@ -801,7 +802,10 @@ fun rememberSourceHome(): SourceHome {
     val list by Sources.list.collectAsState()
     val read by Sources.read.collectAsState()
     val asking = remember(list, appleIn) { list.filter { it.canHome && Sources.mayAsk(it, appleIn) } }
-    val home by produceState(SourceHome(emptyList(), loading = !read || asking.isNotEmpty()), asking, read) {
+    // Each source's account changes in the key: a sign-in or a sign-out reads its Home again at
+    // once (the core's "once a minute" rule does not hold that read back).
+    val accounts = asking.map { it.id to it.accountChanges }
+    val home by produceState(SourceHome(emptyList(), loading = !read || asking.isNotEmpty()), asking, accounts, read) {
         value = SourceHome(value.shelves, loading = !read || asking.isNotEmpty())
         if (!read) return@produceState
         val shelves = asking.flatMap { source ->
@@ -822,9 +826,27 @@ class SourceHome(val shelves: List<Pair<CatalogueSource, CatalogueShelf>>, val l
 
 /** A source's shelf: the app's own shelf, its title with the source's mark. */
 fun LazyListScope.sourceShelves(shelves: List<Pair<CatalogueSource, CatalogueShelf>>, open: (Route) -> Unit) {
+    val asked = HashSet<String>()
     shelves.forEach { (source, shelf) ->
         val key = "${source.id}/${shelf.title}"
         if (shelf.songs.isEmpty() && shelf.albums.isEmpty() && shelf.artists.isEmpty() && shelf.playlists.isEmpty()) return@forEach
+        // A source that signs in on its service's own page, signed out: one quiet line above
+        // its first shelf (its Home is the plain one until then).
+        if (source.webSignIn != null && !source.signedIn && asked.add(source.id)) {
+            item(key = "source-sign-in/${source.id}") {
+                val states by WebSignIns.states.collectAsState()
+                val busy = states[source.id]?.signingIn == true
+                Row(Modifier.fillMaxWidth().padding(start = Edge, end = 8.dp, top = 22.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Your own ${source.name} Home, after you sign in",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(enabled = !busy, onClick = { WebSignIns.start(source) }) { Text(if (busy) "Signing in…" else "Sign in…") }
+                }
+            }
+        }
         item(key = "source-shelf-title/$key") {
             Row(Modifier.fillMaxWidth().padding(start = Edge, end = 8.dp, top = 26.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {

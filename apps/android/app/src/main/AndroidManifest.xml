@@ -108,6 +108,18 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|density|uiMode|fontScale|layoutDirection|locale"
             android:windowSoftInputMode="adjustResize" />
 
+        <!-- A source's sign-in on its service's own page (the YouTube Music plugin's Google
+             sign-in, ui/WebSignIn.kt): its own task, out of the recent apps; a turn or a fold
+             never makes it again. -->
+        <activity
+            android:name=".ui.WebSignInActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Material.NoActionBar"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|density|uiMode|fontScale|layoutDirection|locale"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- A Wear OS watch's presses (play, pause, skip, the heart, the volume). -->
         <service
             android:name=".NeedleWearService"

@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import kotlinx.coroutines.launch
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -707,7 +709,28 @@ fun playSourceVideos(videos: List<CatalogueVideo>, start: Int) {
 fun VideoTile(videos: List<CatalogueVideo>, i: Int, modifier: Modifier = Modifier) {
     val video = videos[i]
     val interaction = remember { MutableInteractionSource() }
-    Column(modifier.pressScale(interaction).clickable(interactionSource = interaction, indication = null, role = Role.Button) { playSourceVideos(videos, i) }) {
+    var menu by remember { mutableStateOf(false) }
+    // A press plays it; a long press: Add to a playlist (the core keeps the video for playlists).
+    Column(
+        modifier.pressScale(interaction).combinedClickable(
+            interactionSource = interaction, indication = null, role = Role.Button,
+            onLongClick = { menu = true },
+        ) { playSourceVideos(videos, i) },
+    ) {
+        GlassMenu(menu, { menu = false }) {
+            androidx.compose.material3.DropdownMenuItem(
+                text = { Text("Add to a playlist") },
+                leadingIcon = { androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null) },
+                onClick = {
+                    menu = false
+                    fyi.nnx.needle.NeedleApp.instance.scope.launch {
+                        offMain { core.catalogueKeepVideos(listOf(video)) }
+                            .onSuccess { ids -> if (ids.isNotEmpty()) Ui.sheet.value = Sheet.AddToPlaylist(ids) }
+                            .onFailure { showMessage(it.message ?: "Could not add it") }
+                    }
+                },
+            )
+        }
         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
             Cover(video.cover.ifEmpty { null }, Modifier.fillMaxSize(), seed = video.title + video.artist)
             if (video.duration > 0) {

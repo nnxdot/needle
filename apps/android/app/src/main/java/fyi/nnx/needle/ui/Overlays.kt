@@ -332,6 +332,9 @@ private fun PlaylistDialog(editing: String?, ids: List<String>, smartAtFirst: Bo
     // What the dialog showed at first: only what the person changes is saved.
     val before = remember(detail?.id) { (detail?.name ?: "") to (detail?.description ?: "") }
     var saving by remember { mutableStateOf(false) }
+    // A new playlist may live on a signed-in source's account (YouTube Music's), not in Needle.
+    val accounts = remember { if (editing == null) Sources.list.value.filter { it.signedIn && it.canEditPlaylists } else emptyList() }
+    var onAccount by remember { mutableStateOf<fyi.nnx.needle.core.CatalogueSource?>(null) }
     // Checked off the main thread as the rule is typed.
     val problem by androidx.compose.runtime.produceState<String?>(null, smart, rule) {
         value = if (smart && rule.isNotBlank()) withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { core.checkRule(rule) }.getOrNull() } else null
@@ -343,8 +346,16 @@ private fun PlaylistDialog(editing: String?, ids: List<String>, smartAtFirst: Bo
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.remoteEscape().fillMaxWidth())
-                OutlinedTextField(description, { description = it }, label = { Text("Description (if you like)") }, modifier = Modifier.remoteEscape(lines = true).fillMaxWidth())
-                if (editing == null && ids.isEmpty()) {
+                if (onAccount == null) OutlinedTextField(description, { description = it }, label = { Text("Description (if you like)") }, modifier = Modifier.remoteEscape(lines = true).fillMaxWidth())
+                if (accounts.isNotEmpty()) {
+                    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = onAccount == null, onClick = { onAccount = null }, label = { Text("In Needle") })
+                        accounts.forEach { a ->
+                            FilterChip(selected = onAccount?.id == a.id, onClick = { onAccount = a; smart = false }, label = { Text("On ${a.name}") })
+                        }
+                    }
+                }
+                if (editing == null && ids.isEmpty() && onAccount == null) {
                     // Onto a second line with large text, rather than squeezed.
                     androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(selected = !smart, onClick = { smart = false }, label = { Text("Songs I pick") })
@@ -369,14 +380,20 @@ private fun PlaylistDialog(editing: String?, ids: List<String>, smartAtFirst: Bo
                 enabled = !saving && name.isNotBlank() && (!smart || (rule.isNotBlank() && problem == null)),
                 onClick = {
                     saving = true
+                    val account = onAccount
                     libraryWrite({
-                        if (editing == null) {
+                        if (editing == null && account != null) {
+                            // On the account: the songs of that source only (the core says so
+                            // when one is not), one request.
+                            core.catalogueCreatePlaylist(account.id, name, ids.map { it.removePrefix(SourceRowPrefix) })
+                        } else if (editing == null) {
                             core.createPlaylist(name, description, ids, if (smart) rule else null)
                         } else {
                             core.editPlaylist(editing, name, description, if (smart) rule else null, before.first, before.second)
                         }
                     }, { saving = false; showMessage(it.message ?: "Could not save it") }) { result ->
-                        if (editing != null && result is fyi.nnx.needle.core.PlaylistSaved) tellSaved(editing, result, "Saved") else showMessage("Made $name")
+                        if (editing != null && result is fyi.nnx.needle.core.PlaylistSaved) tellSaved(editing, result, "Saved")
+                        else showMessage(if (account != null) "Made $name on ${account.name}" else "Made $name")
                         refreshLibrary()
                         close()
                     }
