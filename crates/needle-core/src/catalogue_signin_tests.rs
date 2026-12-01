@@ -29,6 +29,7 @@ function catalogue() {
       start_url: "https://accounts.example.com/sign-in?next=music",
       done_url: "https://127.0.0.1/",
       cookie_site: "https://127.0.0.1",
+      done_cookie: "SAPISID",
     },
   };
 }
@@ -152,6 +153,7 @@ fn a_web_sign_in_signs_the_plugins_requests_and_never_shows_its_cookies() {
     );
     assert_eq!(web.done_url, "https://127.0.0.1/");
     assert_eq!(web.cookie_site, "https://127.0.0.1");
+    assert_eq!(web.done_cookie, "SAPISID");
     assert!(!account().signed_in);
     assert_eq!(home_title(&host), "Picks for everyone");
     assert!(last_home().header("cookie").is_none());
