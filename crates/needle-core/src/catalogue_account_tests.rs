@@ -11,6 +11,7 @@ name = "Pretend Account"
 version = "1.0.0"
 entry = "main.js"
 permissions = ["network"]
+web_sign_in = "https://127.0.0.1"
 "#;
 const JS: &str = r#"
 function account() { return secret("cookies"); }
@@ -23,8 +24,8 @@ function catalogue() {
     signed_in: !!account(),
     web_sign_in: {
       start_url: "https://accounts.example.com/sign-in",
-      done_url: "https://music.example.com/",
-      cookie_site: "https://music.example.com",
+      done_url: "https://127.0.0.1/",
+      cookie_site: "https://127.0.0.1",
     },
   };
 }

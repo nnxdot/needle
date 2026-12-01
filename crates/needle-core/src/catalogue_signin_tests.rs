@@ -11,6 +11,7 @@ name = "Pretend Tube"
 version = "1.0.0"
 entry = "main.js"
 permissions = ["network"]
+web_sign_in = "https://127.0.0.1"
 "#;
 /// The plugin: it keeps the cookie text, signs its requests as a browser does, and works on
 /// without the account when the server no longer takes it.
@@ -20,14 +21,14 @@ function account() { return secret("cookies"); }
 function catalogue() {
   return {
     name: "Pretend Tube",
-    capabilities: ["home", "song"],
+    capabilities: ["home", "song", "radio"],
     stream_only: true,
     sign_in: "web",
     signed_in: !!account(),
     web_sign_in: {
       start_url: "https://accounts.example.com/sign-in?next=music",
-      done_url: "https://music.example.com/",
-      cookie_site: "https://music.example.com",
+      done_url: "https://127.0.0.1/",
+      cookie_site: "https://127.0.0.1",
     },
   };
 }
@@ -62,6 +63,12 @@ function home() {
   if (account()) cache_set("home", page, 3600);
   log("home asked with " + JSON.stringify(signed({})));
   return [{ title: page.title, songs: [{ id: "s1", title: "Song", artist: "Band" }] }];
+}
+// The account's headers to another host of the same pretend server: they must not go.
+function radio(seed) {
+  const elsewhere = setting("base").replace("127.0.0.1", "localhost") + "/elsewhere";
+  http_request({ url: elsewhere, headers: signed({}) });
+  return [];
 }
 function song(id) {
   throw new Error("No song for " + account() + " with " + signed({}).Authorization);
@@ -143,8 +150,8 @@ fn a_web_sign_in_signs_the_plugins_requests_and_never_shows_its_cookies() {
         web.start_url,
         "https://accounts.example.com/sign-in?next=music"
     );
-    assert_eq!(web.done_url, "https://music.example.com/");
-    assert_eq!(web.cookie_site, "https://music.example.com");
+    assert_eq!(web.done_url, "https://127.0.0.1/");
+    assert_eq!(web.cookie_site, "https://127.0.0.1");
     assert!(!account().signed_in);
     assert_eq!(home_title(&host), "Picks for everyone");
     assert!(last_home().header("cookie").is_none());
@@ -171,6 +178,28 @@ fn a_web_sign_in_signs_the_plugins_requests_and_never_shows_its_cookies() {
         .to_string();
     let signature = format!("SAPISIDHASH 1800000000_{hash}");
     assert_eq!(hit.header("authorization"), Some(signature.as_str()));
+    // To another host the account's headers never go; the log says so, without them.
+    host.catalogue_call(ID, "radio", vec![json!({ "kind": "song", "id": "s1" })])
+        .unwrap();
+    let elsewhere = hits
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|h| h.path == "/elsewhere")
+        .cloned()
+        .unwrap();
+    assert!(elsewhere.header("cookie").is_none() && elsewhere.header("authorization").is_none());
+    assert!(
+        elsewhere.header("x-origin").is_some(),
+        "the rest of the request went"
+    );
+    assert!(
+        crate::logfile::tapped()
+            .iter()
+            .any(|l| l.contains("refused: only 127.0.0.1 gets them")),
+        "the log says so"
+    );
     let cache = library.directory.join("plugins").join(ID).join(".cache");
     assert!(cache.is_dir(), "the plugin kept the account's Home");
 
@@ -278,4 +307,195 @@ fn a_plugin_without_a_good_web_sign_in_is_left_alone() {
     let other = web_sign_in::account(OTHER);
     assert_eq!(other.changes, 0);
     assert!(!other.signed_in, "its sign_in was not called");
+}
+
+/// Start a plugin from these files (installed by hand) and give its account once it is read.
+fn account_of(id: &str, toml: &str, js: &str) -> web_sign_in::Account {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path()).unwrap();
+    install_plugin(&library, id, toml, "main.js", js);
+    let (host, _) = start(&library);
+    wait(|| {
+        host.plugins()
+            .iter()
+            .any(|p| p.manifest.id == id)
+            .then_some(())
+    });
+    host.send(PluginEvent::Enable(id.into(), true));
+    wait(|| (!host.catalogues().is_empty()).then_some(()));
+    let account = web_sign_in::account(id);
+    host.send(PluginEvent::Shutdown);
+    account
+}
+
+/// A web sign-in only to the site the plugin may sign in to: not one its plugin.toml does not
+/// name, not another site than the one it names, and never a sign-in or mail service.
+#[test]
+fn a_web_sign_in_only_to_its_permitted_site() {
+    let toml = |id: &str, site: Option<&str>| {
+        let mut t = TOML
+            .replace(ID, id)
+            .replace("web_sign_in = \"https://127.0.0.1\"\n", "");
+        if let Some(site) = site {
+            t.push_str(&format!("web_sign_in = \"{site}\"\n"));
+        }
+        t
+    };
+    let asking = |cookie_site: &str| {
+        let host = cookie_site.trim_start_matches("https://");
+        JS.replace("https://127.0.0.1/\"", &format!("https://{host}/\""))
+            .replace(
+                "cookie_site: \"https://127.0.0.1\"",
+                &format!("cookie_site: \"{cookie_site}\""),
+            )
+    };
+    // No permission in plugin.toml: none.
+    let a = account_of("guard-none", &toml("guard-none", None), JS);
+    assert!(a.web_sign_in.is_none() && a.site.is_none());
+    // Another site than the one it may sign in to: none.
+    let a = account_of(
+        "guard-other",
+        &toml("guard-other", Some("https://music.example.com")),
+        &asking("https://other.example.com"),
+    );
+    assert!(a.web_sign_in.is_none());
+    assert_eq!(a.site.as_deref(), Some("music.example.com"));
+    // Its own site: taken.
+    let a = account_of(
+        "guard-own",
+        &toml("guard-own", Some("https://music.example.com")),
+        &asking("https://music.example.com"),
+    );
+    assert_eq!(
+        a.web_sign_in.unwrap().cookie_site,
+        "https://music.example.com"
+    );
+    // A mail service, even when its plugin.toml names it: none.
+    let a = account_of(
+        "guard-mail",
+        &toml("guard-mail", Some("https://mail.google.com")),
+        &asking("https://mail.google.com"),
+    );
+    assert!(a.web_sign_in.is_none() && a.site.is_none());
+}
+
+/// A link's list file for a plugin with a web sign-in to `site` (none: no web sign-in).
+fn signin_link_files(version: &str, site: Option<&str>) -> Vec<(String, Vec<u8>)> {
+    use sha2::{Digest, Sha256};
+    let mut toml = format!(
+        "id = \"guarded\"\nname = \"Guarded\"\nversion = \"{version}\"\nentry = \"main.js\"\npermissions = [\"network\"]\n"
+    );
+    if let Some(site) = site {
+        toml.push_str(&format!("web_sign_in = \"{site}\"\n"));
+    }
+    let script = "function a() {}";
+    let hash = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+    let mut list = json!({
+        "needle_plugin": 1,
+        "id": "guarded",
+        "name": "Guarded",
+        "version": version,
+        "permissions": ["network"],
+        "files": [
+            { "path": "plugin.toml", "sha256": hash(toml.as_bytes()) },
+            { "path": "main.js", "sha256": hash(script.as_bytes()) },
+        ],
+    });
+    if let Some(site) = site {
+        list["web_sign_in"] = json!(site);
+    }
+    vec![
+        ("/list.json".into(), list.to_string().into_bytes()),
+        ("/plugin.toml".into(), toml.into_bytes()),
+        ("/main.js".into(), script.as_bytes().to_vec()),
+    ]
+}
+
+/// From a link: the web sign-in is a permission the offer shows; an update to the same site
+/// goes in by itself, one to another site (or one that adds it) waits for a yes; a sign-in or
+/// mail service is refused; a plugin.toml changed by hand to another site is not taken.
+#[test]
+fn a_web_sign_in_from_a_link_is_a_permission() {
+    type Served = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+    let files: Served = Arc::new(Mutex::new(signin_link_files("1.0.0", None)));
+    let served = files.clone();
+    let (base, _) = serve(Arc::new(move |hit: &Hit| {
+        match served
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(path, _)| *path == hit.path)
+        {
+            Some((_, bytes)) => Reply::bytes(bytes.clone()),
+            None => Reply::status(404),
+        }
+    }));
+    let link = format!("{base}/list.json");
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("plugins");
+    std::fs::create_dir_all(&folder).unwrap();
+    let text = "Can sign in to music.example.com with your account and act for you there";
+
+    // A mail service: refused, nothing offered.
+    *files.lock().unwrap() = signin_link_files("1.0.0", Some("https://accounts.google.com"));
+    let error = plugin_link::look(&folder, &link).unwrap_err().to_string();
+    assert!(error.contains("Needle never allows that"), "{error}");
+
+    // Installed without a web sign-in.
+    *files.lock().unwrap() = signin_link_files("1.0.0", None);
+    let offer = plugin_link::look(&folder, &link).unwrap();
+    plugin_link::install(&folder, &offer.token).unwrap();
+
+    // An update that adds it waits for a yes, and says why.
+    *files.lock().unwrap() = signin_link_files("1.1.0", Some("https://music.example.com"));
+    let updates = plugin_link::check_updates(&folder, true, chrono::Utc::now().timestamp());
+    assert!(updates.applied.is_empty(), "{updates:?}");
+    let waiting = updates.waiting.iter().find(|o| o.id == "guarded").unwrap();
+    assert!(waiting.needs_yes);
+    assert_eq!(waiting.new_permissions, [text]);
+    assert!(waiting.permission_texts.iter().any(|t| t == text));
+    assert_eq!(
+        waiting.web_sign_in.as_deref(),
+        Some("https://music.example.com")
+    );
+    plugin_link::install(&folder, &waiting.token).unwrap();
+    let record = plugin_link::record(&folder.join("guarded")).unwrap();
+    assert_eq!(
+        record.web_sign_in.as_deref(),
+        Some("https://music.example.com")
+    );
+
+    // An update to the same site goes in by itself.
+    *files.lock().unwrap() = signin_link_files("1.1.1", Some("https://music.example.com"));
+    let updates = plugin_link::check_updates(&folder, true, chrono::Utc::now().timestamp());
+    assert_eq!(updates.applied.len(), 1, "{updates:?}");
+
+    // One to another site waits; the installed version stays.
+    *files.lock().unwrap() = signin_link_files("1.2.0", Some("https://other.example.com"));
+    let updates = plugin_link::check_updates(&folder, true, chrono::Utc::now().timestamp());
+    assert!(updates.applied.is_empty());
+    let waiting = updates.waiting.iter().find(|o| o.id == "guarded").unwrap();
+    assert_eq!(
+        waiting.new_permissions,
+        ["Can sign in to other.example.com with your account and act for you there"]
+    );
+    assert_eq!(
+        plugin_link::record(&folder.join("guarded"))
+            .unwrap()
+            .version,
+        "1.1.1"
+    );
+
+    // Its plugin.toml changed by hand to another site: what was said yes to counts, so none.
+    let manifest_path = folder.join("guarded/plugin.toml");
+    let changed = std::fs::read_to_string(&manifest_path)
+        .unwrap()
+        .replace("music.example.com", "other.example.com");
+    std::fs::write(&manifest_path, changed).unwrap();
+    let manifest: crate::plugins::Manifest =
+        toml::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    assert_eq!(
+        web_sign_in::permitted(&manifest, &folder.join("guarded")),
+        None
+    );
 }

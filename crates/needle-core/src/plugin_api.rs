@@ -25,6 +25,9 @@ pub(crate) struct HostApi {
     pub permissions: BTreeSet<Permission>,
     /// It asked for heavy work (`heavy = true` in plugin.toml).
     pub heavy: bool,
+    /// The host of the site it may sign in to on the web (see `crate::web_sign_in`): its
+    /// `Cookie` and `Authorization` headers go only there.
+    pub web_site: Option<String>,
     pub folder: PathBuf,
     pub library: Library,
     pub actions: Arc<dyn Fn(HostAction) + Send + Sync>,
@@ -130,6 +133,7 @@ impl HostApi {
             name: manifest.name.clone(),
             permissions: manifest.permissions.clone(),
             heavy: manifest.heavy,
+            web_site: crate::web_sign_in::permitted(manifest, folder),
             folder: folder.to_path_buf(),
             library,
             actions,
@@ -267,9 +271,38 @@ impl HostApi {
             .body(json))
     }
 
+    /// A plugin with a web sign-in sends its `Cookie` and `Authorization` headers only to that
+    /// site's host: to any other they are left out, and the log says so (without them).
+    fn guard(&self, request: &mut crate::plugin_net::Request) {
+        let Some(site) = &self.web_site else {
+            return;
+        };
+        let host = reqwest::Url::parse(&request.url)
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()));
+        // Over https; plain http only to this computer (a test's pretend server).
+        let loopback = matches!(site.as_str(), "127.0.0.1" | "localhost" | "[::1]");
+        let secure = request.url.to_ascii_lowercase().starts_with("https://") || loopback;
+        let to_site = host.as_deref() == Some(site.as_str()) && secure;
+        if to_site {
+            return;
+        }
+        let before = request.headers.len();
+        request.headers.retain(|(key, _)| {
+            !key.eq_ignore_ascii_case("cookie") && !key.eq_ignore_ascii_case("authorization")
+        });
+        if request.headers.len() != before {
+            crate::logfile::warn(format!(
+                "[plugin {}] A Cookie or Authorization header to another site was refused: only {site} gets them",
+                self.id
+            ));
+        }
+    }
+
     pub fn http_request(&self, request: &Value) -> Result<Value, String> {
         self.allowed(Permission::Network)?;
-        let request = crate::plugin_net::Request::from_value(request)?;
+        let mut request = crate::plugin_net::Request::from_value(request)?;
+        self.guard(&mut request);
         crate::plugin_net::reachable(&request.url)?;
         self.spend(true)?;
         crate::plugin_net::send(&request).map(|r| r.to_value())
@@ -295,7 +328,8 @@ impl HostApi {
         let ready: Vec<Result<crate::plugin_net::Request, String>> = list
             .iter()
             .map(|value| {
-                let request = crate::plugin_net::Request::from_value(value)?;
+                let mut request = crate::plugin_net::Request::from_value(value)?;
+                self.guard(&mut request);
                 crate::plugin_net::reachable(&request.url)?;
                 self.spend(true)?;
                 Ok(request)

@@ -18,6 +18,7 @@
 //!   "author": "Who made it",
 //!   "permissions": ["network"],
 //!   "heavy": false,
+//!   "web_sign_in": "https://music.example.com",
 //!   "files": [
 //!     { "path": "plugin.toml", "sha256": "<64 hex digits>" },
 //!     { "path": "main.js", "url": "https://example.org/v1.2.0/main.js", "sha256": "…" }
@@ -26,7 +27,9 @@
 //! ```
 //!
 //! `url` is optional: without it the file is `path` next to the list file. The list's id,
-//! version, permissions and heavy must be those in its plugin.toml.
+//! version, permissions, heavy and web_sign_in must be those in its plugin.toml.
+//! `web_sign_in` (optional) is the site it may sign in to (see [`crate::web_sign_in`]): a
+//! permission; an update that adds or changes it waits for a yes.
 use crate::plugins::{Manifest, Permission};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -90,6 +93,8 @@ struct ListFile {
     permissions: BTreeSet<Permission>,
     #[serde(default)]
     heavy: bool,
+    #[serde(default)]
+    web_sign_in: Option<String>,
     files: Vec<ListedFile>,
 }
 
@@ -115,6 +120,9 @@ pub struct Record {
     /// Each file's SHA-256 as it was installed (empty in a record from before 2.1).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub sha256: std::collections::BTreeMap<String, String>,
+    /// The site the listener said yes to signing in to (see `crate::web_sign_in`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_sign_in: Option<String>,
 }
 
 /// What would be installed, for the apps to show before the listener says yes.
@@ -148,6 +156,9 @@ pub struct Offer {
     pub needs_yes: bool,
     /// Its mark (SVG path data), when it brings a valid one.
     pub mark: Option<String>,
+    /// The site it may sign in to on the web (`https://<host>`), when it asks: its permission
+    /// text is in `permission_texts` (and in `new_permissions` when it is new or changed).
+    pub web_sign_in: Option<String>,
 }
 
 /// A plugin's files: (path in its folder, contents).
@@ -293,9 +304,15 @@ pub fn look(folder: &Path, link: &str) -> Result<Offer> {
         || manifest.version != list.version
         || manifest.permissions != list.permissions
         || manifest.heavy != list.heavy
+        || manifest.web_sign_in != list.web_sign_in
     {
         bail!("The plugin's plugin.toml does not say what its list says");
     }
+    // A web sign-in only to a good site, never a sign-in or mail service.
+    let web_host = match &list.web_sign_in {
+        Some(site) => Some(crate::web_sign_in::site_host(site).map_err(anyhow::Error::msg)?),
+        None => None,
+    };
     let has_themes = files.iter().any(|(path, _)| path.starts_with("themes/"));
     if !files.iter().any(|(path, _)| *path == manifest.entry) && !has_themes {
         bail!(
@@ -316,6 +333,22 @@ pub fn look(folder: &Path, link: &str) -> Result<Offer> {
     if list.heavy && installed.as_ref().is_some_and(|r| !r.heavy) {
         new_permissions.push(crate::plugins::HEAVY_DESCRIPTION.to_string());
     }
+    // A web sign-in added or to another site: asked again.
+    if let Some(host) = &web_host
+        && installed
+            .as_ref()
+            .is_some_and(|r| r.web_sign_in != list.web_sign_in)
+    {
+        new_permissions.push(crate::web_sign_in::permission_text(host));
+    }
+    let mut permission_texts: Vec<String> = list
+        .permissions
+        .iter()
+        .map(|p| p.describe().to_string())
+        .collect();
+    if let Some(host) = &web_host {
+        permission_texts.push(crate::web_sign_in::permission_text(host));
+    }
     let offer = Offer {
         token: uuid::Uuid::new_v4().to_string(),
         link: link.trim().to_string(),
@@ -328,11 +361,7 @@ pub fn look(folder: &Path, link: &str) -> Result<Offer> {
         description: list.description.clone(),
         author: list.author.clone(),
         permissions: list.permissions.iter().copied().collect(),
-        permission_texts: list
-            .permissions
-            .iter()
-            .map(|p| p.describe().to_string())
-            .collect(),
+        permission_texts,
         heavy: list.heavy,
         installed_version: installed.as_ref().map(|r| r.version.clone()),
         needs_yes: installed.is_none() || !new_permissions.is_empty(),
@@ -341,6 +370,7 @@ pub fn look(folder: &Path, link: &str) -> Result<Offer> {
             .clone()
             .filter(|m| crate::catalogue::valid_mark(m).is_ok()),
         new_permissions,
+        web_sign_in: list.web_sign_in.clone(),
     };
     PENDING
         .lock()
@@ -418,6 +448,7 @@ fn write(folder: &Path, offer: &Offer, files: &Files) -> Result<()> {
                 .iter()
                 .map(|(path, bytes)| (path.clone(), sha256(bytes)))
                 .collect(),
+            web_sign_in: offer.web_sign_in.clone(),
         },
     )
 }
