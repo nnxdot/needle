@@ -19,8 +19,10 @@
 //! # What the plugin does
 //!
 //! - `catalogue()` gives `sign_in: "web"`, `signed_in` (true while it has an account), and
-//!   `web_sign_in: { start_url, done_url, cookie_site }`: the page to open, the page that
-//!   says the sign-in is done, and the site whose cookies it needs (`https://<host>`, no path).
+//!   `web_sign_in: { start_url, done_url, cookie_site, done_cookie }`: the page to open, the
+//!   page that says the sign-in is done, the site whose cookies it needs (`https://<host>`, no
+//!   path), and (optional) the name of a cookie that must be on that site before the sign-in
+//!   counts as done (the service's own session cookie; a plain cookie name, at most 64).
 //!   Only https; `done_url` is on the cookie site. Without a good `web_sign_in`, nothing here
 //!   applies (the apps show no web sign-in).
 //! - `sign_in(fields)`: `fields.cookies` is the `Cookie:` header text of the cookie site
@@ -154,6 +156,22 @@ pub struct WebSignIn {
     pub done_url: String,
     /// The site whose cookies the app reads: `https://<host>`.
     pub cookie_site: String,
+    /// A cookie that must be on `cookie_site` before the sign-in counts as done (the service's
+    /// own session cookie): the window waits at `done_url` until it is there. "" when the
+    /// plugin names none: the address alone says done.
+    pub done_cookie: String,
+}
+
+/// The longest cookie name a `done_cookie` may be.
+const MOST_COOKIE_NAME: usize = 64;
+
+/// A plain cookie name: 1 to 64 token characters (letters, digits, and !#$%&'*+-.^_`|~).
+fn cookie_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MOST_COOKIE_NAME
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
 }
 
 fn https(link: &str) -> Option<reqwest::Url> {
@@ -192,10 +210,17 @@ impl WebSignIn {
         if !bare || done.host_str() != site.host_str() || done.port() != site.port() {
             return None;
         }
+        // A named cookie must be a plain cookie name; a bad one is no web sign-in.
+        let done_cookie = match &value["done_cookie"] {
+            Value::Null => String::new(),
+            Value::String(name) if cookie_name(name.trim()) => name.trim().to_string(),
+            _ => return None,
+        };
         Some(Self {
             start_url: start.to_string(),
             done_url: done.to_string(),
             cookie_site: format!("https://{}", site.host_str()?),
+            done_cookie,
         })
     }
 }
@@ -647,5 +672,38 @@ mod tests {
             "cookie_site": "https://mail.google.com",
         });
         assert!(WebSignIn::permitted(&mail, Some("mail.google.com")).is_none());
+    }
+
+    #[test]
+    fn a_done_cookie_is_a_plain_cookie_name() {
+        let with = |name: Value| {
+            WebSignIn::from_value(&json!({
+                "start_url": "https://accounts.example.com/sign-in",
+                "done_url": "https://music.example.com/",
+                "cookie_site": "https://music.example.com",
+                "done_cookie": name,
+            }))
+        };
+        assert_eq!(
+            with(Value::Null).unwrap().done_cookie,
+            "",
+            "none: the address alone"
+        );
+        assert_eq!(with(json!("SAPISID")).unwrap().done_cookie, "SAPISID");
+        assert_eq!(
+            with(json!("__Secure-3PAPISID")).unwrap().done_cookie,
+            "__Secure-3PAPISID"
+        );
+        for bad in [
+            json!(""),
+            json!("A=B"),
+            json!("A B"),
+            json!("a;b"),
+            json!("é"),
+            json!(7),
+            json!("x".repeat(65)),
+        ] {
+            assert!(with(bad.clone()).is_none(), "{bad}");
+        }
     }
 }
