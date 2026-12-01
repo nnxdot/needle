@@ -1253,6 +1253,13 @@ impl Needle {
         self.player.send(Command::Jump(index as usize));
     }
 
+    /// Plays song `id`, shown at `index` of the songs up next: the same song also when Up next
+    /// changed after the list on screen was read (Previous pressed just before the tap). A song
+    /// no longer up next says so in the player's error.
+    pub fn jump_to(&self, id: String, index: u32) {
+        self.player.send(Command::JumpTo(id, index as usize));
+    }
+
     pub fn playback(&self) -> Playback {
         let state = self.player.state();
         Playback {

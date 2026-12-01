@@ -381,7 +381,7 @@ impl Worker {
             return Ok(());
         }
         if let Some(next) = self.queue.next_held() {
-            return self.play(vec![next]);
+            return self.play_keeping_list(vec![next]);
         }
         self.leave_outside();
         self.go_on()
@@ -407,7 +407,7 @@ impl Worker {
             }
         } else if let Some(items) = self.queue.back() {
             if self.playing {
-                self.play(items)?;
+                self.play_keeping_list(items)?;
             } else {
                 self.finish_listen();
                 self.suspend(items, 0.);

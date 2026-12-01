@@ -264,6 +264,9 @@ mod rows_run;
 
 #[path = "audio_lyrics.rs"]
 mod lyrics_run;
+#[cfg(test)]
+#[path = "audio_queue_tests.rs"]
+mod queue_tests;
 pub use links::ErrorKind;
 pub use switch_run::SwitchState;
 
@@ -545,6 +548,9 @@ fn loop_restart(range: Option<(f64, f64)>, position: f64) -> Option<f64> {
 }
 /// Previous restarts the current track after this many seconds.
 const RESTART_AFTER: f64 = 3.0;
+/// A tap in Up next on a song that is not up next any more (the list shown was read before
+/// the queue changed): said, never a tap that does nothing.
+const NOT_UP_NEXT: &str = "That song is no longer up next.";
 /// The most seeks or volume changes merged into one before the worker ticks again.
 const COALESCE: usize = 256;
 /// How long closing waits for the audio worker to finish.
@@ -805,12 +811,17 @@ impl Queue {
             None
         }
     }
-    /// Next under Repeat One takes the first held item.
+    /// Next under Repeat One takes the first held item. The song left (and one still on its
+    /// way to the output) goes to `previous`, as with any other Next.
     fn next_held(&mut self) -> Option<QueueItem> {
-        (self.repeat == Repeat::One && !self.repeat_tail.is_empty()).then(|| {
-            self.touch();
-            self.repeat_tail.remove(0)
-        })
+        if self.repeat != Repeat::One || self.repeat_tail.is_empty() {
+            return None;
+        }
+        self.previous.extend(self.active.take());
+        self.previous.extend(self.staged.drain(..));
+        self.previous.extend(self.pending.drain(..));
+        self.touch();
+        Some(self.repeat_tail.remove(0))
     }
     /// Removes and returns upcoming item `index` and what follows it, to play. The songs
     /// before it are not lost: they go to `previous` in playing order after the playing one,
@@ -837,13 +848,25 @@ impl Queue {
         self.touch();
         Some(items)
     }
-    /// The list to play for Previous: the last played item, then everything after.
+    /// The list to play for Previous: the last played item, then everything after. Under
+    /// Repeat One only that item: the song left and the rest are held up next (`repeat_tail`),
+    /// where Next, a tap in Up next (`jump`) and the end of the song look for them.
     fn back(&mut self) -> Option<Vec<QueueItem>> {
         let previous = self.previous.pop()?;
+        let after: Vec<QueueItem> = self
+            .active
+            .iter()
+            .chain(self.staged.iter())
+            .chain(self.pending.iter())
+            .cloned()
+            .collect();
+        if self.repeat == Repeat::One {
+            self.repeat_tail.splice(0..0, after);
+            self.touch();
+            return Some(vec![previous]);
+        }
         let mut items = vec![previous];
-        items.extend(self.active.clone());
-        items.extend(self.staged.iter().cloned());
-        items.extend(self.pending.iter().cloned());
+        items.extend(after);
         Some(items)
     }
     /// Records that the output started `item`.
@@ -851,11 +874,11 @@ impl Queue {
         if let Some(active) = self.active.take() {
             self.previous.push(active);
         }
-        if self
-            .staged
-            .front()
-            .is_some_and(|s| s.track.id == item.track.id)
-        {
+        // Songs put on the output before it and skipped before their first sample (Next
+        // pressed again before the output reached them) never say they started: they are
+        // left, as any song skipped, and not kept up next.
+        if let Some(at) = self.staged.iter().position(|s| s.track.id == item.track.id) {
+            self.previous.extend(self.staged.drain(..at));
             self.staged.pop_front();
         }
         self.active = Some(item);
@@ -1804,6 +1827,24 @@ impl Worker {
         self.fill()?;
         Ok(())
     }
+    /// Plays `items` of the list playing now (Previous, Next under Repeat One, a tap in Up
+    /// next): Repeat All's list stays the whole list, not the songs from here on.
+    fn play_keeping_list(&mut self, items: Vec<QueueItem>) -> Result<()> {
+        let cycle = self.queue.cycle.clone();
+        let played = self.play(items);
+        if !cycle.is_empty() {
+            self.queue.cycle = cycle;
+        }
+        played
+    }
+    /// Plays song `index` of Up next (a tap there).
+    fn jump(&mut self, index: usize) -> Result<()> {
+        let Some(items) = self.queue.jump(index) else {
+            bail!(NOT_UP_NEXT)
+        };
+        self.loop_range = None;
+        self.play_keeping_list(items)
+    }
     /// Plays `items` from `position` in the given play/pause state, keeping the
     /// current listening session. If no output opens, the queue is kept paused.
     fn restart(&mut self, items: Vec<QueueItem>, position: f64, playing: bool) -> Result<()> {
@@ -2391,23 +2432,10 @@ impl Worker {
                 } else {
                     upcoming.iter().position(|q| q.track.id == id)
                 };
-                if let Some(index) = at {
-                    let cycle = self.queue.cycle.clone();
-                    if let Some(items) = self.queue.jump(index) {
-                        self.loop_range = None;
-                        self.play(items)?;
-                        self.queue.cycle = cycle;
-                    }
-                }
+                let Some(index) = at else { bail!(NOT_UP_NEXT) };
+                self.jump(index)?;
             }
-            Command::Jump(index) => {
-                let cycle = self.queue.cycle.clone();
-                if let Some(items) = self.queue.jump(index) {
-                    self.loop_range = None;
-                    self.play(items)?;
-                    self.queue.cycle = cycle;
-                }
-            }
+            Command::Jump(index) => self.jump(index)?,
             // Paused while the seek bar is held: it stays paused when the bar is let go.
             Command::Toggle if std::mem::take(&mut self.scrub_resume) => {}
             Command::Toggle => {
@@ -2468,7 +2496,7 @@ impl Worker {
                         self.suspend(next, 0.);
                     }
                 } else if let Some(next) = self.queue.next_held() {
-                    self.play(vec![next])?;
+                    self.play_keeping_list(vec![next])?;
                 } else if let Some(sink) = &self.sink {
                     // A song held for the sleep timer is let through: Next asked for it.
                     self.gate
@@ -2503,7 +2531,7 @@ impl Worker {
                 } else if self.sink.is_some() && !finished && self.position() > RESTART_AFTER {
                     self.seek(0.0)?;
                 } else if let Some(items) = self.queue.back() {
-                    self.play(items)?;
+                    self.play_keeping_list(items)?;
                 }
             }
             Command::Scrub(held) => {
@@ -4120,8 +4148,12 @@ mod tests {
         assert_eq!(ids(rig.state().queue.iter()), ["x", "b", "c", "d"]);
         rig.run(Command::JumpTo("d".into(), 2));
         rig.until_active("d");
-        // A song no longer up next does nothing.
-        rig.run(Command::JumpTo("gone".into(), 0));
+        // A song no longer up next says so, and the song playing goes on.
+        assert!(
+            rig.worker
+                .handle(Command::JumpTo("gone".into(), 0))
+                .is_err()
+        );
         assert_eq!(rig.active().as_deref(), Some("d"));
     }
 
