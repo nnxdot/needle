@@ -11,7 +11,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{Mutex, OnceLock, RwLock},
     time::{Duration, SystemTime},
 };
 
@@ -62,6 +62,8 @@ pub fn init(data: &Path) {
 }
 
 fn write(level: &str, message: &str) {
+    #[cfg(test)]
+    tap(&log_line(level, message));
     let Some(log) = LOG.get() else { return };
     let Ok(mut log) = log.lock() else { return };
     if log.file.is_none() || log.written > LOG_LIMIT {
@@ -91,14 +93,144 @@ fn write(level: &str, message: &str) {
     }
 }
 
-/// One line of the log as it is written: the time, the level, and the message with its web
-/// links cut (see [`hide_links`]).
+/// One line of the log as it is written: the time, the level, and the message with its secret
+/// words hidden (see [`hide_secrets`]) and its web links cut (see [`hide_links`]).
 fn log_line(level: &str, message: &str) -> String {
     format!(
         "{} {level} {}\n",
         chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f"),
-        hide_links(message).replace('\n', "\n    ")
+        hide_links(&hide_secrets(message)).replace('\n', "\n    ")
     )
+}
+
+/// Every log line written in this test run (the last few thousand), for tests that prove a
+/// line never holds something.
+#[cfg(test)]
+static TAPPED: Mutex<std::collections::VecDeque<String>> =
+    Mutex::new(std::collections::VecDeque::new());
+
+#[cfg(test)]
+fn tap(line: &str) {
+    let mut all = TAPPED.lock().unwrap_or_else(|e| e.into_inner());
+    if all.len() >= 5000 {
+        all.pop_front();
+    }
+    all.push_back(line.to_string());
+}
+
+/// The log lines of this test run so far (see [`TAPPED`]).
+#[cfg(test)]
+pub(crate) fn tapped() -> Vec<String> {
+    TAPPED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .cloned()
+        .collect()
+}
+
+// ---- Secret words ---------------------------------------------------------------------------
+
+/// What stands in for a secret word.
+pub const HIDDEN: &str = "<hidden>";
+/// The most secret words kept; past it, the oldest go (a signed request's own header is a new
+/// word each second).
+const MOST_SECRET_WORDS: usize = 512;
+/// A secret's whole value is hidden from this length on.
+const SHORTEST_SECRET: usize = 6;
+/// A part of a secret (a cookie's value, a word of a header) is hidden from this length on,
+/// when it is not only letters (so a cookie's name or a word such as "Bearer" stays).
+const SHORTEST_PART: usize = 8;
+
+/// Secret words of this run: what plugins keep with `set_secret` or read with `secret`, what
+/// an app gave a sign-in, and the values of the `Cookie` and `Authorization` headers plugins
+/// send. Newest last.
+static SECRET_WORDS: RwLock<Vec<String>> = RwLock::new(Vec::new());
+
+/// Keep a secret, and its parts, out of every log line, crash report, error message and call
+/// fact from now on (see [`hide_secrets`]). The parts: each `name=value`'s value (a cookie
+/// text, a form), and each word (a header such as `<scheme> <time>_<hash>`).
+pub fn hide_secret(value: &str) {
+    let value = value.trim();
+    let mut words: Vec<&str> = vec![];
+    if value.chars().count() >= SHORTEST_SECRET {
+        words.push(value);
+    }
+    for part in value.split([';', ',', '&', ' ', '\t', '\n', '\r']) {
+        let part = part.trim();
+        let tail = part.split_once('=').map_or(part, |(_, v)| v.trim());
+        for word in [part, tail] {
+            let word = word.trim_matches('"');
+            if word.chars().count() >= SHORTEST_PART && !word.chars().all(char::is_alphabetic) {
+                words.push(word);
+            }
+        }
+    }
+    if words.is_empty() {
+        return;
+    }
+    let mut all = SECRET_WORDS.write().unwrap_or_else(|e| e.into_inner());
+    for word in words {
+        if let Some(at) = all.iter().position(|known| known == word) {
+            let known = all.remove(at);
+            all.push(known);
+        } else {
+            all.push(word.to_string());
+        }
+    }
+    let over = all.len().saturating_sub(MOST_SECRET_WORDS);
+    all.drain(..over);
+}
+
+/// The text with every secret word (see [`hide_secret`]) as [`HIDDEN`]; and, kept or not, what
+/// follows a `Cookie:` or `Authorization:` header name (to the line's end) and the word after a
+/// signature's name (`…HASH <time>_<hash>`).
+pub fn hide_secrets(text: &str) -> String {
+    let mut out = text.to_string();
+    {
+        let all = SECRET_WORDS.read().unwrap_or_else(|e| e.into_inner());
+        // Longest first, so a whole value goes before its parts.
+        let mut words: Vec<&String> = all.iter().filter(|w| out.contains(w.as_str())).collect();
+        words.sort_by_key(|w| std::cmp::Reverse(w.len()));
+        for word in words {
+            out = out.replace(word.as_str(), HIDDEN);
+        }
+    }
+    hide_headers(&out)
+}
+
+/// A header's value after its name (`Cookie:` and `Authorization:`, any case), to the line's
+/// end; and the word after a word that ends in `HASH` (a signature's name).
+fn hide_headers(text: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    if !lower.contains("cookie:") && !lower.contains("authorization:") && !text.contains("HASH ") {
+        return text.to_string();
+    }
+    let mut lines = vec![];
+    for line in text.split('\n') {
+        let lower = line.to_ascii_lowercase();
+        let header = ["cookie:", "authorization:"]
+            .iter()
+            .filter_map(|name| lower.find(name).map(|at| at + name.len()))
+            .min();
+        let line = match header {
+            Some(end) => format!("{} {HIDDEN}", &line[..end]),
+            None => line.to_string(),
+        };
+        let mut words: Vec<String> = vec![];
+        let mut after_hash = false;
+        for word in line.split(' ') {
+            if after_hash && !word.is_empty() {
+                words.push(HIDDEN.to_string());
+                after_hash = false;
+                continue;
+            }
+            after_hash = word.len() > 4 && word.ends_with("HASH");
+            words.push(word.to_string());
+        }
+        lines.push(words.join(" "));
+    }
+    lines.join("\n")
 }
 
 pub fn info(message: impl AsRef<str>) {
@@ -124,7 +256,7 @@ fn install_panic_hook() {
             .map(|s| s.to_string())
             .or_else(|| info.payload().downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "(no message)".into());
-        let message = hide_links(&message);
+        let message = hide_links(&hide_secrets(&message));
         let place = info
             .location()
             .map(|l| format!("{}:{}", l.file(), l.line()))
@@ -268,8 +400,9 @@ pub fn hide_links(text: &str) -> String {
 /// paths (with drive letters, UNC, or long-path prefixes), web links (see [`link_at`]), the
 /// user's name, and the computer's name.
 pub fn scrub(text: &str) -> String {
+    let text = &hide_secrets(text);
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
+    let mut rest = text.as_str();
     let mut previous = ' ';
     let starts_path = |s: &str, previous: char| -> Option<usize> {
         let b = s.as_bytes();
@@ -743,6 +876,29 @@ mod tests {
         // Not a drive: the word stays (what follows may still read as a Unix path).
         assert!(scrub("abc:/x").starts_with("abc:"), "{}", scrub("abc:/x"));
         assert_eq!(scrub("key:\\value"), "key:\\value");
+    }
+
+    #[test]
+    fn a_secret_word_and_a_sign_in_header_never_stay_in_a_line() {
+        hide_secret("A=FAKEunitvalue123; B=x");
+        let line = log_line(
+            "INFO ",
+            "sent A=FAKEunitvalue123
+Cookie: Z=FAKEnotkept456
+Authorization: Bearer FAKEtoken.789
+X SAPISIDHASH 1_FAKEab next",
+        );
+        for secret in [
+            "FAKEunitvalue123",
+            "FAKEnotkept456",
+            "FAKEtoken.789",
+            "1_FAKEab",
+        ] {
+            assert!(!line.contains(secret), "{secret} in {line}");
+        }
+        assert!(line.contains("Cookie:") && line.contains(" next"), "{line}");
+        // A short or letters-only part stays: "B=x", a name such as "Bearer".
+        assert_eq!(hide_secrets("B=x Bearer"), "B=x Bearer");
     }
 
     #[test]

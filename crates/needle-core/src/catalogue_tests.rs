@@ -21,6 +21,8 @@ use std::{
 struct Hit {
     path: String,
     headers: Vec<(String, String)>,
+    /// What a POST sent.
+    body: String,
 }
 
 impl Hit {
@@ -139,14 +141,19 @@ fn answer(mut stream: TcpStream, handler: &Handler, record: &Mutex<Vec<Hit>>) {
         .filter_map(|l| l.split_once(':'))
         .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
         .collect();
-    let hit = Hit { path, headers };
-    // A body (a POST) is read and left alone.
+    let mut hit = Hit {
+        path,
+        headers,
+        body: String::new(),
+    };
+    // A body (a POST) is read and kept.
     if let Some(length) = hit
         .header("content-length")
         .and_then(|l| l.parse::<usize>().ok())
     {
         let mut body = vec![0; length];
         let _ = stream.read_exact(&mut body);
+        hit.body = String::from_utf8_lossy(&body).to_string();
     }
     record.lock().unwrap().push(hit.clone());
     let reply = handler(&hit);
@@ -891,6 +898,12 @@ mod video_tests;
 
 #[path = "catalogue_artist_tests.rs"]
 mod artist_tests;
+
+#[path = "catalogue_signin_tests.rs"]
+mod signin_tests;
+
+#[path = "catalogue_account_tests.rs"]
+mod account_tests;
 
 /// The listener's call (a search typed, a song pressed) goes before background calls that wait
 /// (pair lookups, links ahead): it waits only for the one under way, not for every slow call

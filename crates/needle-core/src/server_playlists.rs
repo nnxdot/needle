@@ -53,6 +53,9 @@ pub struct Remote {
     pub append_only: bool,
     /// When the server last changed it, as the server writes it ("" when it does not say).
     pub changed: String,
+    /// What the service lets the listener do to it, when it says (see
+    /// `ServerPlaylist::rights`).
+    pub rights: Option<crate::model::PlaylistRights>,
 }
 
 impl Remote {
@@ -663,7 +666,8 @@ impl Run<'_> {
             let shown = there
                 || remote.comment != base.comment
                 || remote.read_only != base.read_only
-                || remote.append_only != base.append_only;
+                || remote.append_only != base.append_only
+                || remote.rights != base.rights;
             if shown || remote.changed != base.changed || remote.unread != base.unread {
                 let version = server_version(self.plugin, local, remote, theirs);
                 self.commit(local, version, Pulled(None))?;
@@ -1151,6 +1155,7 @@ fn link(plugin: &str, remote: &Remote, songs: Vec<String>) -> ServerPlaylist {
         changed: remote.changed.clone(),
         unread: remote.unread.clone(),
         pushed_over: None,
+        rights: remote.rights,
     }
 }
 
@@ -1164,6 +1169,11 @@ pub(crate) fn refuse_append_only(
     name: &str,
     songs: &[String],
 ) -> Result<Option<String>> {
+    if let Some(link) = stored.server.as_ref()
+        && let Some(rights) = link.rights
+    {
+        return refuse_by_rights(db, stored, link, rights, name, songs);
+    }
     let Some(link) = stored.server.as_ref().filter(|s| s.append_only) else {
         return Ok(None);
     };
@@ -1190,6 +1200,87 @@ pub(crate) fn refuse_append_only(
         }
     };
     Ok(Some(refusal(&link.plugin, change)))
+}
+
+/// A playlist with the service's own rights (see `ServerPlaylist::rights`): whether `name` and
+/// `songs` change it in a way the service does not allow, and the plain line why. Songs added
+/// from another source are refused too.
+fn refuse_by_rights(
+    db: &Connection,
+    stored: &Playlist,
+    link: &ServerPlaylist,
+    rights: crate::model::PlaylistRights,
+    name: &str,
+    songs: &[String],
+) -> Result<Option<String>> {
+    use crate::catalogue::Change;
+    let before = &stored.track_ids;
+    let mut left: Vec<&String> = before.iter().collect();
+    let mut added: Vec<String> = vec![];
+    for song in songs {
+        match left.iter().position(|s| *s == song) {
+            Some(at) => {
+                left.remove(at);
+            }
+            None => added.push(song.clone()),
+        }
+    }
+    let removed = !left.is_empty();
+    // The songs that stay, in their new order and in their old one.
+    let kept_now: Vec<&String> = songs.iter().filter(|s| !added.contains(s)).collect();
+    let kept_before: Vec<&String> = before.iter().filter(|s| songs.contains(s)).collect();
+    let moved = kept_now != kept_before
+        || songs
+            .iter()
+            .skip_while(|s| !added.contains(s))
+            .any(|s| !added.contains(s));
+    let change = if name != stored.name && !rights.rename {
+        Some(Change::RenamePlaylist)
+    } else if removed && !rights.remove {
+        Some(Change::RemoveFromPlaylist)
+    } else if moved && !rights.reorder {
+        Some(Change::ReorderPlaylist)
+    } else {
+        None
+    };
+    if let Some(change) = change {
+        return Ok(Some(rights_refusal(&link.plugin, &stored.name, change)));
+    }
+    if !added.is_empty() {
+        if !rights.add {
+            let source =
+                crate::catalogue::source_name(&link.plugin).unwrap_or_else(|| link.plugin.clone());
+            return Ok(Some(format!(
+                "{source} does not let Needle add songs to “{}”.",
+                stored.name
+            )));
+        }
+        if has_foreign(db, &link.plugin, &added)? {
+            return Ok(Some(crate::catalogue::only_its_own(
+                &stored.name,
+                &link.plugin,
+            )));
+        }
+    }
+    Ok(None)
+}
+
+/// The plain line for a change the service does not allow on one of its playlists.
+pub(crate) fn rights_refusal(
+    plugin: &str,
+    playlist: &str,
+    change: crate::catalogue::Change,
+) -> String {
+    use crate::catalogue::Change;
+    let source = crate::catalogue::source_name(plugin).unwrap_or_else(|| plugin.to_string());
+    let what = match change {
+        Change::RenamePlaylist => "rename",
+        Change::ReorderPlaylist => "reorder",
+        Change::RemoveFromPlaylist => "take songs out of",
+        Change::DeletePlaylist => "delete",
+        Change::RemoveFromLibrary | Change::RemoveFavourite => "change",
+    };
+    format!("{source} does not let Needle {what} “{playlist}”.")
 }
 
 type Refusals = Arc<dyn Fn(crate::catalogue::Change) -> String + Send + Sync>;

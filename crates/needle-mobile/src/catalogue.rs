@@ -132,11 +132,63 @@ pub struct CatalogueSource {
     /// It has music videos (`videos` on its pages, `play_catalogue_videos`).
     #[uniffi(default = false)]
     pub can_video: bool,
+    /// Its sign-in on the service's own web page, when it has one (`sign_in` is then
+    /// "web_page"). See [`WebSignIn`] for what the app does.
+    #[uniffi(default = None)]
+    pub web_sign_in: Option<WebSignIn>,
+    /// A plugin source with an account now (Apple Music has `apple_music_status`).
+    #[uniffi(default = false)]
+    pub signed_in: bool,
+    /// Show it beside the source's sign-in: why the last sign-in did not work, or "Signed out
+    /// of <source>. Sign in again." after its session ended (then the app also got it as a
+    /// message). `None` after a sign-in that worked and after a sign-out.
+    #[uniffi(default = None)]
+    pub sign_in_error: Option<String>,
+    /// How often the source's answers changed in this run (a sign-in, a sign-out, a session
+    /// that ended). When it is not the number the app saw: throw away this source's Home
+    /// shelves, open pages, results and library page, and ask again at once (also inside the
+    /// "once a minute" rule for Home).
+    #[uniffi(default = 0)]
+    pub account_changes: u64,
+    /// Signed in, with the account's recently played songs: `catalogue_history`.
+    #[uniffi(default = false)]
+    pub can_history: bool,
+    /// Signed in, and the heart on its songs likes them on the service (`toggle_favorite`; a
+    /// song's `liked` is the service's state).
+    #[uniffi(default = false)]
+    pub can_like: bool,
+    /// Signed in, and the account's playlists are Needle playlists, read and written (their
+    /// `can_*` say what each allows); `catalogue_create_playlist` makes one there.
+    #[uniffi(default = false)]
+    pub can_edit_playlists: bool,
+}
+
+/// A sign-in on the service's own web page (a plugin's `web_sign_in`): all three are https.
+///
+/// The app: open `start_url` in a web window that keeps its own cookies and storage (not the
+/// browser's, not another source's). When the window reaches `done_url` (the same scheme and
+/// host, and a path that starts with its path), read the cookies of `cookie_site` only (also
+/// the HttpOnly ones), as one `Cookie:` header text (`name=value; name=value`), and give them
+/// with `source_sign_in(<source id>, {"cookies": <text>})`; add `"auth_user": <n>` when the
+/// done page's link has `authuser=<n>` (the account's number; digits). Then clear the window's cookies and
+/// storage and close it. Never show, log or keep the text. Read `catalogue_sources` until its
+/// `account_changes` goes up: `signed_in`, or `sign_in_error`. Sign out: `source_sign_out(<source
+/// id>)`, and clear the window's cookie store again.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WebSignIn {
+    /// The page to open first.
+    pub start_url: String,
+    /// The page that says the sign-in is done.
+    pub done_url: String,
+    /// The site whose cookies the plugin needs: `https://<host>`.
+    pub cookie_site: String,
 }
 
 impl From<core::CatalogueInfo> for CatalogueSource {
     fn from(info: core::CatalogueInfo) -> Self {
         let c = info.capabilities;
+        let account = needle_core::web_sign_in::account(&info.id);
+        let can = account.can();
         Self {
             source: info.item_source().into(),
             sign_in: match info.sign_in {
@@ -159,6 +211,17 @@ impl From<core::CatalogueInfo> for CatalogueSource {
             can_library: c.library,
             built_in: info.built_in,
             can_video: c.video,
+            web_sign_in: account.web_sign_in.map(|web| WebSignIn {
+                start_url: web.start_url,
+                done_url: web.done_url,
+                cookie_site: web.cookie_site,
+            }),
+            signed_in: account.signed_in,
+            sign_in_error: account.sign_in_error,
+            account_changes: account.changes,
+            can_history: can.history,
+            can_like: can.like,
+            can_edit_playlists: can.playlists,
         }
     }
 }
@@ -208,6 +271,10 @@ pub struct CatalogueSong {
     /// `artist_id` are the first); empty: one artist, or a source that does not say.
     #[uniffi(default = [])]
     pub artists: Vec<crate::SongArtist>,
+    /// The account likes it (true) or not (false), as its source says while signed in; `None`
+    /// when the source does not say: the heart then shows Needle's own favourite.
+    #[uniffi(default = None)]
+    pub liked: Option<bool>,
 }
 
 /// An app's artist list, back as the core's.
@@ -358,6 +425,10 @@ pub struct CatalogueArtistPage {
     pub playlists: Vec<CataloguePlaylist>,
     #[uniffi(default = [])]
     pub featured_on: Vec<CataloguePlaylist>,
+    /// The account follows the artist (true) or not (false), as its source says while signed
+    /// in; `None` when it does not say.
+    #[uniffi(default = None)]
+    pub subscribed: Option<bool>,
 }
 
 #[derive(Clone, uniffi::Record)]
@@ -388,6 +459,9 @@ pub struct CatalogueLibraryPage {
     pub albums: Vec<CatalogueAlbum>,
     pub playlists: Vec<CataloguePlaylist>,
     pub more: bool,
+    /// The artists the listener follows on the service, when it gives them.
+    #[uniffi(default = [])]
+    pub artists: Vec<CatalogueArtist>,
 }
 
 /// What a plugin from a link would install (or an update), to show before the yes.
@@ -504,7 +578,9 @@ impl Needle {
             .flatten()
             .filter(|t| !t.missing)
             .map(|t| t.id);
+        let liked = needle_core::web_sign_in::liked(&song.source.id, &song.id);
         CatalogueSong {
+            liked,
             key: core::catalogue_id(&song.source.id, &song.id),
             source: song.source.into(),
             id: song.id,
@@ -657,7 +733,9 @@ impl Needle {
 
     pub fn catalogue_artist(&self, source: String, id: String) -> Result<CatalogueArtistPage> {
         let page = self.catalogue_named(&source)?.artist(&id)?;
+        let subscribed = needle_core::web_sign_in::subscribed(&source, &page.artist.id);
         Ok(CatalogueArtistPage {
+            subscribed,
             artist: artist(page.artist),
             songs: self.bridge_songs(page.songs),
             albums: albums(page.albums),
@@ -756,7 +834,49 @@ impl Needle {
             albums: albums(found.albums),
             playlists: found.playlists.into_iter().map(playlist).collect(),
             more: found.more,
+            artists: found.artists.into_iter().map(artist).collect(),
         })
+    }
+
+    /// The account's recently played songs on a source (`can_history`), newest first; none for
+    /// a source without them. Asks the source: call off the main thread.
+    pub fn catalogue_history(&self, source: String) -> Result<Vec<CatalogueSong>> {
+        let found = self.catalogue_named(&source)?.history()?;
+        Ok(self.bridge_songs(found))
+    }
+
+    /// Make a playlist on a source's account (`can_edit_playlists`) with these songs (library
+    /// ids, or catalogue keys `<source id>:<service id>`, all of that source): one request. Its
+    /// Needle playlist id: the playlist shows in Needle's playlists once the source's playlists
+    /// are read (at once, beside). Asks the source: call off the main thread.
+    pub fn catalogue_create_playlist(
+        &self,
+        source: String,
+        name: String,
+        songs: Vec<String>,
+    ) -> Result<String> {
+        let mut ids = vec![];
+        for song in &songs {
+            let own = match core::parse_catalogue_id(song) {
+                Some((from, id)) if from == source => Some(id.to_string()),
+                _ => self
+                    .library
+                    .track(song)?
+                    .and_then(|t| t.source().map(|(from, id)| (from.to_string(), id)))
+                    .filter(|(from, _)| *from == source)
+                    .map(|(_, id)| id),
+            };
+            match own {
+                Some(id) => ids.push(id),
+                None => return Err(failed(core::only_its_own(&name, &source))),
+            }
+        }
+        Ok(needle_core::plugin_playlists::create(
+            &self.plugins,
+            &source,
+            &name,
+            &ids,
+        )?)
     }
 
     /// "Add to library": the songs become library songs (ratings, plays, playlists work).

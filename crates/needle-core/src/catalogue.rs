@@ -18,7 +18,8 @@
 //!
 //! - `catalogue()` → `#{ name, capabilities: ["search", "album", "artist", "playlist",
 //!   "home", "radio", "song", "library"], stream_only: true, sign_in: "none" }` (sign_in is
-//!   "none", "form", "web" or "platform").
+//!   "none", "form", "web" or "platform"; a sign-in on the service's own web page also gives
+//!   `signed_in` and `web_sign_in`: see [`crate::web_sign_in`]).
 //! - `find(query, kinds, page)` → `#{ songs, albums, artists, playlists, more }`; `kinds` is
 //!   a list of "song", "album", "artist", "playlist"; pages count from 0.
 //! - `album(id)` → an album with `songs`; `artist(id)` → an artist with `songs` (top songs),
@@ -649,6 +650,9 @@ pub struct LibraryPage {
     pub albums: Vec<CatalogueAlbum>,
     pub playlists: Vec<CataloguePlaylist>,
     pub more: bool,
+    /// The artists the listener follows on the service, when it gives them.
+    #[serde(default)]
+    pub artists: Vec<CatalogueArtist>,
 }
 
 /// Where a radio starts.
@@ -702,6 +706,11 @@ pub trait Catalogue: Send + Sync {
     /// playing (403), when this asks again.
     fn stream(&self, id: &str, failed: Option<u16>) -> Result<Stream>;
     fn library(&self, page: u32) -> Result<LibraryPage>;
+    /// The account's recently played songs on the service, newest first (a source with
+    /// "history" in its capabilities, signed in); none for any other.
+    fn history(&self) -> Result<Vec<CatalogueSong>> {
+        Ok(vec![])
+    }
     /// A music video's links: its sound (for Needle's engine) and its picture (for the app).
     /// A source without music videos has none.
     fn video(&self, _id: &str) -> Result<crate::video::VideoLinks> {
@@ -1053,6 +1062,10 @@ fn song_from(source: &ItemSource, value: &Value) -> Option<CatalogueSong> {
         artists: crate::model::artist_credits(&value["artists"]),
         video_checked: value["video_checked"].as_bool(),
     };
+    // The account's mark, kept apart (see `crate::web_sign_in::liked`).
+    if let Some(liked) = value["liked"].as_bool() {
+        crate::web_sign_in::note_liked(&source.id, &song.id, liked);
+    }
     // A video's sound in a song's place has no pair.
     let song = if song.sound_of_video {
         CatalogueSong {
@@ -1161,6 +1174,10 @@ pub fn parse_album(source: &ItemSource, value: &Value) -> Result<AlbumPage> {
 
 pub fn parse_artist(source: &ItemSource, value: &Value) -> Result<ArtistPage> {
     let (songs, videos) = songs_and_videos(source, value, "songs");
+    // The account's mark, kept apart (see `crate::web_sign_in::subscribed`).
+    if let (Some(id), Some(on)) = (text(value, "id"), value["subscribed"].as_bool()) {
+        crate::web_sign_in::note_subscribed(&source.id, &id, on);
+    }
     Ok(ArtistPage {
         artist: artist_from(source, value).ok_or_else(|| anyhow!("The source gave no artist"))?,
         songs,
@@ -1241,6 +1258,7 @@ pub fn parse_library(source: &ItemSource, value: &Value) -> LibraryPage {
         albums: list(value, "albums", |v| album_from(source, v)),
         playlists: list(value, "playlists", |v| playlist_from(source, v)),
         more: value["more"].as_bool().unwrap_or(false),
+        artists: list(value, "artists", |v| artist_from(source, v)),
     }
 }
 
@@ -1390,6 +1408,14 @@ impl Catalogue for PluginCatalogue {
     fn home(&self) -> Result<HomePage> {
         let value = self.ask("home", self.info.capabilities.home, vec![])?;
         Ok(parse_home(&self.tag, &value))
+    }
+    fn history(&self) -> Result<Vec<CatalogueSong>> {
+        let can = crate::web_sign_in::account(&self.info.id).can().history;
+        if !can {
+            return Ok(vec![]);
+        }
+        let value = self.ask("history", true, vec![])?;
+        Ok(parse_songs(&self.tag, &value))
     }
     fn radio(&self, seed: &Seed) -> Result<Vec<CatalogueSong>> {
         let value = self.ask("radio", self.info.capabilities.radio, vec![seed.to_value()])?;
@@ -1650,6 +1676,33 @@ fn song_track_plain(song: &CatalogueSong) -> Track {
         },
         chrono::Utc::now().timestamp(),
     )
+}
+
+/// A row of a plugin's playlist (a song map), as a server playlist's song; `None` for a row
+/// that is not a song (a music video, no title).
+pub(crate) fn source_song_of(source: &ItemSource, row: &Value) -> Option<crate::sources::Song> {
+    let song = song_from(source, row)?;
+    Some(crate::sources::Song {
+        id: song.id.clone(),
+        title: song.title.clone(),
+        artist: song.artist.clone(),
+        artists: song.artists.clone(),
+        album: song.album.clone(),
+        year: song.year,
+        track: song.track,
+        disc: song.disc,
+        duration: song.duration,
+        format: song.format.clone(),
+        cover: song.cover.clone(),
+        ids: crate::model::CatalogueIds {
+            artist_id: song.artist_id.clone(),
+            album_id: song.album_id.clone(),
+            video_id: song.video_id.clone(),
+            web_url: web_url(&song.web_url),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
 }
 
 /// Add catalogue songs to the library ("Add to library"): each becomes a row as a music

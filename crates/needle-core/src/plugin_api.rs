@@ -96,6 +96,7 @@ pub const FUNCTIONS: &[&str] = &[
     "ask_text",
     "pick_file",
     "md5",
+    "sha1",
     "random_text",
     "url_encode",
     "same_title",
@@ -111,6 +112,8 @@ pub const FUNCTIONS: &[&str] = &[
     "cache_get",
     "cache_set",
     "run_heavy",
+    "answers_changed",
+    "low_data",
 ];
 
 impl HostApi {
@@ -148,6 +151,7 @@ impl HostApi {
     }
 
     pub fn notify(&self, text: &str) {
+        let text = crate::logfile::hide_secrets(text);
         (self.actions)(HostAction::Notify(format!("{}: {text}", self.name)))
     }
 
@@ -329,12 +333,24 @@ impl HostApi {
         Ok(crate::plugins::ask(&self.actions, &self.name, question))
     }
 
+    /// A secret read is hidden from the logs from now on, as one kept is.
     pub fn secret(&self, key: &str) -> Result<Option<String>, String> {
-        crate::secrets::plugin::get(&self.id, key).map_err(|e| format!("{e:#}"))
+        let value = crate::secrets::plugin::get(&self.id, key).map_err(|e| format!("{e:#}"))?;
+        if let Some(value) = &value {
+            crate::logfile::hide_secret(value);
+        }
+        Ok(value)
     }
 
     pub fn set_secret(&self, key: &str, value: &str) -> Result<(), String> {
+        crate::logfile::hide_secret(value);
         crate::secrets::plugin::set(&self.id, key, value).map_err(|e| format!("{e:#}"))
+    }
+
+    /// The plugin's answers are not what they were (its session ended: see
+    /// `crate::web_sign_in`): the core reads its `catalogue()` again after this call.
+    pub fn answers_changed(&self) {
+        crate::web_sign_in::said_changed(&self.id);
     }
 
     pub fn delete_secret(&self, key: &str) -> Result<(), String> {
@@ -494,6 +510,7 @@ impl HostApi {
                 self.pick_file(&text(0)?, list(1).unwrap_or_default())?,
             )),
             "md5" => Ok(json!(md5_text(&text(0)?))),
+            "sha1" => Ok(json!(sha1_text(&text(0)?))),
             "random_text" => Ok(json!(random_text(number(0)? as i64))),
             "url_encode" => Ok(json!(url_encode(&text(0)?))),
             "same_title" => Ok(json!(crate::lyrics_match::same_title(&text(0)?, &text(1)?))),
@@ -512,6 +529,11 @@ impl HostApi {
             "cache_get" => Ok(some(self.cache_get(&text(0)?))),
             "cache_set" => unit(self.cache_set(&text(0)?, &arg(1), number(2)? as i64)),
             "run_heavy" => self.run_heavy(&text(0)?, &arg(1)),
+            "answers_changed" => {
+                self.answers_changed();
+                Ok(Value::Null)
+            }
+            "low_data" => Ok(json!(crate::video_quality::low_data())),
             other => Err(format!("There is no host function {other}")),
         }
     }
@@ -519,6 +541,11 @@ impl HostApi {
 
 pub(crate) fn md5_text(text: &str) -> String {
     format!("{:x}", md5::compute(text.as_bytes()))
+}
+
+/// The SHA-1 hash of a text, in hex (a web sign-in's signature needs it).
+pub(crate) fn sha1_text(text: &str) -> String {
+    sha1_smol::Sha1::from(text).digest().to_string()
 }
 
 pub(crate) fn random_text(length: i64) -> String {

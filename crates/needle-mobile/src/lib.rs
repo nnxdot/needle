@@ -392,6 +392,16 @@ pub(crate) struct PlaylistCan {
 }
 
 pub(crate) fn playlist_can(playlist: &needle_core::model::Playlist) -> PlaylistCan {
+    // A service that says what it allows (a plugin source's account playlists).
+    if let Some(r) = playlist.server.as_ref().and_then(|s| s.rights) {
+        return PlaylistCan {
+            rename: r.rename,
+            reorder: r.reorder,
+            remove_songs: r.remove,
+            delete: r.delete,
+            add_songs: r.add,
+        };
+    }
     let read_only = read_only(playlist);
     let append_only = playlist.server.as_ref().is_some_and(|s| s.append_only);
     let edit = !read_only && !append_only;

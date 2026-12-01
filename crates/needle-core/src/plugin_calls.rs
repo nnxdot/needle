@@ -147,6 +147,7 @@ pub(crate) fn end(
 
 /// An error's first words, with no link in it.
 fn short(error: &str) -> String {
+    let error = crate::logfile::hide_secrets(error);
     let words: String = error
         .split_whitespace()
         .take_while(|w| !w.contains("://"))

@@ -452,6 +452,24 @@ pub struct ServerPlaylist {
     /// the push does not take Needle's own change for one made on the server.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pushed_over: Option<(String, Vec<String>)>,
+    /// What the service lets the listener do to it, when it says (a plugin source's account
+    /// playlists): in place of `read_only` and `append_only`. A change it does not allow is
+    /// refused in Needle with a plain line, and never sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rights: Option<PlaylistRights>,
+}
+
+/// What a service lets the listener do to one of its playlists (see `ServerPlaylist::rights`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlaylistRights {
+    pub rename: bool,
+    pub reorder: bool,
+    /// Take songs out.
+    pub remove: bool,
+    pub delete: bool,
+    /// Put songs in (at the end).
+    pub add: bool,
 }
 
 impl ServerPlaylist {
