@@ -378,6 +378,7 @@ impl HostApi {
 
     pub fn set_secret(&self, key: &str, value: &str) -> Result<(), String> {
         crate::logfile::hide_secret(value);
+        crate::web_sign_in::note_secret_key(&self.library, &self.id, key);
         crate::secrets::plugin::set(&self.id, key, value).map_err(|e| format!("{e:#}"))
     }
 

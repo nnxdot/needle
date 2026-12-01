@@ -417,6 +417,99 @@ pub(crate) fn signed_out_sentence(name: &str) -> String {
     format!("Signed out of {name}. Sign in again.")
 }
 
+// ---- A site that changed -----------------------------------------------------------------------
+
+/// Where the site a plugin's account belongs to is kept: the host it was signed in to.
+fn site_key(plugin: &str) -> String {
+    format!("web-sign-in-site:{plugin}")
+}
+
+/// Where the names of a plugin's secrets are kept (so the core can delete them all itself).
+fn keys_key(plugin: &str) -> String {
+    format!("plugin-secret-keys:{plugin}")
+}
+
+/// Names a web sign-in plugin may keep its account under, deleted even when not noted (a
+/// plugin that kept them before the names were noted).
+const USUAL_KEYS: &[&str] = &["account", "cookies", "auth_user"];
+
+/// A plugin kept a secret under `key`.
+pub(crate) fn note_secret_key(library: &crate::database::Library, plugin: &str, key: &str) {
+    let mut keys: BTreeSet<String> = library
+        .get_json(&keys_key(plugin))
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    if keys.insert(key.to_string()) {
+        let _ = library.set_json(&keys_key(plugin), &keys);
+    }
+}
+
+/// The plugin's account is signed in to `site` (a host): kept, to see a change of site later.
+pub(crate) fn note_signed_in(library: &crate::database::Library, plugin: &str, site: &str) {
+    let kept: Option<String> = library.get_json(&site_key(plugin)).ok().flatten();
+    if kept.as_deref() != Some(site) {
+        let _ = library.set_json(&site_key(plugin), &site);
+    }
+}
+
+/// The plugin has no account any more.
+pub(crate) fn note_signed_out(library: &crate::database::Library, plugin: &str) {
+    let _ = library.delete_json(&site_key(plugin));
+}
+
+/// The site the plugin's account belongs to, when it is not `now` (the site it may sign in to
+/// now): an update changed it or took it away, or its record and plugin.toml no longer agree.
+pub(crate) fn site_changed(
+    library: &crate::database::Library,
+    plugin: &str,
+    now: Option<&str>,
+) -> Option<String> {
+    let kept: Option<String> = library.get_json(&site_key(plugin)).ok().flatten();
+    kept.filter(|old| Some(old.as_str()) != now)
+}
+
+/// Delete every secret the plugin kept (the names it used, and the usual ones), whatever the
+/// plugin does itself.
+pub(crate) fn forget_secrets(library: &crate::database::Library, plugin: &str) {
+    let mut keys: BTreeSet<String> = library
+        .get_json(&keys_key(plugin))
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    keys.extend(USUAL_KEYS.iter().map(|k| k.to_string()));
+    for key in &keys {
+        if let Err(error) = crate::secrets::plugin::delete(plugin, key) {
+            crate::logfile::warn(format!(
+                "[plugin {plugin}] A secret could not be deleted: {error:#}"
+            ));
+        }
+    }
+    let _ = library.delete_json(&keys_key(plugin));
+}
+
+/// The sentence after a site change signed a plugin out.
+pub(crate) fn site_changed_sentence(name: &str, now: Option<&str>) -> String {
+    match now {
+        Some(host) => format!("Signed out of {name}: it now signs in to {host}. Sign in again."),
+        None => format!("Signed out of {name}: it no longer signs in."),
+    }
+}
+
+/// Messages for the listener from the plugin thread's reads (sent after the event).
+static NOTICES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+pub(crate) fn tell(sentence: String) {
+    NOTICES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(sentence);
+}
+
+pub(crate) fn take_notices() -> Vec<String> {
+    std::mem::take(&mut *NOTICES.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
