@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import SwiftUI
 
 /// Test builds only: `--test-plugin-link <url>` adds the made-up catalogue plugin from a local
 /// fake server (apps/ios/TestServer/server.py, 127.0.0.1 only), turns it on, adds one of its
@@ -37,8 +38,8 @@ enum StreamingTest {
                     await Streaming.shared.readSources()
                 }
                 for (i, step) in tour.enumerated() {
-                    let windows = NSApp.windows.filter { $0.isVisible && $0.identifier?.rawValue.hasPrefix("main") == true || $0.identifier?.rawValue.hasPrefix("mini") == true }
-                    if args.contains("--test-float") { for w in windows { w.level = .floating } }
+                    // Every window of the test copy (the sign-in window and Settings too).
+                    if args.contains("--test-float") { for w in NSApp.windows where w.isVisible { w.level = .floating } }
                     if step.hasPrefix("wait:") {
                         try? await Task.sleep(for: .seconds(Double(step.dropFirst(5)) ?? 1))
                         continue
@@ -50,8 +51,14 @@ enum StreamingTest {
                     try? await Task.sleep(for: .seconds(quick ? 0.4 : 4))
                     let show = VideoShow.shared
                     core.logInfo(message: "Streaming test: \(i + 1) \(step) shown; route \(store.route); big \(store.big); full \(store.immersive); video look \(show.stageOn); live \(show.live); pair \(show.hasPair); format \(store.playingFormat ?? "-"); lyrics \(store.lyrics.map { "\($0.lines.count) lines" } ?? "none"); still \(show.playback?.otherVersion?.still ?? "-"); under \(show.underName)")
-                    let numbers = NSApp.windows.filter { $0.isVisible && ($0.identifier?.rawValue.hasPrefix("main") == true || $0.identifier?.rawValue.hasPrefix("mini") == true) }
-                        .map { "\($0.identifier?.rawValue.hasPrefix("mini") == true ? "mini" : "main") \($0.windowNumber)" }
+                    // Every window of this test copy on the screen: the main one, the mini player,
+                    // the sign-in window, Settings, a sheet.
+                    let numbers = NSApp.windows.filter { $0.isVisible && $0.frame.width > 80 }.map { w -> String in
+                        let id = w.identifier?.rawValue ?? ""
+                        let kind = id.hasPrefix("main") ? "main" : id.hasPrefix("mini") ? "mini" : id == "sign-in" ? "signin"
+                            : w.isSheet ? "sheet" : id.contains("Settings") || w.title.contains("Settings") || id.contains("settings") ? "settings" : "w\(w.windowNumber)"
+                        return "\(kind) \(w.windowNumber)"
+                    }
                     if let shots { try? numbers.joined(separator: "\n").write(toFile: "\(shots)/step-\(i + 1).txt", atomically: true, encoding: .utf8) }
                     try? await Task.sleep(for: .seconds(2))
                 }
@@ -200,7 +207,91 @@ extension StreamingTest {
                 store.libraryChanged()
             }
         case "settings":
+            // `settings:Plugins` opens that page of Settings.
+            if !arg.isEmpty { UserDefaults.standard.set(arg, forKey: "settings-tab") }
             NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+        case "signin":
+            // The source's "Sign In…" (Settings › Plugins and Home call the same).
+            await Streaming.shared.readSources()
+            if let source = Streaming.shared.sources.first(where: { $0.id == activePlugin }) { WebSignIns.shared.start(source) }
+            // A test copy is never the app in front: its window comes to the front without the focus.
+            NSApp.windows.first { $0.identifier?.rawValue == "sign-in" }?.orderFrontRegardless()
+            let s = WebSignIns.shared.state(activePlugin)
+            Store.shared.core.logInfo(message: "Streaming test: sign-in started; window \(s.windowOpen); line \(s.line ?? "-")")
+        case "accountpart":
+            // Settings › Plugins' account part for the plugin, alone in a small window (a test
+            // copy that is not in front cannot open Settings): the same view as there.
+            let id = activePlugin
+            NSApp.windows.first { $0.identifier?.rawValue == "test-account" }?.close()
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 200), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            window.identifier = NSUserInterfaceItemIdentifier("test-account")
+            window.title = "Settings › Plugins (the account part)"
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: Form { Section { SourceAccountPart(pluginID: id) } }.formStyle(.grouped).frame(width: 560, height: 200))
+            window.center()
+            window.orderFront(nil)
+        case "addfolder":
+            // A made-up music folder into the test copy's library.
+            _ = await store.ask { try $0.addFolder(path: arg) }
+            try? await Task.sleep(for: .seconds(2))
+            store.libraryChanged()
+        case "folders":
+            store.showBig(false)
+            store.navigate(.folders)
+        case "folder":
+            store.showBig(false)
+            store.navigate(.folder(arg))
+        case "folderdialog":
+            // "New Playlist from This Folder…" (the folder's menu item).
+            FolderWork.shared.newPlaylist(from: arg)
+        case "foldermake":
+            // The dialog's Make playlist (`<folder>=<name>`), as the dialog does it.
+            let pair = arg.split(separator: "=", maxSplits: 1).map(String.init)
+            if pair.count == 2, let id = await FolderWork.shared.make(from: pair[0], name: pair[1], follow: false) {
+                store.reloadPlaylists()
+                store.navigate(.playlist(id))
+            }
+        case "folderadd":
+            // "Add to Playlist" › a playlist (`<folder>=<playlist name>`).
+            let pair = arg.split(separator: "=", maxSplits: 1).map(String.init)
+            if pair.count == 2, let list = store.playlists.first(where: { $0.name == pair[1] }) { FolderWork.shared.add(pair[0], to: list) }
+        case "pagepicture":
+            // The sign-in window's page as WebKit draws it (`pagepicture:<file>`).
+            WebSignIns.shared.testSnapshot(to: arg)
+        case "closesignin":
+            // The window's own close button.
+            NSApp.windows.first { $0.identifier?.rawValue == "sign-in" }?.performClose(nil)
+        case "signout":
+            if let source = Streaming.shared.sources.first(where: { $0.id == activePlugin }) { WebSignIns.shared.signOut(source) }
+        case "account":
+            // What the app knows of the source's account now (never its cookies: the core keeps them).
+            await Streaming.shared.readSources()
+            let s = Streaming.shared.sources.first { $0.id == activePlugin }
+            let w = WebSignIns.shared.state(activePlugin)
+            Store.shared.core.logInfo(message: "Streaming test: account signed in \(s?.signedIn ?? false); changes \(s?.accountChanges ?? 0); error \(s?.signInError ?? "-"); can like \(s?.canLike ?? false); playlists \(s?.canEditPlaylists ?? false); window \(w.windowOpen); signing in \(w.signingIn); line \(w.line ?? "-"); home \(Streaming.shared.home.map(\.shelf.title)); needle playlists \(store.playlists.map { "\($0.name) add \($0.canAddSongs) remove \($0.canRemoveSongs) rename \($0.canRename)" })")
+        case "like":
+            // The heart, pressed (the same call and line as `LikeHeart`).
+            if let id = store.playback?.current {
+                switch await store.read({ try $0.toggleFavorite(id: id) }) {
+                case .success(let liked): Store.shared.core.logInfo(message: "Streaming test: like taken: \(liked)")
+                case .failure(let failure):
+                    store.notify(failure.message)
+                    Store.shared.core.logInfo(message: "Streaming test: like refused: \(failure.message)")
+                }
+            }
+        case "newplaylist":
+            store.editor = PlaylistModel.new()
+        case "noeditor":
+            store.editor = nil
+        case "openplaylist":
+            store.showBig(false)
+            if let list = store.playlists.first(where: { $0.name == arg }) { store.navigate(.playlist(list.id)) }
+        case "playvideo":
+            // A source's video started directly (`playvideo:<words>`, the first video found).
+            if let group = await Streaming.shared.searchOne(arg, source: activePlugin), let first = group.videos.first {
+                VideoShow.shared.play([first], from: 0)
+            }
+            store.showBig(true)
         case "ownpicture":
             // The listener's own picture of an artist (`<name>=<file>`), as Choose Picture… sets it.
             let pair = arg.split(separator: "=", maxSplits: 1).map(String.init)

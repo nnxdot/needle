@@ -207,7 +207,8 @@ struct SearchPage: View {
             if chip != .all, let next, !next.isEmpty, next.count(chip) == 0 { chip = .all }
         }
         // Again when the sources change (a plugin that came on after the text was typed).
-        .task(id: "\(query)|\(Streaming.shared.searching.map(\.id))") { await sources.run(query) }
+        // A source's sign-in or sign-out asks it again at once (its answers are the account's).
+        .task(id: "\(query)|\(Streaming.shared.searching.map { "\($0.id):\($0.accountChanges)" })") { await sources.run(query) }
         .task(id: "\(query.isEmpty)|\(recentVersion)|\(store.libraryVersion)") {
             let json = await store.load { try $0.recentSearchesJson(limit: 8) }
             recent = JSON.decode([RecentFind].self, json) ?? []
@@ -794,7 +795,8 @@ struct SearchSongRow: View {
                 .font(.needle(.caption)).foregroundStyle(store.colors.ink2)
             }
             Spacer()
-            Text(clock(track.duration)).font(.needle(.caption)).monospacedDigit().foregroundStyle(store.colors.ink3)
+            // No length known (a source gives none): nothing, never "0:00".
+            if track.duration > 0 { Text(clock(track.duration)).font(.needle(.caption)).monospacedDigit().foregroundStyle(store.colors.ink3) }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)

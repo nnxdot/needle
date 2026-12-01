@@ -553,6 +553,24 @@ struct BigMore: View {
         let song = Streaming.shared.catalogueSong(c.id)
         return Grid(horizontalSpacing: 8, verticalSpacing: 8) {
             GridRow {
+                // The playing music video: into a playlist by its own id (the core keeps it).
+                if VideoShow.shared.playingVideo {
+                    let id = c.id
+                    let lists = store.playlists.filter { !$0.smart && !$0.readOnly && $0.canAddSongs }
+                    Menu {
+                        if lists.isEmpty { Text("No playlist takes songs yet") }
+                        ForEach(lists, id: \.id) { list in
+                            Button(list.name) { store.addToPlaylist(list, [id]) }
+                        }
+                    } label: {
+                        pillLabel("text.badge.plus", "Playlist")
+                    }
+                    .menuStyle(.button)
+                    .buttonStyle(PlayerPress())
+                    .menuIndicator(.hidden)
+                    .help("Add the video to a playlist")
+                    .accessibilityLabel("Add the video to a playlist")
+                }
                 // A source's song (a video has no row of its own to add).
                 if let song {
                     pill("plus", "Add to Library", spoken: "Add to Library") {

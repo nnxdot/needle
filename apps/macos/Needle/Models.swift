@@ -164,11 +164,21 @@ struct PlaylistModel: Codable, Identifiable, Hashable {
 
     var smart: Bool { query != nil }
     /// On a music server that lets this person only read it (another person's playlist, a
-    /// smart one there): its name and songs cannot change here, and it cannot be deleted.
-    var readOnly: Bool { server?.readOnly == true }
+    /// smart one there), or an account's playlist whose rights allow nothing: its name and songs
+    /// cannot change here, and it cannot be deleted.
+    var readOnly: Bool {
+        server?.readOnly == true || server?.rights.map { !($0.rename || $0.reorder || $0.remove || $0.delete || $0.add) } == true
+    }
     /// Its name, order and songs stay as the service has them: read-only, or it takes only new
     /// songs (an Apple Music playlist).
     var fixed: Bool { readOnly || server?.appendOnly == true }
+    /// What an account's playlist allows (its `rights`; "Liked music": add and remove only).
+    /// A playlist with no rights given: what `fixed` and `readOnly` say.
+    var mayAdd: Bool { !smart && !readOnly && server?.rights?.add != false }
+    var mayRemove: Bool { !readOnly && server?.appendOnly != true && server?.rights?.remove != false }
+    var mayReorder: Bool { !fixed && server?.rights?.reorder != false }
+    var mayRename: Bool { !fixed && server?.rights?.rename != false }
+    var mayDelete: Bool { !fixed && server?.rights?.delete != false }
 
     static func new() -> PlaylistModel {
         PlaylistModel(id: "", name: "", query: nil, trackIds: [], updatedAt: 0, description: "", cover: nil, rules: nil)
@@ -186,6 +196,16 @@ struct ServerLink: Codable, Hashable {
     var readOnly: Bool? = nil
     /// The service lets Needle only add songs to it (an Apple Music playlist).
     var appendOnly: Bool? = nil
+    /// An account's playlist on a plugin source: what the service lets Needle do with it.
+    var rights: Rights? = nil
+
+    struct Rights: Codable, Hashable {
+        var rename: Bool
+        var reorder: Bool
+        var remove: Bool
+        var delete: Bool
+        var add: Bool
+    }
 }
 
 struct RuleSet: Codable, Hashable {

@@ -85,7 +85,9 @@ struct VideoStage: View {
             case .frame(let image):
                 Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
             case .still(let link):
-                Artwork(path: link, seed: link, size: VideoStage.stillSize).aspectRatio(contentMode: .fit)
+                // The stage has the video's shape already: the still fills it (an `.aspectRatio`
+                // with no ratio made it a square in the middle, the still cut to it).
+                Artwork(path: link, seed: link, size: VideoStage.stillSize)
             case .none:
                 EmptyView()
             }
@@ -157,6 +159,28 @@ struct VideoChip: View {
     }
 }
 
+/// "Add to a Playlist" for a music video (a source's video tile, the playing video): the
+/// playlists that take songs; the video's ids come at the click (`catalogue_keep_videos`, or the
+/// playing video's own id).
+struct VideoPlaylistMenu: View {
+    private var store: Store { .shared }
+    let ids: () async -> [String]?
+
+    var body: some View {
+        Menu("Add to a Playlist") {
+            let lists = store.playlists.filter { !$0.smart && !$0.readOnly && $0.canAddSongs }
+            if lists.isEmpty { Text("No playlist takes songs yet") }
+            ForEach(lists, id: \.id) { list in
+                Button(list.name) {
+                    Task {
+                        if let ids = await ids(), !ids.isEmpty { store.addToPlaylist(list, ids) }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// A press on the chip: a little smaller while held (0.97; none with Reduce motion).
 private struct ChipPress: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
@@ -224,6 +248,8 @@ struct VideoTile: View {
         .onHover { h in withAnimation(store.motion ? .snappy(duration: 0.15) : nil) { hover = h } }
         .contextMenu {
             Button("Play") { VideoShow.shared.play(videos, from: index) }
+            // The core keeps the video for playlists (in order, as a video; never a library song).
+            VideoPlaylistMenu(ids: { await store.ask { try $0.catalogueKeepVideos(videos: [video]) } })
             if let (words, link) = Streaming.openIn(video.source.name, video.webUrl) {
                 Button(words) { NSWorkspace.shared.open(link) }
             }

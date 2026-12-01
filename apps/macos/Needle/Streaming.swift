@@ -74,10 +74,54 @@ final class Streaming {
         let list = await store.load { $0.catalogueSources() } ?? []
         guard list != sources || !read else { return }
         read = true
+        // A source whose account changed (a sign-in, a sign-out, a session that ended): its
+        // answers are old. Its pages, results and Home go and are read again at once.
+        let before = Dictionary(sources.map { ($0.id, $0.accountChanges) }, uniquingKeysWith: { a, _ in a })
+        let changed = list.filter { before[$0.id] != nil && before[$0.id] != $0.accountChanges }.map(\.id)
         sources = list
+        if !changed.isEmpty { accountChanged(changed) }
         await readLibraryIDs()
         indexRead = nil
         await readIndex()
+        watchAccounts()
+    }
+
+    /// Goes up when a source's account changes: the pages that show a source's answers have it
+    /// in their task's key, so they read again at once.
+    private(set) var accountEpoch = 0
+
+    private func accountChanged(_ ids: [String]) {
+        for id in ids {
+            let prefix = id + "|"
+            albumPages = albumPages.filter { !$0.key.hasPrefix(prefix) }
+            artistPages = artistPages.filter { !$0.key.hasPrefix(prefix) }
+            playlistPages = playlistPages.filter { !$0.key.hasPrefix(prefix) }
+            pageSongs = pageSongs.filter { !$0.key.hasPrefix("source-page:" + prefix) }
+        }
+        accountEpoch += 1
+        // Home at once, not after the "once a minute" rule (`account_changes` is in its key).
+        Task { await loadHome() }
+    }
+
+    /// While a source signs in on its service's page, the core may end its session by itself
+    /// (`account_changes` goes up, with "Signed out of …"): the list is read now and then.
+    @ObservationIgnored private var accountWatch: Task<Void, Never>?
+
+    private func watchAccounts() {
+        guard sources.contains(where: { $0.webSignIn != nil }) else { accountWatch?.cancel(); accountWatch = nil; return }
+        guard accountWatch == nil else { return }
+        accountWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(15))
+                guard let self else { return }
+                await self.readSources()
+            }
+        }
+    }
+
+    /// The account part's key for a page that shows one source's answers.
+    func accountKey(_ source: String) -> String {
+        "\(accountEpoch)|\(sources.first { $0.id == source }?.accountChanges ?? 0)"
     }
 
     /// The core publishes its list of sources (and of plugins) only when its plugin thread is
@@ -151,7 +195,8 @@ final class Streaming {
         songsByID[id] = c
         return Track(id: id, path: SourceIDs.path(source: c.source.id, id: c.id), title: c.title, artist: c.artist, album: c.album,
                      albumArtist: "", genre: "", year: Int(c.year), trackNumber: Int(c.track), disc: Int(c.disc), duration: c.duration,
-                     sampleRate: 0, bitDepth: 0, channels: 0, format: c.format, bitrate: 0, bpm: nil, rating: 0, addedAt: 0, fileSize: 0,
+                     // Liked on the service (a signed-in source with likes): the heart starts filled.
+                     sampleRate: 0, bitDepth: 0, channels: 0, format: c.format, bitrate: 0, bpm: nil, rating: c.liked == true ? 5 : 0, addedAt: 0, fileSize: 0,
                      artwork: c.cover.isEmpty ? nil : c.cover, replayGain: nil, albumReplayGain: nil, musicbrainzId: nil, playCount: 0,
                      lastPlayed: nil, missing: false, cue: nil,
                      catalogue: CatalogueIDs(artistId: c.artistId, albumId: c.albumId, videoId: c.videoId, songId: nil, webUrl: c.webUrl))
@@ -410,7 +455,8 @@ final class Streaming {
         // The core's list now (a source may have come on since the last read).
         await readSources()
         let asked = sources.filter { $0.canHome && mayAsk($0) }
-        let key = asked.map(\.id).joined(separator: "|")
+        // Each source's account changes in the key: a sign-in or a sign-out reads Home at once.
+        let key = asked.map { "\($0.id):\($0.accountChanges)" }.joined(separator: "|")
         if key == homeFor, let homeAsked, Date().timeIntervalSince(homeAsked) < 60 { return }
         homeAsked = Date()
         homeFor = key
@@ -542,6 +588,19 @@ struct CatalogueIDs: Codable, Hashable {
     var videoId: String?
     var songId: String?
     var webUrl: String?
+    /// A music video's wide picture (the core's `picture`).
+    var picture: String? = nil
+}
+
+extension Track {
+    /// A source's music video kept for a playlist (its item id starts with "video:", the core's
+    /// `video::is_video`): its row shows its wide picture and it plays as a video.
+    var isVideo: Bool {
+        guard path.hasPrefix(SourceIDs.scheme) else { return false }
+        let rest = path.dropFirst(SourceIDs.scheme.count)
+        guard let slash = rest.firstIndex(of: "/") else { return false }
+        return rest[rest.index(after: slash)...].hasPrefix("video:")
+    }
 }
 
 extension Route {

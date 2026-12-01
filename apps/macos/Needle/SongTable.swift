@@ -42,7 +42,11 @@ struct SongTable: View {
     private var albumView: Bool { route.isAlbumPage }
     /// A playlist of picked songs in its own order: songs can be moved about and taken out.
     private var arrangeable: Bool {
-        model.playlistID != nil && model.playlist?.fixed != true && store.sort == nil && store.search.isEmpty
+        model.playlistID != nil && model.playlist?.mayReorder != false && store.sort == nil && store.search.isEmpty
+    }
+    /// Songs can be taken out (an account's "Liked music" too, which cannot be reordered).
+    private var removable: Bool {
+        model.playlistID != nil && model.playlist?.mayRemove != false && store.search.isEmpty
     }
     private var compact: Bool { store.compactRows }
 
@@ -96,7 +100,7 @@ struct SongTable: View {
         .scrollContentBackground(.hidden)
         .environment(\.defaultMinListRowHeight, compact ? 26 : 44)
         .contextMenu(forSelectionType: Int.self) { ids in
-            SongMenu(tracks: tracks(ids), route: route, arrangeable: arrangeable, playlistID: model.playlistID)
+            SongMenu(tracks: tracks(ids), route: route, arrangeable: removable, playlistID: model.playlistID)
         } primaryAction: { ids in
             play(ids)
         }
@@ -109,7 +113,7 @@ struct SongTable: View {
             return .handled
         }
         .onDeleteCommand {
-            guard arrangeable, let playlist = model.playlistID else { return }
+            guard removable, let playlist = model.playlistID else { return }
             removeFromPlaylist(playlist, tracks(selection).map(\.id))
         }
         .onChange(of: selection) { _, ids in
@@ -266,7 +270,8 @@ struct SongTable: View {
         .width(24)
         .customizationID("heart")
         TableColumn("Time", value: \.duration) { row in
-            Text(clock(row.duration)).monospacedDigit().foregroundStyle(colors.ink3)
+            // No length known (a source's song with none): an empty cell, never "0:00".
+            Text(row.duration > 0 ? clock(row.duration) : "").monospacedDigit().foregroundStyle(colors.ink3)
                 .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .width(min: 44, ideal: 52, max: 80)
@@ -331,12 +336,22 @@ struct TitleCell: View {
     var body: some View {
         let colors = store.colors
         HStack(spacing: 10) {
-            if cover { Cover(path: track.artwork, seed: track.album + track.displayAlbumArtist, side: compact ? 22 : 36, corner: 4) }
+            if cover, track.isVideo {
+                // A music video in a playlist: its wide picture (16:9), as a video shows elsewhere.
+                let side: CGFloat = compact ? 22 : 36
+                Artwork(path: track.catalogue?.picture.flatMap { $0.isEmpty ? nil : $0 } ?? track.artwork,
+                        seed: track.title + track.displayArtist, size: Int(side * 4))
+                    .frame(width: side * 16 / 9, height: side)
+                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            } else if cover {
+                Cover(path: track.artwork, seed: track.album + track.displayAlbumArtist, side: compact ? 22 : 36, corner: 4)
+            }
             let title = HStack(spacing: 6) {
                 Text(track.title)
                     .fontWeight(.medium)
                     .foregroundStyle(playing ? colors.accent : track.missing || Streaming.shared.notOut(track) ? colors.ink3 : colors.ink)
                     .lineLimit(1)
+                if track.isVideo { VideoSign() }
                 // A song from Apple Music or a plugin: its source's mark (DESIGN part 7).
                 if let source = Streaming.shared.mark(of: track), store.settings.serverMark || Streaming.shared.isSourceOnly(track) {
                     SourceRowSigns(track: track, source: source)

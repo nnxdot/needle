@@ -334,6 +334,11 @@ struct SourceShelves: View {
 
     var body: some View {
         let streaming = Streaming.shared
+        // A source that signs in on its service's own page, signed out: one quiet line above
+        // the shelves (its Home is the plain one until then).
+        ForEach(streaming.sources.filter { $0.webSignIn != nil && !$0.signedIn && $0.canHome }, id: \.id) { source in
+            SourceSignInLine(source: source)
+        }
         ForEach(streaming.home) { item in
             let shelf = item.shelf
             VStack(alignment: .leading, spacing: 10) {
