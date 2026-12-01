@@ -160,6 +160,66 @@ pub struct WebSignIn {
     /// own session cookie): the window waits at `done_url` until it is there. "" when the
     /// plugin names none: the address alone says done.
     pub done_cookie: String,
+    /// Values the done page holds that the sign-in needs beside the cookies (an account's
+    /// chosen channel): each field's dotted path of `window` properties (`yt.config_.X`). The
+    /// app reads them there and sends them as fields beside `cookies`; the plugin gets each as
+    /// `fields.<field>` (see [`check_cookies`]). At most [`MOST_PAGE_VALUES`].
+    pub page_values: std::collections::BTreeMap<String, String>,
+}
+
+/// The most `page_values` a web sign-in may name.
+pub const MOST_PAGE_VALUES: usize = 4;
+/// The longest field name of a page value.
+const MOST_FIELD_NAME: usize = 32;
+/// The most parts a page value's path may have.
+const MOST_PATH_PARTS: usize = 8;
+/// The longest page value an app may send.
+pub const MOST_PAGE_VALUE: usize = 256;
+
+/// A page value's field: 1 to 32 letters, digits or `_`; never `cookies`.
+fn field_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MOST_FIELD_NAME
+        && name != COOKIES
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// A page value's path: 1 to 8 identifier parts (letters, digits, `_`, `$`; not starting with a
+/// digit) joined by `.`. Never a call, an index or anything else.
+fn value_path(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('.').collect();
+    parts.len() <= MOST_PATH_PARTS
+        && parts.iter().all(|part| {
+            !part.is_empty()
+                && !part.as_bytes()[0].is_ascii_digit()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
+        })
+}
+
+/// A value an app read from the done page: at most 256 letters, digits and `-_|.:`.
+fn page_value(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MOST_PAGE_VALUE
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_|.:".contains(&b))
+}
+
+/// `catalogue()`'s `page_values`: the good entries (a bad field or path is left out, the rest
+/// stays), at most [`MOST_PAGE_VALUES`] (the first in name order).
+fn page_values_of(value: &Value) -> std::collections::BTreeMap<String, String> {
+    let mut out = std::collections::BTreeMap::new();
+    for (field, path) in value.as_object().into_iter().flatten() {
+        let Some(path) = path.as_str().map(str::trim) else {
+            continue;
+        };
+        if field_name(field) && value_path(path) && out.len() < MOST_PAGE_VALUES {
+            out.insert(field.clone(), path.to_string());
+        }
+    }
+    out
 }
 
 /// The longest cookie name a `done_cookie` may be.
@@ -221,6 +281,7 @@ impl WebSignIn {
             done_url: done.to_string(),
             cookie_site: format!("https://{}", site.host_str()?),
             done_cookie,
+            page_values: page_values_of(&value["page_values"]),
         })
     }
 }
@@ -415,17 +476,32 @@ pub(crate) fn forget_said(plugin: &str) {
 }
 
 /// Check a web sign-in's fields: the cookie text there, one line, at most
-/// [`MOST_COOKIE_TEXT`]. Every field is hidden from the logs from now on.
+/// [`MOST_COOKIE_TEXT`]; `auth_user` digits only; each of the plugin's `page_values` (named in
+/// `page_fields`) a good page value. A bad one, and a field of no such name, is left out. Every
+/// field is hidden from the logs from now on.
 pub(crate) fn check_cookies(
     fields: &mut std::collections::BTreeMap<String, String>,
+    page_fields: &[String],
 ) -> Result<(), String> {
     for value in fields.values() {
         crate::logfile::hide_secret(value);
     }
     fields.retain(|key, value| {
-        key != AUTH_USER
-            || (!value.is_empty() && value.len() <= 3 && value.bytes().all(|b| b.is_ascii_digit()))
+        let value = value.trim();
+        if key == COOKIES {
+            true
+        } else if key == AUTH_USER {
+            !value.is_empty() && value.len() <= 3 && value.bytes().all(|b| b.is_ascii_digit())
+        } else {
+            page_fields.contains(key) && page_value(value)
+        }
     });
+    for value in fields.values_mut() {
+        let trimmed = value.trim();
+        if trimmed.len() != value.len() {
+            *value = trimmed.to_string();
+        }
+    }
     let cookies = fields.get(COOKIES).map(|c| c.trim()).unwrap_or_default();
     if cookies.is_empty()
         || cookies.len() > MOST_COOKIE_TEXT
@@ -601,12 +677,12 @@ mod tests {
     #[test]
     fn a_cookie_text_is_one_line_with_values() {
         let fields = |text: &str| std::collections::BTreeMap::from([(COOKIES.into(), text.into())]);
-        assert!(check_cookies(&mut fields("A=1; B=2")).is_ok());
-        assert!(check_cookies(&mut fields("")).is_err());
-        assert!(check_cookies(&mut fields("A=1\r\nX-Other: 2")).is_err());
-        assert!(check_cookies(&mut fields("no value")).is_err());
-        assert!(check_cookies(&mut fields(&"A=1;".repeat(5000))).is_err());
-        assert!(check_cookies(&mut Default::default()).is_err());
+        assert!(check_cookies(&mut fields("A=1; B=2"), &[]).is_ok());
+        assert!(check_cookies(&mut fields(""), &[]).is_err());
+        assert!(check_cookies(&mut fields("A=1\r\nX-Other: 2"), &[]).is_err());
+        assert!(check_cookies(&mut fields("no value"), &[]).is_err());
+        assert!(check_cookies(&mut fields(&"A=1;".repeat(5000)), &[]).is_err());
+        assert!(check_cookies(&mut Default::default(), &[]).is_err());
         // The account's number: digits only, else left out.
         for (given, kept) in [
             ("1", true),
@@ -617,7 +693,7 @@ mod tests {
         ] {
             let mut f = fields("A=1");
             f.insert(AUTH_USER.into(), given.into());
-            check_cookies(&mut f).unwrap();
+            check_cookies(&mut f, &[]).unwrap();
             assert_eq!(f.contains_key(AUTH_USER), kept, "{given}");
         }
     }
@@ -705,5 +781,78 @@ mod tests {
         ] {
             assert!(with(bad.clone()).is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn page_values_are_plain_names_and_paths_and_their_values_plain_text() {
+        let read = |values: Value| {
+            WebSignIn::from_value(&json!({
+                "start_url": "https://accounts.example.com/sign-in",
+                "done_url": "https://music.example.com/",
+                "cookie_site": "https://music.example.com",
+                "page_values": values,
+            }))
+            .unwrap()
+            .page_values
+        };
+        let good = read(json!({
+            "data_sync_id": "yt.config_.DATASYNC_ID",
+            "auth_user": "yt.config_.SESSION_INDEX",
+            "bad name": "a.b",
+            "cookies": "a.b",
+            "call": "a.b()",
+            "index": "a[0]",
+            "digit": "a.1b",
+            "deep": "a.b.c.d.e.f.g.h.i",
+            "money": "$app._x",
+        }));
+        assert_eq!(
+            good.into_iter().collect::<Vec<_>>(),
+            [
+                (
+                    "auth_user".to_string(),
+                    "yt.config_.SESSION_INDEX".to_string()
+                ),
+                (
+                    "data_sync_id".to_string(),
+                    "yt.config_.DATASYNC_ID".to_string()
+                ),
+                ("money".to_string(), "$app._x".to_string()),
+            ]
+        );
+        // At most four; none given: none.
+        let many: serde_json::Map<String, Value> =
+            (0..6).map(|n| (format!("f{n}"), json!("a.b"))).collect();
+        assert_eq!(read(Value::Object(many)).len(), MOST_PAGE_VALUES);
+        assert!(read(Value::Null).is_empty());
+        // The values an app sends: plain ones go to the plugin, the rest are left out.
+        let fields = |text: &str| {
+            std::collections::BTreeMap::from([(COOKIES.to_string(), text.to_string())])
+        };
+        let page_fields = vec!["data_sync_id".to_string(), "page".to_string()];
+        let mut f = fields("A=1");
+        f.insert(
+            "data_sync_id".into(),
+            "FAKE1234567890||FAKE0987654321".into(),
+        );
+        f.insert("page".into(), "<script>".into());
+        f.insert("other".into(), "plain".into());
+        f.insert(AUTH_USER.into(), " 1 ".into());
+        check_cookies(&mut f, &page_fields).unwrap();
+        assert_eq!(
+            f.get("data_sync_id").unwrap(),
+            "FAKE1234567890||FAKE0987654321"
+        );
+        assert!(!f.contains_key("page"), "not plain text");
+        assert!(!f.contains_key("other"), "not one of its page values");
+        assert_eq!(f.get(AUTH_USER).unwrap(), "1");
+        assert!(
+            !crate::logfile::hide_secrets("id FAKE1234567890||FAKE0987654321")
+                .contains("FAKE1234567890")
+        );
+        let mut long = fields("A=1");
+        long.insert("data_sync_id".into(), "a".repeat(257));
+        check_cookies(&mut long, &page_fields).unwrap();
+        assert!(!long.contains_key("data_sync_id"));
     }
 }
