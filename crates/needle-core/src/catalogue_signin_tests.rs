@@ -499,3 +499,131 @@ fn a_web_sign_in_from_a_link_is_a_permission() {
         None
     );
 }
+
+/// A plugin whose sign-in site changes (an update the listener said yes to, or one that takes
+/// the sign-in away) is signed out before it is asked anything: the core deletes every secret
+/// it kept itself (this plugin's own `sign_out()` keeps them), and the listener is told.
+#[test]
+fn a_changed_sign_in_site_signs_the_plugin_out_first() {
+    const MOVED: &str = "web-sign-in-moved";
+    let toml = |site: Option<&str>| {
+        let mut t = TOML
+            .replace(ID, MOVED)
+            .replace("web_sign_in = \"https://127.0.0.1\"\n", "");
+        if let Some(site) = site {
+            t.push_str(&format!("web_sign_in = \"{site}\"\n"));
+        }
+        t
+    };
+    // A plugin that keeps two secrets and deletes none at its sign-out; `album` shows them.
+    let js = |host: &str| {
+        JS.replace(
+            "function sign_out() { delete_secret(\"cookies\"); }",
+            "function sign_out() {}",
+        )
+        .replace(
+            "  set_secret(\"cookies\", text);",
+            "  set_secret(\"cookies\", text);\n  set_secret(\"other\", \"FAKEother000111\");",
+        )
+        .replace(
+            "capabilities: [\"home\", \"song\", \"radio\"]",
+            "capabilities: [\"home\", \"song\", \"radio\", \"album\"]",
+        )
+        .replace("https://127.0.0.1/\"", &format!("https://{host}/\""))
+        .replace(
+            "cookie_site: \"https://127.0.0.1\"",
+            &format!("cookie_site: \"https://{host}\""),
+        ) + "\nfunction album(id) { return { id: id, title: JSON.stringify([secret(\"cookies\"), secret(\"other\")]), songs: [] }; }\n"
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path()).unwrap();
+    let plugin_dir = library.directory.join("plugins").join(MOVED);
+    install_plugin(
+        &library,
+        MOVED,
+        &toml(Some("https://127.0.0.1")),
+        "main.js",
+        &js("127.0.0.1"),
+    );
+    let (host, said) = start(&library);
+    wait(|| {
+        host.plugins()
+            .iter()
+            .any(|p| p.manifest.id == MOVED)
+            .then_some(())
+    });
+    host.send(PluginEvent::Enable(MOVED.into(), true));
+    let account = || web_sign_in::account(MOVED);
+    wait(|| account().web_sign_in.is_some().then_some(()));
+    let sign_in = || {
+        let before = account().changes;
+        host.send(PluginEvent::SourceSignIn {
+            plugin: MOVED.into(),
+            fields: [(web_sign_in::COOKIES.to_string(), COOKIES.to_string())].into(),
+        });
+        wait(|| (account().changes > before).then_some(()));
+        assert!(account().signed_in);
+    };
+    let kept = || {
+        host.catalogue_call(MOVED, "album", vec!["a1".into()])
+            .unwrap()["title"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    sign_in();
+    assert!(kept().contains("FAKEother000111") && kept().contains("FAKEsapisid"));
+
+    // An update to another site (the listener said yes): signed out before it runs.
+    std::fs::write(
+        plugin_dir.join("plugin.toml"),
+        toml(Some("https://localhost")),
+    )
+    .unwrap();
+    std::fs::write(plugin_dir.join("main.js"), js("localhost")).unwrap();
+    let before = account().changes;
+    host.send(PluginEvent::Reload);
+    let sentence = "Signed out of Pretend Tube: it now signs in to localhost. Sign in again.";
+    wait(|| (account().sign_in_error.as_deref() == Some(sentence)).then_some(()));
+    let a = account();
+    assert!(!a.signed_in && a.changes > before, "{a:?}");
+    assert_eq!(a.web_sign_in.unwrap().cookie_site, "https://localhost");
+    assert_eq!(
+        kept(),
+        "[null,null]",
+        "every secret went, also the one it kept itself"
+    );
+    wait(|| {
+        said.lock()
+            .unwrap()
+            .iter()
+            .any(|s| s == sentence)
+            .then_some(())
+    });
+
+    // Signed in to the new site, then an update without a sign-in: signed out again.
+    sign_in();
+    assert!(kept().contains("FAKEother000111"));
+    std::fs::write(plugin_dir.join("plugin.toml"), toml(None)).unwrap();
+    host.send(PluginEvent::Reload);
+    let sentence = "Signed out of Pretend Tube: it no longer signs in.";
+    wait(|| (account().sign_in_error.as_deref() == Some(sentence)).then_some(()));
+    assert!(account().web_sign_in.is_none() && !account().signed_in);
+    assert_eq!(kept(), "[null,null]");
+
+    // A reload with nothing changed signs nobody out.
+    std::fs::write(
+        plugin_dir.join("plugin.toml"),
+        toml(Some("https://localhost")),
+    )
+    .unwrap();
+    host.send(PluginEvent::Reload);
+    wait(|| account().web_sign_in.is_some().then_some(()));
+    sign_in();
+    let before = account().changes;
+    host.send(PluginEvent::Reload);
+    std::thread::sleep(Duration::from_millis(500));
+    wait(|| account().web_sign_in.is_some().then_some(()));
+    assert!(account().signed_in && account().changes == before);
+    assert!(kept().contains("FAKEother000111"));
+}

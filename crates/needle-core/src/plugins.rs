@@ -1513,6 +1513,10 @@ fn run(
                 publish(&loaded);
             }
         }
+        // What the plugin thread's reads have to tell the listener (a site that changed).
+        for sentence in crate::web_sign_in::take_notices() {
+            actions(HostAction::Notify(sentence));
+        }
         // Plugins that said their answers changed during this event (a session that ended).
         let said = crate::web_sign_in::take_said();
         if !said.is_empty() {
@@ -1548,6 +1552,35 @@ fn web_plugin<'a>(loaded: &'a mut [Loaded], id: &str) -> Option<&'a mut Loaded> 
 fn web_answers_changed(plugin: &Loaded) {
     crate::web_sign_in::changed(&plugin.info.manifest.id);
     let _ = std::fs::remove_dir_all(plugin.info.folder.join(crate::plugin_net::CACHE_FOLDER));
+}
+
+/// The site a plugin's account belongs to (`old`) is not the one it may sign in to now: it is
+/// signed out before it is asked anything. Its own `sign_out()` when it has one, then the core
+/// deletes every secret it kept itself, forgets its account's answers (its cache too) and its
+/// account playlists in Needle, and the listener is told.
+fn sign_out_for_site(plugin: &mut Loaded, library: &Library, old: &str, now: Option<&str>) {
+    let id = plugin.info.manifest.id.clone();
+    crate::logfile::warn(format!(
+        "[plugin {id}] Signed out: its account was for {old}, it now may sign in to {}",
+        now.unwrap_or("no site")
+    ));
+    if defines(plugin, "sign_out", Some(0)) {
+        let _ = call_source(plugin, "sign_out", vec![]);
+    }
+    crate::web_sign_in::forget_secrets(library, &id);
+    crate::web_sign_in::note_signed_out(library, &id);
+    crate::web_sign_in::forget_said(&id);
+    web_answers_changed(plugin);
+    // Beside the plugin thread: a sync under way waits for this thread's answers.
+    {
+        let (library, id) = (library.clone(), id.clone());
+        std::thread::spawn(move || {
+            let _ = crate::server_playlists::forget(&library, &id);
+        });
+    }
+    let sentence = crate::web_sign_in::site_changed_sentence(&plugin.info.manifest.name, now);
+    crate::web_sign_in::set_error(&id, Some(sentence.clone()));
+    crate::web_sign_in::tell(sentence);
 }
 
 /// A web sign-in: the plugin's `sign_in` with the cookie text, then its `catalogue()` again.
@@ -1589,6 +1622,7 @@ fn sign_in_on_web(
 fn sign_out_on_web(target: &mut Loaded, library: &Library) {
     let id = target.info.manifest.id.clone();
     let _ = call_source(target, "sign_out", vec![]);
+    crate::web_sign_in::note_signed_out(library, &id);
     refresh_catalogue(target, library);
     crate::web_sign_in::forget_said(&id);
     crate::web_sign_in::set_error(&id, None);
@@ -1614,6 +1648,7 @@ fn web_answers_said(
             .unwrap_or_else(|| target.info.manifest.name.clone());
         let sentence = crate::web_sign_in::signed_out_sentence(&name);
         crate::web_sign_in::set_error(&id, Some(sentence.clone()));
+        crate::web_sign_in::note_signed_out(library, &id);
         actions(HostAction::Notify(sentence));
         // Its account playlists leave Needle; changes not sent stay as the listener's own.
         // Beside the plugin thread: a sync under way waits for this thread's answers.
@@ -1982,17 +2017,22 @@ fn refresh_catalogue(plugin: &mut Loaded, library: &Library) {
     {
         return;
     }
+    let id = plugin.info.manifest.id.clone();
+    // The site it may sign in to changed (an update, or its record and plugin.toml no longer
+    // agree): its account goes before it is asked anything (see `crate::web_sign_in`).
+    let site = crate::web_sign_in::permitted(&plugin.info.manifest, &plugin.info.folder);
+    if let Some(old) = crate::web_sign_in::site_changed(library, &id, site.as_deref()) {
+        sign_out_for_site(plugin, library, &old, site.as_deref());
+    }
     let about = call_source(plugin, "catalogue", vec![])
         .ok()
         .and_then(|d| serde_json::to_value(&d).ok())
         .unwrap_or_default();
-    let id = plugin.info.manifest.id.clone();
     let mut info =
         crate::catalogue::CatalogueInfo::from_value(&id, &plugin.info.manifest.name, &about);
     info.mark = plugin.info.manifest.mark.clone();
     // Its account, and its sign-in on the service's own web page (see `crate::web_sign_in`):
     // only on the site it may sign in to.
-    let site = crate::web_sign_in::permitted(&plugin.info.manifest, &plugin.info.folder);
     let asked = (info.sign_in == crate::catalogue::SignIn::WebPage)
         .then(|| crate::web_sign_in::WebSignIn::from_value(&about["web_sign_in"]))
         .flatten();
@@ -2007,6 +2047,12 @@ fn refresh_catalogue(plugin: &mut Loaded, library: &Library) {
             asked.cookie_site.trim_start_matches("https://"),
             site.as_deref().unwrap_or("no site")
         ));
+    }
+    // Signed in: the site its account belongs to is kept, to see a change of site later.
+    if about["signed_in"].as_bool() == Some(true)
+        && let Some(site) = &site
+    {
+        crate::web_sign_in::note_signed_in(library, &id, site);
     }
     crate::web_sign_in::read(&id, &about, web, site);
     // A source with music videos defines `video(id)` (its list of what it can do may not say).
