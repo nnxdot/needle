@@ -417,6 +417,11 @@ struct SourceShelves: View {
         ForEach(streaming.home) { item in
             let shelf = item.shelf
             VStack(alignment: .leading, spacing: 0) {
+                // Above a signed-out source's first shelf: "Sign in to <host> for <plugin>".
+                if streaming.home.first(where: { $0.source.id == item.source.id })?.id == item.id,
+                   let now = streaming.sources.first(where: { $0.id == item.source.id }), now.webSignIn != nil, !now.signedIn {
+                    SourceSignInLine(source: now)
+                }
                 HStack(spacing: 7) {
                     SourceMark(source: item.source.source, size: 15).foregroundStyle(.secondary)
                     Text(shelf.title).font(.needleTitle(size: 22)).lineLimit(1)

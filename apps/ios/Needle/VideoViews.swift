@@ -431,6 +431,7 @@ func videoKind(_ kind: String) -> String {
 /// A press plays it and the videos after it.
 struct VideoTile: View {
     @Environment(Store.self) private var store
+    @Environment(WindowState.self) private var window
     @Environment(\.wide) private var wide
     let videos: [CatalogueVideo]
     let index: Int
@@ -471,10 +472,23 @@ struct VideoTile: View {
         .hoverEffect(.lift)
         .contextMenu {
             Button("Play", systemImage: "play.fill") { VideoShow.shared.play(videos, from: index) }
+            Button("Add to a Playlist", systemImage: "text.badge.plus") { addToPlaylist(video) }
             OpenInButton(source: video.source.name, url: video.webUrl)
         }
         .accessibilityLabel("\(video.title), \(videoKind(video.kind)), \(video.artist)")
         .accessibilityHint("Plays the video")
+    }
+
+    /// The video kept for playlists (`catalogue_keep_videos`), then the playlist chooser.
+    private func addToPlaylist(_ video: CatalogueVideo) {
+        Task {
+            guard let id = await store.ask({ try $0.catalogueKeepVideos(videos: [video]) })?.first else { return }
+            let song = Song(id: id, title: video.title, artist: video.artist, album: "", duration: video.duration, trackNumber: 0,
+                            format: "", artwork: video.cover.isEmpty ? nil : video.cover, rating: 0, quality: "", source: video.source,
+                            abilities: nil, isVideo: true, webUrl: video.webUrl, shownTitle: "", sourceItemId: video.id,
+                            sourceArtistId: "", sourceAlbumId: "")
+            window.sheet = .addToPlaylist([song])
+        }
     }
 }
 

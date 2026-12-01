@@ -1127,6 +1127,8 @@ struct PluginView: View {
                         NavigationLink("Music server") { ServerView(plugin: id) }
                     }
                 }
+                // A source that signs in on its service's own page (SIGNIN-APPS.md step 1).
+                SourceAccountSection(pluginID: id)
                 let commands = plugin.commands.filter { !$0.forSongs }
                 if !commands.isEmpty {
                     Section("Commands") {

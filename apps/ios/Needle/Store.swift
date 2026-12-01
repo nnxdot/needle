@@ -182,6 +182,9 @@ final class Store {
 
     enum Sheet: Identifiable {
         case addToPlaylist([Song])
+        /// A whole folder (and its own folders) into a playlist, or a new playlist from it.
+        case folderToPlaylist(String)
+        case playlistFromFolder(String)
         case tags([String])
         case identify(String)
         case timing(Song)
@@ -193,6 +196,8 @@ final class Store {
         var id: String {
             switch self {
             case .addToPlaylist(let songs): "add" + songs.map(\.id).joined()
+            case .folderToPlaylist(let path): "folder-add" + path
+            case .playlistFromFolder(let path): "folder-new" + path
             case .tags(let ids): "tags" + ids.joined()
             case .identify(let id): "identify" + id
             case .timing(let song): "timing" + song.id
@@ -917,6 +922,9 @@ final class Store {
             guard index < upNext.count else { return }
             let id = String(upNext[index].id.dropFirst(Self.pcPrefix.count))
             computer { try $0.pcJump(index: UInt32(index), id: id) }
+        } else if index < upNext.count {
+            // "That song is no longer up next." comes as the player's error (a message).
+            core.jumpTo(id: upNext[index].id, index: UInt32(index))
         } else {
             core.jump(index: UInt32(index))
         }

@@ -171,9 +171,11 @@ struct StatsView: View {
     }
 }
 
-/// The music folders, folder by folder.
+/// The music folders, folder by folder. A long press on a folder, and the folder page's ⋯, put
+/// the whole folder (and its own folders) into a playlist, or make a new one from it.
 struct FoldersView: View {
     @Environment(Store.self) private var store
+    @Environment(WindowState.self) private var window
     let path: String?
     @State private var folders: [Folder]?
     @State private var songs: [Song] = []
@@ -193,6 +195,7 @@ struct FoldersView: View {
                     }
                 }
                 .pageRow()
+                .contextMenu { folderActions(folder.path) }
             }
             if !songs.isEmpty {
                 Section {
@@ -209,17 +212,36 @@ struct FoldersView: View {
         .readableWidth(860)
         .navigationTitle(path.map { ($0 as NSString).lastPathComponent } ?? "Folders")
         .themed()
-        .task(id: store.libraryVersion) {
+        .toolbar {
             if let path {
-                folders = await store.load { try $0.subfolders(path: path) } ?? []
-                songs = await store.load { try $0.folderSongs(path: path) } ?? []
-            } else {
-                let roots = await store.load { try $0.folders() } ?? []
-                folders = roots.map { Folder(path: $0, name: Store.realPath($0) == Store.realPath(store.musicFolder.path) ? "Needle's folder" : ($0 as NSString).lastPathComponent, songs: 0, artwork: nil) }
-                if roots.count == 1, let only = roots.first {
-                    folders = await store.load { try $0.subfolders(path: only) } ?? []
-                    songs = await store.load { try $0.folderSongs(path: only) } ?? []
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu { folderActions(path) } label: { Image(systemName: "ellipsis.circle") }
+                        .accessibilityLabel("More for this folder")
                 }
+            }
+        }
+        .task(id: store.libraryVersion) {
+            await load()
+        }
+    }
+
+    /// "Add to Playlist…" and "New Playlist from This Folder" for one folder.
+    @ViewBuilder
+    private func folderActions(_ folder: String) -> some View {
+        Button("Add to Playlist…", systemImage: "text.badge.plus") { window.sheet = .folderToPlaylist(folder) }
+        Button("New Playlist from This Folder", systemImage: "music.note.list") { window.sheet = .playlistFromFolder(folder) }
+    }
+
+    private func load() async {
+        if let path {
+            folders = await store.load { try $0.subfolders(path: path) } ?? []
+            songs = await store.load { try $0.folderSongs(path: path) } ?? []
+        } else {
+            let roots = await store.load { try $0.folders() } ?? []
+            folders = roots.map { Folder(path: $0, name: Store.realPath($0) == Store.realPath(store.musicFolder.path) ? "Needle's folder" : ($0 as NSString).lastPathComponent, songs: 0, artwork: nil) }
+            if roots.count == 1, let only = roots.first {
+                folders = await store.load { try $0.subfolders(path: only) } ?? []
+                songs = await store.load { try $0.folderSongs(path: only) } ?? []
             }
         }
     }

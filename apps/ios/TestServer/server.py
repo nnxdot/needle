@@ -184,6 +184,81 @@ LIST3 = dict(LIST, id="harbour-slow", name="Harbour Slow",
              files=[{"path": "plugin.toml", "sha256": sha(PLUGIN3_TOML)}, {"path": "main.js", "sha256": sha(PLUGIN3_JS)}])
 
 
+# A source that signs in on its service's own page (SIGNIN-APPS.md), with no real service:
+# "Account Tunes" asks to sign in to the made-up music.example.com. The app's test builds load
+# the window's pages on *.example.com from here (-test-web-sign-in <this address>): the start page
+# goes on by itself to the done page, which sets made-up cookies. Signed in, its Home, library
+# and playlists are the account's; a like and a playlist change are refused.
+PLUGIN4_TOML = """id = "account-tunes"
+name = "Account Tunes"
+version = "1.0.0"
+description = "A made-up source with an account, for Needle's tests."
+author = "Needle tests"
+entry = "main.js"
+permissions = ["network"]
+web_sign_in = "https://music.example.com"
+mark = "M8 1.5 14.5 8 8 14.5 1.5 8z"
+"""
+PLUGIN4_JS = """// Account Tunes: a made-up source with an account (a local server only).
+const BASE = "%s";
+function account() { return secret("cookies"); }
+function catalogue() {
+  return {
+    name: "Account Tunes",
+    capabilities: ["search", "album", "artist", "playlist", "home", "song", "video", "library", "like", "playlists"],
+    stream_only: true,
+    sign_in: "web",
+    signed_in: !!account(),
+    web_sign_in: {
+      start_url: "https://accounts.example.com/sign-in?next=music",
+      done_url: "https://music.example.com/done",
+      cookie_site: "https://music.example.com",
+    },
+  };
+}
+function sign_in(fields) {
+  const text = fields.cookies || "";
+  if (text.indexOf("SID=") < 0) throw new Error("These cookies have no account in them");
+  set_secret("cookies", text);
+}
+function sign_out() { delete_secret("cookies"); }
+function get(path) {
+  const answer = http_request({ url: BASE + path });
+  if (answer.status !== 200) throw new Error("Account Tunes answered " + answer.status);
+  return JSON.parse(answer.body);
+}
+function find(query, kinds, page) { return get("/search?q=" + url_encode(query)); }
+const album = (id) => get("/album/" + id);
+const artist = (id) => get("/artist/" + id);
+function playlist(id, page) { return get((account() ? "/acct/playlist/" : "/playlist/") + id); }
+function home() { return get(account() ? "/acct/home" : "/home"); }
+function library(page) { return account() ? get("/acct/library") : { more: false }; }
+function song(id) { return get("/song/" + id); }
+function stream(id) { return { url: BASE + "/audio/" + id, format: "wav" }; }
+function video(id) { return get("/vlinks/" + id); }
+function like_song(id, liked) { throw new Error("The pretend service does not take likes"); }
+function create_playlist(title, ids) { return { error: "The pretend service makes no playlists." }; }
+function edit_playlist(id, actions) { return { error: "The pretend service takes no changes." }; }
+function delete_playlist(id) { return { error: "The pretend service deletes nothing." }; }
+""" % BASE
+LIST4 = dict(LIST, id="account-tunes", name="Account Tunes", description="A made-up source with an account, for Needle's tests.",
+             web_sign_in="https://music.example.com",
+             files=[{"path": "plugin.toml", "sha256": sha(PLUGIN4_TOML)}, {"path": "main.js", "sha256": sha(PLUGIN4_JS)}])
+# The account's playlists and their rights ("Liked music": add and remove only; one not the
+# account's: nothing).
+ACCOUNT_PLAYLISTS = [
+    ("lm", "Liked music", ["add", "remove"]),
+    ("trip", "Road trip", ["rename", "delete", "add", "remove", "reorder"]),
+    ("theirs", "Harbour picks", []),
+]
+SIGN_IN_PAGE = """<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
+<body style="font:17px -apple-system;padding:24px"><h2>Pretend sign-in</h2><p>A made-up account page. Going on…</p>
+<script>setTimeout(function(){ location.href = "https://music.example.com/done?authuser=0"; }, 2500);</script></body>"""
+DONE_PAGE = """<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
+<script>document.cookie = "SID=FAKEsid0123456789; path=/"; document.cookie = "HSID=FAKEhsid000111; path=/";</script>
+<body style="font:17px -apple-system;padding:24px"><h2>Signed in</h2><p>A made-up done page.</p></body>"""
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -260,6 +335,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
         url = urllib.parse.urlparse(self.path)
         path = url.path
         # A second plugin, only to look at its offer (never added by a test): the owner's texts.
+        if path == "/plugin4/list.json":
+            return self.send(LIST4)
+        if path == "/plugin4/plugin.toml":
+            return self.send(PLUGIN4_TOML, "text/plain")
+        if path == "/plugin4/main.js":
+            return self.send(PLUGIN4_JS, "text/javascript")
+        if path.startswith("/accounts.example.com/sign-in"):
+            return self.send(SIGN_IN_PAGE, "text/html")
+        if path.startswith("/music.example.com/done"):
+            return self.send(DONE_PAGE, "text/html")
+        if path == "/acct/home":
+            return self.send([{"title": "Mixed for your account", "songs": SONGS[2:6]}, {"title": "Your albums", "albums": ALBUMS}])
+        if path == "/acct/library":
+            return self.send({"playlists": [{"id": i, "title": t, "count": 2, "can": can} for i, t, can in ACCOUNT_PLAYLISTS],
+                              "artists": [ARTIST], "more": False})
+        if path.startswith("/acct/playlist/"):
+            found = [p for p in ACCOUNT_PLAYLISTS if p[0] == path[15:]]
+            if not found:
+                return self.plain(404)
+            pid, title, can = found[0]
+            rows = [dict(song, set_video_id=f"{pid}-e{n}") for n, song in enumerate(SONGS[:2])]
+            if pid == "trip":
+                # A music video in the playlist, in its place (a wide picture, plays as a video).
+                rows.append({"id": "hv1", "type": "omv", "title": "Harbour Lantern (Official Video)", "artist": ARTIST["name"],
+                             "duration": 60, "thumbnail": f"{BASE}/still/hv1.jpg", "set_video_id": f"{pid}-e2"})
+            return self.send({"id": pid, "title": title, "owner": "You", "cover": f"{BASE}/cover/{pid}.png", "count": len(rows),
+                              "can": can, "songs": rows, "more": False})
         if path == "/plugin3/list.json":
             return self.send(LIST3)
         if path == "/plugin3/plugin.toml":

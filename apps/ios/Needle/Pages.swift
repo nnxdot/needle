@@ -170,7 +170,7 @@ struct HomeView: View {
         // The sources as the core has them now, each time Home shows (a change starts the next
         // task: the sources' shelves).
         .task { await store.streaming.readSources() }
-        .task(id: "\(store.libraryVersion)|\(store.streaming.sources.map(\.id))|\(store.streaming.apple.signedIn)") { await store.streaming.loadHome() }
+        .task(id: "\(store.libraryVersion)|\(store.streaming.accountsKey)|\(store.streaming.apple.signedIn)") { await store.streaming.loadHome() }
         .refreshable { store.rescan() }
     }
 
@@ -630,7 +630,8 @@ struct PlaylistsView: View {
                                     Image(systemName: "server.rack").font(.needle(.caption2)).accessibilityLabel("On your music server")
                                 }
                             }
-                            Text(playlist.smart ? "Smart playlist" : count(Int(playlist.songs), "song"))
+                            // A source's playlist whose count is not known yet says no "0 songs".
+                            Text(playlist.smart ? "Smart playlist" : playlist.source != nil && playlist.songs == 0 ? (playlist.source?.name ?? "") : count(Int(playlist.songs), "song"))
                             if playlist.readOnly { Text("· Read-only on the server") }
                         }
                         .font(.needle(.subheadline)).foregroundStyle(.secondary).lineLimit(1)
