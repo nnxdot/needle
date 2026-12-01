@@ -1016,11 +1016,6 @@ impl Needle {
         self.player.send(Command::Stop);
     }
 
-    /// Plays this song up next: the one at `index` if it is still there.
-    pub fn jump_to(&self, id: String, index: u32) {
-        self.player.send(Command::JumpTo(id, index as usize));
-    }
-
     // ---------- Settings, as the desktop keeps them
 
     /// All of Needle's settings, as JSON (the desktop's own names).
