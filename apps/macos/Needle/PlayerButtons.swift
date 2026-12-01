@@ -156,11 +156,19 @@ struct PlayerButton: View {
             .accessibilityLabel("Repeat")
             .accessibilityValue(repeatMode == "off" ? "Off" : repeatMode == "all" ? "All" : "One")
         case "favorite":
-            // Always there (dimmed with nothing playing), so the bar keeps its width.
-            Heart(on: store.current?.favorite ?? false, size: 14) {
-                if let c = store.current { store.toggleFavorite([c]) }
+            if store.likeSource != nil {
+                // A signed-in source's song (in the library or not): the heart likes it there.
+                LikeHeart(size: 14)
+            } else if store.current == nil, store.playback?.hasSong == true {
+                // A source's song that cannot be liked: no heart.
+                EmptyView()
+            } else {
+                // Always there (dimmed with nothing playing), so the bar keeps its width.
+                Heart(on: store.current?.favorite ?? false, size: 14) {
+                    if let c = store.current { store.toggleFavorite([c]) }
+                }
+                .disabled(store.current == nil)
             }
-            .disabled(store.current == nil)
         case "lyrics": PanelButton(panel: .lyrics, icon: "quote.bubble", help: "Lyrics · ⌘L")
         case "queue": QueueButton()
         case "speakers": SpeakersButton()

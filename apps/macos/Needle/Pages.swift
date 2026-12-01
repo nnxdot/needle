@@ -795,7 +795,8 @@ struct ArtistPage: View {
         .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > 360 } action: { _, folded in
             if store.headerFolded != folded { store.headerFolded = folded }
         }
-        .task(id: "\(name)\(store.libraryVersion)\(pictures)") {
+        // A source's artist reads again at once when the source's account changes.
+        .task(id: "\(name)\(store.libraryVersion)\(pictures)\(source.map { Streaming.shared.accountKey($0.source) } ?? "")") {
             let name = name
             if let source {
                 // A source's artist: its page from the source, its picture as the photo.
@@ -993,7 +994,8 @@ struct ArtistPage: View {
                         Text(String(album.year)).font(.needle(.callout).weight(.semibold)).foregroundStyle(colors.ink2)
                     }
                     Text(album.title).font(store.display(20, weight: .semibold)).lineLimit(3)
-                    Text(count(album.tracks, "song")).foregroundStyle(colors.ink2)
+                    // A source gives no count on artist pages: nothing, never "0 songs".
+                    if album.tracks > 0 { Text(count(album.tracks, "song")).foregroundStyle(colors.ink2) }
                     Button { playAlbum(album) } label: { Label("Play", systemImage: "play.fill") }
                         .glassButton()
                         .tint(store.isPaged ? colors.ink : colors.accent)
@@ -1022,7 +1024,8 @@ struct ArtistPage: View {
                             Text(song.album).font(.needle(.caption)).foregroundStyle(colors.ink2).lineLimit(1)
                         }
                         Spacer()
-                        Text(clock(song.duration)).font(.needle(.caption)).monospacedDigit().foregroundStyle(colors.ink3)
+                        // No length known (a source's artist page): none shown, never "0:00".
+                        if song.duration > 0 { Text(clock(song.duration)).font(.needle(.caption)).monospacedDigit().foregroundStyle(colors.ink3) }
                     }
                     .padding(.vertical, 5)
                     .overlay(alignment: .bottom) { Rectangle().fill(colors.lineSoft).frame(height: 1).padding(.leading, 56) }
@@ -1071,10 +1074,14 @@ struct FoldersPage: View {
                 }
                 ForEach(roots, id: \.self) { root in
                     VStack(alignment: .leading, spacing: 10) {
-                        Button { store.navigate(.folder(root)) } label: {
-                            Label((root as NSString).lastPathComponent, systemImage: "folder.fill").font(.needle(.title3).weight(.semibold))
+                        HStack(spacing: 8) {
+                            Button { store.navigate(.folder(root)) } label: {
+                                Label((root as NSString).lastPathComponent, systemImage: "folder.fill").font(.needle(.title3).weight(.semibold))
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu { FolderPlaylistItems(path: root) }
+                            FolderBusySign(path: root)
                         }
-                        .buttonStyle(.plain)
                         Text(root).font(.needle(.caption)).foregroundStyle(.secondary)
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 140, maximum: 180), spacing: 18, alignment: .top)], spacing: 20) {
                             ForEach(inside[root] ?? [], id: \.path) { folder in
@@ -1088,13 +1095,18 @@ struct FoldersPage: View {
                                                 .overlay { Image(systemName: "folder").font(.needle(.largeTitle)).foregroundStyle(store.colors.ink3) }
                                         }
                                     }
-                                    Text(folder.name).font(.needle(.callout).weight(.medium)).lineLimit(1)
+                                    HStack(spacing: 6) {
+                                        Text(folder.name).font(.needle(.callout).weight(.medium)).lineLimit(1)
+                                        FolderBusySign(path: folder.path)
+                                    }
                                     Text(count(Int(folder.songs), "song")).font(.needle(.caption)).foregroundStyle(.secondary)
                                 }
                                 .frame(width: 140)
                                 .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                // A whole folder into a playlist.
+                                .contextMenu { FolderPlaylistItems(path: folder.path) }
                             }
                         }
                     }

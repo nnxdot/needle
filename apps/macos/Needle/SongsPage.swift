@@ -107,7 +107,9 @@ struct SongsPage: View {
             .padding(.trailing, panelInset)
         }
         .task(id: Key(route: route, search: store.search, sort: store.sortField, ascending: store.sortAscending,
-                      offset: model.offset, version: store.libraryVersion)) {
+                      offset: model.offset, version: store.libraryVersion,
+                      // A source's page reads again at once when its account changes.
+                      account: route.sourceRef.map { Streaming.shared.accountKey($0.source) } ?? "")) {
             try? await Task.sleep(for: .milliseconds(store.search.isEmpty ? 0 : 150))
             if Task.isCancelled { return }
             await model.load(store, route)
@@ -122,6 +124,7 @@ struct SongsPage: View {
         let ascending: Bool
         let offset: Int
         let version: Int
+        let account: String
     }
 
     @ViewBuilder
@@ -385,15 +388,16 @@ struct SongsHeader: View {
             }
             if let playlist = model.playlist {
                 // A read-only server playlist: no adding, renaming, or deleting here.
-                if !playlist.smart && !playlist.readOnly {
+                // An account's playlist: what its rights allow, nothing more.
+                if playlist.mayAdd {
                     Button { store.addingTo = playlist } label: { Label("Add songs", systemImage: "plus") }.glassButton()
                 }
-                if !playlist.fixed {
+                if playlist.mayRename {
                     Button { store.editor = playlist } label: { Label("Edit", systemImage: "pencil") }.glassButton()
                 }
                 Menu {
                     Button("Export as M3U8…") { exportPlaylist(playlist) }
-                    if !playlist.fixed {
+                    if playlist.mayDelete {
                         Divider()
                         Button("Delete Playlist…", role: .destructive) { confirmDelete = true }
                     }
@@ -406,6 +410,16 @@ struct SongsHeader: View {
                     .glassButton()
                     .help("Save as a playlist")
                     .accessibilityLabel("Save as a playlist")
+                // A folder's page: the whole folder (and its folders) into a playlist.
+                if case .folder(let path) = route {
+                    Menu { FolderPlaylistItems(path: path) } label: { Image(systemName: "ellipsis") }
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .glassButton()
+                        .help("This folder")
+                        .accessibilityLabel("More for this folder")
+                    FolderBusySign(path: path)
+                }
             }
         }
         // On a page in its cover's colours, glass in the page's ink: the glass then picks words
@@ -503,11 +517,13 @@ struct FolderStrip: View {
                                     Text(folder.name).lineLimit(1)
                                     Text(count(Int(folder.songs), "song")).font(.needle(.caption)).foregroundStyle(.secondary)
                                 }
+                                FolderBusySign(path: folder.path)
                             }
                             .padding(.vertical, 6).padding(.horizontal, 10)
                             .background(store.colors.raised, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
                         }
                         .buttonStyle(.plain)
+                        .contextMenu { FolderPlaylistItems(path: folder.path) }
                     }
                 }
                 .padding(.horizontal, 24)

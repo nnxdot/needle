@@ -64,6 +64,7 @@ final class VideoShow {
     @ObservationIgnored private var quick: Task<Void, Never>?
     @ObservationIgnored private var stills: [String: String] = [:]
     @ObservationIgnored private var stillRead: String?
+    @ObservationIgnored private var largeStillRead: String?
     @ObservationIgnored private var making: String?
     @ObservationIgnored private var reading = false
     @ObservationIgnored private var lastRead: CFTimeInterval = 0
@@ -177,6 +178,9 @@ final class VideoShow {
         if let song, !song.isVideo, playback?.otherVersion?.isVideo == true, let still = playback?.otherVersion?.still, !still.isEmpty {
             return .still(still)
         }
+        // A video started directly: the core's own large still first (`MacPlayback.still`),
+        // the still a list gave after it.
+        if song?.isVideo == true, let still = Store.shared.playback?.still, !still.isEmpty { return .still(still) }
         if let key = key(song), let still = stills[key] { return .still(still) }
         return .none
     }
@@ -208,6 +212,12 @@ final class VideoShow {
     /// Each read of the store (the main thread's `mac_playback`, ten times a second at most):
     /// the core's full record is read away from the main thread only when it matters.
     func follow(_ now: MacPlayback) {
+        // The core's large still: read (again) as soon as it is given or changes, so it stands
+        // in the picture's place at once.
+        if let still = now.still, !still.isEmpty, still != largeStillRead {
+            largeStillRead = still
+            Task { _ = await Covers.load(still, size: VideoStage.stillSize) }
+        }
         let visible = Store.shared.mainVisible
         if visible != foreground { foreground = visible; decide() }
         // What a song and its video share in the big player's layout (P1: Song <-> Video moves no

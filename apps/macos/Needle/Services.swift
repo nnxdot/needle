@@ -470,6 +470,8 @@ private struct PluginCard: View {
                 }
                 .controlSize(.small)
             }
+            // A catalogue source that signs in on its service's own page (YouTube Music's Google).
+            if plugin.enabled { SourceAccountPart(pluginID: plugin.id) }
         }
         .padding(.vertical, 4)
     }

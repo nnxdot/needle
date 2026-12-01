@@ -154,6 +154,8 @@ final class Store {
     var toast: Toast?
     var question: Question?
     var editor: PlaylistModel?
+    /// The folder the open new-playlist dialog makes its playlist from (`FolderWork`), if any.
+    var editorFolder: String?
     /// The playlist whose "Add songs" window is open.
     var addingTo: PlaylistModel?
     /// Songs whose tags are being edited.

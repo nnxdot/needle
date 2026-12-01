@@ -314,6 +314,9 @@ struct BigPlayer: View {
             // The heart's own switch (Settings › Appearance › Player buttons, 2.1.0).
             if !store.settings.playerHeart {
                 EmptyView()
+            } else if store.likeSource != nil {
+                // A signed-in source's song or video (in the library or not): it likes it there.
+                LikeHeart(size: 22 * scale, light: true)
             } else if let c = store.current {
                 Heart(on: c.favorite, size: 22 * scale, light: true) { store.toggleFavorite([c]) }
             } else if let id = p.current, !p.shownTitle.isEmpty, VideoShow.shared.songHadHeart {
@@ -422,10 +425,18 @@ struct BigPlayer: View {
                     }
                 }
             }
+            // The content starts under the top's short fade (a fixed 12 points, not a share of
+            // the pane: the first line no longer fades under the pane's top edge); what scrolls
+            // under the top still fades out there.
+            .contentMargins(.top, 12, for: .scrollContent)
             .frame(maxHeight: .infinity)
-            .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.05),
-                                         .init(color: .black, location: 0.92), .init(color: .clear, location: 1)],
-                                 startPoint: .top, endPoint: .bottom))
+            .mask {
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 12)
+                    Color.black
+                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 44)
+                }
+            }
         }
         .padding(14)
         .playerGlass(RoundedRectangle(cornerRadius: Radius.large, style: .continuous))

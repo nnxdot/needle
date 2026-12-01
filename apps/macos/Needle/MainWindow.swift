@@ -116,7 +116,9 @@ struct MainWindow: View {
             drop(providers)
             return true
         }
-        .sheet(item: $store.editor) { playlist in PlaylistEditor(playlist: playlist).environment(store) }
+        .sheet(item: $store.editor, onDismiss: { store.editorFolder = nil }) { playlist in
+            PlaylistEditor(playlist: playlist, folder: store.editorFolder).environment(store)
+        }
         .sheet(item: $store.addingTo) { playlist in AddSongs(playlist: playlist).environment(store) }
         .sheet(item: Binding(get: { store.tagging.map { TagSheet.Target(ids: $0) } }, set: { store.tagging = $0?.ids })) { target in
             TagSheet(ids: target.ids).environment(store)
