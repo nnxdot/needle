@@ -1590,11 +1590,12 @@ fn run(
             }
         }
         // What the plugin thread's reads have to tell the listener (a site that changed).
-        for sentence in crate::web_sign_in::take_notices() {
+        let mine = |id: &str| loaded.iter().any(|p| p.info.manifest.id == id);
+        for sentence in crate::web_sign_in::take_notices(mine) {
             actions(HostAction::Notify(sentence));
         }
         // Plugins that said their answers changed during this event (a session that ended).
-        let said = crate::web_sign_in::take_said();
+        let said = crate::web_sign_in::take_said(mine);
         if !said.is_empty() {
             for id in said {
                 if let Some(target) = loaded
@@ -1657,7 +1658,7 @@ fn sign_out_for_site(plugin: &mut Loaded, library: &Library, old: &str, now: Opt
     }
     let sentence = crate::web_sign_in::site_changed_sentence(&plugin.info.manifest.name, now);
     crate::web_sign_in::set_error(&id, Some(sentence.clone()));
-    crate::web_sign_in::tell(sentence);
+    crate::web_sign_in::tell(&id, sentence);
 }
 
 /// A web sign-in: the plugin's `sign_in` with the cookie text, then its `catalogue()` again.

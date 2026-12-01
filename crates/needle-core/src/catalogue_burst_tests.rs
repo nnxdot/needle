@@ -71,8 +71,10 @@ fn service(rest: Arc<AtomicBool>) -> (String, Arc<Mutex<Vec<Hit>>>) {
                     "playlist": { "id": id, "title": "List", "can": ["rename", "delete", "add", "remove", "reorder"] },
                     "songs": (0..100).map(|i| {
                         let n = page * 100 + i;
+                        // Covers on the first few rows only: the line is tested, not the network.
+                        let cover = if n < 3 { format!("{base}/cover/{id}-{n}.jpg") } else { String::new() };
                         json!({ "id": format!("{id}-s{n}"), "title": format!("Song {n}"), "artist": "Band",
-                                "set_video_id": format!("{id}-e{n}"), "cover": format!("{base}/cover/{id}-{n}.jpg") })
+                                "set_video_id": format!("{id}-e{n}"), "cover": cover })
                     }).collect::<Vec<_>>(),
                     "more": page == 0,
                 }))
@@ -188,10 +190,17 @@ fn a_sign_in_lists_first_and_reads_the_songs_one_playlist_at_a_time() {
     let opened = library.playlist_by_id(&asked).unwrap().unwrap();
     assert!(!waiting(&opened));
     assert_eq!(opened.track_ids.len(), 200);
-    // Reading it again asks nothing.
-    let before = count(&hits, "/playlist");
+    // Reading it again asks nothing about it.
+    let its = |hits: &Mutex<Vec<Hit>>| {
+        hits.lock()
+            .unwrap()
+            .iter()
+            .filter(|h| h.path.starts_with("/playlist?id=PL29&"))
+            .count()
+    };
+    let before = its(&hits);
     host.read_playlist_now(&library, &asked).unwrap();
-    assert_eq!(count(&hits, "/playlist"), before);
+    assert_eq!(its(&hits), before);
 
     // The background stops at its half of the minute (30 requests); the listener's own still go.
     wait(|| {
@@ -219,9 +228,22 @@ fn a_sign_in_lists_first_and_reads_the_songs_one_playlist_at_a_time() {
         said.lock().unwrap()
     );
 
-    // Covers: never all at once.
-    let covers = count(&hits, "/cover/");
-    assert!(covers < 3000, "{covers} covers so far");
+    // Covers: through the line, the listener's playlist's first.
+    let first: Vec<String> = hits
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|h| h.path.starts_with("/cover/"))
+        .map(|h| h.path.clone())
+        .collect();
+    assert!(first.len() <= 90, "{} covers", first.len());
+    wait(|| {
+        hits.lock()
+            .unwrap()
+            .iter()
+            .any(|h| h.path.starts_with("/cover/PL29-"))
+            .then_some(())
+    });
 
     // A sign-out stops the reading at once.
     host.send(PluginEvent::SourceSignOut(ID.into()));
