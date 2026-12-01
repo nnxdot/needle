@@ -1590,7 +1590,11 @@ fn sign_in_on_web(
     library: &Library,
 ) {
     let id = target.info.manifest.id.clone();
-    let result = crate::web_sign_in::check_cookies(&mut fields).and_then(|()| {
+    let page_fields: Vec<String> = crate::web_sign_in::account(&id)
+        .web_sign_in
+        .map(|web| web.page_values.into_keys().collect())
+        .unwrap_or_default();
+    let result = crate::web_sign_in::check_cookies(&mut fields, &page_fields).and_then(|()| {
         if !defines(target, "sign_in", Some(1)) {
             return Err(format!(
                 "{} has no sign_in(fields)",
