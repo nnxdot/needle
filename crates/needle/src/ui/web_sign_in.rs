@@ -128,6 +128,9 @@ impl AppView {
                 done_url: web.done_url.clone(),
                 cookie_site: web.cookie_site.clone(),
                 test_pages: test_pages(),
+                // The account's own cookie (the core's): never handed over without it.
+                done_cookie: web.done_cookie.clone(),
+                waiting_line: format!("Finish signing in on {name}'s own page"),
                 off_screen: test_quiet(),
             });
             self.web_sign_ins.running = Some(Running {
@@ -149,6 +152,8 @@ impl AppView {
     }
 
     /// The window's news and the plugin's answer (each poll); and the accounts' changes.
+    // Linux has no window: what follows the hand-over is Windows' only.
+    #[cfg_attr(not(windows), allow(clippy::needless_return))]
     pub(super) fn poll_web_sign_in(&mut self, cx: &mut Context<Self>) {
         self.follow_account_changes(cx);
         let Some(run) = self.web_sign_ins.running.as_mut() else {
@@ -460,9 +465,14 @@ impl AppView {
             .cloned()
             .unwrap_or_default();
         let host = site_of(&account, &info.name);
+        // A sign-in that did not work says why here too (where the listener is), not only in
+        // Settings; a press tries again.
+        let refused = state.line.clone().or(account.sign_in_error.clone());
         let text = if cfg!(windows) {
             if state.signing_in {
                 "Signing in…".to_string()
+            } else if let Some(line) = &refused {
+                format!("{line} Sign in to {host} again.")
             } else {
                 format!("Sign in to {host} for {}", info.name)
             }
@@ -476,7 +486,11 @@ impl AppView {
                 .px_8()
                 .pt_4()
                 .text_size(px(12.5))
-                .text_color(p.ink_2)
+                .text_color(if refused.is_some() && !state.signing_in {
+                    p.danger
+                } else {
+                    p.ink_2
+                })
                 .when(cfg!(windows) && !state.signing_in, |el| {
                     el.cursor_pointer().hover(|s| s.text_color(p.ink)).on_click(
                         cx.listener(move |this, _, _, cx| {
@@ -558,6 +572,45 @@ fn test_pages() -> Option<needle_am_web::sign_in::TestPages> {
             let stay = TEST_STAY.load(std::sync::atomic::Ordering::Relaxed);
             #[cfg(not(debug_assertions))]
             let stay = false;
+            // `NEEDLE_TEST_SIGN_IN_LATE`: the done page first comes without the account's
+            // cookie (the friend's case); the cookie comes 2.5 s later.
+            let late = std::env::var_os("NEEDLE_TEST_SIGN_IN_LATE").is_some();
+            let cookies = || {
+                vec![
+                    (
+                        "Set-Cookie".to_string(),
+                        "SID=made-up-sid; Path=/; Secure; HttpOnly".to_string(),
+                    ),
+                    (
+                        "Set-Cookie".to_string(),
+                        "SAPISID=made-up-sapisid; Path=/; Secure".to_string(),
+                    ),
+                ]
+            };
+            if late && path.starts_with("/start") {
+                return TestPage {
+                    status: 200,
+                    headers: vec![("Set-Cookie".into(), "PREF=made-up-pref; Path=/; Secure".into())],
+                    body: "<!doctype html><title>Made-up sign-in</title>                           <script>setTimeout(()=>location.href='/done?authuser=1',400)</script>"
+                        .into(),
+                };
+            }
+            if late && path.starts_with("/late") {
+                return TestPage {
+                    status: 200,
+                    headers: cookies(),
+                    body: "<!doctype html><title>Made-up sign-in</title>                           <script>location.href='/done?authuser=1&after=1'</script>"
+                        .into(),
+                };
+            }
+            if late && path.starts_with("/done") && !path.contains("after=1") {
+                return TestPage {
+                    status: 200,
+                    headers: vec![],
+                    body: "<!doctype html><title>Not signed in here</title><p>Signed out page.</p>                           <script>setTimeout(()=>location.href='/late',2500)</script>"
+                        .into(),
+                };
+            }
             if path.starts_with("/start") && stay {
                 TestPage {
                     status: 200,

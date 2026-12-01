@@ -25,10 +25,10 @@ use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, HBRUSH};
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    DispatchMessageW, GetMessageW, GetSystemMetrics, IDC_ARROW, LoadCursorW, MSG, PostMessageW,
-    RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, SW_SHOWNOACTIVATE, SetForegroundWindow,
-    ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WNDCLASSW,
-    WS_OVERLAPPEDWINDOW,
+    DispatchMessageW, GetMessageW, GetSystemMetrics, IDC_ARROW, KillTimer, LoadCursorW, MSG,
+    PostMessageW, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, SW_SHOWNOACTIVATE,
+    SetForegroundWindow, SetTimer, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CLOSE,
+    WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 use wry::http::{Request, Response};
@@ -71,6 +71,11 @@ pub struct SignInOptions {
     /// `https://<host>`: the one site whose cookies are read.
     pub cookie_site: String,
     pub test_pages: Option<TestPages>,
+    /// The cookie that says the account is in (the core's `done_cookie`; "" = none): the
+    /// window is done only on the done page with this cookie for the cookie site. Without
+    /// it there, the window stays, with `waiting_line` on the page.
+    pub done_cookie: String,
+    pub waiting_line: String,
     /// Test copies: the window is made off the screens and never comes to the front.
     pub off_screen: bool,
 }
@@ -393,6 +398,11 @@ fn open_and_wait(
     let reading = Rc::new(Cell::new(false));
     let insecure = Arc::new(AtomicBool::new(false));
     let mut done_link = String::new();
+    // On the done page (its cookie not there yet: asked again each second), and whether the
+    // page shows the line.
+    let mut on_done = false;
+    let mut line_shown = false;
+    let waits = !options.done_cookie.is_empty();
     let mut msg = MSG::default();
     let last = loop {
         if stop.load(Ordering::SeqCst) {
@@ -404,24 +414,47 @@ fn open_and_wait(
         if insecure.load(Ordering::SeqCst) {
             break Some(SignInEvent::Refused);
         }
-        if let Some(text) = cookies.borrow_mut().take() {
-            if !text.is_empty() {
+        let read = cookies.borrow_mut().take();
+        if let Some(text) = read {
+            reading.set(false);
+            // Never handed over without the account's own cookie (when the plugin names one).
+            if !text.is_empty() && (!waits || has_cookie(&text, &options.done_cookie)) {
                 break Some(SignInEvent::Done {
                     cookies: text,
                     auth_user: auth_user_of(&done_link),
                 });
             }
-            // None yet (the page goes on to another): wait for the next done page.
-            reading.set(false);
+            // On the done page but not signed in there yet: the window stays, with one line.
+            if on_done && waits && !line_shown {
+                line_shown = true;
+                let _ = webview.evaluate_script(&waiting_script(&options.waiting_line));
+            }
         }
         for url in std::mem::take(&mut *finished.borrow_mut()) {
+            let done_page = is_done_page(&url, &options.done_url);
+            if done_page != on_done && waits {
+                unsafe {
+                    if done_page {
+                        let _ = SetTimer(Some(hwnd), DONE_TIMER, 1000, None);
+                    } else {
+                        let _ = KillTimer(Some(hwnd), DONE_TIMER);
+                    }
+                }
+            }
+            on_done = done_page;
+            if done_page {
+                // A new load of the page: its line goes with the old page.
+                line_shown = false;
+            }
             if refused_page(&url) {
                 insecure.store(true, Ordering::SeqCst);
                 wake();
-            } else if is_done_page(&url, &options.done_url) && !reading.get() {
+            } else if done_page && !reading.get() {
                 reading.set(true);
                 done_link = url;
                 read_cookies(&core, &options.cookie_site, cookies.clone(), wake);
+            } else if done_page {
+                done_link = url;
             } else if google(&url) {
                 let flag = insecure.clone();
                 let poke = wake_from_any;
@@ -444,6 +477,11 @@ fn open_and_wait(
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        // On the done page without the account's cookie: look again each second.
+        if msg.message == WM_TIMER && on_done && !reading.get() {
+            reading.set(true);
+            read_cookies(&core, &options.cookie_site, cookies.clone(), wake);
+        }
     };
     // Every cookie and all storage go before the window does.
     clear(&core);
@@ -453,6 +491,24 @@ fn open_and_wait(
         let _ = DestroyWindow(hwnd);
     }
     last
+}
+
+/// The timer that reads the cookies again while the done page waits for its cookie.
+const DONE_TIMER: usize = 7;
+
+/// Whether a `name=value; …` text holds a cookie of this name.
+fn has_cookie(text: &str, name: &str) -> bool {
+    text.split(';')
+        .filter_map(|part| part.trim().split_once('='))
+        .any(|(n, _)| n == name)
+}
+
+/// A plain line on top of the page (the done page while the account is not in yet).
+fn waiting_script(line: &str) -> String {
+    let text = serde_json::to_string(line).unwrap_or_else(|_| "\"\"".into());
+    format!(
+        "(function(){{var d=document.getElementById('needle-wait');if(!d){{d=document.createElement('div');d.id='needle-wait';         d.style.cssText='position:fixed;left:0;right:0;top:0;z-index:2147483647;padding:12px 16px;font:15px system-ui,sans-serif;background:#1f1f1f;color:#fff;text-align:center';         (document.body||document.documentElement).appendChild(d);}}d.textContent={text};}})();"
+    )
 }
 
 /// Read the cookie site's cookies (HttpOnly too) as one `name=value; …` text into `into`.
@@ -568,5 +624,8 @@ mod tests {
             None
         );
         assert_eq!(auth_user_of("https://music.youtube.com/"), None);
+        assert!(super::has_cookie("A=1; SAPISID=x; B=2", "SAPISID"));
+        assert!(!super::has_cookie("A=1; XSAPISID=x", "SAPISID"));
+        assert!(!super::has_cookie("", "SAPISID"));
     }
 }

@@ -13,8 +13,6 @@ pub fn shown(path: &str) -> &str {
     path.trim_start_matches("\\\\?\\")
 }
 
-/// The folder path ending in its separator, so "Music" never also matches "Musical".
-
 /// The last part of a path.
 pub fn name_of(path: &str) -> String {
     let path = path.trim_end_matches(['\\', '/']);
