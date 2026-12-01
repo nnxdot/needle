@@ -4,7 +4,9 @@
 //!
 //! # What the plugin gives
 //!
-//! - `library(page)`'s `playlists`: each `#{ id, title, count, can, changed }`. `can` is what
+//! - `library(page, kinds)`'s `playlists`: each `#{ id, title, count, can, changed }`. The sync
+//!   asks `kinds` = `["playlists"]` only (a list of "songs", "albums", "artists", "playlists";
+//!   none given, as the apps' library page asks: all four). `can` is what
 //!   the account may do to it, a list of "rename", "delete", "add", "remove", "reorder" (none:
 //!   Needle only reads it). `changed` (optional) is any text that changes when the playlist
 //!   does; without it, its title and count stand in, and a playlist only moved around on the
@@ -32,6 +34,16 @@
 //! ended) is "try again later": the change waits, and is sent again once the source is signed
 //! in and reachable. A plugin never writes without the account: with its session ended it
 //! throws (and calls `answers_changed()`).
+//!
+//! # Under the service's limits
+//!
+//! A sync only lists the playlists (one `library` call): a new or changed one is a playlist
+//! whose songs wait (`ServerPlaylist::songs_waiting`, with the list's name and count). Their
+//! songs are read one playlist at a time in the background, 5 s apart; one the listener opens
+//! or plays is read first and at once (`PluginHost::read_playlist_now`). Background work uses
+//! at most half of the plugin's requests a minute (`plugin_net::BACKGROUND_PER_MINUTE`), so the
+//! listener's own calls always go. While the source rests (`{ error, retry_after }`), nothing
+//! asks it. Covers come a few at a time (`crate::cover_line`).
 //!
 //! # One request per change
 //!
@@ -76,12 +88,21 @@ pub fn rights_of(value: &Value) -> PlaylistRights {
     }
 }
 
+/// What the list said of a playlist.
+#[derive(Clone, Debug, Default)]
+struct ListedPlaylist {
+    rights: PlaylistRights,
+    changed: String,
+    title: String,
+    count: usize,
+}
+
 /// A source's account playlists, as a server that keeps playlists.
 pub struct PluginPlaylists {
     plugin: String,
     call: Call,
     /// What the list said of each: its rights and its "changed".
-    listed: Mutex<HashMap<String, (PlaylistRights, String)>>,
+    listed: Mutex<HashMap<String, ListedPlaylist>>,
     /// What the last read of each playlist gave: its entries in order (the song's id, the
     /// entry's own id).
     entries: Mutex<HashMap<String, Vec<(String, String)>>>,
@@ -104,9 +125,21 @@ impl PluginPlaylists {
         if !crate::web_sign_in::account(&self.plugin).can().playlists {
             return Err(ServerError::Unreachable("Signed out".into()));
         }
+        // While it rests, it is not asked: the change or the read waits (never refused).
+        if let Some(rest) = crate::sources::rest_line(&self.plugin) {
+            return Err(ServerError::Unreachable(rest.message));
+        }
         let value = (self.call)(function, args)
             .map_err(|e| ServerError::Unreachable(crate::logfile::hide_secrets(&e)))?;
         if let Some(error) = value["error"].as_str().filter(|e| !e.trim().is_empty()) {
+            // "Try again in N s" is a wait, not a no.
+            if let Some(seconds) = value["retry_after"]
+                .as_f64()
+                .filter(|s| s.is_finite() && *s > 0.)
+            {
+                crate::sources::rest(&self.plugin, seconds.ceil() as u64, error);
+                return Err(ServerError::Unreachable(error.trim().to_string()));
+            }
             return Err(ServerError::Refused(error.trim().to_string()));
         }
         Ok(value)
@@ -146,7 +179,8 @@ impl Server for PluginPlaylists {
         let mut all = vec![];
         let mut listed = HashMap::new();
         for page in 0..MOST_PAGES {
-            let value = self.ask("library", vec![page.into()])?;
+            // Only its playlists (each other kind is more requests for the plugin).
+            let value = self.ask("library", vec![page.into(), json!(["playlists"])])?;
             for p in value["playlists"].as_array().into_iter().flatten() {
                 let Some(id) = p["id"].as_str().filter(|id| !id.is_empty()) else {
                     continue;
@@ -161,7 +195,15 @@ impl Server for PluginPlaylists {
                         count.unwrap_or_default()
                     ),
                 };
-                listed.insert(id.to_string(), (rights, changed.clone()));
+                listed.insert(
+                    id.to_string(),
+                    ListedPlaylist {
+                        rights,
+                        changed: changed.clone(),
+                        title: p["title"].as_str().unwrap_or_default().to_string(),
+                        count: count.unwrap_or_default(),
+                    },
+                );
                 all.push(Listed {
                     id: id.to_string(),
                     read_only: rights == PlaylistRights::default(),
@@ -227,7 +269,11 @@ impl Server for PluginPlaylists {
                 None => unread.push((at, key)),
             }
         }
-        let (listed_rights, changed) = self
+        let ListedPlaylist {
+            rights: listed_rights,
+            changed,
+            ..
+        } = self
             .listed
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -253,6 +299,8 @@ impl Server for PluginPlaylists {
             append_only: false,
             changed,
             rights: Some(rights),
+            songs_waiting: false,
+            listed_count: 0,
         })
     }
 
@@ -298,6 +346,34 @@ impl Server for PluginPlaylists {
 
     fn account(&self) -> String {
         String::new()
+    }
+
+    fn songs_later(&self) -> bool {
+        true
+    }
+
+    /// The list's name, rights, count and "changed"; no songs yet (they are read later).
+    fn listed_remote(&self, entry: &Listed) -> Option<Remote> {
+        let listed = self
+            .listed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&entry.id)
+            .cloned()?;
+        Some(Remote {
+            id: entry.id.clone(),
+            name: listed.title,
+            read_only: listed.rights == PlaylistRights::default(),
+            rights: Some(listed.rights),
+            listed_count: listed.count,
+            changed: listed.changed,
+            songs_waiting: true,
+            ..Default::default()
+        })
+    }
+
+    fn paused(&self) -> bool {
+        crate::sources::resting(&self.plugin).is_some()
     }
 }
 

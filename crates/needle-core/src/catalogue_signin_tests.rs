@@ -256,7 +256,10 @@ fn a_web_sign_in_signs_the_plugins_requests_and_never_shows_its_cookies() {
             .any(|s| s == sentence)
             .then_some(())
     });
-    assert!(!cache.exists(), "the account's answers went");
+    assert!(
+        cache.exists(),
+        "the plugin's own cache is the plugin's: it keeps the account's apart"
+    );
 
     // In again, then out: the plain Home at once, no cookie sent, no error shown.
     ended.store(false, Ordering::SeqCst);
@@ -267,7 +270,7 @@ fn a_web_sign_in_signs_the_plugins_requests_and_never_shows_its_cookies() {
     wait(|| (account().changes > before).then_some(()));
     let a = account();
     assert!(!a.signed_in && a.sign_in_error.is_none(), "{a:?}");
-    assert!(!cache.exists());
+    assert!(cache.exists());
     assert_eq!(home_title(&host), "Picks for everyone");
     assert!(last_home().header("cookie").is_none());
     never("the log", &crate::logfile::tapped().join("\n"));

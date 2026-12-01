@@ -624,6 +624,39 @@ fn note_rest(source: &str, error: &anyhow::Error) {
     }
 }
 
+/// A source asked not to be asked for `seconds` (its sentence `message`; Needle's own wait for
+/// its request budget too): nothing asks it until then.
+pub(crate) fn rest(source: &str, seconds: u64, message: &str) {
+    if seconds == 0 {
+        return;
+    }
+    let until = Instant::now() + Duration::from_secs(seconds.min(86_400));
+    let mut all = RESTING.lock().unwrap_or_else(|e| e.into_inner());
+    // A longer rest already under way stays.
+    if all.get(source).is_some_and(|(at, _)| *at >= until) {
+        return;
+    }
+    all.insert(source.to_string(), (until, message.trim().to_string()));
+}
+
+/// While a source rests: the plain line for the listener, with its name and the seconds left
+/// ("<source> asked Needle to wait: <its words>. Try again in 40 s.").
+pub fn rest_line(source: &str) -> Option<SourceError> {
+    let rest = resting(source)?;
+    let name = crate::catalogue::source_name(source).unwrap_or_else(|| source.to_string());
+    let seconds = rest.retry_after.unwrap_or(1);
+    let words = rest.message.trim().trim_end_matches('.');
+    let message = if words.is_empty() {
+        format!("{name} asked Needle to wait. Try again in {seconds} s.")
+    } else {
+        format!("{name} asked Needle to wait: {words}. Try again in {seconds} s.")
+    };
+    Some(SourceError {
+        message,
+        retry_after: Some(seconds),
+    })
+}
+
 /// Make a source rest for `seconds` (tests).
 #[cfg(test)]
 pub(crate) fn rest_for_tests(source: &str, seconds: u64) {

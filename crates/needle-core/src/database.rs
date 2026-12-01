@@ -775,6 +775,9 @@ impl Library {
                     playlist.name
                 )
             }
+            if link.songs_waiting {
+                bail!(crate::server_playlists::still_loading(&playlist.name))
+            }
             if link.rights.is_some_and(|r| !r.delete) {
                 bail!(crate::server_playlists::rights_refusal(
                     &link.plugin,

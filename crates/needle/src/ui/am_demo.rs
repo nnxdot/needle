@@ -377,6 +377,7 @@ impl Catalogue for Fake {
             playlist: playlist(n),
             songs: (0..12).map(|i| song(i * 5 + n)).collect(),
             more: false,
+            ..Default::default()
         })
     }
     fn home(&self) -> Result<HomePage> {

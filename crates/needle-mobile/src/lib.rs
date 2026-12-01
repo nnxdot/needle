@@ -331,6 +331,13 @@ pub struct Playlist {
     pub can_delete: bool,
     #[uniffi(default = true)]
     pub can_add_songs: bool,
+    /// An account playlist whose songs are not read yet (its list said `listed_count`): show
+    /// "<count> songs" greyed, and on open call `read_server_playlist` ("Loading songs…"). It
+    /// cannot be changed until its songs are there (all `can_*` are false).
+    #[uniffi(default = false)]
+    pub songs_waiting: bool,
+    #[uniffi(default = 0)]
+    pub listed_count: u32,
 }
 
 /// Where a playlist save went. When `note` is set, tell the person: the save did not go just
@@ -392,6 +399,16 @@ pub(crate) struct PlaylistCan {
 }
 
 pub(crate) fn playlist_can(playlist: &needle_core::model::Playlist) -> PlaylistCan {
+    // Its songs not read yet: nothing until they are.
+    if playlist.server.as_ref().is_some_and(|s| s.songs_waiting) {
+        return PlaylistCan {
+            rename: false,
+            reorder: false,
+            remove_songs: false,
+            delete: false,
+            add_songs: false,
+        };
+    }
     // A service that says what it allows (a plugin source's account playlists).
     if let Some(r) = playlist.server.as_ref().and_then(|s| s.rights) {
         return PlaylistCan {
@@ -918,6 +935,11 @@ impl Needle {
                 can_remove_songs: can.remove_songs,
                 can_delete: can.delete,
                 can_add_songs: can.add_songs,
+                songs_waiting: playlist.server.as_ref().is_some_and(|s| s.songs_waiting),
+                listed_count: playlist
+                    .server
+                    .as_ref()
+                    .map_or(0, |s| s.listed_count as u32),
                 server: playlist.server.is_some(),
                 read_only: read_only(&playlist),
                 mosaic,
@@ -1154,6 +1176,8 @@ impl Needle {
                     can_remove_songs: can.remove_songs,
                     can_delete: can.delete,
                     can_add_songs: can.add_songs,
+                    songs_waiting: p.server.as_ref().is_some_and(|s| s.songs_waiting),
+                    listed_count: p.server.as_ref().map_or(0, |s| s.listed_count as u32),
                     server: p.server.is_some(),
                     read_only: read_only(&p),
                     id: p.id,

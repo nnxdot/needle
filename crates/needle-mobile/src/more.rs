@@ -350,6 +350,23 @@ impl Needle {
         )?)
     }
 
+    /// Read the songs of an account playlist whose songs wait (`Playlist.songs_waiting`) now,
+    /// when it is opened or played: it goes first, and one read already under way is not read
+    /// twice. Returns its id once its songs are there (then read the playlist again); `Err`
+    /// with a plain line when they cannot be read now (the source asked Needle to wait, no
+    /// network). A playlist that does not wait returns at once. Waits up to a minute: call it
+    /// off the main thread.
+    pub fn read_server_playlist(&self, id: String) -> Result<String> {
+        self.plugins.read_playlist_now(&self.library, &id)?;
+        Ok(id)
+    }
+
+    /// These songs show now (library ids): their covers are fetched before the others that
+    /// wait (an account's songs get their covers a few at a time).
+    pub fn want_covers(&self, ids: Vec<String>) {
+        needle_core::cover_line::want(&ids);
+    }
+
     /// Every song in a folder and its own folders, by path.
     pub fn folder_songs(&self, path: String) -> Result<Vec<Song>> {
         let prefix = format!("{}/", path.trim_end_matches('/'));

@@ -345,8 +345,13 @@ fn the_accounts_likes_and_playlists_go_to_the_service_one_request_each() {
     wait(|| account().signed_in.then_some(()));
     let can = account().can();
     assert!(can.history && can.like && can.playlists, "{can:?}");
-    let trip = wait(|| needle_playlist(&library, "PL1"));
-    let liked_list = wait(|| needle_playlist(&library, "LM"));
+    // Listed at once; their songs come one playlist at a time.
+    let read = |id: &str| {
+        needle_playlist(&library, id)
+            .filter(|p| p.server.as_ref().is_some_and(|s| !s.songs_waiting))
+    };
+    let trip = wait(|| read("PL1"));
+    let liked_list = wait(|| read("LM"));
     assert_eq!(trip.track_ids.len(), 3);
     let lm = liked_list.server.as_ref().unwrap().rights.unwrap();
     assert!(
@@ -470,7 +475,10 @@ fn the_accounts_likes_and_playlists_go_to_the_service_one_request_each() {
 
     // The session ends during a write: no write without the account, the listener is told, and
     // the account's playlists leave Needle; the change not sent stays as the listener's own.
-    wait(|| needle_playlist(&library, "PL1").filter(|p| !p.edited_here()));
+    wait(|| {
+        needle_playlist(&library, "PL1")
+            .filter(|p| !p.edited_here() && p.server.as_ref().is_some_and(|s| !s.songs_waiting))
+    });
     session.store(true, Ordering::SeqCst);
     let mut changed = needle_playlist(&library, "PL1").unwrap();
     changed.track_ids.pop();
@@ -591,11 +599,11 @@ fn an_account_playlist_holds_its_videos_in_order() {
     });
     let needle = crate::server_playlists::playlist_id(VIDEOS, "PL2");
     let mixed = || {
-        library
-            .playlists()
-            .unwrap()
-            .into_iter()
-            .find(|p| p.id == needle && !p.edited_here())
+        library.playlists().unwrap().into_iter().find(|p| {
+            p.id == needle
+                && !p.edited_here()
+                && p.server.as_ref().is_some_and(|s| !s.songs_waiting)
+        })
     };
     let list = wait(mixed);
     // One list in the service's order; the video is a video item, not a library song.

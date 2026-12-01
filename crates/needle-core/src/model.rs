@@ -457,6 +457,18 @@ pub struct ServerPlaylist {
     /// refused in Needle with a plain line, and never sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rights: Option<PlaylistRights>,
+    /// Its songs are not read yet (a plugin source's account playlist, listed at a sync): they
+    /// come one playlist at a time in the background, or at once when it is opened or played.
+    /// Until then it cannot be changed in Needle.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub songs_waiting: bool,
+    /// How many songs the service's list says it has (while its songs wait).
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub listed_count: usize,
+}
+
+fn is_zero_usize(n: &usize) -> bool {
+    *n == 0
 }
 
 /// What a service lets the listener do to one of its playlists (see `ServerPlaylist::rights`).

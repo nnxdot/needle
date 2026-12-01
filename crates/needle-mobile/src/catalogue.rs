@@ -161,6 +161,11 @@ pub struct CatalogueSource {
     /// `can_*` say what each allows); `catalogue_create_playlist` makes one there.
     #[uniffi(default = false)]
     pub can_edit_playlists: bool,
+    /// The source asked Needle to wait (or Needle waits for its request budget): the seconds
+    /// left, 0 when it does not rest. Show "<name> asked Needle to wait. Try again in N s."
+    /// without asking it; its calls give that line meanwhile.
+    #[uniffi(default = 0)]
+    pub resting_seconds: u32,
 }
 
 /// A sign-in on the service's own web page (a plugin's `web_sign_in`): all three are https.
@@ -207,6 +212,10 @@ impl From<core::CatalogueInfo> for CatalogueSource {
         let c = info.capabilities;
         let account = needle_core::web_sign_in::account(&info.id);
         let can = account.can();
+        let resting_seconds = needle_core::sources::resting(&info.id)
+            .and_then(|r| r.retry_after)
+            .unwrap_or(0)
+            .min(u32::MAX as u64) as u32;
         Self {
             source: info.item_source().into(),
             sign_in: match info.sign_in {
@@ -243,6 +252,7 @@ impl From<core::CatalogueInfo> for CatalogueSource {
             can_history: can.history,
             can_like: can.like,
             can_edit_playlists: can.playlists,
+            resting_seconds,
         }
     }
 }
@@ -460,6 +470,22 @@ pub struct CataloguePlaylistPage {
     /// Music videos (a kind of their own; never in a song list).
     #[uniffi(default = [])]
     pub videos: Vec<crate::video::CatalogueVideo>,
+    /// This page's songs and music videos in ONE list, in the playlist's own order: show this
+    /// (the same items as `songs` and `videos`, which stay for older callers). Empty only when
+    /// the page has neither.
+    #[uniffi(default = [])]
+    pub rows: Vec<CataloguePlaylistRow>,
+    /// How many of the playlist's items the service says cannot play here (on its last page):
+    /// "N items are not available".
+    #[uniffi(default = 0)]
+    pub unavailable: u32,
+}
+
+/// One item of a playlist page: a song, or a music video (plays as a video item).
+#[derive(Clone, uniffi::Enum)]
+pub enum CataloguePlaylistRow {
+    Song { song: CatalogueSong },
+    Video { video: crate::video::CatalogueVideo },
 }
 
 #[derive(Clone, uniffi::Record)]
@@ -790,11 +816,35 @@ impl Needle {
         page: u32,
     ) -> Result<CataloguePlaylistPage> {
         let found = self.catalogue_named(&source)?.playlist(&id, page)?;
+        // One list in the playlist's order; a source that gives none: its songs, then videos.
+        let rows: Vec<core::PlaylistRow> = if found.rows.is_empty() {
+            found
+                .songs
+                .iter()
+                .cloned()
+                .map(core::PlaylistRow::Song)
+                .chain(found.videos.iter().cloned().map(core::PlaylistRow::Video))
+                .collect()
+        } else {
+            found.rows.clone()
+        };
         Ok(CataloguePlaylistPage {
             playlist: playlist(found.playlist),
             songs: self.bridge_songs(found.songs),
             more: found.more,
             videos: crate::video::videos(found.videos),
+            rows: rows
+                .into_iter()
+                .map(|row| match row {
+                    core::PlaylistRow::Song(song) => CataloguePlaylistRow::Song {
+                        song: self.bridge_song(song),
+                    },
+                    core::PlaylistRow::Video(video) => CataloguePlaylistRow::Video {
+                        video: video.into(),
+                    },
+                })
+                .collect(),
+            unavailable: found.unavailable,
         })
     }
 

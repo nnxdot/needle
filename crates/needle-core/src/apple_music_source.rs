@@ -585,6 +585,8 @@ impl Server for Playlists<'_> {
                 info.modified
             },
             rights: None,
+            songs_waiting: false,
+            listed_count: 0,
         })
     }
 
@@ -952,6 +954,8 @@ impl Catalogue for AppleMusicSource {
                 videos: vec![],
                 playlist: info,
                 more: found.next.is_some(),
+                rows: vec![],
+                unavailable: 0,
                 songs: songs(&found.items),
             });
         }
@@ -961,6 +965,8 @@ impl Catalogue for AppleMusicSource {
                 videos: vec![],
                 playlist: playlist(&found.playlist),
                 more: found.songs.next.is_some(),
+                rows: vec![],
+                unavailable: 0,
                 songs: songs(&found.songs.items),
             });
         }
@@ -971,6 +977,8 @@ impl Catalogue for AppleMusicSource {
             videos: vec![],
             playlist: only(id),
             more: found.next.is_some(),
+            rows: vec![],
+            unavailable: 0,
             songs: songs(&found.items),
         })
     }
