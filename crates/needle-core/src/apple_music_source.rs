@@ -584,6 +584,7 @@ impl Server for Playlists<'_> {
             } else {
                 info.modified
             },
+            rights: None,
         })
     }
 
@@ -1040,6 +1041,7 @@ impl Catalogue for AppleMusicSource {
             songs: songs(&found.items),
             albums: albums.items.iter().map(album).collect(),
             playlists: playlists.items.iter().map(playlist).collect(),
+            artists: vec![],
         })
     }
 

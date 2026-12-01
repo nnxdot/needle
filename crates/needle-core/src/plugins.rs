@@ -531,6 +531,11 @@ const CATALOGUE_FUNCTIONS: &[(&str, &str)] = &[
     ("video", "video"),
     ("stream", ""),
     ("stream_failed", ""),
+    ("history", "account:history"),
+    ("like_song", "account:like"),
+    ("create_playlist", "account:playlists"),
+    ("edit_playlist", "account:playlists"),
+    ("delete_playlist", "account:playlists"),
 ];
 
 struct Loaded {
@@ -626,6 +631,12 @@ impl PluginHost {
                     plugin: crate::subsonic::ID.into(),
                     only_edited: true,
                 });
+                for plugin in crate::web_sign_in::signed_in_sources() {
+                    let _ = tx.send(PluginEvent::SourcePlaylists {
+                        plugin,
+                        only_edited: true,
+                    });
+                }
             });
         }
         let own = host.tx.clone();
@@ -782,7 +793,7 @@ impl PluginHost {
         }
         match answer.recv_timeout(CATALOGUE_WAIT) {
             Ok(Ok(value)) => Ok(value),
-            Ok(Err(error)) => bail!("{error}"),
+            Ok(Err(error)) => bail!("{}", crate::logfile::hide_secrets(&error)),
             Err(_) => bail!("The music source did not answer in time"),
         }
     }
@@ -1151,8 +1162,16 @@ fn run(
                                 let _ = tx.send(PluginEvent::SourceSync(plugin.clone()));
                             }
                             Ok(_) => source.error = Some("Signing in did not work".into()),
-                            Err(error) => source.error = Some(error),
+                            Err(error) => source.error = Some(crate::logfile::hide_secrets(&error)),
                         }
+                    }
+                } else if let Some(target) = web_plugin(&mut loaded, &plugin) {
+                    sign_in_on_web(target, fields, &library);
+                    if crate::web_sign_in::account(&plugin).can().playlists {
+                        let _ = tx.send(PluginEvent::SourcePlaylists {
+                            plugin: plugin.clone(),
+                            only_edited: false,
+                        });
                     }
                 }
                 publish(&loaded);
@@ -1173,6 +1192,26 @@ fn run(
                         let _ = crate::server_playlists::forget(&library, &plugin);
                         let _ = tx.send(PluginEvent::SourceSignedOut(plugin));
                     });
+                } else if let Some(target) = web_plugin(&mut loaded, &plugin) {
+                    if crate::web_sign_in::account(&plugin).can().playlists {
+                        // As for a music server: changes made in Needle go first (beside the
+                        // plugin thread, which answers the calls), then the playlists leave
+                        // Needle (not the service), then the plugin signs out.
+                        crate::server_playlists::signing_out(&library, &plugin, true);
+                        let (library, tx) = (library.clone(), tx.clone());
+                        std::thread::spawn(move || {
+                            let server = crate::plugin_playlists::PluginPlaylists::new(
+                                &plugin,
+                                plugin_call(tx.clone(), plugin.clone()),
+                            );
+                            let _ = crate::server_playlists::sync(&library, &plugin, &server, true);
+                            let _ = crate::server_playlists::forget(&library, &plugin);
+                            let _ = tx.send(PluginEvent::SourceSignedOut(plugin));
+                        });
+                    } else {
+                        sign_out_on_web(target, &library);
+                        publish(&loaded);
+                    }
                 }
             }
             PluginEvent::SourceSignedOut(plugin) => {
@@ -1180,6 +1219,9 @@ fn run(
                     let _ = call_source(target, "sign_out", vec![]);
                     let _ = crate::sources::forget(&library, &plugin);
                     refresh_source(target, &library);
+                    actions(HostAction::LibraryChanged);
+                } else if let Some(target) = web_plugin(&mut loaded, &plugin) {
+                    sign_out_on_web(target, &library);
                     actions(HostAction::LibraryChanged);
                 }
                 crate::server_playlists::signing_out(&library, &plugin, false);
@@ -1274,7 +1316,36 @@ fn run(
                 if source_plugin(&mut loaded, &plugin).is_some_and(|t| {
                     t.native.is_some() && t.info.source.as_ref().is_some_and(|s| s.signed_in)
                 }) {
-                    sync_playlists(&library, &actions, &tx, plugin, only_edited);
+                    let make = {
+                        let library = library.clone();
+                        move || -> Box<dyn SyncedServer> {
+                            Box::new(crate::subsonic::Subsonic::new(library))
+                        }
+                    };
+                    sync_playlists(&library, &actions, &tx, plugin, only_edited, Box::new(make));
+                } else if let Some(target) = web_plugin(&mut loaded, &plugin)
+                    && crate::web_sign_in::account(&plugin).can().playlists
+                {
+                    // A plugin source's account playlists (see `crate::plugin_playlists`).
+                    let name = target
+                        .info
+                        .catalogue
+                        .as_ref()
+                        .map_or_else(|| plugin.clone(), |c| c.name.clone());
+                    let make = {
+                        let (tx, plugin) = (tx.clone(), plugin.clone());
+                        move || -> Box<dyn SyncedServer> {
+                            Box::new(AccountPlaylists {
+                                server: crate::plugin_playlists::PluginPlaylists::new(
+                                    &plugin,
+                                    plugin_call(tx, plugin.clone()),
+                                ),
+                                plugin,
+                                name,
+                            })
+                        }
+                    };
+                    sync_playlists(&library, &actions, &tx, plugin, only_edited, Box::new(make));
                 }
             }
             PluginEvent::SourceSyncPage { plugin, page } => {
@@ -1419,7 +1490,120 @@ fn run(
                 publish(&loaded);
             }
         }
+        // Plugins that said their answers changed during this event (a session that ended).
+        let said = crate::web_sign_in::take_said();
+        if !said.is_empty() {
+            for id in said {
+                if let Some(target) = loaded
+                    .iter_mut()
+                    .find(|p| p.info.manifest.id == id && p.info.enabled)
+                {
+                    web_answers_said(target, &library, &actions);
+                }
+            }
+            publish(&loaded);
+        }
     }
+}
+
+/// A turned-on catalogue plugin with a sign-in on the service's own web page (see
+/// `crate::web_sign_in`).
+fn web_plugin<'a>(loaded: &'a mut [Loaded], id: &str) -> Option<&'a mut Loaded> {
+    loaded.iter_mut().find(|p| {
+        p.info.enabled
+            && p.info.manifest.id == id
+            && p.info
+                .catalogue
+                .as_ref()
+                .is_some_and(|c| c.sign_in == crate::catalogue::SignIn::WebPage)
+            && crate::web_sign_in::account(id).web_sign_in.is_some()
+    })
+}
+
+/// A plugin's answers changed: what the core kept of them goes, and so does the plugin's own
+/// cache (it may hold the account's answers); the apps load them again.
+fn web_answers_changed(plugin: &Loaded) {
+    crate::web_sign_in::changed(&plugin.info.manifest.id);
+    let _ = std::fs::remove_dir_all(plugin.info.folder.join(crate::plugin_net::CACHE_FOLDER));
+}
+
+/// A web sign-in: the plugin's `sign_in` with the cookie text, then its `catalogue()` again.
+fn sign_in_on_web(
+    target: &mut Loaded,
+    mut fields: std::collections::BTreeMap<String, String>,
+    library: &Library,
+) {
+    let id = target.info.manifest.id.clone();
+    let result = crate::web_sign_in::check_cookies(&mut fields).and_then(|()| {
+        if !defines(target, "sign_in", Some(1)) {
+            return Err(format!(
+                "{} has no sign_in(fields)",
+                target.info.manifest.name
+            ));
+        }
+        let map: Map = fields
+            .into_iter()
+            .map(|(k, v)| (k.into(), Dynamic::from(v)))
+            .collect();
+        call_source(target, "sign_in", vec![map.into()])
+    });
+    refresh_catalogue(target, library);
+    crate::web_sign_in::forget_said(&id);
+    let signed_in = crate::web_sign_in::account(&id).signed_in;
+    crate::web_sign_in::set_error(
+        &id,
+        match result {
+            Ok(_) if signed_in => None,
+            Ok(_) => Some("Signing in did not work".into()),
+            Err(error) => Some(crate::logfile::hide_secrets(&error)),
+        },
+    );
+    web_answers_changed(target);
+}
+
+/// The listener signed out of a web sign-in: the plugin's `sign_out` (it deletes what it kept),
+/// then its `catalogue()` again. The source's songs in the library stay.
+fn sign_out_on_web(target: &mut Loaded, library: &Library) {
+    let id = target.info.manifest.id.clone();
+    let _ = call_source(target, "sign_out", vec![]);
+    refresh_catalogue(target, library);
+    crate::web_sign_in::forget_said(&id);
+    crate::web_sign_in::set_error(&id, None);
+    web_answers_changed(target);
+}
+
+/// A plugin called `answers_changed()`: its `catalogue()` again. Signed in before and not now
+/// (its session ended): the listener is told, and the source says so until a sign-in.
+fn web_answers_said(
+    target: &mut Loaded,
+    library: &Library,
+    actions: &Arc<dyn Fn(HostAction) + Send + Sync>,
+) {
+    let id = target.info.manifest.id.clone();
+    let before = crate::web_sign_in::account(&id).signed_in;
+    refresh_catalogue(target, library);
+    if before && !crate::web_sign_in::account(&id).signed_in {
+        let name = target
+            .info
+            .catalogue
+            .as_ref()
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| target.info.manifest.name.clone());
+        let sentence = crate::web_sign_in::signed_out_sentence(&name);
+        crate::web_sign_in::set_error(&id, Some(sentence.clone()));
+        actions(HostAction::Notify(sentence));
+        // Its account playlists leave Needle; changes not sent stay as the listener's own.
+        // Beside the plugin thread: a sync under way waits for this thread's answers.
+        if crate::web_sign_in::account(&id).declared.playlists {
+            let (library, actions, id) = (library.clone(), actions.clone(), id.clone());
+            std::thread::spawn(move || {
+                if crate::server_playlists::forget(&library, &id).unwrap_or(0) > 0 {
+                    actions(HostAction::LibraryChanged);
+                }
+            });
+        }
+    }
+    web_answers_changed(target);
 }
 
 /// Sources whose changes made in Needle wait a moment to be sent (see `sync_playlists`).
@@ -1480,12 +1664,96 @@ fn retries_done(plugin: &str) {
 /// Bring the built-in server's playlists in step, on a thread of its own. Changes made in
 /// Needle wait two seconds first, so a run of quick edits (dragging songs) goes as one. Changes
 /// that find no server try again later (see `RETRY_MINUTES`), and when a network comes back.
+/// A server whose playlists the sync keeps in step with Needle's: the built-in Navidrome /
+/// Subsonic, or a plugin source's account.
+trait SyncedServer: crate::server_playlists::Server + Send {
+    fn signed_in(&self) -> bool;
+    /// Its name, for the listener's notes.
+    fn name(&self) -> String;
+}
+
+impl SyncedServer for crate::subsonic::Subsonic {
+    fn signed_in(&self) -> bool {
+        crate::subsonic::Subsonic::signed_in(self)
+    }
+    fn name(&self) -> String {
+        crate::subsonic::NAME.into()
+    }
+}
+
+/// A plugin source's account playlists, for the sync.
+struct AccountPlaylists {
+    server: crate::plugin_playlists::PluginPlaylists,
+    plugin: String,
+    name: String,
+}
+
+impl crate::server_playlists::Server for AccountPlaylists {
+    fn playlists(
+        &self,
+    ) -> Result<Vec<crate::server_playlists::Listed>, crate::server_playlists::ServerError> {
+        self.server.playlists()
+    }
+    fn playlist(
+        &self,
+        id: &str,
+    ) -> Result<crate::server_playlists::Remote, crate::server_playlists::ServerError> {
+        self.server.playlist(id)
+    }
+    fn save_playlist(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        songs: &[String],
+    ) -> Result<(), crate::server_playlists::ServerError> {
+        self.server.save_playlist(id, name, songs)
+    }
+    fn delete_playlist(&self, id: &str) -> Result<(), crate::server_playlists::ServerError> {
+        self.server.delete_playlist(id)
+    }
+    fn account(&self) -> String {
+        self.server.account()
+    }
+}
+
+impl SyncedServer for AccountPlaylists {
+    fn signed_in(&self) -> bool {
+        crate::web_sign_in::account(&self.plugin).can().playlists
+    }
+    fn name(&self) -> String {
+        self.name.clone()
+    }
+}
+
+/// Ask a plugin one of its catalogue functions from a thread beside the plugin thread (a
+/// playlist sync), in the line of background calls.
+fn plugin_call(tx: Sender<PluginEvent>, plugin: String) -> crate::plugin_playlists::Call {
+    Arc::new(move |function: &str, args: Vec<serde_json::Value>| {
+        let (reply, answer) = crossbeam_channel::bounded(1);
+        tx.send(PluginEvent::Catalogue {
+            plugin: plugin.clone(),
+            function: function.into(),
+            args,
+            reply,
+            why: crate::plugin_calls::Why::Ahead,
+            asked_at: std::time::Instant::now(),
+        })
+        .map_err(|_| "Plugins are not running".to_string())?;
+        answer
+            .recv_timeout(CATALOGUE_WAIT)
+            .map_err(|_| "The music source did not answer in time".to_string())?
+    })
+}
+
+type MakeServer = Box<dyn FnOnce() -> Box<dyn SyncedServer> + Send>;
+
 fn sync_playlists(
     library: &Library,
     actions: &Arc<dyn Fn(HostAction) + Send + Sync>,
     tx: &Sender<PluginEvent>,
     plugin: String,
     only_edited: bool,
+    make: MakeServer,
 ) {
     if only_edited
         && !PLAYLISTS_WAITING
@@ -1504,7 +1772,7 @@ fn sync_playlists(
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&plugin);
         }
-        let server = crate::subsonic::Subsonic::new(library.clone());
+        let server = make();
         // Signed out meanwhile, or signing out: nothing to send here, nor to tell.
         let gone =
             || !server.signed_in() || crate::server_playlists::is_signing_out(&library, &plugin);
@@ -1517,13 +1785,9 @@ fn sync_playlists(
             retries_done(&plugin);
             return;
         }
-        let notify = |text: String| {
-            actions(HostAction::Notify(format!(
-                "{}: {text}.",
-                crate::subsonic::NAME
-            )))
-        };
-        match crate::server_playlists::sync(&library, &plugin, &server, only_edited) {
+        let name = server.name();
+        let notify = |text: String| actions(HostAction::Notify(format!("{name}: {text}.")));
+        match crate::server_playlists::sync(&library, &plugin, server.as_ref(), only_edited) {
             Ok(report) => {
                 for note in &report.notes {
                     notify(note.clone());
@@ -1703,6 +1967,11 @@ fn refresh_catalogue(plugin: &mut Loaded, library: &Library) {
     let mut info =
         crate::catalogue::CatalogueInfo::from_value(&id, &plugin.info.manifest.name, &about);
     info.mark = plugin.info.manifest.mark.clone();
+    // Its account, and its sign-in on the service's own web page (see `crate::web_sign_in`).
+    let web = (info.sign_in == crate::catalogue::SignIn::WebPage)
+        .then(|| crate::web_sign_in::WebSignIn::from_value(&about["web_sign_in"]))
+        .flatten();
+    crate::web_sign_in::read(&id, &about, web);
     // A source with music videos defines `video(id)` (its list of what it can do may not say).
     info.capabilities.video |= defines(plugin, "video", Some(1));
     // Kept, so its songs stay stream-only while the plugin is off.
@@ -1742,7 +2011,11 @@ fn catalogue_answer(
         return Err(format!("A catalogue source has no function {function}"));
     };
     let can = &info.capabilities;
+    let account = crate::web_sign_in::account(&info.id).can();
     let allowed = match *needs {
+        "account:history" => account.history,
+        "account:like" => account.like,
+        "account:playlists" => account.playlists,
         "search" => can.search,
         "album" => can.album,
         "artist" => can.artist,
@@ -2550,6 +2823,13 @@ fn engine_for(api: Arc<HostApi>) -> Engine {
     }
     // Helpers for talking to servers (a source's sign-in, for example).
     engine.register_fn("md5", crate::plugin_api::md5_text);
+    engine.register_fn("sha1", crate::plugin_api::sha1_text);
+    {
+        let api = api.clone();
+        engine.register_fn("answers_changed", move || api.answers_changed());
+    }
+    // Whether Low data mode is on now (a source then picks no large formats).
+    engine.register_fn("low_data", crate::video_quality::low_data);
     engine.register_fn("random_text", crate::plugin_api::random_text);
     engine.register_fn("url_encode", crate::plugin_api::url_encode);
     // Whether lyrics a service found are for the song asked (see `crate::lyrics_match`).

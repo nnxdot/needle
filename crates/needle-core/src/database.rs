@@ -774,7 +774,14 @@ impl Library {
                     playlist.name
                 )
             }
-            if link.append_only {
+            if link.rights.is_some_and(|r| !r.delete) {
+                bail!(crate::server_playlists::rights_refusal(
+                    &link.plugin,
+                    &playlist.name,
+                    crate::catalogue::Change::DeletePlaylist
+                ))
+            }
+            if link.append_only && link.rights.is_none() {
                 bail!(crate::server_playlists::refusal(
                     &link.plugin,
                     crate::catalogue::Change::DeletePlaylist

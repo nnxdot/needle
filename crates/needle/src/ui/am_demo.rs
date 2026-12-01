@@ -419,6 +419,7 @@ impl Catalogue for Fake {
             albums: (0..6).map(album).collect(),
             playlists: (0..4).map(playlist).collect(),
             more: false,
+            artists: vec![],
         })
     }
     fn refuses(&self, change: catalogue::Change) -> Option<String> {

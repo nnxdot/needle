@@ -228,8 +228,22 @@ impl Needle {
         Ok(())
     }
 
-    /// Makes a song a favorite (five stars), or takes it out of them.
+    /// Makes a song a favorite (five stars), or takes it out of them. A song of a source that
+    /// takes likes now (its `can_like`): the heart likes it on the service (one request), and a
+    /// song in the library is a favorite too. `Err` with the plain line ("<source> did not take
+    /// the like."): put the heart back.
     pub fn toggle_favorite(&self, id: String) -> Result<bool> {
+        if let Some(track) = self.like_target(&id) {
+            let row = self.library.track(&track.id)?.filter(|t| !t.missing);
+            let now = needle_core::likes::liked(&track)
+                .unwrap_or_else(|| row.as_ref().is_some_and(|t| t.rating >= 4));
+            let liked = !now;
+            needle_core::likes::like(&self.plugins, &track, liked)?;
+            if let Some(row) = row {
+                self.rate(row.id, if liked { 5 } else { 0 })?;
+            }
+            return Ok(liked);
+        }
         let id = self.heart_id(&id);
         let rating = self.library.track(&id)?.map_or(0, |t| t.rating);
         let favorite = rating < 4;
@@ -248,6 +262,11 @@ impl Needle {
     }
 
     pub fn is_favorite(&self, id: String) -> bool {
+        if let Some(track) = self.like_target(&id)
+            && let Some(liked) = needle_core::likes::liked(&track)
+        {
+            return liked;
+        }
         let id = self.heart_id(&id);
         self.library
             .track(&id)
@@ -662,6 +681,38 @@ fn changed_meanwhile(
 }
 
 impl Needle {
+    /// The song a heart on `id` likes on its source's account, when its source takes likes now
+    /// (see `needle_core::likes`): a library row, a queue item (a music video: its song), or a
+    /// catalogue key `<source id>:<service id>` of a song its source's answers gave.
+    pub(crate) fn like_target(&self, id: &str) -> Option<needle_core::model::Track> {
+        let track = self
+            .library
+            .track(id)
+            .ok()
+            .flatten()
+            .or_else(|| {
+                let state = self.player.state();
+                let item = state
+                    .current
+                    .iter()
+                    .chain(state.queue.iter())
+                    .find(|i| i.track.id == id)?
+                    .track
+                    .clone();
+                if needle_core::video::is_video(&item) {
+                    needle_core::video::other_version(&item)
+                } else {
+                    Some(item)
+                }
+            })
+            .or_else(|| {
+                let (source, service) = needle_core::catalogue::parse_catalogue_id(id)?;
+                needle_core::catalogue::seen_song(source, service)
+                    .map(|song| needle_core::catalogue::song_track(&song))
+            })?;
+        needle_core::likes::target(&track).map(|_| track)
+    }
+
     /// The library id a heart or stars on `id` act on: its own row, else (a music video playing
     /// or queued) its song's row; else `id` itself (nothing happens to it).
     pub(crate) fn heart_id(&self, id: &str) -> String {

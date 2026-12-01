@@ -234,6 +234,13 @@ pub fn send_together(requests: Vec<Result<Request, String>>) -> Vec<Value> {
 
 /// Send a plugin's request. The budget is counted by the caller.
 pub fn send(request: &Request) -> Result<Response, String> {
+    // A sign-in the plugin sends (its cookies, its signature) never reaches a log line, a
+    // crash report, an error message or a call fact.
+    for (key, value) in &request.headers {
+        if key.eq_ignore_ascii_case("cookie") || key.eq_ignore_ascii_case("authorization") {
+            crate::logfile::hide_secret(value);
+        }
+    }
     let url = reachable(&request.url)?;
     let method = reqwest::Method::from_bytes(request.method.as_bytes())
         .map_err(|_| format!("http_request cannot send a {} request", request.method))?;

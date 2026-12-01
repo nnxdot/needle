@@ -615,6 +615,7 @@ fn the_still_for_a_press_reaches_the_app() {
         sound_of_video: false,
         video_cover: "https://pictures.example/vst1.jpg".into(),
         artists: vec![],
+        liked: None,
     };
     let core_song = song.to_core();
     assert_eq!(core_song.video_cover, "https://pictures.example/vst1.jpg");

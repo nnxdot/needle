@@ -687,6 +687,19 @@ pub fn ready_link(track: &Track, links: Option<Arc<LinkResolver>>) -> bool {
     }
 }
 
+/// Forget what was kept of a source's answers that may differ with its account (a sign-in, a
+/// sign-out, a session that ended): the links got ready ahead, and a rest it asked for.
+pub(crate) fn forget_answers(source: &str) {
+    READY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|(s, _), _| s != source);
+    RESTING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(source);
+}
+
 /// A link got ready for this song, when it is still good. It stays for the next open too (a
 /// second press after a switch was turned round, a switch back): the source is not asked again
 /// for a link it gave a moment ago. A link that stops working is asked again as always.
