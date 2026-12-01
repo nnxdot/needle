@@ -92,6 +92,7 @@ impl Library {
             CREATE INDEX IF NOT EXISTS tracks_search_order ON tracks(artist COLLATE NOCASE,album COLLATE NOCASE,disc,track_number,id);
             CREATE TABLE IF NOT EXISTS roots(path TEXT PRIMARY KEY, last_scan INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS playlists(id TEXT PRIMARY KEY, name TEXT NOT NULL, data TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS playlist_videos(id TEXT PRIMARY KEY, path TEXT NOT NULL, data TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS server_playlist_own(plugin TEXT NOT NULL, id TEXT NOT NULL, description TEXT NOT NULL, cover TEXT, PRIMARY KEY(plugin,id));
             CREATE TABLE IF NOT EXISTS listens(
                 id TEXT PRIMARY KEY, track_id TEXT NOT NULL, started_at INTEGER NOT NULL,
@@ -809,20 +810,63 @@ impl Library {
             self.tracks_by_ids(&playlist.track_ids)
         }
     }
+    /// The library rows with these ids, in order; a playlist's music video (see
+    /// [`Library::keep_playlist_video`]) is there too. Ids of neither are left out.
     pub fn tracks_by_ids(&self, ids: &[String]) -> Result<Vec<Track>> {
         let db = self.connection()?;
         let mut statement = db.prepare_cached(
             "SELECT data,rating,play_count,last_played,missing FROM tracks WHERE id=?",
         )?;
-        ids.iter()
-            .filter_map(|id| {
-                statement
-                    .query_row([id], Self::row_track)
-                    .optional()
-                    .transpose()
-            })
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(Into::into)
+        let mut video = db.prepare_cached("SELECT data FROM playlist_videos WHERE id=?")?;
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(track) = statement.query_row([id], Self::row_track).optional()? {
+                out.push(track);
+            } else if let Some(data) = video
+                .query_row([id], |r| r.get::<_, String>(0))
+                .optional()?
+                && let Ok(track) = serde_json::from_str::<Track>(&data)
+            {
+                out.push(track);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Keep a music video for playlists: a playlist can hold it (a service's playlist holds
+    /// songs and videos), and it plays as a video item. Never a library row: Songs, Albums and
+    /// Artists do not show it.
+    pub fn keep_playlist_video(&self, track: &Track) -> Result<()> {
+        Self::keep_playlist_video_on(&self.connection()?, track)
+    }
+    pub(crate) fn keep_playlist_video_on(db: &Connection, track: &Track) -> Result<()> {
+        if !crate::video::is_video(track) {
+            bail!("Only a music video is kept for playlists");
+        }
+        let mut track = track.clone();
+        track.rating = 0;
+        track.play_count = 0;
+        db.execute(
+            "INSERT INTO playlist_videos VALUES (?,?,?) ON CONFLICT(id)
+             DO UPDATE SET path=excluded.path, data=excluded.data",
+            params![track.id, track.path, serde_json::to_string(&track)?],
+        )?;
+        Ok(())
+    }
+
+    /// The path of a library row or of a playlist's music video.
+    pub(crate) fn path_on(db: &Connection, id: &str) -> Result<Option<String>> {
+        let row: Option<String> = db
+            .prepare_cached("SELECT path FROM tracks WHERE id=?")?
+            .query_row([id], |r| r.get(0))
+            .optional()?;
+        if row.is_some() {
+            return Ok(row);
+        }
+        Ok(db
+            .prepare_cached("SELECT path FROM playlist_videos WHERE id=?")?
+            .query_row([id], |r| r.get(0))
+            .optional()?)
     }
     pub fn record_listen(&self, listen: &Listen) -> Result<()> {
         let mut db = self.connection()?;

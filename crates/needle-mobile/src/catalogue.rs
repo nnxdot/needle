@@ -886,6 +886,22 @@ impl Needle {
         Ok(core::add_to_library(&self.library, &songs)?)
     }
 
+    /// Music videos for a playlist (a service's playlist holds songs and videos): each is kept
+    /// for playlists (never a library song: Songs, Albums and Artists do not show it) and plays
+    /// as a video item. Returns their ids, in order, for `add_to_playlist`.
+    pub fn catalogue_keep_videos(
+        &self,
+        videos: Vec<crate::video::CatalogueVideo>,
+    ) -> Result<Vec<String>> {
+        let mut ids = vec![];
+        for video in &videos {
+            let track = core::video_track(&video.core());
+            self.library.keep_playlist_video(&track)?;
+            ids.push(track.id);
+        }
+        Ok(ids)
+    }
+
     /// Play catalogue songs (in the library or not) from `start`. A song only an outside
     /// player can play fails when it comes up, with that reason.
     pub fn play_catalogue_songs(&self, songs: Vec<CatalogueSong>, start: u32) {

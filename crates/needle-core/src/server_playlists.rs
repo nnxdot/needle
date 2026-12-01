@@ -777,6 +777,12 @@ impl Run<'_> {
             let mut known = tx.prepare_cached("SELECT missing FROM tracks WHERE id=?")?;
             for song in songs {
                 let track = sources::to_track(plugin, song, now);
+                // A music video in a service's playlist: kept for playlists, not a library row.
+                if crate::video::is_video(&track) {
+                    Library::keep_playlist_video_on(&tx, &track)?;
+                    ids.push(track.id);
+                    continue;
+                }
                 let missing: Option<bool> =
                     known.query_row([&track.id], |r| r.get(0)).optional()?;
                 match missing {
@@ -1002,10 +1008,8 @@ fn server_songs(
     track_ids: &[String],
 ) -> Result<(Vec<String>, Vec<String>)> {
     let (mut mine, mut ids) = (vec![], vec![]);
-    let mut path = db.prepare_cached("SELECT path FROM tracks WHERE id=?")?;
     for id in track_ids {
-        let found: Option<String> = path.query_row([id], |r| r.get(0)).optional()?;
-        if let Some(found) = found
+        if let Some(found) = Library::path_on(db, id)?
             && let Some((owner, song)) = sources::parse_path(&found)
             && owner == plugin
         {
@@ -1019,9 +1023,8 @@ fn server_songs(
 /// Whether a playlist holds songs that cannot be on this source's server (files, another
 /// server's songs), not just songs gone from the library.
 fn has_foreign(db: &Connection, plugin: &str, track_ids: &[String]) -> Result<bool> {
-    let mut path = db.prepare_cached("SELECT path FROM tracks WHERE id=?")?;
     for id in track_ids {
-        let found: Option<String> = path.query_row([id], |r| r.get(0)).optional()?;
+        let found = Library::path_on(db, id)?;
         if found.is_some_and(|p| sources::parse_path(&p).is_none_or(|(owner, _)| owner != plugin)) {
             return Ok(true);
         }
@@ -1031,10 +1034,9 @@ fn has_foreign(db: &Connection, plugin: &str, track_ids: &[String]) -> Result<bo
 
 /// The songs still in the library, in order.
 fn in_library(db: &Connection, track_ids: &[String]) -> Result<Vec<String>> {
-    let mut known = db.prepare_cached("SELECT 1 FROM tracks WHERE id=?")?;
     let mut kept = vec![];
     for id in track_ids {
-        if known.exists([id])? {
+        if Library::path_on(db, id)?.is_some() {
             kept.push(id.clone());
         }
     }

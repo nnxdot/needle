@@ -1678,9 +1678,34 @@ fn song_track_plain(song: &CatalogueSong) -> Track {
     )
 }
 
-/// A row of a plugin's playlist (a song map), as a server playlist's song; `None` for a row
-/// that is not a song (a music video, no title).
+/// A row of a plugin's playlist, as a server playlist's entry: a song, or a music video (a map
+/// with a video `type`, as in other lists; its id then starts with `crate::video::PREFIX`, the
+/// id its video item has everywhere). `None` for a row Needle cannot read (no title).
+/// Whether a list row is a music video (its `type`).
+pub(crate) fn is_video_row(row: &Value) -> bool {
+    is_video_item(row)
+}
+
 pub(crate) fn source_song_of(source: &ItemSource, row: &Value) -> Option<crate::sources::Song> {
+    if is_video_item(row) {
+        let video = video_from(source, row)?;
+        return Some(crate::sources::Song {
+            id: format!("{}{}", crate::video::PREFIX, video.id),
+            title: video.title.clone(),
+            artist: video.artist.clone(),
+            artists: video.artists.clone(),
+            duration: video.duration,
+            ids: crate::model::CatalogueIds {
+                artist_id: video.artist_id.clone(),
+                song_id: video.song_id.clone(),
+                other_length: video.song_duration,
+                picture: video.cover.clone(),
+                web_url: web_url(&video.web_url),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+    }
     let song = song_from(source, row)?;
     Some(crate::sources::Song {
         id: song.id.clone(),
