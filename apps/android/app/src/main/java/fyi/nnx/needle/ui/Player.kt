@@ -2667,9 +2667,10 @@ private fun UpNextSheet(version: ULong, count: Int, art: String?, onAddSongs: ()
                 val songs = maxOf(count, list.size)
                 val words = buildString {
                     append(if (songs == 1) "1 song" else "$songs songs")
-                    // The length only when every song is read (the first 200 are).
-                    if (songs > 0 && songs <= list.size) {
-                        val minutes = kotlin.math.round(list.sumOf { it.duration.coerceAtLeast(0.0) } / 60).toInt()
+                    // The length only when every song is read (the first 200 are) and every
+                    // length is known (a source may give none).
+                    if (songs > 0 && songs <= list.size && list.none { it.duration <= 0 }) {
+                        val minutes = kotlin.math.round(list.sumOf { it.duration } / 60).toInt()
                         append(" · ")
                         append(if (minutes >= 60) "${minutes / 60} h ${minutes % 60} min" else if (minutes == 1) "1 minute" else "$minutes minutes")
                     }

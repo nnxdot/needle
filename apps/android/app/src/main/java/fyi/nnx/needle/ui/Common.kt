@@ -405,8 +405,12 @@ fun litText(text: String, words: String?, color: Color): androidx.compose.ui.tex
 /** "1 song", "8,214 songs". */
 fun count(n: Int, word: String) = if (n == 1) "1 $word" else "${number(n.toLong())} ${word}s"
 
-/** "12 songs, 48 minutes", as at the foot of an Apple Music album. */
+/**
+ * "12 songs, 48 minutes", as at the foot of an Apple Music album. "12 songs" alone when a
+ * song's length is not known (a source that gives none), never a false "0 minutes".
+ */
 fun songsAndLength(songs: List<Song>): String {
+    if (songs.any { it.duration <= 0 }) return count(songs.size, "song")
     val minutes = Math.round(songs.sumOf { it.duration } / 60).toInt()
     val length = if (minutes >= 60) "${minutes / 60} hr ${minutes % 60} min" else count(minutes, "minute")
     return "${count(songs.size, "song")}, $length"

@@ -816,7 +816,8 @@ private fun DuoSongRow(song: Song, lit: String?, playing: Boolean, open: (Route)
             )
             Text(song.artist, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Text(time(song.duration), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        // No "0:00" for a song whose length is not known.
+        if (song.duration > 0) Text(time(song.duration), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

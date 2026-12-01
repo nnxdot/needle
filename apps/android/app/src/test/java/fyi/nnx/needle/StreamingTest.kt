@@ -12,6 +12,7 @@ import fyi.nnx.needle.core.SongSource
 import fyi.nnx.needle.ui.SourceAnswers
 import fyi.nnx.needle.ui.asSong
 import fyi.nnx.needle.ui.shownCover
+import fyi.nnx.needle.ui.songsAndLength
 import fyi.nnx.needle.ui.Sources
 import fyi.nnx.needle.ui.Tool
 import fyi.nnx.needle.ui.fileRows
@@ -42,9 +43,9 @@ class StreamingTest {
         emptyList(), emptyList(), emptyList(), false, null,
     )
 
-    private fun song(s: SongSource, title: String, playable: Boolean = true) = CatalogueSong(
+    private fun song(s: SongSource, title: String, playable: Boolean = true, duration: Double = 100.0) = CatalogueSong(
         key = "${s.id}:$title", source = s, id = title, title = title, artist = "A", artistId = "", album = "B", albumId = "",
-        duration = 100.0, cover = "", year = 0, track = 0, disc = 0, format = "", explicit = false, libraryId = null,
+        duration = duration, cover = "", year = 0, track = 0, disc = 0, format = "", explicit = false, libraryId = null,
         playable = playable,
     )
 
@@ -203,5 +204,17 @@ class StreamingTest {
         val restored = row.copy(coverUrl = "https://example.invalid/a/600x600bb.jpg")
         assertEquals("https://example.invalid/a/600x600bb.jpg", restored.shownCover) // as it is, no size asked
         assertEquals("/covers/x.jpg", restored.copy(artwork = "/covers/x.jpg").shownCover) // its own cover first
+    }
+
+    // ---- No false zero: a source that gives no lengths (YouTube Music's artist pages)
+
+    @Test
+    fun anUnknownLengthIsNoFalseZero() {
+        val none = listOf(song(am, "One", duration = 0.0), song(am, "Two", duration = 0.0)).map { it.asSong() }
+        assertEquals("2 songs", songsAndLength(none))
+        val some = listOf(song(am, "One"), song(am, "Two", duration = 0.0)).map { it.asSong() }
+        assertEquals("2 songs", songsAndLength(some))
+        val all = listOf(song(am, "One", duration = 1800.0), song(am, "Two", duration = 1200.0)).map { it.asSong() }
+        assertEquals("2 songs, 50 minutes", songsAndLength(all))
     }
 }

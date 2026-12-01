@@ -151,7 +151,7 @@ private fun TvHero(shelf: String, album: Album, modifier: Modifier) {
             modifier = Modifier.semantics { heading() },
         )
         Text(
-            listOfNotNull(album.artist.ifBlank { null }, album.year.takeIf { it > 0 }?.toString(), count(album.songs.toInt(), "song")).joinToString(" · "),
+            listOfNotNull(album.artist.ifBlank { null }, album.year.takeIf { it > 0 }?.toString(), album.songs.takeIf { it > 0u }?.let { count(it.toInt(), "song") }).joinToString(" · "),
             style = MaterialTheme.typography.titleLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
