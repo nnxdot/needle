@@ -340,7 +340,7 @@ impl Page {
             // Everything in the folder and its subfolders, so a whole folder can be played.
             Self::Folder(path) => format!(
                 "path starts with {} order by path",
-                quote(&folders::with_separator(path))
+                quote(&needle_core::folder_playlist::with_separator(path))
             ),
             Self::Source { plugin, .. } => needle_core::sources::rule(plugin),
             _ => String::new(),
@@ -512,6 +512,9 @@ enum Event {
     /// A music folder was stopped (`music_folders`): its path, and how many songs left.
     FolderRemoved(String, Result<usize, String>),
     Error(String),
+    /// A whole folder went into a playlist (or a new one): the folder, and the line to show
+    /// (`Ok`), or the core's sentence (`Err`). With the new playlist's id, it opens.
+    FolderPlaylist(String, Result<(String, Option<String>), String>),
     Loaded(u64, Vec<Track>, usize),
     /// More of the same list: its generation, where the block starts, and the songs.
     LoadedMore(u64, usize, Vec<Track>),
@@ -743,6 +746,8 @@ pub struct AppView {
     menu: Option<menus::TrackMenu>,
     playlist_menu: Option<menus::PlaylistMenu>,
     group_menu: Option<menus::GroupMenu>,
+    /// Folders going into a playlist now (their rows show a small sign meanwhile).
+    folders_busy: std::collections::HashSet<String>,
     collections_menu: Option<(Point<Pixels>, usize)>,
     /// The player's ••• menu: where, its serial, and whether the bar was narrow.
     player_menu: Option<(Point<Pixels>, usize, bool)>,
@@ -1587,6 +1592,7 @@ impl AppView {
             queue_width: std::rc::Rc::new(std::cell::Cell::new(260.)),
             menu: None,
             playlist_menu: None,
+            folders_busy: Default::default(),
             group_menu: None,
             collections_menu: None,
             player_menu: None,
@@ -2228,6 +2234,19 @@ impl AppView {
                 Event::HomeYear(year) => self.home_year = year,
                 Event::Found(generation, tab, found) => self.found(generation, tab, found),
                 Event::SearchHome(recent, browse) => self.search_home(recent, browse),
+                Event::FolderPlaylist(folder, result) => {
+                    self.folders_busy.remove(&folder);
+                    self.playlists = self.library.playlists().unwrap_or_default();
+                    match result {
+                        Ok((line, made)) => {
+                            self.notify(line);
+                            if let Some(id) = made {
+                                self.navigate(Page::Playlist(id), window, cx);
+                            }
+                        }
+                        Err(line) => self.fail(line),
+                    }
+                }
                 Event::Liked(id, refused) => {
                     self.likes_waiting.remove(&id);
                     if let Some(line) = refused {

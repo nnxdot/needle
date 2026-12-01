@@ -991,7 +991,7 @@ impl AppView {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        if !matches!(page, Page::Album { .. } | Page::Artist(_)) {
+        if !matches!(page, Page::Album { .. } | Page::Artist(_) | Page::Folder(_)) {
             return;
         }
         self.menu = None;
@@ -1024,6 +1024,35 @@ impl AppView {
             return vec![];
         };
         let page = menu.page.clone();
+        // A folder: every song in it and its own folders, into one playlist (the core's rules).
+        if let (Page::Folder(path), true) = (&page, menu.playlists) {
+            let mut entries: Vec<Entry> = self
+                .playlists
+                .iter()
+                .filter(|p| super::playlist_saves::takes_songs(p))
+                .cloned()
+                .map(|playlist| {
+                    let path = path.clone();
+                    Entry::item(
+                        "playlist",
+                        playlist.name.clone(),
+                        None,
+                        move |this, _, _| {
+                            this.add_folder_to_playlist(&path, &playlist.id, &playlist.name)
+                        },
+                    )
+                })
+                .collect();
+            let path = path.clone();
+            entries.push(Entry::Separator);
+            entries.push(Entry::item(
+                "plus",
+                "New playlist…",
+                None,
+                move |this, window, cx| this.open_folder_playlist_editor(&path, window, cx),
+            ));
+            return entries;
+        }
         if menu.playlists {
             return self
                 .playlists
@@ -1042,6 +1071,7 @@ impl AppView {
         let reason = match &page {
             Page::Album { album, .. } => format!("From the album {album}"),
             Page::Artist(name) => format!("From {name}"),
+            Page::Folder(path) => format!("From the folder {}", super::folders::name_of(path)),
             _ => "From your library".into(),
         };
         let (play, shuffle, next, queue) = (page.clone(), page.clone(), page.clone(), page.clone());
@@ -1066,10 +1096,11 @@ impl AppView {
                 this.enqueue(tracks);
             }),
         ];
-        if self
-            .playlists
-            .iter()
-            .any(super::playlist_saves::takes_songs)
+        if matches!(page, Page::Folder(_))
+            || self
+                .playlists
+                .iter()
+                .any(super::playlist_saves::takes_songs)
         {
             entries.push(Entry::item_keep(
                 "playlist",
@@ -1084,6 +1115,23 @@ impl AppView {
                     }
                 },
             ));
+        }
+        if let Page::Folder(path) = &page {
+            let (path, open) = (path.clone(), page.clone());
+            entries.push(Entry::item(
+                "plus",
+                "New playlist from this folder",
+                None,
+                move |this, window, cx| this.open_folder_playlist_editor(&path, window, cx),
+            ));
+            entries.push(Entry::Separator);
+            entries.push(Entry::item(
+                "folder",
+                "Open folder",
+                None,
+                move |this, window, cx| this.navigate(open.clone(), window, cx),
+            ));
+            return entries;
         }
         entries.push(Entry::Separator);
         let open = page.clone();

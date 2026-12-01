@@ -104,6 +104,16 @@ impl AppView {
         let pages = std::env::var_os("NEEDLE_E2E_PAGES").is_some();
         let places = std::env::var("NEEDLE_E2E_PLACES").ok();
         let lyrics = std::env::var("NEEDLE_E2E_LYRICS").ok();
+        if let Ok(folder) = std::env::var("NEEDLE_E2E_FOLDER") {
+            let dir = self.library.directory.clone();
+            cx.spawn_in(window, async move |view, cx| {
+                sleep(cx, 4.).await;
+                folder_run(&view, cx, &dir, &folder).await;
+                log(&dir, "END");
+            })
+            .detach();
+            return;
+        }
         if let Ok(plugin) = std::env::var("NEEDLE_E2E_SIGN_IN") {
             let dir = self.library.directory.clone();
             cx.spawn_in(window, async move |view, cx| {
@@ -4079,7 +4089,10 @@ async fn sign_in_run(
     );
     // The one look at a real sign-in page (`NEEDLE_E2E_SIGN_IN_LOOK` = seconds): the window
     // opens on the screen, nobody types, and it is closed after that long.
-    if let Some(look) = std::env::var("NEEDLE_E2E_SIGN_IN_LOOK").ok().and_then(|s| s.parse::<f64>().ok()) {
+    if let Some(look) = std::env::var("NEEDLE_E2E_SIGN_IN_LOOK")
+        .ok()
+        .and_then(|s| s.parse::<f64>().ok())
+    {
         let _ = view.update(cx, |v, cx| v.start_web_sign_in(plugin, "YouTube Music", cx));
         let mut seen = None;
         let started = Instant::now();
@@ -4087,14 +4100,26 @@ async fn sign_in_run(
             sleep(cx, 0.25).await;
             let (signing, open, line, _) = state(view, cx);
             if seen.as_ref() != Some(&(signing, open, line.clone())) {
-                log(dir, format!("sign-in look: {:.1} s: signing_in={signing} window_open={open} line={line:?}", started.elapsed().as_secs_f32()));
+                log(
+                    dir,
+                    format!(
+                        "sign-in look: {:.1} s: signing_in={signing} window_open={open} line={line:?}",
+                        started.elapsed().as_secs_f32()
+                    ),
+                );
                 seen = Some((signing, open, line));
             }
         }
         let _ = view.update(cx, |v, _| v.press_sign_in_close());
         sleep(cx, 2.).await;
         let (signing, open, line, _) = state(view, cx);
-        log(dir, format!("sign-in look: closed: signing_in={signing} window_open={open} line={line:?} folder there={}", dir.join("web-sign-in").exists()));
+        log(
+            dir,
+            format!(
+                "sign-in look: closed: signing_in={signing} window_open={open} line={line:?} folder there={}",
+                dir.join("web-sign-in").exists()
+            ),
+        );
         return;
     }
     let started = Instant::now();
@@ -4126,24 +4151,45 @@ async fn sign_in_run(
     // The heart on the account's songs: one the source takes, one it refuses.
     let songs: Vec<needle_core::model::Track> = view
         .update(cx, |v, _| {
-            v.cat.home.iter().flat_map(|(_, h)| h.shelves.iter().flat_map(|s| s.songs.iter()))
+            v.cat
+                .home
+                .iter()
+                .flat_map(|(_, h)| h.shelves.iter().flat_map(|s| s.songs.iter()))
                 .map(needle_core::catalogue::song_track)
                 .collect()
         })
         .unwrap_or_default();
     for track in songs.iter().take(2) {
-        let before = view.update(cx, |v, _| v.hearted(track, 0)).unwrap_or_default();
+        let before = view
+            .update(cx, |v, _| v.hearted(track, 0))
+            .unwrap_or_default();
         let _ = view.update(cx, |v, _| v.press_heart(track, 0));
-        let shown = view.update(cx, |v, _| v.hearted(track, 0)).unwrap_or_default();
+        let shown = view
+            .update(cx, |v, _| v.hearted(track, 0))
+            .unwrap_or_default();
         sleep(cx, 1.5).await;
         let (after, toast) = view
-            .update(cx, |v, _| (v.hearted(track, 0), v.toast.as_ref().map(|t| t.text.clone())))
+            .update(cx, |v, _| {
+                (
+                    v.hearted(track, 0),
+                    v.toast.as_ref().map(|t| t.text.clone()),
+                )
+            })
             .unwrap_or_default();
-        log(dir, format!("sign-in: heart on {}: before={before} at once={shown} after={after} account says={:?} line={toast:?}",
-            track.title, needle_core::likes::liked(track)));
+        log(
+            dir,
+            format!(
+                "sign-in: heart on {}: before={before} at once={shown} after={after} account says={:?} line={toast:?}",
+                track.title,
+                needle_core::likes::liked(track)
+            ),
+        );
     }
     // Signed in a while (pictures: `NEEDLE_E2E_SIGN_IN_HOLD` = seconds).
-    if let Some(hold) = std::env::var("NEEDLE_E2E_SIGN_IN_HOLD").ok().and_then(|s| s.parse::<f64>().ok()) {
+    if let Some(hold) = std::env::var("NEEDLE_E2E_SIGN_IN_HOLD")
+        .ok()
+        .and_then(|s| s.parse::<f64>().ok())
+    {
         sleep(cx, hold).await;
     }
     log(
@@ -4188,7 +4234,10 @@ async fn sign_in_run(
         dir,
         format!("sign-in: Home after sign-out: {:?}", state(view, cx).3),
     );
-    if let Some(hold) = std::env::var("NEEDLE_E2E_SIGN_IN_HOLD").ok().and_then(|s| s.parse::<f64>().ok()) {
+    if let Some(hold) = std::env::var("NEEDLE_E2E_SIGN_IN_HOLD")
+        .ok()
+        .and_then(|s| s.parse::<f64>().ok())
+    {
         sleep(cx, hold).await;
     }
     // A window closed before the done page: back to "Sign in…" with a plain line.
@@ -4214,4 +4263,97 @@ fn walkdir_logs(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
         out.extend(entries.filter_map(|e| e.ok().map(|e| e.path())));
     }
     out
+}
+
+/// A whole folder into a playlist (`NEEDLE_E2E_FOLDER` = a folder of made-up files): it is
+/// read, its songs go into a new empty playlist, again (all there already), then a new
+/// playlist that follows the folder.
+async fn folder_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::Path, folder: &str) {
+    let _ = view.update(cx, |v, cx| {
+        v.scan_folder(Some(std::path::PathBuf::from(folder)), cx)
+    });
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(30) {
+        sleep(cx, 0.5).await;
+        let n = view
+            .update(cx, |v, _| v.library.count().unwrap_or(0))
+            .unwrap_or(0);
+        if n >= 3 {
+            break;
+        }
+    }
+    // The folder as the library keeps it (the Folders page's own path).
+    let (count, roots) = view
+        .update(cx, |v, _| {
+            (
+                v.library.count().unwrap_or(0),
+                v.library.roots().unwrap_or_default(),
+            )
+        })
+        .unwrap_or_default();
+    log(
+        dir,
+        format!("folder: songs in the library {count}; roots {roots:?}"),
+    );
+    let kept = roots.first().cloned().unwrap_or_else(|| folder.to_string());
+    let folder = kept.trim_end_matches(['\\', '/']);
+    let id = crate::uuid_string();
+    let _ = view.update(cx, |v, _| {
+        let _ = v.library.save_playlist_as(&needle_core::model::Playlist {
+            id: id.clone(),
+            name: "Mix".into(),
+            ..Default::default()
+        });
+        v.playlists = v.library.playlists().unwrap_or_default();
+    });
+    let wait = |view: &View, cx: &mut AsyncWindowContext| {
+        view.update(cx, |v, _| {
+            (
+                v.folders_busy.is_empty(),
+                v.toast.as_ref().map(|t| t.text.clone()),
+            )
+        })
+        .unwrap_or_default()
+    };
+    for round in ["first", "again"] {
+        let _ = view.update(cx, |v, _| v.add_folder_to_playlist(folder, &id, "Mix"));
+        let busy = !wait(view, cx).0;
+        let t = Instant::now();
+        while !wait(view, cx).0 && t.elapsed() < Duration::from_secs(10) {
+            sleep(cx, 0.05).await;
+        }
+        let (_, line) = wait(view, cx);
+        let songs = view
+            .update(cx, |v, _| {
+                v.playlists
+                    .iter()
+                    .find(|p| p.id == id)
+                    .map(|p| p.track_ids.len())
+            })
+            .unwrap_or_default();
+        log(
+            dir,
+            format!(
+                "folder: {round}: busy at once={busy} took {:.0} ms line={line:?} songs in Mix={songs:?}",
+                t.elapsed().as_secs_f64() * 1000.
+            ),
+        );
+    }
+    let _ = view.update(cx, |v, _| v.make_folder_playlist(folder, "", true));
+    sleep(cx, 1.5).await;
+    let (page, made) = view
+        .update(cx, |v, _| {
+            let page = format!("{:?}", v.page);
+            let made = v
+                .playlists
+                .iter()
+                .find(|p| p.query.is_some())
+                .map(|p| (p.name.clone(), p.query.clone()));
+            (page, made)
+        })
+        .unwrap_or_default();
+    log(
+        dir,
+        format!("folder: following playlist: {made:?}; page now {page}"),
+    );
 }

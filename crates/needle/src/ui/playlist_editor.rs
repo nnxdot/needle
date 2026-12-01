@@ -54,6 +54,9 @@ pub struct PlaylistEditor {
     /// A new playlist of picked songs: where it is made, 0 in Needle, else on the source
     /// `homes[place - 1]` (a signed-in source that keeps the account's playlists).
     place: usize,
+    /// A new playlist from a folder: the folder, and "Keep it up to date".
+    folder: Option<String>,
+    follow: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -142,6 +145,23 @@ fn placeholder(field: &str) -> &'static str {
 impl AppView {
     /// Open the playlist window: for `editing`, or for a new playlist of `tracks` (smart, with
     /// `typed_rule`, when that is given).
+    /// "New playlist from this folder": the new-playlist window with the folder's name in it
+    /// and the switch "Keep it up to date".
+    pub(super) fn open_folder_playlist_editor(
+        &mut self,
+        folder: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_playlist_editor(None, vec![], None, window, cx);
+        let name = needle_core::folder_playlist::folder_name(folder);
+        if let Some(editor) = self.editor.as_mut() {
+            editor.folder = Some(folder.to_string());
+            editor.set_name(name, window, cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn open_playlist_editor(
         &mut self,
         editing: Option<Playlist>,
@@ -246,6 +266,8 @@ impl AppView {
             preview: vec![],
             generation: 0,
             place: 0,
+            folder: None,
+            follow: false,
             _subscriptions: subscriptions,
         });
         self.editor_changed(cx);
@@ -463,6 +485,14 @@ impl AppView {
             }
         }
         let new = editor.editing.is_none();
+        // From a folder: the core makes it (its songs now, or its rule), off this thread.
+        if let Some(folder) = editor.folder.clone() {
+            let (name, follow) = (playlist.name.clone(), editor.follow);
+            self.editor = None;
+            self.make_folder_playlist(&folder, &name, follow);
+            cx.notify();
+            return;
+        }
         // On a source's account: made there (one request), then the sync brings it in.
         let homes = playlist_homes(&self.plugins);
         if new
@@ -685,7 +715,24 @@ impl AppView {
                     .child(text_field(&editor.description, 34., window, cx))
                     // Where a new playlist of picked songs lives: in Needle, or on a signed-in
                     // source's account.
-                    .when(new && !editor.smart, |el| {
+                    // From a folder: one switch, "Keep it up to date".
+                    .when_some(editor.folder.clone(), |el, _| {
+                        let follow = editor.follow;
+                        el.child(super::widgets::setting_row(
+                            "Keep it up to date",
+                            "New songs in this folder join by themselves",
+                            gpui_component::switch::Switch::new("folder-follow")
+                                .checked(follow)
+                                .on_click(cx.listener(|this, on: &bool, _, cx| {
+                                    if let Some(editor) = this.editor.as_mut() {
+                                        editor.follow = *on;
+                                    }
+                                    cx.notify();
+                                })),
+                            cx,
+                        ))
+                    })
+                    .when(new && !editor.smart && editor.folder.is_none(), |el| {
                         let homes = playlist_homes(&self.plugins);
                         if homes.is_empty() {
                             return el;
@@ -710,7 +757,7 @@ impl AppView {
                             },
                         )))
                     })
-                    .when(new, |el| {
+                    .when(new && editor.folder.is_none(), |el| {
                         let weak = cx.entity().downgrade();
                         el.child(div().flex().child(self.choice_capsule(
                             "editor-kind",

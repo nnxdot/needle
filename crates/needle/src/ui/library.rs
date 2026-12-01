@@ -421,6 +421,20 @@ impl AppView {
                     .into_any_element(),
                 );
             }
+            // A folder: its menu (into a playlist, a new playlist from it), and its small sign
+            // while it goes into one.
+            if let Page::Folder(path) = &self.page {
+                let page = self.page.clone();
+                acts.extend(self.folder_busy_sign(path, cx));
+                acts.push(
+                    self.round_pill("folder-more", "more", "More", false, cx)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            let position = window.mouse_position() + point(px(0.), px(22.));
+                            this.open_group_menu(page.clone(), position, cx)
+                        }))
+                        .into_any_element(),
+                );
+            }
             if let Page::Artist(name) = &self.page {
                 let (artist, blend) = (name.clone(), name.clone());
                 acts.push(
