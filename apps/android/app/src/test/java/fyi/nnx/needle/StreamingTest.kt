@@ -17,6 +17,12 @@ import fyi.nnx.needle.ui.folderAddedLine
 import fyi.nnx.needle.ui.folderName
 import fyi.nnx.needle.ui.WebSignIns
 import fyi.nnx.needle.ui.hasCookie
+import fyi.nnx.needle.ui.registrableDomain
+import fyi.nnx.needle.ui.trustedNewWindow
+import fyi.nnx.needle.ui.nextToDone
+import fyi.nnx.needle.ui.pageValuesScript
+import fyi.nnx.needle.ui.parsePageValues
+import fyi.nnx.needle.ui.usablePageValues
 import fyi.nnx.needle.ui.signInLine
 import fyi.nnx.needle.ui.Sources
 import fyi.nnx.needle.ui.Tool
@@ -247,6 +253,48 @@ class StreamingTest {
         assertTrue(hasCookie("YSC=abc", ""))
         assertFalse(hasCookie(null, ""))
         assertFalse(hasCookie("", "SAPISID"))
+    }
+
+    // ---- Accounts with several channels: new windows, the page next to the done page, page values
+
+    @Test
+    fun aChannelPickerMayOpenOnlyTheServicesOwnPages() {
+        val start = "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmusic.youtube.com"
+        val site = "https://music.youtube.com"
+        assertEquals("google.com", registrableDomain("accounts.google.com"))
+        assertEquals("youtube.com", registrableDomain("www.youtube.com"))
+        assertEquals("example.co.uk", registrableDomain("a.example.co.uk"))
+        assertEquals("127.0.0.1", registrableDomain("127.0.0.1"))
+        assertTrue(trustedNewWindow("https://www.youtube.com/channel_switcher?next=x", start, site))
+        assertTrue(trustedNewWindow("https://myaccount.google.com/brandaccounts", start, site))
+        assertFalse(trustedNewWindow("http://www.youtube.com/", start, site)) // not https
+        assertFalse(trustedNewWindow("https://youtube.com.evil.example/", start, site))
+        assertFalse(trustedNewWindow("https://evil.example.org/steal", start, site))
+        assertFalse(trustedNewWindow(null, start, site))
+        // A channel's own page rests next to the done page; Google's pages do not.
+        assertTrue(nextToDone("https://www.youtube.com/channel/UCx", site))
+        assertFalse(nextToDone("https://accounts.google.com/x", site))
+    }
+
+    @Test
+    fun theDonePagesValuesAreReadByNameOnly() {
+        val yt = mapOf("data_sync_id" to "yt.config_.DATASYNC_ID", "auth_user" to "yt.config_.SESSION_INDEX")
+        val script = pageValuesScript(yt)!!
+        assertTrue(script.contains("['data_sync_id','yt.config_.DATASYNC_ID']"))
+        assertTrue(script.contains("['auth_user','yt.config_.SESSION_INDEX']"))
+        // Never a call, a bracket or a quote: such a name is not read at all.
+        assertNull(pageValuesScript(mapOf("x" to "alert(1)", "y" to "a['b']", "z" to "a.b'c")))
+        assertEquals(1, usablePageValues(mapOf("ok" to "a.b", "bad field" to "a.b")).size)
+        assertEquals(4, usablePageValues((1..6).associate { "f$it" to "a.b$it" }).size)
+        assertNull(pageValuesScript(emptyMap()))
+        // The answer: a brand channel's id with its session, and the account's number.
+        assertEquals(
+            mapOf("data_sync_id" to "PAGE123||SESSION9", "auth_user" to "1"),
+            parsePageValues("\"data_sync_id=PAGE123||SESSION9,auth_user=1\""),
+        )
+        assertEquals(emptyMap<String, String>(), parsePageValues("null"))
+        assertEquals(emptyMap<String, String>(), parsePageValues("\"\""))
+        assertEquals(mapOf("a" to "1"), parsePageValues("\"a=1,b=<x>,=2\""))
     }
 
     @Test

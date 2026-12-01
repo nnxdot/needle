@@ -131,7 +131,7 @@ object WebSignIns {
      * The window reached the done page: its cookies of the cookie site (`name=value; …`) and the
      * account's number. Handed to the plugin; then the window's cookies and storage go.
      */
-    internal fun done(run: Running, cookies: String, authUser: String?) {
+    internal fun done(run: Running, cookies: String, authUser: String?, pageValues: Map<String, String> = emptyMap()) {
         if (running !== run || run.handedOver) return
         run.handedOver = true
         set(run.source) { it.copy(windowOpen = false) }
@@ -140,6 +140,9 @@ object WebSignIns {
         val fields = HashMap<String, String>()
         fields["cookies"] = cookies
         authUser?.let { fields["auth_user"] = it }
+        // The done page's own values (`page_values`: the channel, the account's number); a page
+        // `auth_user` wins over the link's. The core checks each and hides them in logs.
+        fields.putAll(pageValues)
         NeedleApp.instance.scope.launch(Dispatchers.Main) {
             // The number to see go up, read now (the list the row was drawn from may be older).
             val seen = withContext(Dispatchers.IO) {
@@ -298,10 +301,95 @@ internal fun signInLine(source: CatalogueSource, state: WebSignIns.State?): Stri
 internal fun authUserOf(url: String?): String? =
     runCatching { Uri.parse(url ?: return null).getQueryParameter("authuser") }.getOrNull()?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
 
+/** A link's host, lower case (java.net.URI: no Android, so the unit tests read it too). */
+internal fun hostOf(url: String?): String? =
+    runCatching { java.net.URI(url ?: return null).host }.getOrNull()?.lowercase()?.ifEmpty { null }
+
 /**
- * The sign-in window: the service's page, a title, and Close. Its settings follow Metrolist's
- * (the phone's own WebView user agent, JavaScript and web storage on, zoom, no files, no mixed
- * content); only https pages load in it.
+ * The registrable domain of a host: its last two labels ("accounts.google.com" is
+ * "google.com"), three under a two-letter country's "co", "com", "org" … ("x.co.uk"), and an
+ * address (127.0.0.1) itself.
+ */
+internal fun registrableDomain(host: String): String {
+    val h = host.lowercase().trimEnd('.')
+    if (h.all { it.isDigit() || it == '.' } || h.contains(':')) return h
+    val parts = h.split('.')
+    if (parts.size <= 2) return h
+    val second = parts[parts.size - 2]
+    val wide = parts.last().length == 2 && second in setOf("co", "com", "org", "net", "ac", "gov", "edu", "ne", "or")
+    return parts.takeLast(if (wide) 3 else 2).joinToString(".")
+}
+
+/** Whether `host` is `domain` or under it. */
+internal fun isUnder(host: String?, domain: String): Boolean {
+    val h = host?.lowercase() ?: return false
+    return h == domain || h.endsWith(".$domain")
+}
+
+/**
+ * Whether a new window (a popup, `window.open`, a `target=_blank` link) may load in the sign-in
+ * window: https, and its host under the registrable domain of the start page or of the cookie
+ * site (for YouTube Music: google.com, youtube.com). Any other new window is refused.
+ */
+internal fun trustedNewWindow(url: String?, startUrl: String, cookieSite: String): Boolean {
+    if (url == null || !url.startsWith("https://", ignoreCase = true)) return false
+    val host = hostOf(url) ?: return false
+    return listOf(startUrl, cookieSite).mapNotNull { hostOf(it) }.any { isUnder(host, registrableDomain(it)) }
+}
+
+/** Whether `url` is a page of the cookie site's own domain (e.g. www.youtube.com for music.youtube.com). */
+internal fun nextToDone(url: String?, cookieSite: String): Boolean {
+    if (url == null || !url.startsWith("https://", ignoreCase = true)) return false
+    val site = hostOf(cookieSite) ?: return false
+    return isUnder(hostOf(url), registrableDomain(site))
+}
+
+private val pageField = Regex("^[A-Za-z0-9_]{1,32}$")
+private val pagePath = Regex("^[A-Za-z_$][A-Za-z0-9_$]*(\\.[A-Za-z_$][A-Za-z0-9_$]*){0,7}$")
+private val pageValue = Regex("^[A-Za-z0-9|.:_-]{1,256}$")
+
+/** The core's `page_values` the window may read: plain field names, dotted names only, at most 4. */
+internal fun usablePageValues(values: Map<String, String>): Map<String, String> =
+    values.entries.filter { pageField.matches(it.key) && pagePath.matches(it.value) }.take(4).associate { it.key to it.value }
+
+/**
+ * The one small script that reads the done page's values: it walks `window`'s properties by the
+ * dotted names (nothing is called or evaluated), keeps a string or number of the core's
+ * characters, and answers `field=value,field=value` (neither `=` nor `,` can be in a value).
+ * Null when there is nothing to read.
+ */
+internal fun pageValuesScript(values: Map<String, String>): String? {
+    val use = usablePageValues(values)
+    if (use.isEmpty()) return null
+    // Every name was checked above: letters, digits, `_` and `$` only, so the list is plain text.
+    val list = use.entries.joinToString(",") { "['${it.key}','${it.value}']" }
+    return "(function(){var o=[];var p=[$list];for(var i=0;i<p.length;i++){var v=window;var n=p[i][1].split('.');" +
+        "for(var j=0;j<n.length&&v!==null&&v!==undefined;j++){v=v[n[j]];}" +
+        "if(typeof v==='number'){v=String(v);}" +
+        "if(typeof v==='string'&&/^[A-Za-z0-9|.:_-]{1,256}$/.test(v)){o.push(p[i][0]+'='+v);}}" +
+        "return o.join(',');})()"
+}
+
+/** The script's answer (WebView gives it as a JSON string) as the fields read; anything odd is left out. */
+internal fun parsePageValues(answer: String?): Map<String, String> {
+    val text = answer?.trim()?.removeSurrounding("\"") ?: return emptyMap()
+    if (text.isEmpty() || text == "null") return emptyMap()
+    return text.split(',').mapNotNull { part ->
+        val at = part.indexOf('=')
+        if (at <= 0) return@mapNotNull null
+        val k = part.substring(0, at)
+        val v = part.substring(at + 1)
+        if (pageField.matches(k) && pageValue.matches(v)) k to v else null
+    }.toMap()
+}
+
+/**
+ * The sign-in window: the service's page, a title, Finish sign-in (once its session cookie is
+ * there), and Close. Its settings follow Metrolist's (the phone's own WebView user agent,
+ * JavaScript and web storage on, zoom, no files, no mixed content); only https pages load in it.
+ * A new window to the service's own domains loads here, in the same window (YouTube's channel
+ * picker opens one); any other is refused. The done page counts on a page load and on a
+ * single-page change of address.
  */
 class WebSignInActivity : ComponentActivity() {
     companion object {
@@ -318,18 +406,20 @@ class WebSignInActivity : ComponentActivity() {
     private var ending = false
     /** "Finish signing in on <service>'s own page": on the done page without its session cookie. */
     private var hint: TextView? = null
+    /** "Finish sign-in": once the session cookie is there (the listener's own way out). */
+    private var finishButton: Button? = null
     private val ticker = android.os.Handler(android.os.Looper.getMainLooper())
-    /** While the window is on the done page without the cookie: look again each second (a page's script may set it after the load). */
-    private val again = object : Runnable {
+    /** When the address last changed (a load or a single-page change), and from where the window last went to the done page by itself. */
+    private var movedAt = android.os.SystemClock.uptimeMillis()
+    private var restedFrom: String? = null
+    /** The done page's values are being read (a few tries, a second apart). */
+    private var reading = false
+
+    /** Once a second while the window is open: the done page, the page next to it, the button. */
+    private val tick = object : Runnable {
         override fun run() {
-            val w = web ?: return
-            val r = signIn ?: return
-            if (r.handedOver || isFinishing) return
-            if (isDonePage(w.url, r.web.doneUrl)) {
-                if (!takeIfDone(w, w.url)) ticker.postDelayed(this, 1000)
-            } else {
-                showHint(false)
-            }
+            look()
+            if (!ending && !isFinishing && signIn?.handedOver == false) ticker.postDelayed(this, 1000)
         }
     }
 
@@ -337,23 +427,82 @@ class WebSignInActivity : ComponentActivity() {
         hint?.visibility = if (on) android.view.View.VISIBLE else android.view.View.GONE
     }
 
+    /** The service's own session cookie (`done_cookie`) is on the cookie site. Never true without a done_cookie. */
+    private fun sessionThere(r: WebSignIns.Running): Boolean =
+        r.web.doneCookie.isNotBlank() && hasCookie(CookieJar.read(r.source, r.web), r.web.doneCookie)
+
+    /** The address changed (a page load, or a single-page change). */
+    private fun moved() {
+        movedAt = android.os.SystemClock.uptimeMillis()
+        look()
+    }
+
     /**
-     * On the done page: done only when the cookie site has the core's `done_cookie` (the service's
-     * own session; "" = the address alone). Then the cookies go to the plugin; else the window
-     * stays, with its one line, and no cookie is handed over.
+     * Where the window is now: on the done page with its session, the values are read and it is
+     * handed over; on the done page without it, the line; resting 3 s next to the done page
+     * with the session (a channel's own page), the done page is loaded.
      */
-    private fun takeIfDone(view: WebView, url: String?): Boolean {
-        val r = signIn ?: return false
-        val text = CookieJar.read(r.source, r.web)
-        if (text != null && hasCookie(text, r.web.doneCookie)) {
-            ticker.removeCallbacks(again)
-            showHint(false)
-            view.stopLoading()
-            WebSignIns.done(r, text, authUserOf(url))
-            return true
+    private fun look() {
+        val w = web ?: return
+        val r = signIn ?: return
+        if (r.handedOver || isFinishing || ending) return
+        val url = w.url
+        val session = sessionThere(r)
+        finishButton?.visibility = if (session && !reading) android.view.View.VISIBLE else android.view.View.GONE
+        if (isDonePage(url, r.web.doneUrl)) {
+            val text = CookieJar.read(r.source, r.web)
+            if (text != null && hasCookie(text, r.web.doneCookie)) {
+                showHint(false)
+                readThenHand(w, 0)
+            } else {
+                showHint(r.web.doneCookie.isNotBlank())
+            }
+            return
         }
-        showHint(r.web.doneCookie.isNotBlank())
-        return false
+        showHint(false)
+        if (session && nextToDone(url, r.web.cookieSite) && url != restedFrom &&
+            android.os.SystemClock.uptimeMillis() - movedAt >= 3000
+        ) {
+            restedFrom = url
+            w.loadUrl(r.web.doneUrl)
+        }
+    }
+
+    /**
+     * On the done page: the page's values (`page_values`, set by its script), tried at once and
+     * then each second for up to 5 s; then the cookies and the values go to the plugin.
+     */
+    private fun readThenHand(w: WebView, attempt: Int) {
+        val r = signIn ?: return
+        if (r.handedOver || (reading && attempt == 0)) return
+        reading = true
+        finishButton?.visibility = android.view.View.GONE
+        val wanted = usablePageValues(r.web.pageValues)
+        val script = pageValuesScript(r.web.pageValues)
+        if (script == null) return hand(w, emptyMap())
+        w.evaluateJavascript(script) { answer ->
+            if (r.handedOver || web == null) return@evaluateJavascript
+            val got = parsePageValues(answer)
+            if (got.keys.containsAll(wanted.keys) || attempt >= 5) {
+                hand(w, got)
+            } else {
+                ticker.postDelayed({ if (web != null && isDonePage(web?.url, r.web.doneUrl)) readThenHand(w, attempt + 1) else reading = false }, 1000)
+            }
+        }
+    }
+
+    private fun hand(w: WebView, values: Map<String, String>) {
+        val r = signIn ?: return
+        val url = w.url
+        val text = CookieJar.read(r.source, r.web)
+        // Still on the done page, with its session: else nothing is handed over.
+        if (!isDonePage(url, r.web.doneUrl) || text == null || !hasCookie(text, r.web.doneCookie)) {
+            reading = false
+            return
+        }
+        ticker.removeCallbacks(tick)
+        w.stopLoading()
+        WebSignIns.done(r, text, authUserOf(url), values)
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -386,12 +535,46 @@ class WebSignInActivity : ComponentActivity() {
             builtInZoomControls = true
             displayZoomControls = false
             setGeolocationEnabled(false)
+            // New windows come to onCreateWindow (Metrolist's way), to load here or be refused.
+            setSupportMultipleWindows(true)
+            javaScriptCanOpenWindowsAutomatically = true
         }
         if (!CookieJar.profiles) CookieManager.getInstance().setAcceptThirdPartyCookies(w, true)
         w.webViewClient = Client(r)
         w.webChromeClient = object : WebChromeClient() {
             // Kept out of the system log: the pages' own lines are not Needle's to keep.
             override fun onConsoleMessage(consoleMessage: android.webkit.ConsoleMessage) = true
+
+            /**
+             * A new window: a stand-in window takes its first address; one of the service's own
+             * domains loads in this window, any other is dropped. The stand-in is never shown.
+             */
+            override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message): Boolean {
+                val stand = runCatching { WebView(this@WebSignInActivity) }.getOrNull() ?: return false
+                if (CookieJar.profiles) runCatching { WebViewCompat.setProfile(stand, CookieJar.profileName(r.source)) }
+                var taken = false
+                fun take(url: String?) {
+                    if (taken || url == null || url == "about:blank") return
+                    taken = true
+                    if (trustedNewWindow(url, r.web.startUrl, r.web.cookieSite)) w.loadUrl(url)
+                    ticker.post { runCatching { stand.stopLoading(); stand.destroy() } }
+                }
+                stand.webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {
+                        take(request.url.toString())
+                        return true
+                    }
+
+                    override fun onPageStarted(v: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                        take(url)
+                        v.stopLoading()
+                    }
+                }
+                val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false.also { stand.destroy() }
+                transport.webView = stand
+                resultMsg.sendToTarget()
+                return true
+            }
         }
 
         val dark = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
@@ -406,6 +589,16 @@ class WebSignInActivity : ComponentActivity() {
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
+        // The listener's own way out once the service's session is there (Metrolist's "Complete
+        // sign-in"): the done page, which finishes at once when it is already there.
+        val finishNow = Button(this).apply {
+            text = "Finish sign-in"
+            visibility = android.view.View.GONE
+            setOnClickListener {
+                if (isDonePage(w.url, r.web.doneUrl)) look() else w.loadUrl(r.web.doneUrl)
+            }
+        }
+        finishButton = finishNow
         val close = Button(this).apply {
             text = "Close"
             setOnClickListener { finish() }
@@ -415,6 +608,7 @@ class WebSignInActivity : ComponentActivity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), dp(4), dp(8), dp(4))
             addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(finishNow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(close, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         // Shown only on the done page while the service's own session is not there yet (its
@@ -447,6 +641,7 @@ class WebSignInActivity : ComponentActivity() {
         })
         WebSignIns.windowShown(r)
         w.loadUrl(r.web.startUrl)
+        ticker.postDelayed(tick, 1000)
     }
 
     private inner class Client(private val r: WebSignIns.Running) : WebViewClient() {
@@ -461,16 +656,17 @@ class WebSignInActivity : ComponentActivity() {
             return !https(url) && url != "about:blank"
         }
 
+        // A single-page change of address (history.pushState) counts as much as a load.
+        override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+            if (r.handedOver || isFinishing) return
+            // Next on the main thread, once the window's own address has the change.
+            ticker.post { moved() }
+        }
+
         override fun onPageFinished(view: WebView, url: String?) {
             if (r.handedOver || isFinishing) return
-            ticker.removeCallbacks(again)
-            if (isDonePage(url, r.web.doneUrl)) {
-                if (takeIfDone(view, url)) return
-                // Its session cookie may come a moment later (set by the page's script).
-                if (r.web.doneCookie.isNotBlank()) ticker.postDelayed(again, 1000)
-            } else {
-                showHint(false)
-            }
+            moved()
+            if (r.handedOver) return
             // Google's refusal of embedded windows.
             if (url?.contains("/signin/rejected") == true || url?.contains("disallowed_useragent") == true) {
                 WebSignIns.refused(r)
@@ -491,7 +687,7 @@ class WebSignInActivity : ComponentActivity() {
 
     override fun onDestroy() {
         val r = signIn
-        ticker.removeCallbacks(again)
+        ticker.removeCallbacksAndMessages(null)
         if (current?.get() === this) current = null
         web?.let { w ->
             (w.parent as? ViewGroup)?.removeView(w)
