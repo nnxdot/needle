@@ -10,14 +10,21 @@
 //!   does; without it, its title and count stand in, and a playlist only moved around on the
 //!   service is read again at its next other change.
 //! - `playlist(id, page)`: its rows, each with `set_video_id` (the entry's own id: a song can be
-//!   in a playlist twice), and `playlist.can` as above.
+//!   in a playlist twice), and `playlist.can` as above. The rows are one list, `songs`, in the
+//!   playlist's order, with songs and music videos (a video is a map with its video `type`, as
+//!   in other lists: "omv", "uvc", "ugc", "video", "music_video"). A video is a video item in
+//!   Needle's playlist (kept for playlists, never a library row) and plays as one. A plugin
+//!   that gives videos in a list of their own (`videos`) gives each its `index`: its place in
+//!   the whole playlist, from 0. Without it they go at the end, and Needle never reorders that
+//!   playlist (the order is not known).
 //! - `create_playlist(title, ids)` → `#{ id }` (or the id as text): a new playlist with these
 //!   songs (service ids), in one request.
 //! - `edit_playlist(id, actions)` → `#{ added: [#{ id, set_video_id }] }`: one request for all
 //!   of a change. The actions, in this order: `#{ action: "rename", title }`, `#{ action:
-//!   "remove", id, set_video_id }`, `#{ action: "move", set_video_id, before }` (`before`: the
-//!   `set_video_id` of the entry it goes before, "" for the end), `#{ action: "add", id }` (at
-//!   the end, in order).
+//!   "remove", id, set_video_id, video }`, `#{ action: "move", set_video_id, before }`
+//!   (`before`: the `set_video_id` of the entry it goes before, "" for the end), `#{ action:
+//!   "add", id, video }` (at the end, in order). `id` is the service's own id; `video` is true
+//!   for a music video.
 //! - `delete_playlist(id)`.
 //!
 //! A refusal is an answer `#{ error: "a sentence" }`: the change is not sent again, and the
@@ -176,6 +183,8 @@ impl Server for PluginPlaylists {
         let mut songs = vec![];
         let mut unread = vec![];
         let mut entries = vec![];
+        // The rows of `songs` in order, and videos given apart with their place (or none).
+        let (mut listed, mut placed, mut tail) = (vec![], vec![], vec![]);
         for page in 0..MOST_PAGES {
             let value = self.ask("playlist", vec![id.into(), page.into()])?;
             if page == 0 {
@@ -189,20 +198,33 @@ impl Server for PluginPlaylists {
                     rights = Some(rights_of(about));
                 }
             }
-            for row in value["songs"].as_array().into_iter().flatten() {
-                let Some(song_id) = row["id"].as_str().filter(|id| !id.is_empty()) else {
-                    continue;
-                };
-                let entry = row["set_video_id"].as_str().unwrap_or_default().to_string();
-                let at = entries.len();
-                entries.push((song_id.to_string(), entry));
-                match crate::catalogue::source_song_of(&source, row) {
-                    Some(song) => songs.push(song),
-                    None => unread.push((at, song_id.to_string())),
+            listed.extend(value["songs"].as_array().into_iter().flatten().cloned());
+            for video in value["videos"].as_array().into_iter().flatten() {
+                match video["index"].as_u64() {
+                    Some(at) => placed.push((at as usize, video.clone())),
+                    None => tail.push(video.clone()),
                 }
             }
             if value["more"].as_bool() != Some(true) {
                 break;
+            }
+        }
+        let guessed = !tail.is_empty();
+        for row in in_order(listed, placed, tail) {
+            let Some(own) = row["id"].as_str().filter(|id| !id.is_empty()) else {
+                continue;
+            };
+            let key = if crate::catalogue::is_video_row(&row) {
+                format!("{}{own}", crate::video::PREFIX)
+            } else {
+                own.to_string()
+            };
+            let entry = row["set_video_id"].as_str().unwrap_or_default().to_string();
+            let at = entries.len();
+            entries.push((key.clone(), entry));
+            match crate::catalogue::source_song_of(&source, &row) {
+                Some(song) => songs.push(song),
+                None => unread.push((at, key)),
             }
         }
         let (listed_rights, changed) = self
@@ -212,7 +234,11 @@ impl Server for PluginPlaylists {
             .get(id)
             .cloned()
             .unwrap_or_default();
-        let rights = rights.unwrap_or(listed_rights);
+        let mut rights = rights.unwrap_or(listed_rights);
+        // Videos with no place: the order is not known, so Needle never moves anything there.
+        if guessed {
+            rights.reorder = false;
+        }
         self.entries
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -275,6 +301,43 @@ impl Server for PluginPlaylists {
     }
 }
 
+/// A playlist's rows in its order: the rows of `songs`, with the videos given apart put at their
+/// places (`index`), and the ones with no place at the end. A video given in both is there once.
+fn in_order(listed: Vec<Value>, mut placed: Vec<(usize, Value)>, tail: Vec<Value>) -> Vec<Value> {
+    let same = |a: &Value, b: &Value| {
+        let entry = a["set_video_id"].as_str().filter(|e| !e.is_empty());
+        match entry {
+            Some(entry) => b["set_video_id"].as_str() == Some(entry),
+            None => a["id"] == b["id"],
+        }
+    };
+    placed.retain(|(_, v)| !listed.iter().any(|row| same(row, v)));
+    placed.sort_by_key(|(at, _)| *at);
+    let mut placed = placed.into_iter().peekable();
+    let mut out = Vec::with_capacity(listed.len());
+    for row in listed {
+        while placed.peek().is_some_and(|(at, _)| *at <= out.len()) {
+            out.extend(placed.next().map(|(_, v)| v));
+        }
+        out.push(row);
+    }
+    out.extend(placed.map(|(_, v)| v));
+    for video in tail {
+        if !out.iter().any(|row| same(row, &video)) {
+            out.push(video);
+        }
+    }
+    out
+}
+
+/// What the plugin is told of an entry: the service's own id, and whether it is a music video.
+fn own_id(id: &str) -> (&str, bool) {
+    match id.strip_prefix(crate::video::PREFIX) {
+        Some(own) => (own, true),
+        None => (id, false),
+    }
+}
+
 /// What one save sends: the first call's actions, and where the added songs go when they do not
 /// all go at the end.
 #[derive(Debug, Default)]
@@ -316,7 +379,10 @@ fn plan(entries: &[(String, String)], name: Option<&str>, songs: &[String]) -> P
     }
     for (i, (song, entry)) in entries.iter().enumerate() {
         if !used[i] {
-            first.push(json!({ "action": "remove", "id": song, "set_video_id": entry }));
+            let (id, video) = own_id(song);
+            first.push(
+                json!({ "action": "remove", "id": id, "set_video_id": entry, "video": video }),
+            );
         }
     }
     // The old entries that stay, in the wanted order, moved into it.
@@ -335,7 +401,8 @@ fn plan(entries: &[(String, String)], name: Option<&str>, songs: &[String]) -> P
         .collect();
     first.extend(moves(&now, &wanted));
     for song in &added {
-        first.push(json!({ "action": "add", "id": song }));
+        let (id, video) = own_id(song);
+        first.push(json!({ "action": "add", "id": id, "video": video }));
     }
     // Added songs all at the end: nothing more to do.
     let at_end = places
@@ -541,7 +608,7 @@ mod tests {
         let one = plan(&now, None, &ids(&["a", "b", "c"]));
         assert_eq!(
             one.first,
-            vec![json!({ "action": "remove", "id": "b", "set_video_id": "e4" })]
+            vec![json!({ "action": "remove", "id": "b", "set_video_id": "e4", "video": false })]
         );
     }
 
@@ -567,5 +634,49 @@ mod tests {
         let liked = rights_of(&json!({ "can": ["add", "Remove"] }));
         assert!(liked.add && liked.remove && !liked.rename && !liked.delete && !liked.reorder);
         assert_eq!(rights_of(&json!({})), PlaylistRights::default());
+    }
+
+    #[test]
+    fn videos_given_apart_go_to_their_places() {
+        let row = |id: &str| json!({ "id": id, "set_video_id": format!("e-{id}") });
+        let video = |id: &str, at: Option<usize>| {
+            let mut v = json!({ "id": id, "type": "omv", "set_video_id": format!("e-{id}") });
+            if let Some(at) = at {
+                v["index"] = json!(at);
+            }
+            v
+        };
+        let ids = |rows: Vec<Value>| -> Vec<String> {
+            rows.iter()
+                .map(|r| r["id"].as_str().unwrap().to_string())
+                .collect()
+        };
+        // Places: the video at 0 and at 2 among songs a, b.
+        let out = in_order(
+            vec![row("a"), row("b")],
+            vec![(2, video("v2", Some(2))), (0, video("v0", Some(0)))],
+            vec![],
+        );
+        assert_eq!(ids(out), ["v0", "a", "v2", "b"]);
+        // One given in both lists is there once; one with no place goes at the end.
+        let out = in_order(
+            vec![row("a"), video("v1", None)],
+            vec![(1, video("v1", Some(1)))],
+            vec![video("v9", None)],
+        );
+        assert_eq!(ids(out), ["a", "v1", "v9"]);
+    }
+
+    #[test]
+    fn a_video_entry_is_sent_with_its_own_id() {
+        let now = entries(&[("a", "e1"), ("video:mv1", "e2")]);
+        let plan = plan(&now, None, &ids(&["a", "video:mv7"]));
+        assert_eq!(
+            plan.first,
+            vec![
+                json!({ "action": "remove", "id": "mv1", "set_video_id": "e2", "video": true }),
+                json!({ "action": "add", "id": "mv7", "video": true }),
+            ]
+        );
     }
 }

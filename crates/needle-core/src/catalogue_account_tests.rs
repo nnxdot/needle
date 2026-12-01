@@ -107,9 +107,15 @@ fn serve_account(
         }
         let body: Value = serde_json::from_str(&hit.body).unwrap_or_default();
         let mut s = service.lock().unwrap();
+        // An id that starts with "mv" is a music video on the pretend service.
         let row = |id: &str, entry: &str, liked: bool| {
-            json!({ "id": id, "title": format!("Song {id}"), "artist": "Band",
-                    "set_video_id": entry, "liked": liked })
+            let mut row = json!({ "id": id, "title": format!("Song {id}"), "artist": "Band",
+                    "set_video_id": entry, "liked": liked });
+            if id.starts_with("mv") {
+                row["type"] = json!("omv");
+                row["thumbnail"] = json!(format!("https://pictures.example/{id}.jpg"));
+            }
+            row
         };
         match route.as_str() {
             "/library" if signed => Reply::json(json!({
@@ -530,4 +536,121 @@ fn the_accounts_likes_and_playlists_go_to_the_service_one_request_each() {
         assert!(!log.contains(secret), "{secret} in the log");
         assert!(!crate::plugin_calls::facts_text().contains(secret));
     }
+}
+
+/// A playlist of the account with music videos among its songs: one list in its order in Needle,
+/// a video there as a video item (never a library song), and a video moved, added and taken out
+/// as a song is, each with its own entry id.
+#[test]
+fn an_account_playlist_holds_its_videos_in_order() {
+    const VIDEOS: &str = "account-video-test";
+    let service = Arc::new(Mutex::new(Service {
+        playlists: vec![(
+            "PL2".into(),
+            "Mixed".into(),
+            vec!["rename", "delete", "add", "remove", "reorder"],
+            vec![
+                ("s1".into(), "e1".into()),
+                ("mv1".into(), "e2".into()),
+                ("s2".into(), "e3".into()),
+            ],
+        )],
+        next: 100,
+        ..Default::default()
+    }));
+    let (session, down) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (base, hits) = serve_account(service.clone(), session, down);
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path()).unwrap();
+    let toml = TOML.replace(ID, VIDEOS);
+    install_plugin(&library, VIDEOS, &toml, "main.js", JS);
+    library
+        .set_json(&format!("plugin:{VIDEOS}"), &json!({ "base": base }))
+        .unwrap();
+    let (host, _) = start(&library);
+    wait(|| {
+        host.plugins()
+            .iter()
+            .any(|p| p.manifest.id == VIDEOS)
+            .then_some(())
+    });
+    host.send(PluginEvent::Enable(VIDEOS.into(), true));
+    wait(|| {
+        web_sign_in::account(VIDEOS)
+            .web_sign_in
+            .is_some()
+            .then_some(())
+    });
+    host.send(PluginEvent::SourceSignIn {
+        plugin: VIDEOS.into(),
+        fields: [(web_sign_in::COOKIES.to_string(), COOKIES.to_string())].into(),
+    });
+    let needle = crate::server_playlists::playlist_id(VIDEOS, "PL2");
+    let mixed = || {
+        library
+            .playlists()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == needle && !p.edited_here())
+    };
+    let list = wait(mixed);
+    // One list in the service's order; the video is a video item, not a library song.
+    let items = library.tracks_by_ids(&list.track_ids).unwrap();
+    let kinds: Vec<bool> = items.iter().map(crate::video::is_video).collect();
+    assert_eq!(kinds, [false, true, false]);
+    let video = &items[1];
+    assert_eq!(crate::video::video_of(video).unwrap().1, "mv1");
+    assert!(
+        library.track(&video.id).unwrap().is_none(),
+        "never a library song"
+    );
+    assert_eq!(
+        video.catalogue.as_ref().unwrap().picture,
+        "https://pictures.example/mv1.jpg"
+    );
+    let save = |playlist: &crate::model::Playlist| {
+        library.save_playlist(playlist).unwrap();
+        host.send(PluginEvent::SourcePlaylists {
+            plugin: VIDEOS.into(),
+            only_edited: true,
+        });
+    };
+    // The first song out, the video to the end: one request.
+    let mut changed = list.clone();
+    changed.track_ids = vec![list.track_ids[2].clone(), list.track_ids[1].clone()];
+    save(&changed);
+    wait(|| (songs_of(&service, "PL2") == ["s2", "mv1"]).then_some(()));
+    assert_eq!(writes(&hits, "/edit"), 1);
+    // A new video added (kept for playlists first, as an app does): one request.
+    let new = catalogue::video_track(&catalogue::CatalogueVideo {
+        source: catalogue::known_source(VIDEOS).unwrap(),
+        id: "mv2".into(),
+        title: "Girls (Official Video)".into(),
+        duration: 200.,
+        ..Default::default()
+    });
+    library.keep_playlist_video(&new).unwrap();
+    let mut changed = wait(mixed);
+    changed.track_ids.push(new.id.clone());
+    save(&changed);
+    wait(|| (songs_of(&service, "PL2") == ["s2", "mv1", "mv2"]).then_some(()));
+    assert_eq!(writes(&hits, "/edit"), 2);
+    let sent: Value = {
+        let all = hits.lock().unwrap();
+        let edit = all.iter().rev().find(|h| h.path == "/edit").unwrap();
+        serde_json::from_str(&edit.body).unwrap()
+    };
+    assert_eq!(
+        sent["actions"],
+        json!([{ "action": "add", "id": "mv2", "video": true }])
+    );
+    // A video taken out by its own entry id.
+    let mut changed = wait(|| mixed().filter(|p| p.track_ids.len() == 3));
+    changed.track_ids.remove(1);
+    save(&changed);
+    wait(|| (songs_of(&service, "PL2") == ["s2", "mv2"]).then_some(()));
+    assert_eq!(writes(&hits, "/edit"), 3);
 }

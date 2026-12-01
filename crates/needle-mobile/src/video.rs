@@ -68,6 +68,9 @@ impl From<core::CatalogueVideo> for CatalogueVideo {
 }
 
 impl CatalogueVideo {
+    pub(crate) fn core(&self) -> core::CatalogueVideo {
+        self.to_core()
+    }
     fn to_core(&self) -> core::CatalogueVideo {
         core::CatalogueVideo {
             source: self.source.to_core_source(),

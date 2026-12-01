@@ -483,6 +483,19 @@ impl Needle {
             ));
         }
         let count = songs.len() as u32;
+        // A music video playing or queued (no library row): kept for playlists first.
+        let state = self.player.state();
+        for id in &songs {
+            if self.library.track(id)?.is_none()
+                && let Some(item) = state
+                    .current
+                    .iter()
+                    .chain(state.queue.iter())
+                    .find(|i| i.track.id == *id && needle_core::video::is_video(&i.track))
+            {
+                self.library.keep_playlist_video(&item.track)?;
+            }
+        }
         playlist.track_ids.extend(songs);
         playlist.updated_at = chrono::Utc::now().timestamp();
         let saved = self.library.save_playlist_saved(&playlist)?;
