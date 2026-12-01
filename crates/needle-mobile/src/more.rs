@@ -207,6 +207,19 @@ impl Needle {
     }
 }
 
+/// What adding a folder to a playlist did (`add_folder_to_playlist`).
+#[derive(Clone, uniffi::Record)]
+pub struct FolderAdded {
+    /// Songs put at the playlist's end.
+    pub added: u32,
+    /// Songs of the folder in the playlist already (left where they are).
+    pub already: u32,
+    /// Songs of the folder whose files are missing (left out).
+    pub missing: u32,
+    /// Where the playlist was saved, as the other playlist calls say it.
+    pub saved: PlaylistSaved,
+}
+
 #[uniffi::export]
 impl Needle {
     // ---------- Favorites and ratings
@@ -299,6 +312,42 @@ impl Needle {
                 artwork: f.artwork,
             })
             .collect())
+    }
+
+    /// Adds every song of a folder and its own folders (`path`, as the Folders page gives it) to
+    /// a playlist's end, in ONE change: one save, one sync to a music server. The order: folder
+    /// by folder in path order; inside an album folder (every song numbered) by disc and track,
+    /// else by file name. Songs in the playlist already and songs whose files are missing are left
+    /// out and counted. Refused with a plain line: a smart playlist ("A smart playlist picks its
+    /// own songs"), and a playlist on a service or a music server (it holds only its own songs).
+    /// A big folder takes a moment: call it off the main thread.
+    pub fn add_folder_to_playlist(&self, id: String, path: String) -> Result<FolderAdded> {
+        let done = needle_core::folder_playlist::add_folder_to_playlist(&self.library, &id, &path)?;
+        Ok(FolderAdded {
+            added: done.added as u32,
+            already: done.already as u32,
+            missing: done.missing as u32,
+            saved: PlaylistSaved::new(done.saved, done.added as u32),
+        })
+    }
+
+    /// A new playlist from a folder and its own folders; `name` "" gives the folder's own name.
+    /// `follow` false: a playlist of its songs now (in the order of `add_folder_to_playlist`).
+    /// `follow` true: a smart playlist with the folder's rule (`path starts with "<path>/"`), so
+    /// songs that come into the folder later join by themselves. Its id. A big folder takes a
+    /// moment: call it off the main thread.
+    pub fn new_playlist_from_folder(
+        &self,
+        path: String,
+        name: String,
+        follow: bool,
+    ) -> Result<String> {
+        Ok(needle_core::folder_playlist::new_playlist_from_folder(
+            &self.library,
+            &path,
+            &name,
+            follow,
+        )?)
     }
 
     /// Every song in a folder and its own folders, by path.

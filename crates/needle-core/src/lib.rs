@@ -20,6 +20,7 @@ pub mod effects;
 mod exclusive;
 pub mod ffmpeg;
 pub mod find;
+pub mod folder_playlist;
 pub mod formats;
 pub mod genre_art;
 pub mod grouping;
