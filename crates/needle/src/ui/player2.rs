@@ -620,7 +620,7 @@ impl AppView {
                         .playback
                         .current
                         .as_ref()
-                        .is_some_and(|i| i.track.rating >= 4);
+                        .is_some_and(|i| self.hearted(&i.track, i.track.rating));
                     Entry::item(
                         if favorite { "heart-fill" } else { "heart" },
                         if favorite {

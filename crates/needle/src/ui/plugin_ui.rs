@@ -248,7 +248,8 @@ impl AppView {
                             }))),
                     )
                     .child(
-                        div().flex().gap_2().children(plugin.manifest.permissions.iter().map(|permission| {
+                        // Its permissions, its web sign-in's site among them.
+                        div().flex().flex_wrap().gap_2().children(plugin.manifest.permission_texts().into_iter().map(|permission| {
                             div()
                                 .px(px(8.))
                                 .py(px(2.))
@@ -257,7 +258,7 @@ impl AppView {
                                 .border_color(p.line)
                                 .text_size(px(11.5))
                                 .text_color(p.ink_2)
-                                .child(permission.describe())
+                                .child(permission)
                         })).when(plugin.lyrics, |el| {
                             el.child(
                                 div()
@@ -277,6 +278,7 @@ impl AppView {
                     .when(enabled && !plugin.effects.is_empty(), |el| el.child(faint(format!("Adds to Sound › Effects: {}.", plugin.effects.join(", ")), cx).w_full()))
                     .when_some(plugin.error.clone(), |el, error| el.child(meta(error, cx).w_full().text_color(p.danger)))
                     .children(self.source_block(&plugin, cx))
+                    .children(self.account_part(&plugin, cx))
                     .when_some(plugin.update.clone(), |el, version| {
                         let (take, keep) = (plugin.manifest.id.clone(), plugin.manifest.id.clone());
                         el.child(

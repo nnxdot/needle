@@ -84,6 +84,7 @@ mod updates;
 mod video_engine;
 mod video_ui;
 mod visualizer;
+mod web_sign_in;
 mod welcome;
 mod whats_new;
 mod widgets;
@@ -578,6 +579,9 @@ enum Event {
     /// A song's shape for the waveform seek bar: its id, 120 heights (0 to 1), and how much of
     /// the song it covers (0 to 1; less while a stream downloads).
     Waveform(String, Vec<f32>, f32),
+    /// A like sent to a source's account came back: the song, and the plain line when it was
+    /// not taken (the heart goes back).
+    Liked(String, Option<String>),
     /// A song's lyrics translated, one line for each line: its id and the lines.
     Translated(String, Vec<String>),
     Numbers(Box<needle_core::numbers::LibraryNumbers>),
@@ -667,6 +671,8 @@ pub struct AppView {
     browse_switched: (usize, Option<Instant>),
     /// The playing song's shape, for the waveform seek bar: its id and heights.
     waveform: Option<(String, Vec<f32>)>,
+    /// The web sign-ins of catalogue plugins (`web_sign_in`).
+    web_sign_ins: web_sign_in::WebSignIns,
     /// The seek bar's loading wave and rising bars (DESIGN part 22), and this frame's of them
     /// (the bar at the foot and the wave over it draw the same).
     shape_motion: shape_wave::ShapeMotion,
@@ -766,6 +772,8 @@ pub struct AppView {
     menu_serial: usize,
     /// The song whose heart was just filled, and a counter that replays the pop.
     heart_pop: Option<(String, usize)>,
+    /// Likes on their way to a source's account: the song and what the heart shows meanwhile.
+    likes_waiting: std::collections::HashMap<String, bool>,
     settings_tab: usize,
     /// Settings cards opened with their arrow (by id).
     settings_open: std::collections::HashSet<&'static str>,
@@ -1539,6 +1547,7 @@ impl AppView {
             browse_decades: search_page::saved_browse_decades(&library),
             browse_switched: (0, None),
             waveform: None,
+            web_sign_ins: Default::default(),
             shape_motion: Default::default(),
             shape_frame: Default::default(),
             foot_bar: Default::default(),
@@ -1601,6 +1610,7 @@ impl AppView {
             column_serial: 0,
             menu_serial: 0,
             heart_pop: None,
+            likes_waiting: Default::default(),
             settings_tab: 0,
             settings_open: Default::default(),
             speaker_timing: Default::default(),
@@ -2005,6 +2015,7 @@ impl AppView {
             || playback.current.as_ref().map(|i| &i.track.id)
                 != self.playback.current.as_ref().map(|i| &i.track.id);
         self.playback = playback;
+        self.poll_web_sign_in(cx);
         #[cfg(debug_assertions)]
         if bench::fake_sound_loading(self) {
             events = true;
@@ -2217,6 +2228,12 @@ impl AppView {
                 Event::HomeYear(year) => self.home_year = year,
                 Event::Found(generation, tab, found) => self.found(generation, tab, found),
                 Event::SearchHome(recent, browse) => self.search_home(recent, browse),
+                Event::Liked(id, refused) => {
+                    self.likes_waiting.remove(&id);
+                    if let Some(line) = refused {
+                        self.fail(line);
+                    }
+                }
                 Event::Waveform(id, heights, until) => {
                     self.shape_motion.shape(&id, until);
                     self.waveform = Some((id, heights));
@@ -3384,6 +3401,14 @@ impl AppView {
                 playlist.name
             ));
             return;
+        }
+        // A music video (a source's video tile, the playing video): kept for playlists first
+        // (never a library row), so the playlist can hold it.
+        for track in tracks.iter().filter(|t| needle_core::video::is_video(t)) {
+            if let Err(error) = self.library.keep_playlist_video(track) {
+                self.fail(format!("{error:#}"));
+                return;
+            }
         }
         // As shown when the change was made: only the change is saved (see
         // `Library::save_playlist_changes`).

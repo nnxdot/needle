@@ -21,7 +21,32 @@ type Done =
 /// A music server's playlist this person may only read (another person's public playlist, or
 /// a server's smart playlist): it is not renamed, deleted, or changed in Needle.
 pub(super) fn read_only(playlist: &Playlist) -> bool {
-    playlist.server.as_ref().is_some_and(|s| s.read_only)
+    let Some(server) = playlist.server.as_ref() else {
+        return false;
+    };
+    // A service that says what it allows (a source's account playlists): nothing at all.
+    match server.rights {
+        Some(r) => !(r.add || r.rename || r.remove || r.reorder || r.delete),
+        None => server.read_only,
+    }
+}
+
+/// What a service that says what it allows (a source's account playlists: `rights`) does
+/// not allow for this playlist: its plain line.
+fn not_allowed(playlist: &Playlist, change: needle_core::catalogue::Change) -> Option<String> {
+    use needle_core::catalogue::Change;
+    let server = playlist.server.as_ref()?;
+    let r = server.rights?;
+    let allowed = match change {
+        Change::RenamePlaylist => r.rename,
+        Change::DeletePlaylist => r.delete,
+        Change::ReorderPlaylist => r.reorder,
+        Change::RemoveFromPlaylist => r.remove,
+        _ => true,
+    };
+    let name = needle_core::catalogue::source_name(&server.plugin)
+        .unwrap_or_else(|| server.plugin.clone());
+    (!allowed).then(|| format!("{name} does not allow this for “{}”.", playlist.name))
 }
 
 /// What the service a playlist lives on refuses for it (Apple Music: renaming, reordering,
@@ -30,6 +55,9 @@ pub(super) fn refuses(
     playlist: &Playlist,
     change: needle_core::catalogue::Change,
 ) -> Option<String> {
+    if let Some(line) = not_allowed(playlist, change) {
+        return Some(line);
+    }
     let plugin = &playlist.server.as_ref()?.plugin;
     needle_core::catalogue::built_in(plugin)?.refuses(change)
 }
@@ -51,7 +79,8 @@ pub(super) fn locked(playlist: &Playlist) -> bool {
 
 /// A playlist songs can be added to: one of picked songs, not read-only on its server.
 pub(super) fn takes_songs(playlist: &Playlist) -> bool {
-    playlist.query.is_none() && !read_only(playlist)
+    let rights = playlist.server.as_ref().and_then(|s| s.rights);
+    playlist.query.is_none() && !read_only(playlist) && rights.is_none_or(|r| r.add)
 }
 
 /// The save's note for the person, as a sentence ("“Mix” is read-only on the server; your

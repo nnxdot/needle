@@ -51,7 +51,37 @@ pub struct PlaylistEditor {
     count: Option<Result<usize, String>>,
     preview: Vec<Track>,
     generation: u64,
+    /// A new playlist of picked songs: where it is made, 0 in Needle, else on the source
+    /// `homes[place - 1]` (a signed-in source that keeps the account's playlists).
+    place: usize,
     _subscriptions: Vec<Subscription>,
+}
+
+/// A label kept for the app's whole run (a capsule's labels are `&'static str`): each text
+/// once, so drawing it again keeps nothing more.
+fn intern(text: &str) -> &'static str {
+    static KEPT: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(found) = kept.iter().find(|k| **k == text) {
+        return found;
+    }
+    let leaked: &'static str = Box::leak(text.to_string().into_boxed_str());
+    kept.push(leaked);
+    leaked
+}
+
+/// The signed-in sources a new playlist can be made on: (id, name).
+pub(super) fn playlist_homes(host: &needle_core::plugins::PluginHost) -> Vec<(String, String)> {
+    host.plugins()
+        .into_iter()
+        .filter(|p| p.enabled && p.catalogue.is_some())
+        .filter(|p| {
+            needle_core::web_sign_in::account(&p.manifest.id)
+                .can()
+                .playlists
+        })
+        .map(|p| (p.manifest.id, p.manifest.name))
+        .collect()
 }
 
 impl PlaylistEditor {
@@ -215,6 +245,7 @@ impl AppView {
             count: None,
             preview: vec![],
             generation: 0,
+            place: 0,
             _subscriptions: subscriptions,
         });
         self.editor_changed(cx);
@@ -432,6 +463,57 @@ impl AppView {
             }
         }
         let new = editor.editing.is_none();
+        // On a source's account: made there (one request), then the sync brings it in.
+        let homes = playlist_homes(&self.plugins);
+        if new
+            && !editor.smart
+            && let Some((source, source_name)) = editor
+                .place
+                .checked_sub(1)
+                .and_then(|i| homes.get(i))
+                .cloned()
+        {
+            let mut ids = vec![];
+            for song in &editor.track_ids {
+                let own = self
+                    .library
+                    .track(song)
+                    .ok()
+                    .flatten()
+                    .and_then(|t| t.source().map(|(from, id)| (from.to_string(), id)))
+                    .or_else(|| {
+                        needle_core::catalogue::parse_catalogue_id(song)
+                            .map(|(from, id)| (from.to_string(), id.to_string()))
+                    })
+                    .filter(|(from, _)| *from == source)
+                    .map(|(_, id)| id);
+                match own {
+                    Some(id) => ids.push(id),
+                    None => {
+                        return self.fail(needle_core::catalogue::only_its_own(
+                            &playlist.name,
+                            &source,
+                        ));
+                    }
+                }
+            }
+            let (host, sender, name) = (
+                self.plugins.clone(),
+                self.sender.clone(),
+                playlist.name.clone(),
+            );
+            self.editor = None;
+            std::thread::spawn(move || {
+                let _ = sender.send(super::Event::Notice(
+                    match needle_core::plugin_playlists::create(&host, &source, &name, &ids) {
+                        Ok(_) => format!("Made “{name}” on {source_name}."),
+                        Err(e) => format!("{e:#}."),
+                    },
+                ));
+            });
+            cx.notify();
+            return;
+        }
         // A server playlist saved after it left Needle comes back under an id of its own.
         // Only what the editor changed is saved onto the playlist as it is now: a sync may have
         // changed it while the editor was open.
@@ -601,6 +683,33 @@ impl AppView {
                     ))
                     .child(text_field(&editor.name, 38., window, cx))
                     .child(text_field(&editor.description, 34., window, cx))
+                    // Where a new playlist of picked songs lives: in Needle, or on a signed-in
+                    // source's account.
+                    .when(new && !editor.smart, |el| {
+                        let homes = playlist_homes(&self.plugins);
+                        if homes.is_empty() {
+                            return el;
+                        }
+                        let labels: Vec<String> = std::iter::once("In Needle".to_string())
+                            .chain(homes.iter().map(|(_, name)| format!("On {name}")))
+                            .collect();
+                        let labels: Vec<&'static str> = labels.iter().map(|l| intern(l)).collect();
+                        let weak = cx.entity().downgrade();
+                        el.child(div().flex().child(self.choice_capsule(
+                            "editor-place",
+                            &labels,
+                            editor.place.min(homes.len()),
+                            cx,
+                            move |index, _, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    if let Some(editor) = this.editor.as_mut() {
+                                        editor.place = index;
+                                    }
+                                    cx.notify();
+                                });
+                            },
+                        )))
+                    })
                     .when(new, |el| {
                         let weak = cx.entity().downgrade();
                         el.child(div().flex().child(self.choice_capsule(

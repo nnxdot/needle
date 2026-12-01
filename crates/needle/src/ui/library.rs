@@ -292,7 +292,8 @@ impl AppView {
         } else {
             format!("{} {noun}", thousands(shown))
         };
-        if noun == "tracks" && count > 0 && count <= self.tracks.len() {
+        // No "0 min" when the source gave no lengths.
+        if noun == "tracks" && count > 0 && count <= self.tracks.len() && duration >= 0.5 {
             summary.push_str(&format!(" · {}", human_duration(duration)));
         }
         if matches!(self.page, Page::Artist(_)) {
@@ -1702,8 +1703,9 @@ impl AppView {
             .current
             .as_ref()
             .is_some_and(|i| i.track.id == track.id);
-        let favorite = track.rating >= 4;
+        let favorite = self.hearted(track, track.rating);
         let id = track.id.clone();
+        let hearted_track = track.clone();
         // A song from a music server, marked with a small server icon (Settings › Appearance).
         let streamed = track.is_streamed() && self.settings.server_mark;
         // The artist line, where a server song's icon goes; an album's own songs may not have it.
@@ -1781,7 +1783,18 @@ impl AppView {
                     }),
             )
             .when(!album_view, |el| {
-                el.child(if compact {
+                el.child(if needle_core::video::is_video(track) {
+                    // A music video in a playlist: its wide picture.
+                    super::catalogue_ui::video_row_cover(
+                        track,
+                        if compact {
+                            26.
+                        } else {
+                            super::lists::ROW_COVER
+                        },
+                        cx,
+                    )
+                } else if compact {
                     super::widgets::artwork_rounded(Some(track), 26., 6., cx)
                 } else {
                     super::widgets::artwork_rounded(Some(track), super::lists::ROW_COVER, 8., cx)
@@ -1895,7 +1908,7 @@ impl AppView {
                     ))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.set_rating(std::slice::from_ref(&id), if favorite { 0 } else { 5 });
+                        this.press_heart(&hearted_track, hearted_track.rating);
                         cx.notify();
                     })),
             )

@@ -550,12 +550,13 @@ impl AppView {
             .then(|| needle_core::video::other_version(&track))
             .flatten()
             .unwrap_or_else(|| track.clone());
-        let favorite = self
+        let rating = self
             .tracks
             .iter()
             .find(|t| t.id == hearted.id)
-            .map_or(hearted.rating, |t| t.rating)
-            >= 4;
+            .map_or(hearted.rating, |t| t.rating);
+        let favorite = self.hearted(&hearted, rating);
+        let heart_track = hearted.clone();
         let title = needle_core::video::shown_title(&track);
         let id = hearted.id.clone();
         div()
@@ -630,10 +631,7 @@ impl AppView {
                             "Add to favorites"
                         }))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_rating(
-                                std::slice::from_ref(&id),
-                                if favorite { 0 } else { 5 },
-                            );
+                            this.press_heart(&heart_track, rating);
                             cx.notify();
                         })),
                 )
