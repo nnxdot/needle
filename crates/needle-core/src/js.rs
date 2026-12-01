@@ -495,6 +495,7 @@ mod tests {
             opens: vec![],
             heavy,
             mark: None,
+            web_sign_in: None,
         };
         let said: Arc<Mutex<Vec<String>>> = Arc::default();
         let sink = said.clone();
@@ -688,6 +689,7 @@ mod tests {
                 opens: vec![],
                 heavy: false,
                 mark: None,
+                web_sign_in: None,
             };
             let api = Arc::new(HostApi::new(
                 &manifest,

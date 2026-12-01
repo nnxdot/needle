@@ -881,6 +881,7 @@ fn the_verified_flag_reaches_the_apps() {
         new_permissions: vec![],
         needs_yes: true,
         mark: None,
+        web_sign_in: None,
     };
     assert_eq!(
         serde_json::to_value(&offer).unwrap()["verified"],

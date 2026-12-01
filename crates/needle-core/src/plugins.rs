@@ -101,6 +101,29 @@ pub struct Manifest {
     /// data (see [`crate::catalogue::valid_mark`]). A mark that is not valid is left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mark: Option<String>,
+    /// The site it may sign in to on the web (`https://<host>`): a permission, shown before
+    /// the yes (see [`crate::web_sign_in`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_sign_in: Option<String>,
+}
+
+impl Manifest {
+    /// What it may do, as the listener reads it: its permissions, and its web sign-in.
+    pub fn permission_texts(&self) -> Vec<String> {
+        let mut texts: Vec<String> = self
+            .permissions
+            .iter()
+            .map(|p| p.describe().to_string())
+            .collect();
+        if let Some(host) = self
+            .web_sign_in
+            .as_deref()
+            .and_then(|s| crate::web_sign_in::site_host(s).ok())
+        {
+            texts.push(crate::web_sign_in::permission_text(&host));
+        }
+        texts
+    }
 }
 
 /// What `heavy = true` lets a plugin do, as the listener reads it.
@@ -1967,11 +1990,25 @@ fn refresh_catalogue(plugin: &mut Loaded, library: &Library) {
     let mut info =
         crate::catalogue::CatalogueInfo::from_value(&id, &plugin.info.manifest.name, &about);
     info.mark = plugin.info.manifest.mark.clone();
-    // Its account, and its sign-in on the service's own web page (see `crate::web_sign_in`).
-    let web = (info.sign_in == crate::catalogue::SignIn::WebPage)
+    // Its account, and its sign-in on the service's own web page (see `crate::web_sign_in`):
+    // only on the site it may sign in to.
+    let site = crate::web_sign_in::permitted(&plugin.info.manifest, &plugin.info.folder);
+    let asked = (info.sign_in == crate::catalogue::SignIn::WebPage)
         .then(|| crate::web_sign_in::WebSignIn::from_value(&about["web_sign_in"]))
         .flatten();
-    crate::web_sign_in::read(&id, &about, web);
+    let web = asked.as_ref().and_then(|_| {
+        crate::web_sign_in::WebSignIn::permitted(&about["web_sign_in"], site.as_deref())
+    });
+    if let Some(asked) = &asked
+        && web.is_none()
+    {
+        crate::logfile::warn(format!(
+            "[plugin {id}] Its web sign-in to {} was refused: it may sign in to {}",
+            asked.cookie_site.trim_start_matches("https://"),
+            site.as_deref().unwrap_or("no site")
+        ));
+    }
+    crate::web_sign_in::read(&id, &about, web, site);
     // A source with music videos defines `video(id)` (its list of what it can do may not say).
     info.capabilities.video |= defines(plugin, "video", Some(1));
     // Kept, so its songs stay stream-only while the plugin is off.
@@ -2205,6 +2242,7 @@ fn built_in_subsonic(library: &Library) -> Loaded {
                 opens: vec![],
                 heavy: false,
                 mark: None,
+                web_sign_in: None,
             },
             folder: PathBuf::new(),
             enabled: true,
@@ -2306,6 +2344,7 @@ fn load_all(
                             opens: vec![],
                             heavy: false,
                             mark: None,
+                            web_sign_in: None,
                         },
                         folder: dir,
                         enabled: false,

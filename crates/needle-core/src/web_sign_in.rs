@@ -4,6 +4,18 @@
 //! window's cookies of the plugin's site to the plugin, which keeps them and signs its requests
 //! as a browser does. The listener never sees or types a cookie.
 //!
+//! # The permission
+//!
+//! A web sign-in is a permission, as `network` is: `web_sign_in = "https://<host>"` in its
+//! plugin.toml (and the same in a link's list file). The listener reads it before the yes
+//! ([`permission_text`]); an update that adds or changes it waits for a yes again. The core
+//! takes a `catalogue()`'s `web_sign_in` only when its `cookie_site` is that site (a plugin
+//! from a link: the site the listener said yes to; one put in the plugins folder by hand: the
+//! site its plugin.toml names), and never a site of a sign-in or mail service ([`blocked`]).
+//! A plugin with a web sign-in sends `Cookie` and `Authorization` only to that site's host:
+//! to any other host they are left out of the request, and the log says so (without them).
+//! The app reads the cookies of that one site only.
+//!
 //! # What the plugin does
 //!
 //! - `catalogue()` gives `sign_in: "web"`, `signed_in` (true while it has an account), and
@@ -62,6 +74,76 @@ pub const MOST_COOKIE_TEXT: usize = 16 * 1024;
 /// The longest link of a web sign-in.
 const MOST_LINK: usize = 2000;
 
+/// Sites of sign-in and mail services: never a plugin's cookie site, for a site or any host
+/// under it. Their session is the listener's whole account.
+pub const BLOCKED_DOMAINS: &[&str] = &[
+    "google.com",
+    "gmail.com",
+    "googlemail.com",
+    "apple.com",
+    "icloud.com",
+    "live.com",
+    "outlook.com",
+    "hotmail.com",
+    "microsoftonline.com",
+    "microsoft.com",
+    "yahoo.com",
+    "proton.me",
+    "protonmail.com",
+];
+
+/// Whether a host is a sign-in or mail service's ([`BLOCKED_DOMAINS`]).
+pub fn blocked(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    BLOCKED_DOMAINS.iter().any(|domain| {
+        host == *domain
+            || host
+                .strip_suffix(domain)
+                .is_some_and(|under| under.ends_with('.'))
+    })
+}
+
+/// The host of a web sign-in's site as a plugin.toml or a list file names it
+/// (`https://<host>`, no path, port, query or name), or why it cannot be one.
+pub fn site_host(site: &str) -> Result<String, String> {
+    let url = https(site).ok_or("A web sign-in's site must be an https link")?;
+    let bare = url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none();
+    let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+    if !bare || host.is_empty() {
+        return Err("A web sign-in's site is https://<host>, with nothing after the host".into());
+    }
+    if blocked(&host) {
+        return Err(format!(
+            "The plugin asks to sign in to {host}, a sign-in or mail service. Needle never allows that."
+        ));
+    }
+    Ok(host)
+}
+
+/// The permission as the listener reads it, before the yes.
+pub fn permission_text(host: &str) -> String {
+    format!("Can sign in to {host} with your account and act for you there")
+}
+
+/// The site a plugin may sign in to (its host): the one the listener said yes to for a plugin
+/// from a link (its record), else the one its plugin.toml names; none for a blocked or bad site.
+pub fn permitted(manifest: &crate::plugins::Manifest, folder: &std::path::Path) -> Option<String> {
+    let site = match crate::plugin_link::record(folder) {
+        Some(record) => record.web_sign_in,
+        None => manifest.web_sign_in.clone(),
+    }?;
+    // What the plugin says now must be what was said yes to.
+    if manifest.web_sign_in.as_deref() != Some(site.as_str()) {
+        return None;
+    }
+    site_host(&site).ok()
+}
+
 /// Where a plugin signs in on the web (see the module notes).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WebSignIn {
@@ -84,6 +166,15 @@ fn https(link: &str) -> Option<reqwest::Url> {
 }
 
 impl WebSignIn {
+    /// Read `catalogue()`'s `web_sign_in` for a plugin that may sign in to `site` (a host):
+    /// `None` when its cookie site is not that site, or the links are not good (see
+    /// [`WebSignIn::from_value`]).
+    pub fn permitted(value: &Value, site: Option<&str>) -> Option<Self> {
+        let web = Self::from_value(value)?;
+        let host = web.cookie_site.trim_start_matches("https://");
+        (Some(host) == site && !blocked(host)).then_some(web)
+    }
+
     /// Read `catalogue()`'s `web_sign_in`. `None` when a link is missing or not https, the
     /// cookie site has a path, a query or a name before its host, or `done_url` is on another
     /// host.
@@ -125,6 +216,9 @@ pub struct Account {
     /// What it said it can do with an account (its `capabilities`): `history()`, likes, the
     /// account's playlists. Only while `signed_in` (see [`Account::can`]).
     pub declared: Abilities,
+    /// The host of the site it may sign in to (see [`permitted`]): its `web_sign_in` must be
+    /// that site.
+    pub site: Option<String>,
 }
 
 /// What a source can do with the listener's account.
@@ -160,8 +254,13 @@ pub fn account(source: &str) -> Account {
     accounts().get(source).cloned().unwrap_or_default()
 }
 
-/// What `catalogue()` said now (`about` is its answer).
-pub(crate) fn read(source: &str, about: &Value, web_sign_in: Option<WebSignIn>) {
+/// What `catalogue()` said now (`about` is its answer), for a plugin that may sign in to `site`.
+pub(crate) fn read(
+    source: &str,
+    about: &Value,
+    web_sign_in: Option<WebSignIn>,
+    site: Option<String>,
+) {
     let names: Vec<&str> = about["capabilities"]
         .as_array()
         .map(|all| all.iter().filter_map(Value::as_str).collect())
@@ -171,6 +270,7 @@ pub(crate) fn read(source: &str, about: &Value, web_sign_in: Option<WebSignIn>) 
     let account = all.entry(source.to_string()).or_default();
     account.signed_in = about["signed_in"].as_bool().unwrap_or(false);
     account.web_sign_in = web_sign_in;
+    account.site = site;
     account.declared = Abilities {
         history: has("history"),
         like: has("like"),
@@ -366,6 +466,7 @@ mod tests {
             "marks-test",
             &json!({ "capabilities": ["like", "History"], "signed_in": false }),
             None,
+            None,
         );
         let a = account("marks-test");
         assert!(a.declared.like && a.declared.history && !a.declared.playlists);
@@ -373,6 +474,7 @@ mod tests {
         read(
             "marks-test",
             &json!({ "capabilities": ["like"], "signed_in": true }),
+            None,
             None,
         );
         assert!(account("marks-test").can().like);
@@ -400,5 +502,57 @@ mod tests {
             check_cookies(&mut f).unwrap();
             assert_eq!(f.contains_key(AUTH_USER), kept, "{given}");
         }
+    }
+
+    #[test]
+    fn sign_in_and_mail_services_are_never_a_cookie_site() {
+        for host in [
+            "accounts.google.com",
+            "myaccount.google.com",
+            "mail.google.com",
+            "google.com",
+            "www.google.com",
+            "appleid.apple.com",
+            "icloud.com",
+            "www.icloud.com",
+            "login.microsoftonline.com",
+            "login.live.com",
+            "outlook.live.com",
+            "account.microsoft.com",
+            "ACCOUNTS.GOOGLE.COM.",
+        ] {
+            assert!(blocked(host), "{host}");
+            assert!(site_host(&format!("https://{host}")).is_err(), "{host}");
+        }
+        for host in [
+            "music.example.com",
+            "music.example.com",
+            "notgoogle.com",
+            "google.com.example.org",
+        ] {
+            assert!(!blocked(host), "{host}");
+        }
+        assert_eq!(
+            site_host("https://music.example.com").unwrap(),
+            "music.example.com"
+        );
+        assert!(site_host("https://music.example.com/path").is_err());
+        assert!(site_host("http://music.example.com").is_err());
+        assert!(site_host("https://music.example.com:8443").is_err());
+        // Only the permitted site's sign-in is taken.
+        let value = json!({
+            "start_url": "https://accounts.google.com/ServiceLogin",
+            "done_url": "https://music.example.com/",
+            "cookie_site": "https://music.example.com",
+        });
+        assert!(WebSignIn::permitted(&value, Some("music.example.com")).is_some());
+        assert!(WebSignIn::permitted(&value, Some("other.example.com")).is_none());
+        assert!(WebSignIn::permitted(&value, None).is_none());
+        let mail = json!({
+            "start_url": "https://accounts.google.com/",
+            "done_url": "https://mail.google.com/",
+            "cookie_site": "https://mail.google.com",
+        });
+        assert!(WebSignIn::permitted(&mail, Some("mail.google.com")).is_none());
     }
 }

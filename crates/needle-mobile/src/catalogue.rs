@@ -182,6 +182,10 @@ pub struct WebSignIn {
     pub done_url: String,
     /// The site whose cookies the plugin needs: `https://<host>`.
     pub cookie_site: String,
+    /// That site's host, for the window's words: "Sign in to <host> for <plugin name>". It is
+    /// the site the listener said yes to.
+    #[uniffi(default = "")]
+    pub host: String,
 }
 
 impl From<core::CatalogueInfo> for CatalogueSource {
@@ -212,6 +216,7 @@ impl From<core::CatalogueInfo> for CatalogueSource {
             built_in: info.built_in,
             can_video: c.video,
             web_sign_in: account.web_sign_in.map(|web| WebSignIn {
+                host: web.cookie_site.trim_start_matches("https://").to_string(),
                 start_url: web.start_url,
                 done_url: web.done_url,
                 cookie_site: web.cookie_site,

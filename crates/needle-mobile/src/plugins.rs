@@ -299,12 +299,7 @@ impl Needle {
                 official: p.official,
                 verified: p.verified,
                 built_in: p.builtin,
-                permissions: p
-                    .manifest
-                    .permissions
-                    .iter()
-                    .map(|perm| perm.describe().to_string())
-                    .collect(),
+                permissions: p.manifest.permission_texts(),
                 finds_lyrics: p.lyrics,
                 effects: p.effects.clone(),
                 commands: p
