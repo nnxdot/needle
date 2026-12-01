@@ -193,6 +193,13 @@ pub struct WebSignIn {
     /// next page or a cookie change). "" = the address alone says done.
     #[uniffi(default = "")]
     pub done_cookie: String,
+    /// Values to read on the done page and send beside the cookies: each field's dotted path of
+    /// `window` properties (`yt.config_.DATASYNC_ID`). Read them by walking those names only
+    /// (strings or numbers), after the page settled (at load, then each second for up to 5 s),
+    /// and add each as `"<field>": <value>` to `source_sign_in`'s fields. A `page_values`
+    /// `auth_user` wins over the done link's `authuser`. Empty: none.
+    #[uniffi(default)]
+    pub page_values: std::collections::HashMap<String, String>,
 }
 
 impl From<core::CatalogueInfo> for CatalogueSource {
@@ -225,6 +232,7 @@ impl From<core::CatalogueInfo> for CatalogueSource {
             web_sign_in: account.web_sign_in.map(|web| WebSignIn {
                 host: web.cookie_site.trim_start_matches("https://").to_string(),
                 done_cookie: web.done_cookie,
+                page_values: web.page_values.into_iter().collect(),
                 start_url: web.start_url,
                 done_url: web.done_url,
                 cookie_site: web.cookie_site,

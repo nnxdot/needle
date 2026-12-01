@@ -629,3 +629,79 @@ fn a_changed_sign_in_site_signs_the_plugin_out_first() {
     assert!(account().signed_in && account().changes == before);
     assert!(kept().contains("FAKEother000111"));
 }
+
+/// The values a sign-in reads on the done page (`page_values`): the apps get the plugin's paths,
+/// and the plugin's `sign_in` gets the good values as fields beside the cookies, and nothing
+/// else; the values are hidden in the log.
+#[test]
+fn page_values_reach_the_plugins_sign_in() {
+    const PAGE: &str = "web-sign-in-page";
+    let toml = TOML.replace(ID, PAGE);
+    let js = JS
+        .replace(
+            "      done_cookie: \"SAPISID\",",
+            "      done_cookie: \"SAPISID\",\n      page_values: { data_sync_id: \"yt.config_.DATASYNC_ID\", auth_user: \"yt.config_.SESSION_INDEX\" },",
+        )
+        .replace(
+            "  set_secret(\"cookies\", text);",
+            "  set_secret(\"cookies\", text);\n  set_secret(\"seen\", JSON.stringify(fields));\n  log(\"channel \" + fields.data_sync_id);",
+        )
+        .replace(
+            "capabilities: [\"home\", \"song\", \"radio\"]",
+            "capabilities: [\"home\", \"song\", \"radio\", \"album\"]",
+        )
+        + "\nfunction album(id) { return { id: id, title: secret(\"seen\") || \"\", songs: [] }; }\n";
+    assert!(
+        js.contains("page_values"),
+        "the test plugin names its page values"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path()).unwrap();
+    install_plugin(&library, PAGE, &toml, "main.js", &js);
+    let (host, _) = start(&library);
+    wait(|| {
+        host.plugins()
+            .iter()
+            .any(|p| p.manifest.id == PAGE)
+            .then_some(())
+    });
+    host.send(PluginEvent::Enable(PAGE.into(), true));
+    let account = || web_sign_in::account(PAGE);
+    let web = wait(|| account().web_sign_in);
+    assert_eq!(
+        web.page_values.get("data_sync_id").map(String::as_str),
+        Some("yt.config_.DATASYNC_ID")
+    );
+    let before = account().changes;
+    host.send(PluginEvent::SourceSignIn {
+        plugin: PAGE.into(),
+        fields: [
+            (web_sign_in::COOKIES.to_string(), COOKIES.to_string()),
+            (
+                "data_sync_id".to_string(),
+                "FAKEpage1111||FAKEsession2222".to_string(),
+            ),
+            ("auth_user".to_string(), "2".to_string()),
+            ("other".to_string(), "FAKEnotasked3333".to_string()),
+        ]
+        .into(),
+    });
+    wait(|| (account().changes > before).then_some(()));
+    assert!(account().signed_in);
+    let seen: Value = serde_json::from_str(
+        host.catalogue_call(PAGE, "album", vec!["a".into()])
+            .unwrap()["title"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(seen["data_sync_id"], "FAKEpage1111||FAKEsession2222");
+    assert_eq!(seen["auth_user"], "2");
+    assert!(
+        seen.get("other").is_none(),
+        "only its own page values: {seen}"
+    );
+    let log = crate::logfile::tapped().join("\n");
+    assert!(log.contains("channel"), "the plugin's line is there");
+    assert!(!log.contains("FAKEpage1111"), "the value is hidden");
+}
