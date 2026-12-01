@@ -467,7 +467,7 @@ fn open_and_wait(
     let mut bar_on_page = false;
     let mut rest_loaded = false;
     // On the done page with the account: the cookies, since when, what the page values gave.
-    let mut finishing: Option<(String, Instant, Vec<(String, String)>)> = None;
+    let mut finishing: Option<Finishing> = None;
     let mut values_asked: Option<Instant> = None;
     let mut msg = MSG::default();
     let last = loop {
@@ -621,6 +621,9 @@ fn open_and_wait(
     }
     last
 }
+
+/// The done page with the account in: its cookies, since when, and the page values found.
+type Finishing = (String, Instant, Vec<(String, String)>);
 
 /// The once-a-second timer.
 const TICK: usize = 7;
