@@ -284,6 +284,8 @@ struct RootView: View {
         // Test builds with -video-script: the music video run (VideoTest.swift).
         .overlay(alignment: .topLeading) { VideoTestLabels() }
         .task { await VideoTest.shared.run(store, window) }
+        // Test builds with -signin-test: a source's sign-in with no real account (SignInTest.swift).
+        .task { await SignInTest.shared.run(store, window) }
         .overlay(alignment: .topTrailing) {
             if CommandLine.arguments.contains("-frame-watch") {
                 Text(FrameWatch.shared.text).font(.system(size: 2)).opacity(0.05).allowsHitTesting(false)
@@ -754,6 +756,8 @@ struct SheetView: View {
         NavigationStack {
             switch sheet {
             case .addToPlaylist(let songs): AddToPlaylistView(songs: songs)
+            case .folderToPlaylist(let path): AddToPlaylistView(songs: [], folder: path)
+            case .playlistFromFolder(let path): PlaylistEditor(folder: path) {}
             case .tags(let ids): TagEditorView(ids: ids)
             case .identify(let id): IdentifyView(id: id)
             case .timing(let song): TimingView(song: song)

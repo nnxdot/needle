@@ -56,6 +56,7 @@ final class Streaming {
     /// player, the sources that are on.
     func start() {
         let core = store.core
+        WebSignIns.shared.store = store
         core.setDeviceMemory(bytes: ProcessInfo.processInfo.physicalMemory)
         #if DEBUG
         if let fake = StreamingFake.fromLaunch(self) {
@@ -90,9 +91,17 @@ final class Streaming {
     func readSources() async -> Bool {
         let list = await store.load { $0.catalogueSources() } ?? []
         guard list != sources else { return false }
+        // An account changed (a sign-in, a sign-out, a session that ended): every page of that
+        // source is old; the library's lists (the account's playlists) are read again at once.
+        let accountChanged = list.contains { now in sources.first { $0.id == now.id }.map { $0.accountChanges != now.accountChanges } ?? false }
         sources = list
+        if accountChanged { store.libraryChanged() }
         return true
     }
+
+    /// Each source's account changes: in the keys of what a source's answers fill (Home, Search),
+    /// so a sign-in or a sign-out loads them again at once (SIGNIN-APPS.md step 6).
+    var accountsKey: String { sources.map { "\($0.id):\($0.accountChanges)" }.joined(separator: ",") }
 
     /// After a plugin is added, turned on or off, or updated, and at the start: the core's plugin
     /// thread loads it and publishes its source later, however long that takes. The list is
@@ -153,7 +162,8 @@ final class Streaming {
         let id = c.libraryId ?? SourceIDs.trackID(source: c.source.id, id: c.id) ?? ("source:" + c.key)
         songsByID[id] = c
         return Song(id: id, title: c.title, artist: c.artist, album: c.album, duration: c.duration, trackNumber: c.track,
-                    format: c.format, artwork: c.cover.isEmpty ? nil : c.cover, rating: 0, quality: "", source: c.source,
+                    // A signed-in source's liked song starts as a favorite (the account's heart).
+                    format: c.format, artwork: c.cover.isEmpty ? nil : c.cover, rating: c.liked == true ? 5 : 0, quality: "", source: c.source,
                     abilities: nil, isVideo: false, webUrl: c.webUrl, shownTitle: "", sourceItemId: c.id,
                     sourceArtistId: c.artistId, sourceAlbumId: c.albumId)
     }
@@ -333,7 +343,9 @@ final class Streaming {
     /// minute. A source that is not asked (Apple Music signed out) shows none.
     func loadHome() async {
         let asked = searchingHome
-        let key = asked.map(\.id).joined(separator: "|")
+        // The account's changes are in the key: a sign-in or a sign-out asks again at once, not
+        // a minute later.
+        let key = asked.map { "\($0.id):\($0.accountChanges)" }.joined(separator: "|")
         if key == homeFor, let homeAsked, Date().timeIntervalSince(homeAsked) < 60 { return }
         homeAsked = Date()
         homeFor = key

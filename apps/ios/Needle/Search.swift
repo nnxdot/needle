@@ -108,7 +108,7 @@ struct SearchView: View {
         }
         // The catalogue sources, each on its own, after typing pauses; an answer for older
         // words is never shown.
-        .task(id: "\(words)|\(store.streaming.searching.map(\.id))") { await sources.run(words, streaming: store.streaming) }
+        .task(id: "\(words)|\(store.streaming.searching.map(\.id))|\(store.streaming.accountsKey)") { await sources.run(words, streaming: store.streaming) }
         .task(id: "\(recentStamp)|\(words.isEmpty)|\(store.libraryVersion)") {
             let next = await store.load { try $0.recentSearches(limit: 8) } ?? recent
             withFade(.easeOut(duration: 0.18)) { recent = next }

@@ -384,6 +384,9 @@ struct PlaylistEditor: View {
     var detail: PlaylistDetail?
     /// Songs to put in a new playlist.
     var songs: [Song] = []
+    /// A new playlist from this folder (and its own folders): its name filled in, and "Keep it
+    /// up to date" (a smart playlist that takes the folder's new songs by itself).
+    var folder: String? = nil
     let done: () -> Void
     /// Where a change to a playlist went (a copy, when it did not go to the playlist itself).
     var saved: (PlaylistSaved) -> Void = { _ in }
@@ -395,6 +398,13 @@ struct PlaylistEditor: View {
     @State private var rule = ""
     @State private var problem: String?
     @State private var hints: [Suggestion] = []
+    /// Where a new playlist lives: "" in Needle, else a signed-in source's id (on its account).
+    @State private var place = ""
+    /// A folder's playlist takes the folder's new songs by itself.
+    @State private var follow = false
+
+    /// The sources a new playlist may live on: signed in, with playlists the account can edit.
+    private var accounts: [CatalogueSource] { store.streaming.sources.filter { $0.signedIn && $0.canEditPlaylists } }
 
     var body: some View {
         Form {
@@ -402,7 +412,25 @@ struct PlaylistEditor: View {
                 TextField("Name", text: $name)
                 TextField("Description", text: $words, axis: .vertical)
             }
-            if detail == nil && songs.isEmpty || detail?.rule != nil {
+            if folder != nil {
+                Section {
+                    Toggle(isOn: $follow) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Keep it up to date")
+                            Text("New songs in this folder join by themselves").font(.needle(.footnote)).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            if detail == nil, folder == nil, !accounts.isEmpty {
+                Section {
+                    Picker("Where", selection: $place) {
+                        Text("In Needle").tag("")
+                        ForEach(accounts, id: \.id) { Text("On \($0.name)").tag($0.id) }
+                    }
+                }
+            }
+            if place.isEmpty && folder == nil && (detail == nil && songs.isEmpty || detail?.rule != nil) {
                 Section {
                     if detail == nil { Toggle("Smart playlist", isOn: $smart) }
                     if smart || detail?.rule != nil {
@@ -441,6 +469,7 @@ struct PlaylistEditor: View {
             }
         }
         .onAppear {
+            if let folder, name.isEmpty { name = (folder as NSString).lastPathComponent }
             guard let detail else { return }
             name = detail.name
             words = detail.description
@@ -467,8 +496,20 @@ struct PlaylistEditor: View {
                 guard let result = await store.ask({ try $0.editPlaylist(id: id, name: n, description: w, rule: r, beforeName: bn, beforeDescription: bw) }) else { return }
                 saved(result)
             } else {
-                guard await store.ask({ try $0.createPlaylist(name: n, description: w, songs: ids, rule: r) }) != nil else { return }
-                store.message = "Made “\(n)”"
+                if let folder {
+                    // Every library song of the folder, off the main thread (the core's order).
+                    let keep = follow
+                    guard await store.ask({ try $0.newPlaylistFromFolder(path: folder, name: n, follow: keep) }) != nil else { return }
+                    store.message = "Made “\(n)”"
+                } else if !place.isEmpty {
+                    // On the account: one request; a failed one says so (and nothing is made).
+                    let (source, sourceName) = (place, accounts.first { $0.id == place }?.name ?? "")
+                    guard await store.ask({ try $0.catalogueCreatePlaylist(source: source, name: n, songs: ids) }) != nil else { return }
+                    store.message = "Made “\(n)” on \(sourceName)"
+                } else {
+                    guard await store.ask({ try $0.createPlaylist(name: n, description: w, songs: ids, rule: r) }) != nil else { return }
+                    store.message = "Made “\(n)”"
+                }
             }
             store.libraryChanged()
             done()
@@ -491,8 +532,13 @@ struct AddToPlaylistView: View {
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
     let songs: [Song]
+    /// A whole folder (and its own folders) instead of songs: every library song in it, at the
+    /// playlist's end, in one save (the core's `add_folder_to_playlist`).
+    var folder: String? = nil
     @State private var playlists: [Playlist] = []
     @State private var making = false
+    /// The playlist a folder is being put into (a big folder takes a moment): its row's sign.
+    @State private var working: String?
 
     var body: some View {
         List {
@@ -500,6 +546,7 @@ struct AddToPlaylistView: View {
             // Only playlists that take songs: not smart ones, nor those read-only on the server.
             ForEach(playlists.filter { !$0.smart && !$0.readOnly && $0.canAddSongs }) { playlist in
                 Button {
+                    if let folder { add(folder, to: playlist); return }
                     let (id, ids) = (playlist.id, songs.map(\.id))
                     Task {
                         // A playlist that lives on a service (Apple Music, a server) holds only
@@ -519,16 +566,42 @@ struct AddToPlaylistView: View {
                     HStack(spacing: 12) {
                         PlaylistCover(playlist: playlist).frame(width: 44, height: 44).clipShape(.soft(Corner.smallCover))
                         Text(playlist.name).foregroundStyle(.primary)
+                        if working == playlist.id {
+                            Spacer()
+                            ProgressView().controlSize(.small)
+                        }
                     }
                 }
+                .disabled(working != nil)
             }
         }
-        .navigationTitle(songs.count == 1 ? "Add to Playlist" : "Add \(songs.count) songs")
+        .navigationTitle(folder != nil ? "Add Folder to Playlist" : songs.count == 1 ? "Add to Playlist" : "Add \(songs.count) songs")
         .navigationBarTitleDisplayMode(.inline)
         .themed()
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
-        .navigationDestination(isPresented: $making) { PlaylistEditor(songs: songs) { dismiss() } }
+        .navigationDestination(isPresented: $making) {
+            if let folder { PlaylistEditor(folder: folder) { dismiss() } } else { PlaylistEditor(songs: songs) { dismiss() } }
+        }
         .task { playlists = await store.load { try $0.playlists() } ?? [] }
+    }
+
+    /// The folder's songs into `playlist` (off the main thread), then one plain line: how many
+    /// went in, and how many were there already or are missing when not 0. A refusal (a smart
+    /// playlist, one on a service or a music server) is the core's sentence.
+    private func add(_ folder: String, to playlist: Playlist) {
+        let id = playlist.id
+        working = id
+        Task {
+            let result = await store.ask { try $0.addFolderToPlaylist(id: id, path: folder) }
+            working = nil
+            guard let result else { return }
+            var line = "Added \(count(Int(result.added), "song")) to \(playlist.name)"
+            if result.already > 0 { line += ", \(result.already) \(result.already == 1 ? "was" : "were") already in it" }
+            if result.missing > 0 { line += ", \(result.missing) \(result.missing == 1 ? "file is" : "files are") missing" }
+            store.told(result.saved, done: line + ".")
+            store.libraryChanged()
+            dismiss()
+        }
     }
 }
 

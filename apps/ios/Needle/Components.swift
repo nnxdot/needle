@@ -407,7 +407,8 @@ struct SongRow: View {
                     .frame(width: numberWidth)
                 } else if showCover {
                     Artwork(path: song.cover, seed: song.album + song.artist, size: 120)
-                        .frame(width: 40, height: 40)
+                        // A music video (in a playlist): its wide picture.
+                        .frame(width: song.isVideo ? 72 : 40, height: 40)
                         .clipShape(.soft(Corner.smallCover))
                 }
                 if stacked {
@@ -476,7 +477,8 @@ struct SongRow: View {
                     .frame(width: 24)
                 } else if showCover {
                     Artwork(path: song.cover, seed: song.album + song.artist, size: 120)
-                        .frame(width: compact ? 36 : 48, height: compact ? 36 : 48)
+                        // A music video (in a playlist): its wide picture.
+                        .frame(width: (compact ? 36 : 48) * (song.isVideo ? 16 / 9 : 1), height: compact ? 36 : 48)
                         .clipShape(.soft(compact ? Corner.smallCover : Corner.cover))
                 }
                 VStack(alignment: .leading, spacing: compact ? 0 : 2) {
