@@ -13,6 +13,11 @@ import fyi.nnx.needle.ui.SourceAnswers
 import fyi.nnx.needle.ui.asSong
 import fyi.nnx.needle.ui.shownCover
 import fyi.nnx.needle.ui.songsAndLength
+import fyi.nnx.needle.ui.folderAddedLine
+import fyi.nnx.needle.ui.folderName
+import fyi.nnx.needle.ui.WebSignIns
+import fyi.nnx.needle.ui.hasCookie
+import fyi.nnx.needle.ui.signInLine
 import fyi.nnx.needle.ui.Sources
 import fyi.nnx.needle.ui.Tool
 import fyi.nnx.needle.ui.fileRows
@@ -216,5 +221,41 @@ class StreamingTest {
         assertEquals("2 songs", songsAndLength(some))
         val all = listOf(song(am, "One", duration = 1800.0), song(am, "Two", duration = 1200.0)).map { it.asSong() }
         assertEquals("2 songs, 50 minutes", songsAndLength(all))
+    }
+
+    // ---- A whole folder into a playlist: one plain line, the counts only when not 0
+
+    @Test
+    fun aFolderAddSaysOnlyWhatHappened() {
+        assertEquals("Added 240 songs to Mix.", folderAddedLine(240, 0, 0, "Mix"))
+        assertEquals("Added 240 songs to Mix, 12 were already in it, 3 files are missing.", folderAddedLine(240, 12, 3, "Mix"))
+        assertEquals("Added 1 song to Mix, 1 was already in it, 1 file is missing.", folderAddedLine(1, 1, 1, "Mix"))
+        assertEquals("Added no songs to Mix, 5 were already in it.", folderAddedLine(0, 5, 0, "Mix"))
+        assertEquals("Jazz", folderName("/storage/emulated/0/Music/Jazz/"))
+    }
+
+    // ---- A web sign-in is done only with the service's own session cookie (done_cookie)
+
+    @Test
+    fun aSignInWaitsForItsSessionCookie() {
+        // YouTube Music's Home reached while it is not signed in: no SAPISID, not done.
+        assertFalse(hasCookie("YSC=abc; VISITOR_INFO1_LIVE=xyz", "SAPISID"))
+        assertFalse(hasCookie("SAPISID=; YSC=abc", "SAPISID")) // a name without a value
+        assertFalse(hasCookie("__Secure-3PAPISID=abc", "SAPISID")) // another cookie's name holds it
+        assertTrue(hasCookie("YSC=abc; SAPISID=made-up/123", "SAPISID"))
+        // No done_cookie: the address alone says done (any cookie text).
+        assertTrue(hasCookie("YSC=abc", ""))
+        assertFalse(hasCookie(null, ""))
+        assertFalse(hasCookie("", "SAPISID"))
+    }
+
+    @Test
+    fun aRefusedSignInSaysWhyUntilTheNextTry() {
+        val tube = source(lantern, builtIn = false)
+        assertNull(signInLine(tube, null))
+        val refused = tube.copy(signInError = "These cookies have no account in them")
+        assertEquals("These cookies have no account in them", signInLine(refused, null))
+        assertEquals("Needle's own line", signInLine(refused, WebSignIns.State(line = "Needle's own line")))
+        assertNull(signInLine(refused, WebSignIns.State(signingIn = true))) // the next try is under way
     }
 }

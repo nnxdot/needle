@@ -272,6 +272,28 @@ internal fun isDonePage(url: String?, done: String): Boolean {
     return (u.path ?: "/").ifEmpty { "/" }.startsWith((d.path ?: "/").ifEmpty { "/" })
 }
 
+/**
+ * Whether a `Cookie:` text (`name=value; name=value`) holds the cookie `name` with a value: the
+ * core's `done_cookie`, the service's own session cookie. A blank `name`: any text will do (the
+ * address alone says done).
+ */
+internal fun hasCookie(text: String?, name: String): Boolean {
+    if (text.isNullOrBlank()) return false
+    if (name.isBlank()) return true
+    return text.split(';').any { part ->
+        val at = part.indexOf('=')
+        at > 0 && part.substring(0, at).trim() == name && part.substring(at + 1).isNotBlank()
+    }
+}
+
+/**
+ * Why the last sign-in of `source` did not work, for the listener wherever they are (Settings'
+ * Account row, the Home line): Needle's own line, else the core's `sign_in_error`; none while a
+ * new try is under way.
+ */
+internal fun signInLine(source: CatalogueSource, state: WebSignIns.State?): String? =
+    if (state?.signingIn == true) null else state?.line ?: source.signInError
+
 /** The account's number from a link's `authuser=<n>` (digits only), or null. */
 internal fun authUserOf(url: String?): String? =
     runCatching { Uri.parse(url ?: return null).getQueryParameter("authuser") }.getOrNull()?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
@@ -294,6 +316,45 @@ class WebSignInActivity : ComponentActivity() {
     private var signIn: WebSignIns.Running? = null
     private var web: WebView? = null
     private var ending = false
+    /** "Finish signing in on <service>'s own page": on the done page without its session cookie. */
+    private var hint: TextView? = null
+    private val ticker = android.os.Handler(android.os.Looper.getMainLooper())
+    /** While the window is on the done page without the cookie: look again each second (a page's script may set it after the load). */
+    private val again = object : Runnable {
+        override fun run() {
+            val w = web ?: return
+            val r = signIn ?: return
+            if (r.handedOver || isFinishing) return
+            if (isDonePage(w.url, r.web.doneUrl)) {
+                if (!takeIfDone(w, w.url)) ticker.postDelayed(this, 1000)
+            } else {
+                showHint(false)
+            }
+        }
+    }
+
+    private fun showHint(on: Boolean) {
+        hint?.visibility = if (on) android.view.View.VISIBLE else android.view.View.GONE
+    }
+
+    /**
+     * On the done page: done only when the cookie site has the core's `done_cookie` (the service's
+     * own session; "" = the address alone). Then the cookies go to the plugin; else the window
+     * stays, with its one line, and no cookie is handed over.
+     */
+    private fun takeIfDone(view: WebView, url: String?): Boolean {
+        val r = signIn ?: return false
+        val text = CookieJar.read(r.source, r.web)
+        if (text != null && hasCookie(text, r.web.doneCookie)) {
+            ticker.removeCallbacks(again)
+            showHint(false)
+            view.stopLoading()
+            WebSignIns.done(r, text, authUserOf(url))
+            return true
+        }
+        showHint(r.web.doneCookie.isNotBlank())
+        return false
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -356,10 +417,21 @@ class WebSignInActivity : ComponentActivity() {
             addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(close, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
+        // Shown only on the done page while the service's own session is not there yet (its
+        // Home opened, but it is not signed in): the listener finishes on that page.
+        val finishLine = TextView(this).apply {
+            text = "Finish signing in on ${r.name}'s own page"
+            setTextColor(if (dark) Color.WHITE else Color.BLACK)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setPadding(dp(16), dp(2), dp(16), dp(8))
+            visibility = android.view.View.GONE
+        }
+        hint = finishLine
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(if (dark) Color.rgb(0x20, 0x1E, 0x1D) else Color.WHITE)
             addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(finishLine, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(w, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         }
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
@@ -391,13 +463,13 @@ class WebSignInActivity : ComponentActivity() {
 
         override fun onPageFinished(view: WebView, url: String?) {
             if (r.handedOver || isFinishing) return
+            ticker.removeCallbacks(again)
             if (isDonePage(url, r.web.doneUrl)) {
-                val text = CookieJar.read(r.source, r.web)
-                if (text != null) {
-                    view.stopLoading()
-                    WebSignIns.done(r, text, authUserOf(url))
-                    return
-                }
+                if (takeIfDone(view, url)) return
+                // Its session cookie may come a moment later (set by the page's script).
+                if (r.web.doneCookie.isNotBlank()) ticker.postDelayed(again, 1000)
+            } else {
+                showHint(false)
             }
             // Google's refusal of embedded windows.
             if (url?.contains("/signin/rejected") == true || url?.contains("disallowed_useragent") == true) {
@@ -419,6 +491,7 @@ class WebSignInActivity : ComponentActivity() {
 
     override fun onDestroy() {
         val r = signIn
+        ticker.removeCallbacks(again)
         if (current?.get() === this) current = null
         web?.let { w ->
             (w.parent as? ViewGroup)?.removeView(w)
@@ -444,7 +517,7 @@ fun SourceAccount(pluginId: String) {
     val source = list.firstOrNull { it.id == pluginId && it.webSignIn != null } ?: return
     val states by WebSignIns.states.collectAsState()
     val state = states[source.id] ?: WebSignIns.State()
-    val line = state.line ?: source.signInError
+    val line = signInLine(source, state)
     if (!source.signedIn) {
         Group("Account") {
             SettingRow(

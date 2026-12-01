@@ -836,6 +836,7 @@ fun LazyListScope.sourceShelves(shelves: List<Pair<CatalogueSource, CatalogueShe
             item(key = "source-sign-in/${source.id}") {
                 val states by WebSignIns.states.collectAsState()
                 val busy = states[source.id]?.signingIn == true
+                Column {
                 Row(Modifier.fillMaxWidth().padding(start = Edge, end = 8.dp, top = 22.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         "Your own ${source.name} Home, after you sign in",
@@ -844,6 +845,12 @@ fun LazyListScope.sourceShelves(shelves: List<Pair<CatalogueSource, CatalogueShe
                         modifier = Modifier.weight(1f),
                     )
                     TextButton(enabled = !busy, onClick = { WebSignIns.start(source) }) { Text(if (busy) "Signing in…" else "Sign in…") }
+                }
+                // Why the last try did not work, here where the listener is (not only in
+                // Settings), until the next try.
+                signInLine(source, states[source.id])?.let { line ->
+                    Text(line, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(start = Edge, end = 16.dp))
+                }
                 }
             }
         }
