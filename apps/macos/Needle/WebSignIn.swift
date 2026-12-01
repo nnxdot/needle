@@ -80,15 +80,21 @@ final class WebSignIns {
 
     /// The window reached the done page: its cookies of the cookie site (`name=value; …`) and the
     /// account's number. Handed to the plugin; then the window's cookies and storage go.
-    func done(_ run: Running, cookies: String, authUser: String?) {
+    func done(_ run: Running, cookies: String, authUser: String?, extra: [String: String] = [:]) {
         guard running === run, !run.handedOver else { return }
         run.handedOver = true
         states[run.source]?.windowOpen = false
         // The window goes now; the row says "Signing in…" while the plugin is given it.
         run.window?.end()
         run.window = nil
-        var fields = ["cookies": cookies]
-        if let authUser { fields["auth_user"] = authUser }
+        // The page's values (`page_values`, e.g. the channel picked) beside the cookies; the
+        // core checks each one and keeps them out of every log, as it does the cookies.
+        var fields = extra.filter { $0.key != "cookies" && $0.key != "auth_user" }
+        fields["cookies"] = cookies
+        // The account's number: 1 to 3 digits only (the core's rule), else none.
+        if let authUser, (1...3).contains(authUser.count), authUser.allSatisfy(\.isASCII), authUser.allSatisfy(\.isNumber) {
+            fields["auth_user"] = authUser
+        }
         let core = Store.shared.core
         let source = run.source
         Task {
@@ -213,16 +219,25 @@ final class SourceSignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NS
         window.isReleasedWhenClosed = false
         window.identifier = NSUserInterfaceItemIdentifier("sign-in")
         window.delegate = self
-        // The page, and above it one plain line when the page alone is not the sign-in yet.
-        notice.isHidden = true
-        notice.alignment = .center
+        // The page, and above it a bar: one plain line when the page alone is not the sign-in
+        // yet, and "Finish sign-in" once the account's cookie is there.
+        notice.alignment = .left
         notice.font = .systemFont(ofSize: 13, weight: .medium)
         notice.lineBreakMode = .byWordWrapping
         notice.maximumNumberOfLines = 2
-        let stack = NSStackView(views: [notice, web])
+        notice.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        finish.bezelStyle = .rounded
+        finish.controlSize = .small
+        finish.target = self
+        finish.action = #selector(finishNow)
+        finish.isHidden = true
+        bar.orientation = .horizontal
+        bar.spacing = 10
+        bar.edgeInsets = NSEdgeInsets(top: 6, left: 12, bottom: 2, right: 12)
+        bar.isHidden = true
+        let stack = NSStackView(views: [bar, web])
         stack.orientation = .vertical
-        stack.spacing = 8
-        stack.edgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
+        stack.spacing = 4
         stack.setHuggingPriority(.defaultLow, for: .vertical)
         window.contentView = stack
         window.minSize = NSSize(width: 380, height: 460)
@@ -231,20 +246,37 @@ final class SourceSignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NS
 
     /// "Finish signing in on <source>'s own page": the done page without the account's cookie.
     private let notice = NSTextField(labelWithString: "")
-    /// While the window is on the done page without the cookie: looked at again each second.
-    private var waiting: Timer?
+    /// The manual way out: it loads the done page (on the done page it finishes at once).
+    private let finish = NSButton(title: "Finish sign-in", target: nil, action: nil)
+    private lazy var bar = NSStackView(views: [notice, finish])
+    /// Each second: the account's cookie, the done page, a rest beside it.
+    private var tick: Timer?
+    /// The address, also when a page changes it without a load (a single-page site).
+    private var watchingURL: NSKeyValueObservation?
+    /// When the window last moved to another address or finished a page.
+    private var lastMove = Date()
+    /// Reads of the page's values on the done page so far (at most 5, a second apart).
+    private var valueTries = 0
+    private var checking = false
 
     func show() {
         window.makeKeyAndOrderFront(nil)
         if let url = URL(string: run.web.startUrl) { web.load(URLRequest(url: url)) }
+        watchingURL = web.observe(\.url, options: [.new]) { [weak self] _, _ in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.moved() } }
+        }
+        tick = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.everySecond() }
+        }
     }
 
     /// The sign-in ended: the window's cookies and storage go, then the window.
     func end() {
         guard !ending else { return }
         ending = true
-        waiting?.invalidate()
-        waiting = nil
+        tick?.invalidate()
+        tick = nil
+        watchingURL = nil
         web.stopLoading()
         web.navigationDelegate = nil
         store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
@@ -270,9 +302,85 @@ final class SourceSignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NS
             }
         }
         #endif
+        // A link that asks for a new window (`target=_blank`): one of the service's own pages
+        // loads in this window (a channel picker, a Google step); any other is refused.
+        if action.targetFrame == nil {
+            decisionHandler(.cancel)
+            if trusted(url) { webView.load(URLRequest(url: url)) }
+            return
+        }
         // Only the service's pages: no app links, no other schemes.
         let scheme = url.scheme?.lowercased()
         decisionHandler(scheme == "https" || url.absoluteString == "about:blank" ? .allow : .cancel)
+    }
+
+    /// A page of the sign-in's own sites: https, under the registrable domain of `start_url` or
+    /// of `cookie_site` (for YouTube Music: google.com, youtube.com).
+    private func trusted(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }
+        let bases = [run.web.startUrl, run.web.cookieSite].compactMap { URL(string: $0)?.host.map(Self.registrable) }
+        return bases.contains { host == $0 || host.hasSuffix("." + $0) }
+    }
+
+    /// The domain a host is under (its last two names; an address as it is).
+    private static func registrable(_ host: String) -> String {
+        let host = host.lowercased()
+        if host.allSatisfy({ $0.isNumber || $0 == "." || $0 == ":" }) { return host }
+        let parts = host.split(separator: ".")
+        return parts.count <= 2 ? host : parts.suffix(2).joined(separator: ".")
+    }
+
+    /// On a page of the cookie site's domain (www.youtube.com for music.youtube.com).
+    private func underCookieDomain(_ url: URL?) -> Bool {
+        guard let host = url?.host?.lowercased(), let site = URL(string: run.web.cookieSite)?.host else { return false }
+        let base = Self.registrable(site)
+        return host == base || host.hasSuffix("." + base)
+    }
+
+    /// The address changed (a load, or a single-page site's own move): the done page counts.
+    private func moved() {
+        guard !ending, !run.handedOver else { return }
+        lastMove = Date()
+        if isDonePage(web.url, run.web.doneUrl) {
+            checkDone()
+        } else {
+            valueTries = 0
+            notice.isHidden = true
+            refreshBar()
+        }
+    }
+
+    /// Each second: the account's cookie (it shows "Finish sign-in"), the done page (its values,
+    /// its cookie), and a rest of 3 s beside the done page with the cookie there (the done page
+    /// is loaded then: a channel picked on www.youtube.com, for one).
+    private func everySecond() {
+        guard !ending, !run.handedOver else { return }
+        if isDonePage(web.url, run.web.doneUrl) { checkDone(); return }
+        let wanted = run.web.doneCookie
+        guard !wanted.isEmpty else { return }
+        readCookies { [weak self] _, names in
+            guard let self, !self.ending, !self.run.handedOver else { return }
+            let has = names.contains(wanted)
+            self.finish.isHidden = !has
+            self.refreshBar()
+            if has, self.underCookieDomain(self.web.url), !self.web.isLoading, Date().timeIntervalSince(self.lastMove) >= 3 {
+                self.loadDone()
+            }
+        }
+    }
+
+    @objc private func finishNow() {
+        if isDonePage(web.url, run.web.doneUrl) { checkDone() } else { loadDone() }
+    }
+
+    private func loadDone() {
+        guard let url = URL(string: run.web.doneUrl) else { return }
+        lastMove = Date()
+        web.load(URLRequest(url: url))
+    }
+
+    private func refreshBar() {
+        bar.isHidden = notice.isHidden && finish.isHidden
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
@@ -287,11 +395,13 @@ final class SourceSignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NS
         // never a cookie).
         Store.shared.core.logInfo(message: "Sign-in window: on \(url?.host ?? "-")\(url?.path ?? "")")
         #endif
+        lastMove = Date()
         if isDonePage(url, run.web.doneUrl) {
             checkDone()
             return
         }
-        stopWaiting()
+        notice.isHidden = true
+        refreshBar()
         let link = url?.absoluteString ?? ""
         // Google's refusal of embedded windows.
         if link.contains("/signin/rejected") || link.contains("disallowed_useragent") {
@@ -311,28 +421,61 @@ final class SourceSignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NS
     /// its account is not signed in there) the window stays, with one plain line, and looks
     /// again each second while it is on the done page. Never cookies without it.
     private func checkDone() {
+        guard !checking else { return }
+        checking = true
         readCookies { [weak self] text, names in
-            guard let self, !self.ending, !self.run.handedOver, isDonePage(self.web.url, self.run.web.doneUrl) else { return }
+            guard let self else { return }
+            guard !self.ending, !self.run.handedOver, isDonePage(self.web.url, self.run.web.doneUrl) else { self.checking = false; return }
             let wanted = self.run.web.doneCookie
-            if let text, wanted.isEmpty || names.contains(wanted) {
-                self.stopWaiting()
-                WebSignIns.shared.done(self.run, cookies: text, authUser: authUserOf(self.web.url))
+            guard let text, wanted.isEmpty || names.contains(wanted) else {
+                self.checking = false
+                self.notice.stringValue = "Finish signing in on \(self.run.name)'s own page"
+                self.notice.isHidden = false
+                self.refreshBar()
                 return
             }
-            self.notice.stringValue = "Finish signing in on \(self.run.name)'s own page"
-            self.notice.isHidden = false
-            if self.waiting == nil {
-                self.waiting = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.checkDone() }
-                }
+            self.notice.isHidden = true
+            self.refreshBar()
+            // The page's own values (the channel picked, the account's number): after the page
+            // has set them by script — at once, then each second for up to 5 seconds.
+            self.readPageValues { values, whole in
+                self.checking = false
+                guard !self.ending, !self.run.handedOver, isDonePage(self.web.url, self.run.web.doneUrl) else { return }
+                self.valueTries += 1
+                guard whole || self.valueTries >= 5 else { return }
+                var extra = values
+                // The page's account number wins over the done link's `authuser`.
+                let authUser = extra.removeValue(forKey: "auth_user") ?? authUserOf(self.web.url)
+                WebSignIns.shared.done(self.run, cookies: text, authUser: authUser, extra: extra)
             }
         }
     }
 
-    private func stopWaiting() {
-        waiting?.invalidate()
-        waiting = nil
-        notice.isHidden = true
+    /// The core's `page_values` read from the page: each dotted name walked from `window`, one
+    /// small script that only reads those names and gives back strings and numbers. A name or a
+    /// path that is not plain is never asked. `whole`: every value was there.
+    private func readPageValues(_ then: @escaping @MainActor ([String: String], Bool) -> Void) {
+        let wanted = run.web.pageValues.filter { field, path in
+            let plain = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_"))
+            let parts = path.split(separator: ".", omittingEmptySubsequences: false)
+            return !field.isEmpty && field.count <= 32 && field.unicodeScalars.allSatisfy(plain.contains)
+                && !parts.isEmpty && parts.count <= 8
+                && parts.allSatisfy { !$0.isEmpty && $0.unicodeScalars.allSatisfy(plain.union(CharacterSet(charactersIn: "$")).contains) }
+        }.prefix(4)
+        guard !wanted.isEmpty else { then([:], true); return }
+        let list = wanted.map { [$0.key, $0.value.split(separator: ".").map(String.init)] as [Any] }
+        guard let data = try? JSONSerialization.data(withJSONObject: list), let json = String(data: data, encoding: .utf8) else { then([:], true); return }
+        let script = """
+        (function (p) { var o = {}; for (var i = 0; i < p.length; i++) { var v = window; var parts = p[i][1];
+          for (var j = 0; j < parts.length; j++) { if (v === null || v === undefined) { break; } v = v[parts[j]]; }
+          if (typeof v === "string" || typeof v === "number") { o[p[i][0]] = String(v); } }
+          return JSON.stringify(o); })(\(json))
+        """
+        web.evaluateJavaScript(script) { result, _ in
+            let found = (result as? String).flatMap { $0.data(using: .utf8) }
+                .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: String] } ?? [:]
+            MainActor.assumeIsolated { then(found, found.count == wanted.count) }
+        }
     }
 
     /// The cookie site's cookies (HttpOnly ones too) as one `Cookie:` text (nil when none), and
@@ -352,10 +495,11 @@ final class SourceSignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NS
         }
     }
 
-    /// A page that asks for a new window opens in this one (the sign-in has one window).
+    /// A popup or `window.open` of the service's own pages opens in this window (the sign-in has
+    /// one window); any other new window is refused.
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if action.targetFrame == nil, let url = action.request.url { webView.load(URLRequest(url: url)) }
+        if let url = action.request.url, trusted(url) { webView.load(URLRequest(url: url)) }
         return nil
     }
 
@@ -398,8 +542,9 @@ final class SourceSignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NS
     func windowWillClose(_ notification: Notification) {
         if !ending {
             ending = true
-            waiting?.invalidate()
-            waiting = nil
+            tick?.invalidate()
+            tick = nil
+            watchingURL = nil
             web.stopLoading()
             store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
             WebSignIns.shared.closed(run)
