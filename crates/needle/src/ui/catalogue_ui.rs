@@ -636,6 +636,23 @@ fn wide_cover(path: Option<&str>, seed: &str, width: f32, cx: &App) -> AnyElemen
     }
 }
 
+/// A music video's row in a list (a playlist holds videos): its wide picture, `height` tall.
+pub(super) fn video_row_cover(track: &Track, height: f32, cx: &App) -> AnyElement {
+    let path = track.artwork.as_deref().and_then(|art| {
+        if art.starts_with("https://") || art.starts_with("http://") {
+            cover_path(art)
+        } else {
+            Some(art.to_string())
+        }
+    });
+    wide_cover(
+        path.as_deref(),
+        &seed(&track.title, &track.artist),
+        height * 16. / 9.,
+        cx,
+    )
+}
+
 fn seed(title: &str, by: &str) -> String {
     format!("{title}{by}")
 }
@@ -2477,6 +2494,8 @@ impl AppView {
     ) -> Stateful<Div> {
         let video = &videos[at];
         let (list, again) = (videos.to_vec(), reason.clone());
+        // A right click: "Add to playlist" (a playlist holds music videos too).
+        let as_track = catalogue::video_track(video);
         let sub = match (video.artist.is_empty(), video.duration > 0.) {
             (false, true) => format!(
                 "{} · {}",
@@ -2505,6 +2524,15 @@ impl AppView {
             this.play_videos(&list, at, &again);
             cx.notify();
         }))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                this.open_playing_menu(as_track.clone(), event.position, cx);
+                if let Some(menu) = this.menu.as_mut() {
+                    menu.sub = Some("playlists");
+                }
+            }),
+        )
     }
 
     /// The artist page's Videos: the source artist's own, or (a library artist) each source's
@@ -2596,6 +2624,8 @@ impl AppView {
         let mut out = vec![];
         for (s, (info, home)) in self.cat.home.iter().enumerate() {
             let source = info.item_source();
+            // A source that may sign in and is not: one quiet line above its shelves.
+            out.extend(self.home_sign_in_line(info, cx));
             for (k, shelf_data) in home.shelves.iter().take(HOME_SHELVES).enumerate() {
                 let base = 20_000 + s * 1000 + k * 100;
                 let mut tiles: Vec<AnyElement> = vec![];

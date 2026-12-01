@@ -1493,7 +1493,12 @@ impl AppView {
                     } else {
                         String::new()
                     },
-                    plural(a.tracks, "song", "songs"),
+                    // A source may not say how many songs: no "0 songs".
+                    if a.tracks > 0 {
+                        plural(a.tracks, "song", "songs")
+                    } else {
+                        String::new()
+                    },
                 ],
                 super::widgets::cover_rounded(a.artwork.as_deref(), &a.key, size, 12., cx),
             ),

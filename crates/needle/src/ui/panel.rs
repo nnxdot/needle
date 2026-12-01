@@ -997,7 +997,12 @@ impl AppView {
                             .child(strong("Next up"))
                             .when(count > 0, |el| {
                                 el.child(faint(
-                                    format!("{count} · {}", format_duration(remaining)),
+                                    // No "0:00" when the songs' lengths are not known.
+                                    if remaining >= 0.5 {
+                                        format!("{count} · {}", format_duration(remaining))
+                                    } else {
+                                        count.to_string()
+                                    },
                                     cx,
                                 ))
                             }),

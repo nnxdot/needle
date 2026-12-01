@@ -226,7 +226,7 @@ impl Drop for Player {
 }
 
 /// A window handle for wry.
-struct Win(HWND);
+pub(crate) struct Win(pub(crate) HWND);
 
 impl HasWindowHandle for Win {
     fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
@@ -602,7 +602,7 @@ fn open_sign_in(
     NewWindowResponse::Create { webview: core }
 }
 
-fn instance() -> Option<windows::Win32::Foundation::HINSTANCE> {
+pub(crate) fn instance() -> Option<windows::Win32::Foundation::HINSTANCE> {
     unsafe { GetModuleHandleW(None) }.ok().map(|m| m.into())
 }
 

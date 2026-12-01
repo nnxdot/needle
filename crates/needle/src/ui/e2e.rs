@@ -104,6 +104,26 @@ impl AppView {
         let pages = std::env::var_os("NEEDLE_E2E_PAGES").is_some();
         let places = std::env::var("NEEDLE_E2E_PLACES").ok();
         let lyrics = std::env::var("NEEDLE_E2E_LYRICS").ok();
+        if let Ok(folder) = std::env::var("NEEDLE_E2E_FOLDER") {
+            let dir = self.library.directory.clone();
+            cx.spawn_in(window, async move |view, cx| {
+                sleep(cx, 4.).await;
+                folder_run(&view, cx, &dir, &folder).await;
+                log(&dir, "END");
+            })
+            .detach();
+            return;
+        }
+        if let Ok(plugin) = std::env::var("NEEDLE_E2E_SIGN_IN") {
+            let dir = self.library.directory.clone();
+            cx.spawn_in(window, async move |view, cx| {
+                sleep(cx, 4.).await;
+                sign_in_run(&view, cx, &dir, &plugin).await;
+                log(&dir, "END");
+            })
+            .detach();
+            return;
+        }
         if lyrics.is_some() || places.is_some() {
             let dir = self.library.directory.clone();
             cx.spawn_in(window, async move |view, cx| {
@@ -4001,4 +4021,339 @@ async fn list_pages_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::pat
         shot("45-album-more-by");
         sleep(cx, 0.4).await;
     }
+}
+
+/// A plugin's web sign-in, end to end (`NEEDLE_E2E_SIGN_IN` = the plugin's id; with
+/// `NEEDLE_TEST_SIGN_IN_PAGES` its pages are the made-up site in the app): the window opens,
+/// the done page's cookies go to the plugin, the account is in, Home loads again, the window's
+/// folder goes; sign-out; then a window closed before the done page. The cookie text is never
+/// logged (only whether a made-up value is anywhere in the logs).
+async fn sign_in_run(
+    view: &View,
+    cx: &mut AsyncWindowContext,
+    dir: &std::path::Path,
+    plugin: &str,
+) {
+    use needle_core::web_sign_in;
+    let account = || web_sign_in::account(plugin);
+    let plugins = view
+        .update(cx, |v, _| {
+            v.plugins
+                .plugins()
+                .into_iter()
+                .map(|p| {
+                    format!(
+                        "{} on={} error={:?} catalogue={}",
+                        p.manifest.id,
+                        p.enabled,
+                        p.error,
+                        p.catalogue.is_some()
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    log(dir, format!("sign-in: plugins: {plugins:?}"));
+    let a = account();
+    log(
+        dir,
+        format!(
+            "sign-in: before: signed_in={} web_sign_in={} changes={} site={:?}",
+            a.signed_in,
+            a.web_sign_in.is_some(),
+            a.changes,
+            a.site
+        ),
+    );
+    let state = |view: &View, cx: &mut AsyncWindowContext| {
+        view.update(cx, |v, _| {
+            let s = v
+                .web_sign_ins
+                .states
+                .get(plugin)
+                .cloned()
+                .unwrap_or_default();
+            let home: Vec<String> = v
+                .cat
+                .home
+                .iter()
+                .flat_map(|(_, h)| h.shelves.iter().map(|s| s.title.clone()))
+                .collect();
+            (s.signing_in, s.window_open, s.line, home)
+        })
+        .unwrap_or_default()
+    };
+    log(
+        dir,
+        format!("sign-in: Home before: {:?}", state(view, cx).3),
+    );
+    // The one look at a real sign-in page (`NEEDLE_E2E_SIGN_IN_LOOK` = seconds): the window
+    // opens on the screen, nobody types, and it is closed after that long.
+    if let Some(look) = std::env::var("NEEDLE_E2E_SIGN_IN_LOOK")
+        .ok()
+        .and_then(|s| s.parse::<f64>().ok())
+    {
+        let _ = view.update(cx, |v, cx| v.start_web_sign_in(plugin, "YouTube Music", cx));
+        let mut seen = None;
+        let started = Instant::now();
+        while started.elapsed().as_secs_f64() < look {
+            sleep(cx, 0.25).await;
+            let (signing, open, line, _) = state(view, cx);
+            if seen.as_ref() != Some(&(signing, open, line.clone())) {
+                log(
+                    dir,
+                    format!(
+                        "sign-in look: {:.1} s: signing_in={signing} window_open={open} line={line:?}",
+                        started.elapsed().as_secs_f32()
+                    ),
+                );
+                seen = Some((signing, open, line));
+            }
+        }
+        let _ = view.update(cx, |v, _| v.press_sign_in_close());
+        sleep(cx, 2.).await;
+        let (signing, open, line, _) = state(view, cx);
+        log(
+            dir,
+            format!(
+                "sign-in look: closed: signing_in={signing} window_open={open} line={line:?} folder there={}",
+                dir.join("web-sign-in").exists()
+            ),
+        );
+        return;
+    }
+    let started = Instant::now();
+    let _ = view.update(cx, |v, cx| v.start_web_sign_in(plugin, "Pretend Tube", cx));
+    let mut last = None;
+    while started.elapsed() < Duration::from_secs(40) {
+        sleep(cx, 0.1).await;
+        let (signing, open, line, _) = state(view, cx);
+        let a = account();
+        let now = (signing, open, line.clone(), a.signed_in);
+        if last.as_ref() != Some(&now) {
+            log(
+                dir,
+                format!(
+                    "sign-in: {:.1} s: signing_in={signing} window_open={open} line={line:?} signed_in={} changes={}",
+                    started.elapsed().as_secs_f32(),
+                    a.signed_in,
+                    a.changes
+                ),
+            );
+            last = Some(now);
+        }
+        if a.signed_in && !signing {
+            break;
+        }
+    }
+    sleep(cx, 2.5).await;
+    log(dir, format!("sign-in: Home after: {:?}", state(view, cx).3));
+    // The heart on the account's songs: one the source takes, one it refuses.
+    let songs: Vec<needle_core::model::Track> = view
+        .update(cx, |v, _| {
+            v.cat
+                .home
+                .iter()
+                .flat_map(|(_, h)| h.shelves.iter().flat_map(|s| s.songs.iter()))
+                .map(needle_core::catalogue::song_track)
+                .collect()
+        })
+        .unwrap_or_default();
+    for track in songs.iter().take(2) {
+        let before = view
+            .update(cx, |v, _| v.hearted(track, 0))
+            .unwrap_or_default();
+        let _ = view.update(cx, |v, _| v.press_heart(track, 0));
+        let shown = view
+            .update(cx, |v, _| v.hearted(track, 0))
+            .unwrap_or_default();
+        sleep(cx, 1.5).await;
+        let (after, toast) = view
+            .update(cx, |v, _| {
+                (
+                    v.hearted(track, 0),
+                    v.toast.as_ref().map(|t| t.text.clone()),
+                )
+            })
+            .unwrap_or_default();
+        log(
+            dir,
+            format!(
+                "sign-in: heart on {}: before={before} at once={shown} after={after} account says={:?} line={toast:?}",
+                track.title,
+                needle_core::likes::liked(track)
+            ),
+        );
+    }
+    // Signed in a while (pictures: `NEEDLE_E2E_SIGN_IN_HOLD` = seconds).
+    if let Some(hold) = std::env::var("NEEDLE_E2E_SIGN_IN_HOLD")
+        .ok()
+        .and_then(|s| s.parse::<f64>().ok())
+    {
+        sleep(cx, hold).await;
+    }
+    log(
+        dir,
+        format!(
+            "sign-in: the window's folder there after: {}",
+            dir.join("web-sign-in").exists()
+        ),
+    );
+    // The made-up cookie values must be nowhere in the logs.
+    let mut found = vec![];
+    for entry in walkdir_logs(dir) {
+        if let Ok(text) = std::fs::read_to_string(&entry)
+            && (text.contains("made-up-sid") || text.contains("made-up-sapisid"))
+        {
+            found.push(entry.display().to_string());
+        }
+    }
+    log(
+        dir,
+        format!("sign-in: logs holding a cookie value: {found:?}"),
+    );
+    // Sign out.
+    let _ = view.update(cx, |v, cx| v.web_sign_out(plugin, cx));
+    let out = Instant::now();
+    while account().signed_in && out.elapsed() < Duration::from_secs(10) {
+        sleep(cx, 0.1).await;
+    }
+    sleep(cx, 2.5).await;
+    let a = account();
+    log(
+        dir,
+        format!(
+            "sign-in: after sign-out ({:.1} s): signed_in={} changes={} error={:?}",
+            out.elapsed().as_secs_f32(),
+            a.signed_in,
+            a.changes,
+            a.sign_in_error
+        ),
+    );
+    log(
+        dir,
+        format!("sign-in: Home after sign-out: {:?}", state(view, cx).3),
+    );
+    if let Some(hold) = std::env::var("NEEDLE_E2E_SIGN_IN_HOLD")
+        .ok()
+        .and_then(|s| s.parse::<f64>().ok())
+    {
+        sleep(cx, hold).await;
+    }
+    // A window closed before the done page: back to "Sign in…" with a plain line.
+    super::web_sign_in::TEST_STAY.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = view.update(cx, |v, cx| v.start_web_sign_in(plugin, "Pretend Tube", cx));
+    sleep(cx, 2.).await;
+    let _ = view.update(cx, |v, _| v.press_sign_in_close());
+    sleep(cx, 1.5).await;
+    let (signing, open, line, _) = state(view, cx);
+    log(
+        dir,
+        format!(
+            "sign-in: closed early: signing_in={signing} window_open={open} line={line:?} signed_in={}",
+            account().signed_in
+        ),
+    );
+}
+
+/// The log files of a data folder (test builds).
+fn walkdir_logs(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = vec![dir.join("e2e.log")];
+    if let Ok(entries) = std::fs::read_dir(dir.join("logs")) {
+        out.extend(entries.filter_map(|e| e.ok().map(|e| e.path())));
+    }
+    out
+}
+
+/// A whole folder into a playlist (`NEEDLE_E2E_FOLDER` = a folder of made-up files): it is
+/// read, its songs go into a new empty playlist, again (all there already), then a new
+/// playlist that follows the folder.
+async fn folder_run(view: &View, cx: &mut AsyncWindowContext, dir: &std::path::Path, folder: &str) {
+    let _ = view.update(cx, |v, cx| {
+        v.scan_folder(Some(std::path::PathBuf::from(folder)), cx)
+    });
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(30) {
+        sleep(cx, 0.5).await;
+        let n = view
+            .update(cx, |v, _| v.library.count().unwrap_or(0))
+            .unwrap_or(0);
+        if n >= 3 {
+            break;
+        }
+    }
+    // The folder as the library keeps it (the Folders page's own path).
+    let (count, roots) = view
+        .update(cx, |v, _| {
+            (
+                v.library.count().unwrap_or(0),
+                v.library.roots().unwrap_or_default(),
+            )
+        })
+        .unwrap_or_default();
+    log(
+        dir,
+        format!("folder: songs in the library {count}; roots {roots:?}"),
+    );
+    let kept = roots.first().cloned().unwrap_or_else(|| folder.to_string());
+    let folder = kept.trim_end_matches(['\\', '/']);
+    let id = crate::uuid_string();
+    let _ = view.update(cx, |v, _| {
+        let _ = v.library.save_playlist_as(&needle_core::model::Playlist {
+            id: id.clone(),
+            name: "Mix".into(),
+            ..Default::default()
+        });
+        v.playlists = v.library.playlists().unwrap_or_default();
+    });
+    let wait = |view: &View, cx: &mut AsyncWindowContext| {
+        view.update(cx, |v, _| {
+            (
+                v.folders_busy.is_empty(),
+                v.toast.as_ref().map(|t| t.text.clone()),
+            )
+        })
+        .unwrap_or_default()
+    };
+    for round in ["first", "again"] {
+        let _ = view.update(cx, |v, _| v.add_folder_to_playlist(folder, &id, "Mix"));
+        let busy = !wait(view, cx).0;
+        let t = Instant::now();
+        while !wait(view, cx).0 && t.elapsed() < Duration::from_secs(10) {
+            sleep(cx, 0.05).await;
+        }
+        let (_, line) = wait(view, cx);
+        let songs = view
+            .update(cx, |v, _| {
+                v.playlists
+                    .iter()
+                    .find(|p| p.id == id)
+                    .map(|p| p.track_ids.len())
+            })
+            .unwrap_or_default();
+        log(
+            dir,
+            format!(
+                "folder: {round}: busy at once={busy} took {:.0} ms line={line:?} songs in Mix={songs:?}",
+                t.elapsed().as_secs_f64() * 1000.
+            ),
+        );
+    }
+    let _ = view.update(cx, |v, _| v.make_folder_playlist(folder, "", true));
+    sleep(cx, 1.5).await;
+    let (page, made) = view
+        .update(cx, |v, _| {
+            let page = format!("{:?}", v.page);
+            let made = v
+                .playlists
+                .iter()
+                .find(|p| p.query.is_some())
+                .map(|p| (p.name.clone(), p.query.clone()));
+            (page, made)
+        })
+        .unwrap_or_default();
+    log(
+        dir,
+        format!("folder: following playlist: {made:?}; page now {page}"),
+    );
 }

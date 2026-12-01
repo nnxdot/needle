@@ -20,6 +20,11 @@ mod windows_host;
 #[cfg(windows)]
 pub use windows_host::{Options, Player, StartError};
 
+/// A service's own sign-in page in a shown window, its cookie site's cookies read at the done
+/// page (Windows; see the module notes).
+#[cfg(windows)]
+pub mod sign_in;
+
 /// The page's host name. Apple's player runs in this secure context.
 pub const PAGE_HOST: &str = "needle.localhost";
 /// The address the host loads.

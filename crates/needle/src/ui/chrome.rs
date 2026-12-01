@@ -1133,12 +1133,12 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = pal(cx);
-        let favorite = self
+        let rating = self
             .tracks
             .iter()
             .find(|t| t.id == track.id)
-            .map_or(track.rating, |t| t.rating)
-            >= 4;
+            .map_or(track.rating, |t| t.rating);
+        let favorite = self.hearted(&track, rating);
         div()
             .id("now-favorite")
             .size(px(28.))
@@ -1164,13 +1164,7 @@ impl AppView {
                 .build(window, cx)
             })
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.set_rating(
-                    std::slice::from_ref(&track.id),
-                    if favorite { 0 } else { 5 },
-                );
-                if let Some(item) = this.playback.current.as_mut() {
-                    item.track.rating = if favorite { 0 } else { 5 };
-                }
+                this.press_heart(&track, rating);
                 cx.notify();
             }))
     }
