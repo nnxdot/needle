@@ -523,8 +523,9 @@ internal fun LazyListScope.songList(
     }
 }
 
-/** Minutes, as the top of a page says them. */
-private fun length(songs: List<Song>): String {
+/** Minutes, as the top of a page says them; nothing while a length is not known. */
+private fun length(songs: List<Song>): String? {
+    if (songs.any { it.duration <= 0 }) return null
     val minutes = (songs.sumOf { it.duration } / 60).toInt()
     return if (minutes >= 60) "${minutes / 60} h ${minutes % 60} min" else "$minutes min"
 }
@@ -1149,7 +1150,7 @@ private fun LatestRelease(album: Album, open: (Route) -> Unit, openAlbum: (Album
             Column(Modifier.weight(1f)) {
                 Text("${album.year}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(album.title.ifBlank { "Unknown album" }, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(count(album.songs.toInt(), "song"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (album.songs > 0u) Text(count(album.songs.toInt(), "song"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             RoundAction(Icons.Rounded.PlayArrow, "Play ${album.title}") {
                 NeedleApp.instance.scope.launch(kotlinx.coroutines.Dispatchers.IO) {

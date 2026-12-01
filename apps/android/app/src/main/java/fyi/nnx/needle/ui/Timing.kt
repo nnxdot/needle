@@ -113,7 +113,7 @@ fun TimingScreen(songId: String) {
                     Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(s?.artist ?: tags?.artist.orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                 }
-                if (s != null) Text("${time(position)} / ${time(s.duration)}", style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (s != null) Text(if (s.duration > 0) "${time(position)} / ${time(s.duration)}" else time(position), style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (s != null && s.duration > 0) Bar((position / s.duration).toFloat(), 3.dp, MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.15f), Modifier.padding(horizontal = Edge))
         }
