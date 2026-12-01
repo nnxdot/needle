@@ -15,11 +15,15 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2, ICoreWebView2_2, ICoreWebView2_13, ICoreWebView2Profile2,
 };
-use webview2_com::{ClearBrowsingDataCompletedHandler, GetCookiesCompletedHandler};
+use webview2_com::{
+    ClearBrowsingDataCompletedHandler, GetCookiesCompletedHandler, HistoryChangedEventHandler,
+    SourceChangedEventHandler,
+};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, HBRUSH};
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
@@ -76,6 +80,9 @@ pub struct SignInOptions {
     /// it there, the window stays, with `waiting_line` on the page.
     pub done_cookie: String,
     pub waiting_line: String,
+    /// Values the page sets for the account (the core's `page_values`): (field, dotted name in
+    /// `window`), read on the done page and given in [`SignInEvent::Done`].
+    pub page_values: Vec<(String, String)>,
     /// Test copies: the window is made off the screens and never comes to the front.
     pub off_screen: bool,
 }
@@ -89,6 +96,8 @@ pub enum SignInEvent {
     Done {
         cookies: String,
         auth_user: Option<String>,
+        /// The page values found: (field, value).
+        page_values: Vec<(String, String)>,
     },
     /// The listener closed it before the done page.
     Closed,
@@ -103,7 +112,10 @@ impl std::fmt::Debug for SignInEvent {
         match self {
             Self::Shown => write!(f, "Shown"),
             // Never the text.
-            Self::Done { auth_user, .. } => write!(f, "Done(auth_user {auth_user:?})"),
+            Self::Done { page_values, .. } => {
+                let fields: Vec<&str> = page_values.iter().map(|(f, _)| f.as_str()).collect();
+                write!(f, "Done(page values {fields:?})")
+            }
             Self::Closed => write!(f, "Closed"),
             Self::Refused => write!(f, "Refused"),
             Self::Failed(e) => write!(f, "Failed({e})"),
@@ -334,8 +346,18 @@ fn open_and_wait(
         };
     };
 
-    let finished: Rc<RefCell<Vec<String>>> = Rc::default();
-    let pages = finished.clone();
+    // What happened in the page, read after each message: addresses it reached (a load, or a
+    // single-page move), new windows to load here instead, a press on "Finish sign-in".
+    let moved: Rc<RefCell<Vec<String>>> = Rc::default();
+    let here: Rc<RefCell<Vec<String>>> = Rc::default();
+    let finish_pressed = Arc::new(AtomicBool::new(false));
+    let (pages, popups, pressed) = (moved.clone(), here.clone(), finish_pressed.clone());
+    // The service's own sites (the registrable domains of the start page and the cookie site):
+    // their popups load in this window; any other new window is refused.
+    let trusted: Vec<String> = [&options.start_url, &options.cookie_site]
+        .iter()
+        .filter_map(|link| host_of(link).map(|h| registrable(&h)))
+        .collect();
     let mut context = WebContext::new(Some(options.data_dir.join("webview2")));
     let mut builder = WebViewBuilder::new_with_web_context(&mut context)
         // Its own profile in memory: no cookie or storage of it is written to disk.
@@ -346,7 +368,19 @@ fn open_and_wait(
         .with_url(options.start_url.as_str())
         // Only the service's pages: no other schemes, no app links.
         .with_navigation_handler(|url| url.starts_with("https://") || url == "about:blank")
-        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+        .with_new_window_req_handler(move |url, _| {
+            if url.starts_with("https://")
+                && host_of(&url).is_some_and(|h| trusted.iter().any(|d| under(&h, d)))
+            {
+                popups.borrow_mut().push(url);
+            }
+            NewWindowResponse::Deny
+        })
+        .with_ipc_handler(move |request: Request<String>| {
+            if request.body() == FINISH_MESSAGE {
+                pressed.store(true, Ordering::SeqCst);
+            }
+        })
         .with_on_page_load_handler(move |event, url| {
             if matches!(event, PageLoadEvent::Finished) {
                 pages.borrow_mut().push(url);
@@ -383,26 +417,58 @@ fn open_and_wait(
     };
     use wry::WebViewExtWindows;
     let core: ICoreWebView2 = webview.webview();
+    // A single-page move (the channel picker, history pushes) counts as a page reached.
+    let mut token = Default::default();
     unsafe {
+        let source = moved.clone();
+        let _ = core.add_SourceChanged(
+            &SourceChangedEventHandler::create(Box::new(move |sender, _| {
+                if let Some(link) = sender.as_ref().and_then(address_of) {
+                    source.borrow_mut().push(link);
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+        let history = moved.clone();
+        let _ = core.add_HistoryChanged(
+            &HistoryChangedEventHandler::create(Box::new(move |sender, _| {
+                if let Some(link) = sender.as_ref().and_then(address_of) {
+                    history.borrow_mut().push(link);
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
         if options.off_screen {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         } else {
             let _ = ShowWindow(hwnd, SW_SHOW);
             let _ = SetForegroundWindow(hwnd);
         }
+        // Each second: the account's cookie, the rest next to the done page, the page values.
+        let _ = SetTimer(Some(hwnd), TICK, 1000, None);
     }
     let _ = events.send(SignInEvent::Shown);
 
-    // The cookies of the done page, once read; Google's "may not be secure" page.
     let cookies: Rc<RefCell<Option<String>>> = Rc::default();
     let reading = Rc::new(Cell::new(false));
     let insecure = Arc::new(AtomicBool::new(false));
-    let mut done_link = String::new();
-    // On the done page (its cookie not there yet: asked again each second), and whether the
-    // page shows the line.
-    let mut on_done = false;
-    let mut line_shown = false;
+    // The page values' answer (a JSON text), from the script's callback.
+    let values_answer: Arc<Mutex<Option<String>>> = Arc::default();
+    let paths = safe_page_values(&options.page_values);
     let waits = !options.done_cookie.is_empty();
+    let mut current = String::new();
+    let mut last_move = Instant::now();
+    let mut on_done = false;
+    // The account's cookie was there at the last look.
+    let mut account_in = false;
+    // On this page already: the line or the bar; the rest's own load of the done page.
+    let mut bar_on_page = false;
+    let mut rest_loaded = false;
+    // On the done page with the account: the cookies, since when, what the page values gave.
+    let mut finishing: Option<Finishing> = None;
+    let mut values_asked: Option<Instant> = None;
     let mut msg = MSG::default();
     let last = loop {
         if stop.load(Ordering::SeqCst) {
@@ -414,59 +480,102 @@ fn open_and_wait(
         if insecure.load(Ordering::SeqCst) {
             break Some(SignInEvent::Refused);
         }
+        // A trusted popup: here, in this window.
+        for link in std::mem::take(&mut *here.borrow_mut()) {
+            let _ = webview.load_url(&link);
+        }
+        for link in std::mem::take(&mut *moved.borrow_mut()) {
+            if link != current {
+                last_move = Instant::now();
+                rest_loaded = false;
+                bar_on_page = false;
+                current = link.clone();
+                if refused_page(&link) {
+                    insecure.store(true, Ordering::SeqCst);
+                } else if google(&link) {
+                    let (flag, poke) = (insecure.clone(), wake_from_any);
+                    let _ = webview.evaluate_script_with_callback(
+                        "(document.body && document.body.innerText.indexOf('may not be secure') >= 0) ? 1 : 0",
+                        move |found| {
+                            if found.trim() == "1" {
+                                flag.store(true, Ordering::SeqCst);
+                                poke();
+                            }
+                        },
+                    );
+                }
+            } else {
+                // The same page loaded again (its bar went with the old copy).
+                bar_on_page = false;
+            }
+            on_done = is_done_page(&current, &options.done_url);
+            if on_done && !reading.get() && finishing.is_none() {
+                reading.set(true);
+                read_cookies(&core, &options.cookie_site, cookies.clone(), wake);
+            }
+        }
+        // "Finish sign-in": the done page (or, on it, finish now).
+        if finish_pressed.swap(false, Ordering::SeqCst) {
+            if on_done {
+                if !reading.get() && finishing.is_none() {
+                    reading.set(true);
+                    read_cookies(&core, &options.cookie_site, cookies.clone(), wake);
+                }
+            } else {
+                let _ = webview.load_url(&options.done_url);
+            }
+        }
         let read = cookies.borrow_mut().take();
         if let Some(text) = read {
             reading.set(false);
             // Never handed over without the account's own cookie (when the plugin names one).
-            if !text.is_empty() && (!waits || has_cookie(&text, &options.done_cookie)) {
-                break Some(SignInEvent::Done {
-                    cookies: text,
-                    auth_user: auth_user_of(&done_link),
-                });
-            }
-            // On the done page but not signed in there yet: the window stays, with one line.
-            if on_done && waits && !line_shown {
-                line_shown = true;
-                let _ = webview.evaluate_script(&waiting_script(&options.waiting_line));
+            account_in = !text.is_empty() && (!waits || has_cookie(&text, &options.done_cookie));
+            if on_done && account_in && finishing.is_none() {
+                finishing = Some((text, Instant::now(), vec![]));
+            } else if on_done && waits && !account_in && !bar_on_page {
+                // On the done page but not signed in there yet: the window stays, with a line.
+                bar_on_page = true;
+                let _ = webview.evaluate_script(&bar_script(Some(&options.waiting_line), false));
             }
         }
-        for url in std::mem::take(&mut *finished.borrow_mut()) {
-            let done_page = is_done_page(&url, &options.done_url);
-            if done_page != on_done && waits {
-                unsafe {
-                    if done_page {
-                        let _ = SetTimer(Some(hwnd), DONE_TIMER, 1000, None);
-                    } else {
-                        let _ = KillTimer(Some(hwnd), DONE_TIMER);
+        // Signed in on the service's pages, not on the done page: the way out, in the bar.
+        if waits && account_in && !on_done && !bar_on_page && finishing.is_none() {
+            bar_on_page = true;
+            let _ = webview.evaluate_script(&bar_script(None, true));
+        }
+        // The done page with the account: its page values (the chosen channel), as the page
+        // set them by its own script; asked each second for up to 5 seconds.
+        if let Some((text, since, got)) = finishing.as_mut() {
+            let answer = values_answer.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(json) = answer {
+                values_asked = None;
+                for (field, value) in read_values(&json) {
+                    if !got.iter().any(|(f, _)| *f == field) {
+                        got.push((field, value));
                     }
                 }
             }
-            on_done = done_page;
-            if done_page {
-                // A new load of the page: its line goes with the old page.
-                line_shown = false;
+            let complete = paths.iter().all(|(f, _)| got.iter().any(|(g, _)| g == f));
+            if complete || since.elapsed() >= Duration::from_secs(5) {
+                // The page's own account number wins over the done link's.
+                let auth_user = got
+                    .iter()
+                    .find(|(f, _)| f == "auth_user")
+                    .map(|(_, v)| v.clone())
+                    .or_else(|| auth_user_of(&current));
+                break Some(SignInEvent::Done {
+                    cookies: std::mem::take(text),
+                    auth_user,
+                    page_values: std::mem::take(got),
+                });
             }
-            if refused_page(&url) {
-                insecure.store(true, Ordering::SeqCst);
-                wake();
-            } else if done_page && !reading.get() {
-                reading.set(true);
-                done_link = url;
-                read_cookies(&core, &options.cookie_site, cookies.clone(), wake);
-            } else if done_page {
-                done_link = url;
-            } else if google(&url) {
-                let flag = insecure.clone();
-                let poke = wake_from_any;
-                let _ = webview.evaluate_script_with_callback(
-                    "(document.body && document.body.innerText.indexOf('may not be secure') >= 0) ? 1 : 0",
-                    move |found| {
-                        if found.trim() == "1" {
-                            flag.store(true, Ordering::SeqCst);
-                            poke();
-                        }
-                    },
-                );
+            if values_asked.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
+                values_asked = Some(Instant::now());
+                let (slot, poke) = (values_answer.clone(), wake_from_any);
+                let _ = webview.evaluate_script_with_callback(&values_script(&paths), move |json| {
+                    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(json);
+                    poke();
+                });
             }
         }
         let got = unsafe { GetMessageW(&mut msg, None, 0, 0) };
@@ -477,12 +586,32 @@ fn open_and_wait(
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        // On the done page without the account's cookie: look again each second.
-        if msg.message == WM_TIMER && on_done && !reading.get() {
-            reading.set(true);
-            read_cookies(&core, &options.cookie_site, cookies.clone(), wake);
+        if msg.message == WM_TIMER && finishing.is_none() {
+            // Is the account in (each second, on any page: for the bar and the rest).
+            if !reading.get() && (waits || on_done) {
+                reading.set(true);
+                read_cookies(&core, &options.cookie_site, cookies.clone(), wake);
+            }
+            // Resting next to the done page (the service's own site, the account in, no move
+            // for 3 seconds): the done page itself, once.
+            let next_to_done = host_of(&current).is_some_and(|h| {
+                host_of(&options.cookie_site).is_some_and(|c| under(&h, &registrable(&c)))
+            });
+            if waits
+                && account_in
+                && !on_done
+                && next_to_done
+                && !rest_loaded
+                && last_move.elapsed() >= Duration::from_secs(3)
+            {
+                rest_loaded = true;
+                let _ = webview.load_url(&options.done_url);
+            }
         }
     };
+    unsafe {
+        let _ = KillTimer(Some(hwnd), TICK);
+    }
     // Every cookie and all storage go before the window does.
     clear(&core);
     drop(webview);
@@ -493,8 +622,88 @@ fn open_and_wait(
     last
 }
 
-/// The timer that reads the cookies again while the done page waits for its cookie.
-const DONE_TIMER: usize = 7;
+/// The done page with the account in: its cookies, since when, and the page values found.
+type Finishing = (String, Instant, Vec<(String, String)>);
+
+/// The once-a-second timer.
+const TICK: usize = 7;
+/// What the bar's "Finish sign-in" sends.
+const FINISH_MESSAGE: &str = "needle-finish-sign-in";
+
+/// A page's address, from WebView2.
+fn address_of(view: &ICoreWebView2) -> Option<String> {
+    let mut link = PWSTR::null();
+    unsafe { view.Source(&mut link) }.ok()?;
+    Some(webview2_com::take_pwstr(link)).filter(|l| !l.is_empty())
+}
+
+/// A link's host, in small letters.
+fn host_of(link: &str) -> Option<String> {
+    let rest = link.split_once("://")?.1;
+    let host = rest.split(['/', '?', '#']).next()?.rsplit('@').next()?;
+    let host = host.split(':').next()?.to_ascii_lowercase();
+    (!host.is_empty()).then_some(host)
+}
+
+/// A host's registrable domain: its last two labels (three for a country's second level, as
+/// `co.uk`). Enough for the services' own sites (`google.com`, `youtube.com`).
+fn registrable(host: &str) -> String {
+    let labels: Vec<&str> = host.split('.').filter(|l| !l.is_empty()).collect();
+    let n = labels.len();
+    let take = if n >= 3 && labels[n - 1].len() == 2 && labels[n - 2].len() <= 3 {
+        3
+    } else {
+        2
+    };
+    labels[n.saturating_sub(take)..].join(".")
+}
+
+/// `host` is `domain` or one of its subdomains.
+fn under(host: &str, domain: &str) -> bool {
+    host == domain || host.ends_with(&format!(".{domain}"))
+}
+
+/// The page values a plugin may ask for (the core checks them too): at most 4; a field is a
+/// plain name; a path is up to 8 identifier parts joined by dots (never a call).
+fn safe_page_values(asked: &[(String, String)]) -> Vec<(String, String)> {
+    let field_ok = |f: &str| {
+        !f.is_empty() && f.len() <= 32 && f.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    };
+    let part_ok = |p: &str| {
+        !p.is_empty()
+            && !p.as_bytes()[0].is_ascii_digit()
+            && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
+    };
+    asked
+        .iter()
+        .filter(|(f, p)| field_ok(f) && p.split('.').count() <= 8 && p.split('.').all(part_ok))
+        .take(4)
+        .cloned()
+        .collect()
+}
+
+/// One small script that only reads those dotted names from `window`, and gives the strings
+/// and numbers it found as a JSON text.
+fn values_script(paths: &[(String, String)]) -> String {
+    let map: serde_json::Map<String, serde_json::Value> = paths
+        .iter()
+        .map(|(f, p)| (f.clone(), serde_json::Value::from(p.as_str())))
+        .collect();
+    let paths = serde_json::Value::Object(map).to_string();
+    format!(
+        "(function(){{var p={paths},o={{}};for(var k in p){{var v=window,a=p[k].split('.');\
+         for(var i=0;i<a.length&&v!==null&&v!==undefined;i++){{v=v[a[i]];}}\
+         if(typeof v==='string'||typeof v==='number'){{o[k]=String(v);}}}}return JSON.stringify(o);}})()"
+    )
+}
+
+/// The script's answer (WebView2 gives the JSON of its result: a JSON text in a string).
+fn read_values(answer: &str) -> Vec<(String, String)> {
+    let text: String = serde_json::from_str(answer).unwrap_or_default();
+    let map: std::collections::BTreeMap<String, String> =
+        serde_json::from_str(&text).unwrap_or_default();
+    map.into_iter().filter(|(_, v)| !v.is_empty()).collect()
+}
 
 /// Whether a `name=value; …` text holds a cookie of this name.
 fn has_cookie(text: &str, name: &str) -> bool {
@@ -503,11 +712,18 @@ fn has_cookie(text: &str, name: &str) -> bool {
         .any(|(n, _)| n == name)
 }
 
-/// A plain line on top of the page (the done page while the account is not in yet).
-fn waiting_script(line: &str) -> String {
-    let text = serde_json::to_string(line).unwrap_or_else(|_| "\"\"".into());
+/// A bar on top of the page: a plain line (the done page while the account is not in yet),
+/// or "Finish sign-in" (the account is in on the service's pages: it loads the done page).
+fn bar_script(line: Option<&str>, button: bool) -> String {
+    let text = serde_json::to_string(line.unwrap_or("")).unwrap_or_else(|_| "\"\"".into());
+    let message = serde_json::to_string(FINISH_MESSAGE).unwrap_or_default();
     format!(
-        "(function(){{var d=document.getElementById('needle-wait');if(!d){{d=document.createElement('div');d.id='needle-wait';         d.style.cssText='position:fixed;left:0;right:0;top:0;z-index:2147483647;padding:12px 16px;font:15px system-ui,sans-serif;background:#1f1f1f;color:#fff;text-align:center';         (document.body||document.documentElement).appendChild(d);}}d.textContent={text};}})();"
+        "(function(){{var d=document.getElementById('needle-bar');if(!d){{d=document.createElement('div');d.id='needle-bar';\
+         d.style.cssText='position:fixed;left:0;right:0;top:0;z-index:2147483647;padding:10px 16px;font:15px system-ui,sans-serif;background:#1f1f1f;color:#fff;display:flex;gap:12px;align-items:center;justify-content:center';\
+         (document.body||document.documentElement).appendChild(d);}}d.textContent={text};\
+         if({button}){{var b=document.createElement('button');b.textContent='Finish sign-in';\
+         b.style.cssText='font:15px system-ui,sans-serif;padding:6px 14px;border-radius:16px;border:0;background:#fff;color:#111;cursor:pointer';\
+         b.onclick=function(){{window.ipc.postMessage({message});}};d.appendChild(b);}}}})();"
     )
 }
 
@@ -627,5 +843,32 @@ mod tests {
         assert!(super::has_cookie("A=1; SAPISID=x; B=2", "SAPISID"));
         assert!(!super::has_cookie("A=1; XSAPISID=x", "SAPISID"));
         assert!(!super::has_cookie("", "SAPISID"));
+    }
+
+    #[test]
+    fn trusted_popups_and_page_values() {
+        use super::{host_of, read_values, registrable, safe_page_values, under};
+        let h = host_of("https://accounts.google.com/signin?x=1").unwrap();
+        assert_eq!(registrable(&h), "google.com");
+        assert_eq!(registrable("music.youtube.com"), "youtube.com");
+        assert_eq!(registrable("www.example.co.uk"), "example.co.uk");
+        assert!(under("www.youtube.com", "youtube.com") && under("youtube.com", "youtube.com"));
+        assert!(!under("evilyoutube.com", "youtube.com"));
+        let asked = vec![
+            ("data_sync_id".to_string(), "yt.config_.DATASYNC_ID".to_string()),
+            ("auth_user".to_string(), "yt.config_.SESSION_INDEX".to_string()),
+            ("bad".to_string(), "alert(1)".to_string()),
+            ("bad2".to_string(), "a.b.c.d.e.f.g.h.i".to_string()),
+        ];
+        let safe = safe_page_values(&asked);
+        assert_eq!(safe.len(), 2);
+        let answer = serde_json::to_string(r#"{"data_sync_id":"123||456","auth_user":"1"}"#).unwrap();
+        assert_eq!(
+            read_values(&answer),
+            vec![
+                ("auth_user".to_string(), "1".to_string()),
+                ("data_sync_id".to_string(), "123||456".to_string())
+            ]
+        );
     }
 }

@@ -131,6 +131,12 @@ impl AppView {
                 // The account's own cookie (the core's): never handed over without it.
                 done_cookie: web.done_cookie.clone(),
                 waiting_line: format!("Finish signing in on {name}'s own page"),
+                // What the page sets for the account (the chosen channel): the core's names.
+                page_values: web
+                    .page_values
+                    .iter()
+                    .map(|(field, path)| (field.clone(), path.clone()))
+                    .collect(),
                 off_screen: test_quiet(),
             });
             self.web_sign_ins.running = Some(Running {
@@ -190,7 +196,11 @@ impl AppView {
                             state.window_open = true;
                         }
                     }
-                    SignInEvent::Done { cookies, auth_user } => {
+                    SignInEvent::Done {
+                        cookies,
+                        auth_user,
+                        page_values,
+                    } => {
                         // The window closes itself (its cookies and storage go first).
                         run.window = None;
                         let seen = web_sign_in::account(&source).changes;
@@ -199,6 +209,11 @@ impl AppView {
                         fields.insert(web_sign_in::COOKIES.to_string(), cookies);
                         if let Some(n) = auth_user {
                             fields.insert(web_sign_in::AUTH_USER.to_string(), n);
+                        }
+                        // The page's values, each as its own field (the core checks them, and
+                        // hides them in logs as it hides the cookies).
+                        for (field, value) in page_values {
+                            fields.insert(field, value);
                         }
                         self.plugins.send(PluginEvent::SourceSignIn {
                             plugin: source.clone(),
