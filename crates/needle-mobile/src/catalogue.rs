@@ -167,8 +167,9 @@ pub struct CatalogueSource {
 ///
 /// The app: open `start_url` in a web window that keeps its own cookies and storage (not the
 /// browser's, not another source's). When the window reaches `done_url` (the same scheme and
-/// host, and a path that starts with its path), read the cookies of `cookie_site` only (also
-/// the HttpOnly ones), as one `Cookie:` header text (`name=value; name=value`), and give them
+/// host, and a path that starts with its path) and, when `done_cookie` is not "", that cookie
+/// is on `cookie_site` (else the sign-in is not done yet: keep waiting), read the cookies of
+/// `cookie_site` only (also the HttpOnly ones), as one `Cookie:` header text (`name=value; name=value`), and give them
 /// with `source_sign_in(<source id>, {"cookies": <text>})`; add `"auth_user": <n>` when the
 /// done page's link has `authuser=<n>` (the account's number; digits). Then clear the window's cookies and
 /// storage and close it. Never show, log or keep the text. Read `catalogue_sources` until its
@@ -186,6 +187,12 @@ pub struct WebSignIn {
     /// the site the listener said yes to.
     #[uniffi(default = "")]
     pub host: String,
+    /// A cookie that must be on `cookie_site` before the sign-in counts as done (the service's
+    /// own session cookie, such as "SAPISID"): at `done_url`, read the site's cookies; while
+    /// this one is not there, the sign-in is not done yet (keep the window open, wait for the
+    /// next page or a cookie change). "" = the address alone says done.
+    #[uniffi(default = "")]
+    pub done_cookie: String,
 }
 
 impl From<core::CatalogueInfo> for CatalogueSource {
@@ -217,6 +224,7 @@ impl From<core::CatalogueInfo> for CatalogueSource {
             can_video: c.video,
             web_sign_in: account.web_sign_in.map(|web| WebSignIn {
                 host: web.cookie_site.trim_start_matches("https://").to_string(),
+                done_cookie: web.done_cookie,
                 start_url: web.start_url,
                 done_url: web.done_url,
                 cookie_site: web.cookie_site,
