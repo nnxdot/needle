@@ -1,6 +1,7 @@
 package fyi.nnx.needle.ui
 
 import androidx.compose.runtime.mutableIntStateOf
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 import androidx.compose.foundation.background
 import androidx.compose.animation.core.animateFloatAsState
@@ -506,7 +507,8 @@ internal fun LazyListScope.songList(
     val keys = songKeys(list)
     reorder?.keys = keys
     // One width for the whole list's numbers: a 3-digit track 126 must not wrap (2.1.0 report).
-    val digits = if (numbered) (list.maxOfOrNull { it.trackNumber } ?: 0).toString().length else 2
+    // A song without a track number shows its place in the list: the list's length counts too.
+    val digits = if (numbered) (list.maxOfOrNull { it.trackNumber } ?: 0).let { top -> if (list.any { it.trackNumber <= 0 }) maxOf(top, list.size.toLong()) else top }.toString().length else 2
     itemsIndexed(list, key = { i, _ -> keys[i] }) { i, song ->
         // A list that changes in place (a playlist's): its rows slide when one goes or moves.
         val moving = if (reorder != null || remove != null) Modifier.movingRow(this, reorder) else Modifier
@@ -664,6 +666,21 @@ fun PlaylistScreen(route: Route.Playlist, open: (Route) -> Unit) {
     val summary by summaryLoad
     val playing = playingId()
     val state = rememberLazyListState()
+    // An account playlist listed but not read yet: its songs are read now, as it opens
+    // ("Loading songs…"); then the lists are read again. An error is its plain line.
+    val waiting = summary?.songsWaiting == true
+    var reading by remember(route.id) { mutableStateOf(false) }
+    var readLine by remember(route.id) { mutableStateOf<String?>(null) }
+    var readTry by remember(route.id) { mutableIntStateOf(0) }
+    LaunchedEffect(route.id, waiting, readTry) {
+        if (!waiting) return@LaunchedEffect
+        reading = true
+        readLine = null
+        offMain { core.readServerPlaylist(route.id) }
+            .onSuccess { NeedleApp.instance.libraryChanged() }
+            .onFailure { readLine = it.message?.ifBlank { null } ?: "Its songs could not be read now." }
+        reading = false
+    }
     var deleting by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     val d = detail
@@ -717,6 +734,7 @@ fun PlaylistScreen(route: Route.Playlist, open: (Route) -> Unit) {
             libraryWrite({ core.moveInPlaylist(route.id, positions[from], positions[to], song) }, { writing = false; moved = null; showMessage(it.message ?: "Could not reorder it") }, written)
         }
     }
+    WantCovers(state)
     val art = summary?.artwork ?: list.firstNotNullOfOrNull { it.artwork }
     val name = d?.name ?: route.name
     val wide = isWide()
@@ -731,7 +749,8 @@ fun PlaylistScreen(route: Route.Playlist, open: (Route) -> Unit) {
                     art, name, d?.description?.ifBlank { null },
                     listOfNotNull(
                         if (d?.rule != null) "Smart playlist" else "Playlist",
-                        d?.let { count(list.size, "song") },
+                        // Waiting: the count its list gave (none when it gave none).
+                        if (waiting) summary?.listedCount?.takeIf { it > 0u }?.let { count(it.toInt(), "song") } else d?.let { count(list.size, "song") },
                         d?.takeIf { list.isNotEmpty() }?.let { length(list) },
                     ),
                     { state.headerScroll() },
@@ -751,7 +770,14 @@ fun PlaylistScreen(route: Route.Playlist, open: (Route) -> Unit) {
             if (readOnly) item { ReadOnlyNote() }
             if (detailLoad.loading) items(6) { SongPlaceholder() }
             if (gone) item { GoneNote("This playlist was removed.") }
-            if (d != null && list.isEmpty()) {
+            if (d != null && list.isEmpty() && waiting) {
+                item {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = Edge, vertical = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (reading || readLine == null) "Loading songs…" else readLine!!, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                        if (!reading && readLine != null) TextButton(onClick = { readTry++ }) { Text("Try again") }
+                    }
+                }
+            } else if (d != null && list.isEmpty()) {
                 item {
                     Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         ShapedIcon(Icons.AutoMirrored.Rounded.PlaylistAdd, 64)
@@ -1212,6 +1238,7 @@ fun HomeScreen(open: (Route) -> Unit) {
                 // add one's own (the owner, 2026-11-27).
                 sourceHome.full -> {
                     sourceShelves(sourceHome.shelves, open)
+                    sourceTroubles(sourceHome)
                     item(key = "add-own-music") { AddOwnMusicRow(scan.running, open) }
                 }
                 // A source's Home is still read: its shelves' places, never the big block first.
@@ -1223,6 +1250,18 @@ fun HomeScreen(open: (Route) -> Unit) {
                             items(5) { AlbumPlaceholder(Modifier.width(tile)) }
                         }
                     }
+                }
+                // A source is on, but its Home has nothing now (it failed, it waits, or it came
+                // back empty): its plain line and Try again, never the empty library's welcome.
+                sourceHome.on -> {
+                    sourceTroubles(sourceHome)
+                    if (sourceHome.troubles.isEmpty()) item(key = "source-home-empty") {
+                        Row(Modifier.fillMaxWidth().padding(start = Edge, end = 8.dp, top = 22.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Nothing to show here yet.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                            TextButton(onClick = sourceHome.retry) { Text("Try again") }
+                        }
+                    }
+                    item(key = "add-own-music") { AddOwnMusicRow(scan.running, open) }
                 }
                 else -> item { HomeEmpty(scan.running, scan.scanned, open) }
             }
@@ -1253,6 +1292,7 @@ fun HomeScreen(open: (Route) -> Unit) {
         shelf("Favorites", "Albums with the songs you love", h.favorites, open)
         artistShelf(h.artists, open)
         sourceShelves(sourceHome.shelves, open)
+        sourceTroubles(sourceHome)
     }
 }
 
@@ -1854,4 +1894,21 @@ internal fun GoneNote(text: String) {
         textAlign = TextAlign.Center,
         modifier = Modifier.fillMaxWidth().padding(32.dp),
     )
+}
+
+/**
+ * Tells the core which songs show now (their library ids, from the list's row keys "id#n"), so
+ * their covers are fetched before the others that wait.
+ */
+@Composable
+fun WantCovers(state: androidx.compose.foundation.lazy.LazyListState) {
+    LaunchedEffect(state) {
+        androidx.compose.runtime.snapshotFlow {
+            state.layoutInfo.visibleItemsInfo.mapNotNull { (it.key as? String)?.takeIf { k -> '#' in k }?.substringBefore('#')?.takeUnless { id -> id.startsWith(SourceRowPrefix) } }
+        }
+            .distinctUntilChanged()
+            .collect { ids ->
+                if (ids.isNotEmpty()) offMain { core.wantCovers(ids) }
+            }
+    }
 }

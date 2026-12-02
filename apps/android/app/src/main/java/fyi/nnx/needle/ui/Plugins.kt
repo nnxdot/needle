@@ -372,10 +372,11 @@ private fun ServerStats(plugin: PluginItem) {
         else android.text.format.DateUtils.getRelativeTimeSpanString(it * 1000, now, android.text.format.DateUtils.MINUTE_IN_MILLIS, android.text.format.DateUtils.FORMAT_ABBREV_RELATIVE).toString()
     } ?: "Not yet"
     val number = java.text.NumberFormat.getIntegerInstance()
-    val tiles = listOf(
+    // A number not read yet is no tile: never a dash.
+    val tiles = listOfNotNull(
         Triple(Icons.Rounded.MusicNote, number.format(source.songs.toLong()), "Songs"),
-        Triple(Icons.Rounded.Album, stats?.getOrNull(0)?.let { number.format(it.toLong()) } ?: "–", "Albums"),
-        Triple(Icons.Rounded.Person, stats?.getOrNull(1)?.let { number.format(it.toLong()) } ?: "–", "Artists"),
+        stats?.getOrNull(0)?.let { Triple(Icons.Rounded.Album, number.format(it.toLong()), "Albums") },
+        stats?.getOrNull(1)?.let { Triple(Icons.Rounded.Person, number.format(it.toLong()), "Artists") },
         Triple(Icons.Rounded.Schedule, updated, "Updated"),
     )
     androidx.compose.foundation.layout.FlowRow(

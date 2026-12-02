@@ -5,6 +5,11 @@ import fyi.nnx.needle.applemusic.TokenAnswer
 import fyi.nnx.needle.applemusic.TokenCache
 import fyi.nnx.needle.applemusic.TokenState
 import fyi.nnx.needle.core.CatalogueGroup
+import fyi.nnx.needle.core.CatalogueShelf
+import fyi.nnx.needle.core.CataloguePlaylist
+import fyi.nnx.needle.core.CataloguePlaylistPage
+import fyi.nnx.needle.core.CataloguePlaylistRow
+import fyi.nnx.needle.core.CatalogueVideo
 import fyi.nnx.needle.core.CatalogueSong
 import fyi.nnx.needle.core.CatalogueSource
 import fyi.nnx.needle.core.SongAbilities
@@ -17,6 +22,15 @@ import fyi.nnx.needle.ui.folderAddedLine
 import fyi.nnx.needle.ui.folderName
 import fyi.nnx.needle.ui.WebSignIns
 import fyi.nnx.needle.ui.hasCookie
+import fyi.nnx.needle.ui.items
+import fyi.nnx.needle.ui.playlistItemsLine
+import fyi.nnx.needle.ui.restLineFor
+import fyi.nnx.needle.ui.asRow
+import fyi.nnx.needle.ui.SourceHomeKeep
+import fyi.nnx.needle.ui.SourceTrouble
+import fyi.nnx.needle.ui.homeTroubleLine
+import fyi.nnx.needle.ui.isRestError
+import fyi.nnx.needle.ui.shownText
 import fyi.nnx.needle.ui.registrableDomain
 import fyi.nnx.needle.ui.trustedNewWindow
 import fyi.nnx.needle.ui.nextToDone
@@ -305,5 +319,82 @@ class StreamingTest {
         assertEquals("These cookies have no account in them", signInLine(refused, null))
         assertEquals("Needle's own line", signInLine(refused, WebSignIns.State(line = "Needle's own line")))
         assertNull(signInLine(refused, WebSignIns.State(signingIn = true))) // the next try is under way
+    }
+
+    // ---- Home keeps a source's last good shelves; a rest or a failure is one plain line
+
+    @Test
+    fun aFailedOrEmptyHomeKeepsTheLastGoodShelves() {
+        val tube = source(lantern, builtIn = false).copy(id = "keep-test", accountChanges = 3u)
+        val shelf = CatalogueShelf("Quick picks", listOf(song(tube.source, "One")), emptyList(), emptyList(), emptyList())
+        SourceHomeKeep.keep(tube, listOf(shelf))
+        assertEquals(listOf("Quick picks"), SourceHomeKeep.of(tube)?.map { it.title })
+        assertEquals(1, SourceHomeKeep.kept(listOf(tube)).size)
+        // A sign-in or a sign-out (account_changes) throws them away: not the old account's Home.
+        assertNull(SourceHomeKeep.of(tube.copy(accountChanges = 4u)))
+    }
+
+    @Test
+    fun aRestIsALineAndAFailureSaysSo() {
+        assertTrue(isRestError("Too many requests. Try in a while."))
+        assertTrue(isRestError("HTTP 429"))
+        assertFalse(isRestError("The service answered 500"))
+        val tube = source(lantern, builtIn = false)
+        assertEquals("Lantern asked Needle to wait. Home loads again by itself.", homeTroubleLine("Lantern", "Too many requests"))
+        assertTrue(SourceTrouble(tube, "Too many requests").rest)
+        assertEquals("Lantern's Home did not load.", homeTroubleLine("Lantern", "The service answered 500"))
+        assertFalse(SourceTrouble(tube, "The service answered 500").rest)
+        assertEquals("Lantern cannot be reached. Check the network.", homeTroubleLine("Lantern", "could not reach the server"))
+    }
+
+    // ---- An unknown number or text shows nothing: never a dash
+
+    @Test
+    fun aDashIsNoText() {
+        listOf("-", "—", " – ", "•", "", "  ", null).forEach { assertNull(it, shownText(it)) }
+        assertEquals("Made-up Band", shownText(" Made-up Band "))
+        assertEquals("-5 dB", shownText("-5 dB"))
+    }
+
+    // ---- A source playlist is one list in its own order: songs and videos, counted together
+
+    private fun video(s: SongSource, title: String) = CatalogueVideo(
+        key = "${s.id}:v:$title", source = s, id = "v-$title", title = title, artist = "A", artistId = "",
+        duration = 200.0, cover = "", songId = "", songDuration = 0.0, kind = "upload", explicit = false,
+    )
+
+    @Test
+    fun aMixedPlaylistIsOneListCountedWhole() {
+        val rows = listOf(
+            CataloguePlaylistRow.Song(song(lantern, "One")),
+            CataloguePlaylistRow.Video(video(lantern, "Clip")),
+            CataloguePlaylistRow.Song(song(lantern, "Two")),
+        )
+        assertEquals("2 songs · 1 video", playlistItemsLine(rows))
+        assertEquals("1 song", playlistItemsLine(rows.take(1)))
+        assertEquals("36 videos", playlistItemsLine((1..36).map { CataloguePlaylistRow.Video(video(lantern, "v$it")) }))
+        assertNull(playlistItemsLine(emptyList()))
+        // The page's own order; an older core without rows: its songs, then its videos.
+        val list = CataloguePlaylist(key = "k", source = lantern, id = "p", title = "Mix", owner = "", cover = "", count = 0)
+        val page = CataloguePlaylistPage(list, listOf(song(lantern, "One")), false, listOf(video(lantern, "Clip")), rows, 2u)
+        assertEquals(listOf("One", "Clip", "Two"), page.items().map { (it as? CataloguePlaylistRow.Song)?.song?.title ?: (it as CataloguePlaylistRow.Video).video.title })
+        val old = CataloguePlaylistPage(list, listOf(song(lantern, "One")), false, listOf(video(lantern, "Clip")), emptyList(), 0u)
+        assertEquals(2, old.items().size)
+        // A video's row: like a song's, marked as a video.
+        val row = video(lantern, "Clip").asRow()
+        assertTrue(row.isVideo)
+        assertEquals("Clip", row.title)
+        assertEquals(200.0, row.duration, 0.0)
+    }
+
+    @Test
+    fun aRestSaysHowLong() {
+        val tube = source(lantern, builtIn = false)
+        assertEquals("Lantern asked Needle to wait. Try again in 42 s.", restLineFor("Lantern", 42))
+        val t = SourceTrouble(tube, "", 42)
+        assertTrue(t.rest)
+        assertEquals("Lantern asked Needle to wait. Try again in 42 s.", t.line)
+        assertEquals(42_500L, t.againMs)
+        assertEquals(60_000L, SourceTrouble(tube, "Too many requests").againMs)
     }
 }
