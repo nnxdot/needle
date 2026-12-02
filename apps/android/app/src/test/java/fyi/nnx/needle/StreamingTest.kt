@@ -22,6 +22,7 @@ import fyi.nnx.needle.ui.folderAddedLine
 import fyi.nnx.needle.ui.folderName
 import fyi.nnx.needle.ui.WebSignIns
 import fyi.nnx.needle.ui.hasCookie
+import fyi.nnx.needle.ui.upNextLine
 import fyi.nnx.needle.ui.isSyncingLine
 import fyi.nnx.needle.ui.syncSummary
 import fyi.nnx.needle.ui.items
@@ -413,5 +414,20 @@ class StreamingTest {
             syncSummary("Playlist sync failed: The service answered 503. Needle tries again in 1 min."))
         assertEquals("Playlists synced 2 min ago · 30 playlists" to null, syncSummary("Playlists synced 2 min ago · 30 playlists"))
         assertEquals(null to null, syncSummary(""))
+    }
+
+    // ---- Up next counts its videos as videos, in the playlist header's words
+
+    @Test
+    fun upNextCountsVideosAsVideos() {
+        val clip = video(lantern, "Clip").asRow().copy(duration = 210.0)
+        val tune = song(lantern, "Tune").asSong().copy(duration = 100.0)
+        assertEquals("2 videos · 7 minutes", upNextLine(2, listOf(clip, clip)))
+        assertEquals("3 songs · 2 videos · 12 minutes", upNextLine(5, listOf(tune, tune, tune, clip, clip)))
+        assertEquals("1 song · 2 minutes", upNextLine(1, listOf(tune)))
+        // Not all read yet (past the first 200): no length; the rest count as songs.
+        assertEquals("249 songs · 1 video", upNextLine(250, listOf(clip, tune)))
+        // A length not known: no length.
+        assertEquals("1 song", upNextLine(1, listOf(tune.copy(duration = 0.0))))
     }
 }
