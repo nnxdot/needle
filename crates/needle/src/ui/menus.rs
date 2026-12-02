@@ -764,7 +764,19 @@ impl AppView {
     ) {
         let library = self.library.clone();
         let sender = self.sender.clone();
+        let host = self.plugins.clone();
         std::thread::spawn(move || {
+            // An account playlist whose songs wait: read first (it goes first), then played.
+            let mut playlist = playlist;
+            if playlist.server.as_ref().is_some_and(|s| s.songs_waiting) {
+                if let Err(error) = host.read_playlist_now(&library, &playlist.id) {
+                    let _ = sender.send(super::Event::Error(format!("{error:#}")));
+                    return;
+                }
+                if let Ok(Some(read)) = library.playlist_by_id(&playlist.id) {
+                    playlist = read;
+                }
+            }
             let event = match library.playlist_tracks(&playlist) {
                 Ok(mut tracks) => {
                     if shuffle {

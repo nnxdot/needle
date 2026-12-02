@@ -47,6 +47,8 @@ pub struct WebSignIns {
     /// Each source's `account_changes` as last seen (its pages load again when it moves).
     seen: std::collections::HashMap<String, u64>,
     checked: Option<Instant>,
+    /// A catalogue source is turned on (Home then never shows the empty-library welcome).
+    pub catalogue_on: bool,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -317,6 +319,10 @@ impl AppView {
             .filter(|p| p.catalogue.is_some())
             .map(|p| p.manifest.id)
             .collect();
+        if self.web_sign_ins.catalogue_on != !ids.is_empty() {
+            self.web_sign_ins.catalogue_on = !ids.is_empty();
+            cx.notify();
+        }
         let mut changed = vec![];
         for id in ids {
             let now = web_sign_in::account(&id).changes;

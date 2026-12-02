@@ -17,7 +17,7 @@ fn when(timestamp: i64) -> String {
                 .format("%-d %b %Y")
                 .to_string()
         })
-        .unwrap_or_else(|| "—".into())
+        .unwrap_or_default()
 }
 
 /// The height of a row in the queue.
@@ -546,17 +546,17 @@ impl AppView {
                 div()
                     .flex()
                     .flex_col()
-                    .child(self.fact("Quality", { let q = quality(&track); if q.trim().is_empty() { "—".to_string() } else { q } }, cx))
+                    // What is not known shows nothing (no dash, no zero): its row is left out.
+                    .when_some(Some(quality(&track)).filter(|q| !q.trim().is_empty()), |el, q| el.child(self.fact("Quality", q, cx)))
                     // A song in an outside player (Apple Music): no sample rate to tell, and
                     // nothing Needle can measure.
-                    .when(!outside, |el| el.child(self.fact(
-                        "Sample rate",
-                        sample_rate_text(track.sample_rate, track.channels),
-                        cx,
-                    )))
-                    .child(self.fact("Length", { let l = super::widgets::length(track.duration); if l.is_empty() { "—".to_string() } else { l } }, cx))
-                    .child(self.fact("Year", if track.year > 0 { track.year.to_string() } else { "—".into() }, cx))
-                    .child(self.fact("Genre", if track.genre.is_empty() { "—".into() } else { track.genre.clone() }, cx))
+                    .when_some(
+                        Some(sample_rate_text(track.sample_rate, track.channels)).filter(|t| !outside && !t.is_empty()),
+                        |el, text| el.child(self.fact("Sample rate", text, cx)),
+                    )
+                    .when_some(Some(super::widgets::length(track.duration)).filter(|l| !l.is_empty()), |el, l| el.child(self.fact("Length", l, cx)))
+                    .when(track.year > 0, |el| el.child(self.fact("Year", track.year.to_string(), cx)))
+                    .when(!track.genre.is_empty(), |el| el.child(self.fact("Genre", track.genre.clone(), cx)))
                     .child(self.fact(
                         "Sound",
                         match self.sound_of(&track.id) {
@@ -569,7 +569,8 @@ impl AppView {
                         "Plays",
                         match (track.play_count, track.last_played) {
                             (0, _) => "Never played".into(),
-                            (n, Some(last)) => format!("{n} · last {}", when(last)),
+                            (n, Some(last)) if !when(last).is_empty() => format!("{n} · last {}", when(last)),
+                            (n, Some(_)) => n.to_string(),
                             (n, None) => n.to_string(),
                         },
                         cx,
@@ -1277,7 +1278,7 @@ impl AppView {
 }
 
 /// Details' "Sample rate": the rate and the channels each when known; neither known, the dash
-/// alone (a source's song before it plays: never "0.0 kHz").
+/// alone (a source's song before it plays: never "0.0 kHz"); nothing when neither is known.
 fn sample_rate_text(rate: i64, channels: i64) -> String {
     let rate = (rate > 0).then(|| format!("{:.1} kHz", rate as f64 / 1000.));
     let channels = match channels {
@@ -1289,7 +1290,7 @@ fn sample_rate_text(rate: i64, channels: i64) -> String {
     match (rate, channels) {
         (Some(r), Some(c)) => format!("{r} · {c}"),
         (Some(one), None) | (None, Some(one)) => one,
-        (None, None) => "—".into(),
+        (None, None) => String::new(),
     }
 }
 
@@ -1298,8 +1299,8 @@ mod details_tests {
     use super::sample_rate_text;
 
     #[test]
-    fn an_unknown_rate_is_the_dash_alone() {
-        assert_eq!(sample_rate_text(0, 0), "—");
+    fn an_unknown_rate_is_nothing() {
+        assert_eq!(sample_rate_text(0, 0), "");
         assert_eq!(sample_rate_text(0, 2), "stereo");
         assert_eq!(sample_rate_text(44_100, 0), "44.1 kHz");
         assert_eq!(sample_rate_text(48_000, 2), "48.0 kHz · stereo");

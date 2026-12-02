@@ -64,6 +64,54 @@ impl Opened {
             Opened::Artist(a) => &a.songs,
         }
     }
+
+    /// The page's rows: a playlist's songs and music videos in one list, in its own order (a
+    /// video is a row like a song and plays as a video item); else its songs.
+    pub fn tracks(&self) -> Vec<Track> {
+        match self {
+            Opened::Playlist(p) if !p.rows.is_empty() => playlist_tracks(p),
+            _ => self.songs().iter().map(track_of).collect(),
+        }
+    }
+}
+
+/// A playlist page's rows as tracks, in the playlist's order (its videos as video items).
+pub fn playlist_tracks(page: &catalogue::PlaylistPage) -> Vec<Track> {
+    if page.rows.is_empty() {
+        return page.songs.iter().map(track_of).collect();
+    }
+    page.rows
+        .iter()
+        .map(|row| match row {
+            catalogue::PlaylistRow::Song(song) => track_of(song),
+            catalogue::PlaylistRow::Video(video) => catalogue::video_track(video),
+        })
+        .collect()
+}
+
+/// The most pages of a source playlist read when it opens (each is one request).
+const PLAYLIST_PAGES: u32 = 10;
+
+/// A source playlist, all of it (up to [`PLAYLIST_PAGES`]): its pages' rows, songs and videos
+/// one after another; a later page that does not come leaves the ones before.
+fn whole_playlist(
+    s: &dyn catalogue::Catalogue,
+    id: &str,
+) -> anyhow::Result<catalogue::PlaylistPage> {
+    let mut page = s.playlist(id, 0)?;
+    let mut next = 1;
+    while page.more && next < PLAYLIST_PAGES {
+        let Ok(more) = s.playlist(id, next) else {
+            break;
+        };
+        page.rows.extend(more.rows);
+        page.songs.extend(more.songs);
+        page.videos.extend(more.videos);
+        page.unavailable = more.unavailable;
+        page.more = more.more;
+        next += 1;
+    }
+    Ok(page)
 }
 
 /// What a source's tile shows and does.
@@ -99,7 +147,7 @@ pub enum Msg {
     Opened(Page, Result<Box<Opened>, String>),
     /// A cover came: draw again.
     Art,
-    Home(Vec<(catalogue::CatalogueInfo, HomePage)>),
+    Home(Vec<(catalogue::CatalogueInfo, HomeAnswer)>),
     Added(Result<usize, String>),
     Radio(Result<Vec<CatalogueSong>, String>, String),
     /// The rest of a library artist from each source (its name, the sources' pages, cut to
@@ -113,6 +161,8 @@ pub enum Msg {
     Sources(Box<super::marks::SourceIndex>),
     /// A tile's play button: its songs, and why they play.
     Play(Result<Vec<CatalogueSong>, String>, String),
+    /// A source playlist to play from its tile: all its rows (songs and videos), in order.
+    PlayList(Result<Box<catalogue::PlaylistPage>, String>, String),
     /// Draw again after this long (a wait that ends by time).
     Redraw(Duration),
 }
@@ -126,8 +176,12 @@ pub struct CatState {
     /// The open source page and what it holds.
     pub opened: Option<(Page, Opened)>,
     pub opened_error: Option<String>,
-    /// Each source's home shelves (for Home).
+    /// Each source's home shelves (for Home): the last good ones (a failed or resting reload
+    /// keeps them).
     pub home: Vec<(catalogue::CatalogueInfo, HomePage)>,
+    /// Each source's line above its shelves when its last reload did not come: it rests (until
+    /// when), or it failed (its sentence; a press tries again).
+    pub home_lines: std::collections::HashMap<String, HomeLine>,
     pub home_asked: Option<std::time::Instant>,
     /// Whether a source's song is in the library (asked once per song; forgotten when the
     /// library changes).
@@ -485,6 +539,26 @@ pub fn track_of(song: &CatalogueSong) -> Track {
     track
 }
 
+/// What a source answered for Home.
+#[derive(Clone, Debug)]
+pub enum HomeAnswer {
+    Shelves(HomePage),
+    /// No shelves from it.
+    Empty,
+    /// It asked Needle to wait this many seconds (not asked now).
+    Resting(u64),
+    /// It did not answer (its sentence).
+    Failed(String),
+}
+
+/// A source's line on Home when its last reload did not come.
+#[derive(Clone, Debug)]
+pub enum HomeLine {
+    /// "<name> asked Needle to wait. Try again in N s." until then.
+    Resting(String, std::time::Instant),
+    Failed(String),
+}
+
 /// A source's songs that are not out yet (`playable` false), by their track id: greyed, a
 /// press does not start them, Play and Shuffle leave them out.
 static NOT_OUT: Mutex<Option<HashSet<String>>> = Mutex::new(None);
@@ -776,8 +850,11 @@ impl AppView {
                 match result {
                     Ok(opened) => {
                         super::video_ui::remember_song_covers(opened.songs());
+                        if let Opened::Playlist(p) = &*opened {
+                            super::video_ui::remember_pictures(&p.videos);
+                        }
                         self.cat.opened_error = None;
-                        self.tracks = opened.songs().iter().map(track_of).collect();
+                        self.tracks = opened.tracks();
                         self.matched_total = self.tracks.len();
                         if let Opened::Artist(artist) = &*opened {
                             super::video_ui::remember_pictures(&artist.videos);
@@ -803,26 +880,79 @@ impl AppView {
                     self.fill_artist_page(&artist);
                 }
                 if let Some((_, opened)) = &self.cat.opened {
-                    let songs = opened.songs();
-                    for (track, song) in self.tracks.iter_mut().zip(songs) {
-                        if track.artwork.is_none() {
-                            track.artwork = cover_path(&song.cover);
+                    // By the song's own id: a playlist's rows hold videos between its songs.
+                    let covers: std::collections::HashMap<String, Option<String>> = opened
+                        .songs()
+                        .iter()
+                        .map(|song| (catalogue::song_track(song).id, cover_path(&song.cover)))
+                        .collect();
+                    for track in self.tracks.iter_mut().filter(|t| t.artwork.is_none()) {
+                        if let Some(Some(cover)) = covers.get(&track.id) {
+                            track.artwork = Some(cover.clone());
                         }
                     }
                 }
             }
-            Msg::Home(home) => {
-                for (_, page) in &home {
-                    for shelf in &page.shelves {
-                        remember_previews(&shelf.albums, &shelf.playlists);
-                        super::video_ui::remember_song_covers(&shelf.songs);
-                    }
-                }
+            Msg::Home(answers) => {
                 // None yet (the plugins may still be starting): ask again next time.
-                if home.is_empty() {
+                if answers.is_empty() {
                     self.cat.home_asked = None;
                 }
-                self.cat.home = home;
+                let mut rest_ends: Option<std::time::Instant> = None;
+                for (info, answer) in answers {
+                    match answer {
+                        HomeAnswer::Shelves(page) => {
+                            for shelf in &page.shelves {
+                                remember_previews(&shelf.albums, &shelf.playlists);
+                                super::video_ui::remember_song_covers(&shelf.songs);
+                            }
+                            self.cat.home_lines.remove(&info.id);
+                            match self.cat.home.iter_mut().find(|(i, _)| i.id == info.id) {
+                                Some(slot) => *slot = (info, page),
+                                None => self.cat.home.push((info, page)),
+                            }
+                        }
+                        // Nothing to show from it: its old shelves (if any) go.
+                        HomeAnswer::Empty => {
+                            self.cat.home_lines.remove(&info.id);
+                            self.cat.home.retain(|(i, _)| i.id != info.id);
+                        }
+                        // The last good shelves stay, with the line above them.
+                        HomeAnswer::Resting(seconds) => {
+                            let until = std::time::Instant::now()
+                                + Duration::from_secs(seconds.max(1));
+                            rest_ends = Some(rest_ends.map_or(until, |r| r.min(until)));
+                            self.cat.home_lines.insert(info.id.clone(), HomeLine::Resting(info.name.clone(), until));
+                            self.keep_home_place(info);
+                        }
+                        HomeAnswer::Failed(line) => {
+                            self.cat.home_lines.insert(info.id.clone(), HomeLine::Failed(line));
+                            self.keep_home_place(info);
+                        }
+                    }
+                }
+                // A rest: its line counts down, and Home asks again by itself when it ends.
+                if let Some(until) = rest_ends {
+                    cx.spawn(async move |this, cx| {
+                        loop {
+                            cx.background_executor().timer(Duration::from_secs(1)).await;
+                            let done = std::time::Instant::now() >= until;
+                            let alive = this
+                                .update(cx, |this, cx| {
+                                    if done {
+                                        this.cat.home_asked = None;
+                                        this.load_catalogue_home();
+                                    }
+                                    cx.notify();
+                                })
+                                .is_ok();
+                            if done || !alive {
+                                break;
+                            }
+                        }
+                    })
+                    .detach();
+                }
             }
             Msg::Added(result) => match result {
                 Ok(1) => self.notify("Added 1 song to your library."),
@@ -866,6 +996,18 @@ impl AppView {
                 })
                 .detach();
             }
+            Msg::PlayList(result, reason) => match result {
+                Ok(page) => {
+                    super::video_ui::remember_pictures(&page.videos);
+                    let tracks = playlist_tracks(&page);
+                    if tracks.is_empty() {
+                        self.fail("There is nothing to play there.");
+                    } else {
+                        self.play_tracks(tracks, &reason);
+                    }
+                }
+                Err(error) => self.fail(error),
+            },
             Msg::Play(result, reason) => match result {
                 Ok(songs) if !songs.is_empty() => self.play_catalogue(&songs, 0, &reason),
                 Ok(_) => self.fail("There is nothing to play there."),
@@ -1232,6 +1374,14 @@ impl AppView {
                 CatKind::Artist => "artist",
             }
         )))
+    }
+
+    /// How many items of the open source playlist its service says cannot play here.
+    pub(super) fn open_playlist_unavailable(&self) -> u32 {
+        match &self.cat.opened {
+            Some((page, Opened::Playlist(p))) if *page == self.page => p.unavailable,
+            _ => 0,
+        }
     }
 
     /// "Open in <source>" for the open source artist page.
@@ -1715,7 +1865,7 @@ impl AppView {
             .clone()
             .filter(|(page, _)| *page == self.page)
         {
-            self.tracks = opened.songs().iter().map(track_of).collect();
+            self.tracks = opened.tracks();
             self.matched_total = self.tracks.len();
             if let Opened::Artist(artist) = &opened {
                 self.fill_artist_page(artist);
@@ -1760,7 +1910,7 @@ impl AppView {
                 };
                 Ok(match kind {
                     CatKind::Album => Opened::Album(s.album(&id).map_err(err)?),
-                    CatKind::Playlist => Opened::Playlist(s.playlist(&id, 0).map_err(err)?),
+                    CatKind::Playlist => Opened::Playlist(whole_playlist(&*s, &id).map_err(err)?),
                     CatKind::Artist => Opened::Artist(s.artist(&id).map_err(err)?),
                 })
             })();
@@ -1785,8 +1935,23 @@ impl AppView {
             let home = catalogue::all(&host)
                 .into_iter()
                 .filter(|s| s.info().capabilities.home && may_ask(&s.info()))
-                .filter_map(|s| s.home().ok().map(|h| (s.info(), h)))
-                .filter(|(_, h)| !h.shelves.is_empty())
+                .map(|s| {
+                    let info = s.info();
+                    // A source that asked Needle to wait is not asked now.
+                    if let Some(rest) = needle_core::sources::resting(&info.id) {
+                        let seconds = rest.retry_after.unwrap_or(30);
+                        return (info, HomeAnswer::Resting(seconds));
+                    }
+                    let answer = match s.home() {
+                        Ok(h) if h.shelves.is_empty() => HomeAnswer::Empty,
+                        Ok(h) => HomeAnswer::Shelves(h),
+                        Err(error) => match needle_core::sources::resting(&info.id) {
+                            Some(rest) => HomeAnswer::Resting(rest.retry_after.unwrap_or(30)),
+                            None => HomeAnswer::Failed(format!("{error:#}")),
+                        },
+                    };
+                    (info, answer)
+                })
                 .collect();
             let _ = sender.send(Event::Catalogue(Msg::Home(home)));
         });
@@ -2336,6 +2501,19 @@ impl AppView {
             return;
         };
         let (host, sender) = (self.plugins.clone(), self.sender.clone());
+        // A playlist: all its rows, songs and videos, in its order.
+        if kind == CatKind::Playlist {
+            std::thread::spawn(move || {
+                let result = catalogue::source(&host, &source)
+                    .ok_or_else(|| "That source is turned off.".to_string())
+                    .and_then(|s| whole_playlist(&*s, &id).map_err(|e| format!("{e:#}")));
+                let _ = sender.send(Event::Catalogue(Msg::PlayList(
+                    result.map(Box::new),
+                    format!("From {title}"),
+                )));
+            });
+            return;
+        }
         std::thread::spawn(move || {
             let result = (|| -> Result<Vec<CatalogueSong>, String> {
                 let s = catalogue::source(&host, &source)
@@ -2620,12 +2798,54 @@ impl AppView {
 
     /// Home: each source's shelves (its recently played and its first picks), each titled with
     /// the source's mark, at the end of Home.
+    /// A source's line above its shelves on Home: it rests (with the seconds left), or its
+    /// reload failed (a press tries again).
+    fn home_source_line(&self, source: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let line = self.cat.home_lines.get(source)?;
+        let p = pal(cx);
+        let base = div()
+            .id(SharedString::from(format!("home-source-line-{source}")))
+            .px_8()
+            .pt_4()
+            .text_size(px(12.5))
+            .text_color(p.ink_2);
+        Some(match line {
+            HomeLine::Resting(name, until) => {
+                let left = until.saturating_duration_since(std::time::Instant::now());
+                base.child(format!(
+                    "{name} asked Needle to wait. Try again in {} s.",
+                    left.as_secs().max(1)
+                ))
+                .into_any_element()
+            }
+            HomeLine::Failed(text) => base
+                .cursor_pointer()
+                .hover(|s| s.text_color(p.ink))
+                .child(format!("{} Try again.", sentence(text)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.cat.home_asked = None;
+                    this.load_catalogue_home();
+                    cx.notify();
+                }))
+                .into_any_element(),
+        })
+    }
+
+    /// A source whose reload did not come and that has no shelves yet: its place on Home (no
+    /// shelves), so its line shows.
+    fn keep_home_place(&mut self, info: catalogue::CatalogueInfo) {
+        if !self.cat.home.iter().any(|(i, _)| i.id == info.id) {
+            self.cat.home.push((info, HomePage::default()));
+        }
+    }
+
     pub(super) fn catalogue_home_shelves(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = vec![];
         for (s, (info, home)) in self.cat.home.iter().enumerate() {
             let source = info.item_source();
             // A source that may sign in and is not: one quiet line above its shelves.
             out.extend(self.home_sign_in_line(info, cx));
+            out.extend(self.home_source_line(&info.id, cx));
             for (k, shelf_data) in home.shelves.iter().take(HOME_SHELVES).enumerate() {
                 let base = 20_000 + s * 1000 + k * 100;
                 let mut tiles: Vec<AnyElement> = vec![];
@@ -2867,6 +3087,16 @@ pub fn plain_error(name: &str, error: &str) -> String {
         format!("{name} is not set up in this build.")
     } else {
         format!("{name} could not search: {error}")
+    }
+}
+
+/// A sentence that ends as one.
+fn sentence(text: &str) -> String {
+    let text = text.trim();
+    if text.ends_with(['.', '!', '?']) {
+        text.to_string()
+    } else {
+        format!("{text}.")
     }
 }
 

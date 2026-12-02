@@ -24,6 +24,10 @@ pub(super) fn read_only(playlist: &Playlist) -> bool {
     let Some(server) = playlist.server.as_ref() else {
         return false;
     };
+    // An account playlist whose songs are not read yet: nothing is changed until they are.
+    if server.songs_waiting {
+        return true;
+    }
     // A service that says what it allows (a source's account playlists): nothing at all.
     match server.rights {
         Some(r) => !(r.add || r.rename || r.remove || r.reorder || r.delete),

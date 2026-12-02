@@ -585,6 +585,8 @@ enum Event {
     /// A like sent to a source's account came back: the song, and the plain line when it was
     /// not taken (the heart goes back).
     Liked(String, Option<String>),
+    /// An account playlist's songs that waited were read now (its id), or why not.
+    PlaylistRead(String, Result<(), String>),
     /// A song's lyrics translated, one line for each line: its id and the lines.
     Translated(String, Vec<String>),
     Numbers(Box<needle_core::numbers::LibraryNumbers>),
@@ -779,6 +781,10 @@ pub struct AppView {
     heart_pop: Option<(String, usize)>,
     /// Likes on their way to a source's account: the song and what the heart shows meanwhile.
     likes_waiting: std::collections::HashMap<String, bool>,
+    /// Account playlists whose waiting songs are being read now, and the last one that could
+    /// not be (its id and the plain line).
+    playlists_reading: std::collections::HashSet<String>,
+    playlist_read_failed: Option<(String, String)>,
     settings_tab: usize,
     /// Settings cards opened with their arrow (by id).
     settings_open: std::collections::HashSet<&'static str>,
@@ -1617,6 +1623,8 @@ impl AppView {
             menu_serial: 0,
             heart_pop: None,
             likes_waiting: Default::default(),
+            playlists_reading: Default::default(),
+            playlist_read_failed: None,
             settings_tab: 0,
             settings_open: Default::default(),
             speaker_timing: Default::default(),
@@ -2171,6 +2179,12 @@ impl AppView {
                 Event::Loaded(generation, tracks, total) => {
                     if generation == self.generation {
                         self.tracks = tracks;
+                        // The covers of what shows first come before the others that wait.
+                        if matches!(self.page, Page::Playlist(_)) {
+                            let ids: Vec<String> =
+                                self.tracks.iter().take(60).map(|t| t.id.clone()).collect();
+                            needle_core::cover_line::want(&ids);
+                        }
                         self.matched_total = total;
                         self.loading = false;
                         // A selection further down waits for the rest of the list.
@@ -2245,6 +2259,21 @@ impl AppView {
                             }
                         }
                         Err(line) => self.fail(line),
+                    }
+                }
+                Event::PlaylistRead(id, result) => {
+                    self.playlists_reading.remove(&id);
+                    self.playlists = self.library.playlists().unwrap_or_default();
+                    match result {
+                        Ok(()) => {
+                            if self.playlist_read_failed.as_ref().is_some_and(|(f, _)| *f == id) {
+                                self.playlist_read_failed = None;
+                            }
+                            if self.page == Page::Playlist(id) {
+                                self.refresh(cx);
+                            }
+                        }
+                        Err(line) => self.playlist_read_failed = Some((id, line)),
                     }
                 }
                 Event::Liked(id, refused) => {
@@ -2660,6 +2689,11 @@ impl AppView {
         }
         if !self.page.is_tracks() {
             return;
+        }
+        // An account playlist whose songs wait: they are read now ("Loading songs…").
+        if let Page::Playlist(id) = &self.page {
+            let id = id.clone();
+            self.read_waiting_playlist(&id);
         }
         let mut expression = self.expression(cx);
         if let Page::Playlist(id) = &self.page
@@ -3160,6 +3194,50 @@ impl AppView {
             }
         });
         cx.notify();
+    }
+
+    /// An account playlist listed but not read yet (`songs_waiting`): its songs are read now,
+    /// off this thread (it goes first; up to a minute), then the page shows them. Once at a
+    /// time for each playlist.
+    pub(super) fn read_waiting_playlist(&mut self, id: &str) {
+        let waiting = self
+            .playlists
+            .iter()
+            .any(|p| p.id == id && p.server.as_ref().is_some_and(|s| s.songs_waiting));
+        if !waiting || !self.playlists_reading.insert(id.to_string()) {
+            return;
+        }
+        let (host, library, sender, id) = (
+            self.plugins.clone(),
+            self.library.clone(),
+            self.sender.clone(),
+            id.to_string(),
+        );
+        std::thread::spawn(move || {
+            let result = host
+                .read_playlist_now(&library, &id)
+                .map_err(|e| sentence_of(&format!("{e:#}")));
+            let _ = sender.send(Event::PlaylistRead(id, result));
+        });
+    }
+
+    /// A waiting account playlist's line for its page: "<count> songs · Loading songs…", or
+    /// why its songs could not be read.
+    pub(super) fn waiting_playlist_line(&self, playlist: &Playlist) -> Option<String> {
+        let server = playlist.server.as_ref().filter(|s| s.songs_waiting)?;
+        if let Some((_, line)) = self
+            .playlist_read_failed
+            .as_ref()
+            .filter(|(id, _)| *id == playlist.id)
+        {
+            return Some(line.clone());
+        }
+        let count = server.listed_count;
+        Some(match count {
+            0 => "Loading songs…".to_string(),
+            1 => "1 song · Loading songs…".to_string(),
+            n => format!("{} songs · Loading songs…", widgets::count(n)),
+        })
     }
 
     fn reason(&self, cx: &App) -> String {
@@ -4859,6 +4937,16 @@ impl Render for AppView {
             .children(self.playlist_editor_view(window, cx))
             .children(self.add_songs_view(window, cx))
             .children(self.asking_view(cx))
+    }
+}
+
+/// A plain line that ends as a sentence.
+fn sentence_of(text: &str) -> String {
+    let text = text.trim();
+    if text.ends_with(['.', '!', '?']) {
+        text.to_string()
+    } else {
+        format!("{text}.")
     }
 }
 
