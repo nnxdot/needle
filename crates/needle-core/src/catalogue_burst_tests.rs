@@ -566,3 +566,55 @@ fn a_start_syncs_an_account_whose_last_sync_failed_or_is_old() {
         "synced lately: not again at the start"
     );
 }
+
+/// A playlist page's rows play in their order: a song as a song, a video as a video item.
+#[test]
+fn rows_play_in_their_order_videos_as_videos() {
+    let source = catalogue::ItemSource::plain("rows-play");
+    let page = catalogue::parse_playlist(
+        &source,
+        &json!({
+            "id": "PL", "title": "Mixed",
+            "songs": [
+                { "id": "s1", "title": "One" },
+                { "id": "v1", "title": "Two (Official Video)", "type": "omv" },
+                { "id": "s2", "title": "Three" },
+            ],
+        }),
+    )
+    .unwrap();
+    let items = catalogue::row_items(&page.rows, "From a music source");
+    let kinds: Vec<bool> = items
+        .iter()
+        .map(|i| crate::video::is_video(&i.track))
+        .collect();
+    assert_eq!(kinds, [false, true, false]);
+    assert_eq!(
+        items[1].track.id,
+        catalogue::video_track(&page.videos[0]).id
+    );
+    assert_eq!(items[0].track.id, catalogue::song_track(&page.songs[0]).id);
+    assert!(items.iter().all(|i| i.reason == "From a music source"));
+}
+
+/// Playing a waiting account playlist from anywhere reads it first: its songs, then play.
+#[test]
+fn playing_a_waiting_playlist_reads_it_first() {
+    const ID: &str = "play-waiting";
+    let (base, _hits) = service(Arc::new(AtomicBool::new(false)));
+    let (_dir, library, host, _) = signed_in_host(ID, &base);
+    let one = wait(|| {
+        account_playlists(&library, ID)
+            .into_iter()
+            .rev()
+            .find(waiting)
+    });
+    let tracks = host.playlist_tracks_now(&library, &one.id).unwrap();
+    assert_eq!(tracks.len(), 200);
+    assert!(!waiting(&library.playlist_by_id(&one.id).unwrap().unwrap()));
+    // One not waiting: its songs at once, nothing read.
+    let again = host.playlist_tracks_now(&library, &one.id).unwrap();
+    assert_eq!(again.len(), 200);
+    assert!(host.playlist_tracks_now(&library, "gone").is_err());
+    host.send(PluginEvent::SourceSignOut(ID.into()));
+}
