@@ -166,6 +166,12 @@ pub struct CatalogueSource {
     /// without asking it; its calls give that line meanwhile.
     #[uniffi(default = 0)]
     pub resting_seconds: u32,
+    /// The account's playlist sync, for the account part (no ids): "Playlists synced 2 min ago
+    /// · 30 playlists", "Syncing playlists…", "Playlists not synced yet", "Playlist sync
+    /// failed: <why>. Needle tries again in 5 min.". "" for a source without account playlists
+    /// or signed out.
+    #[uniffi(default = "")]
+    pub sync_status: String,
 }
 
 /// A sign-in on the service's own web page (a plugin's `web_sign_in`): all three are https.
@@ -253,6 +259,7 @@ impl From<core::CatalogueInfo> for CatalogueSource {
             can_like: can.like,
             can_edit_playlists: can.playlists,
             resting_seconds,
+            sync_status: String::new(),
         }
     }
 }
@@ -730,10 +737,30 @@ impl Needle {
 
     /// The catalogue sources that are on (built-in ones first, then plugins).
     pub fn catalogue_sources(&self) -> Vec<CatalogueSource> {
+        let now = chrono::Utc::now().timestamp();
         core::all(&self.plugins)
             .into_iter()
-            .map(|s| s.info().into())
+            .map(|s| {
+                let mut source: CatalogueSource = s.info().into();
+                if source.can_edit_playlists {
+                    source.sync_status = needle_core::account_sync::status_line(
+                        &self.library,
+                        &source.id,
+                        needle_core::plugins::playlists_syncing(&source.id),
+                        now,
+                    );
+                }
+                source
+            })
             .collect()
+    }
+
+    /// A full sync of a source's account playlists now (`can_edit_playlists`): it lists them,
+    /// and their songs then come one playlist at a time. Returns at once; `sync_status` says
+    /// how it goes. `Err` with a plain line while one is under way, while the source asked
+    /// Needle to wait (with the seconds left), or while it is signed out.
+    pub fn source_sync_playlists(&self, plugin: String) -> Result<()> {
+        Ok(self.plugins.sync_playlists_now(&plugin)?)
     }
 
     /// Search every catalogue source that searches, for songs, albums, artists and

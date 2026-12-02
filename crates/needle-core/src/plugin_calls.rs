@@ -162,7 +162,8 @@ fn short(error: &str) -> String {
 /// of their songs since.
 #[derive(Clone, Debug)]
 struct SyncFact {
-    at: Instant,
+    /// When it ended (Unix seconds).
+    at: i64,
     listed: usize,
     added: usize,
     waiting: usize,
@@ -180,15 +181,41 @@ pub(crate) fn note_sync(result: &Result<(usize, usize, usize), String>) {
         Ok((listed, added, waiting)) => (*listed, *added, *waiting, "ok".to_string()),
         Err(error) => (0, 0, 0, format!("error: {}", short(error))),
     };
-    *SYNC.lock().unwrap_or_else(|e| e.into_inner()) = Some(SyncFact {
-        at: Instant::now(),
+    set_sync(
+        chrono::Utc::now().timestamp(),
         listed,
         added,
         waiting,
         end,
-        read: 0,
-        not_read: 0,
+        0,
+        0,
+    );
+}
+
+/// The last playlist sync as kept (after a start: see `account_sync::restore_facts`).
+pub(crate) fn set_sync(
+    at: i64,
+    listed: usize,
+    added: usize,
+    waiting: usize,
+    end: String,
+    read: usize,
+    not_read: usize,
+) {
+    *SYNC.lock().unwrap_or_else(|e| e.into_inner()) = Some(SyncFact {
+        at,
+        listed,
+        added,
+        waiting,
+        end,
+        read,
+        not_read,
     });
+}
+
+/// An error's first words, with no link and no secret (for the facts and the sync's status).
+pub(crate) fn short_error(error: &str) -> String {
+    short(error)
 }
 
 /// A background read of one playlist's songs ended (`read`: its songs are there now).
@@ -208,7 +235,7 @@ fn sync_line() -> String {
         None => "Account playlists: no sync since the start.".into(),
         Some(f) => format!(
             "Account playlists: the last sync {:.1} min ago: {} listed, {} new, {} waiting for their songs, {}; since then {} read, {} not read.",
-            f.at.elapsed().as_secs_f64() / 60.,
+            (chrono::Utc::now().timestamp() - f.at).max(0) as f64 / 60.,
             f.listed,
             f.added,
             f.waiting,

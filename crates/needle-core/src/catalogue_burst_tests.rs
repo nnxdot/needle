@@ -350,3 +350,219 @@ fn a_playlist_page_is_one_list_in_its_order() {
     assert_eq!(page.songs.len(), 2);
     assert_eq!(page.videos.len(), 2);
 }
+
+/// A small pretend account: 3 playlists of 5 songs. Its listing fails while `fail` is above 0
+/// (each failure counts down), lists none while `empty`, and takes `slow` ms.
+struct Small {
+    fail: std::sync::atomic::AtomicUsize,
+    empty: AtomicBool,
+    slow: std::sync::atomic::AtomicU64,
+}
+
+fn small_service(state: Arc<Small>) -> (String, Arc<Mutex<Vec<Hit>>>) {
+    serve(Arc::new(move |hit: &Hit| {
+        let route = hit.path.split('?').next().unwrap_or_default().to_string();
+        match route.as_str() {
+            "/library" => {
+                std::thread::sleep(Duration::from_millis(state.slow.load(Ordering::SeqCst)));
+                // Fails while `fail` is above 0, one less each time.
+                if state.fail.load(Ordering::SeqCst) > 0 {
+                    state.fail.fetch_sub(1, Ordering::SeqCst);
+                    return Reply::status(503);
+                }
+                let count = if state.empty.swap(false, Ordering::SeqCst) {
+                    0
+                } else {
+                    3
+                };
+                Reply::json(json!({
+                    "playlists": (0..count).map(|n| json!({
+                        "id": format!("PL{n}"), "title": format!("List {n}"), "count": 5,
+                        "can": ["rename", "delete", "add", "remove", "reorder"],
+                    })).collect::<Vec<_>>(),
+                    "more": false,
+                }))
+            }
+            "/playlist" => {
+                let id = hit
+                    .path
+                    .split("id=")
+                    .nth(1)
+                    .unwrap_or_default()
+                    .split('&')
+                    .next()
+                    .unwrap_or_default()
+                    .to_string();
+                Reply::json(json!({
+                    "playlist": { "id": id, "title": "List", "can": ["rename", "delete", "add", "remove", "reorder"] },
+                    "songs": (0..5).map(|n| json!({ "id": format!("{id}-s{n}"), "title": format!("Song {n}"),
+                        "artist": "Band", "set_video_id": format!("{id}-e{n}") })).collect::<Vec<_>>(),
+                    "more": false,
+                }))
+            }
+            "/home" => Reply::json(json!([{ "title": "Mix", "songs": [] }])),
+            _ => Reply::status(404),
+        }
+    }))
+}
+
+fn small() -> Arc<Small> {
+    Arc::new(Small {
+        fail: Default::default(),
+        empty: AtomicBool::new(false),
+        slow: Default::default(),
+    })
+}
+
+fn status(library: &Library, id: &str) -> String {
+    crate::account_sync::status_line(
+        library,
+        id,
+        crate::plugins::playlists_syncing(id),
+        chrono::Utc::now().timestamp(),
+    )
+}
+
+/// A listing that fails is tried again later (once, by one timer), and the account's status
+/// says so; the try that works brings the playlists in, and the status says that.
+#[test]
+fn a_failed_full_sync_is_tried_again_and_says_why() {
+    const ID: &str = "retry-failed";
+    let state = small();
+    state.fail.store(1, Ordering::SeqCst);
+    let (base, hits) = small_service(state.clone());
+    let (_dir, library, _host, _) = signed_in_host(ID, &base);
+    wait(|| {
+        let s = crate::account_sync::state(&library, ID);
+        (s.at > 0 && !s.ok).then_some(())
+    });
+    let line = status(&library, ID);
+    assert!(
+        line.starts_with("Playlist sync failed: ") && line.contains("Needle tries again in 1 min."),
+        "{line}"
+    );
+    // Tried again by itself: the playlists come in.
+    wait(|| (account_playlists(&library, ID).len() == 3).then_some(()));
+    wait(|| {
+        account_playlists(&library, ID)
+            .iter()
+            .all(|p| !waiting(p))
+            .then_some(())
+    });
+    let line = status(&library, ID);
+    assert!(
+        line.starts_with("Playlists synced just now · 3 playlists"),
+        "{line}"
+    );
+    assert_eq!(
+        count(&hits, "/library"),
+        2,
+        "one failed try and one that worked"
+    );
+    let kept = crate::account_sync::state(&library, ID);
+    assert!(
+        kept.ok && kept.listed == 3 && kept.failures == 0 && kept.next_at == 0,
+        "{kept:?}"
+    );
+}
+
+/// A listing with no playlist (an account always lists its own liked songs) is a failure,
+/// logged without ids, and tried again.
+#[test]
+fn a_listing_with_no_playlist_is_tried_again() {
+    const ID: &str = "retry-empty";
+    let state = small();
+    state.empty.store(true, Ordering::SeqCst);
+    let (base, _hits) = small_service(state);
+    let (_dir, library, _host, _) = signed_in_host(ID, &base);
+    wait(|| {
+        crate::logfile::tapped()
+            .iter()
+            .any(|l| l.contains("listed no playlists"))
+            .then_some(())
+    });
+    wait(|| (account_playlists(&library, ID).len() == 3).then_some(()));
+    wait(|| crate::account_sync::state(&library, ID).ok.then_some(()));
+}
+
+/// "Sync now": one at a time, refused plainly while one runs and while the source rests.
+#[test]
+fn sync_now_runs_once_at_a_time_and_not_during_a_rest() {
+    const ID: &str = "retry-now";
+    let state = small();
+    let (base, hits) = small_service(state.clone());
+    let (_dir, library, host, _) = signed_in_host(ID, &base);
+    wait(|| crate::account_sync::state(&library, ID).ok.then_some(()));
+    wait(|| (!crate::plugins::playlists_syncing(ID)).then_some(()));
+    state.slow.store(800, Ordering::SeqCst);
+    let before = count(&hits, "/library");
+    host.sync_playlists_now(ID).unwrap();
+    wait(|| crate::plugins::playlists_syncing(ID).then_some(()));
+    let again = host.sync_playlists_now(ID).unwrap_err().to_string();
+    assert_eq!(again, "The playlists of Pretend Burst are syncing now.");
+    assert_eq!(status(&library, ID), "Syncing playlists…");
+    wait(|| (!crate::plugins::playlists_syncing(ID)).then_some(()));
+    assert_eq!(count(&hits, "/library"), before + 1, "one listing");
+    // While it rests: the plain line with the seconds left; nothing asked.
+    crate::sources::rest_for_tests(ID, 30);
+    let resting = host.sync_playlists_now(ID).unwrap_err().to_string();
+    assert!(
+        resting.contains("asked Needle to wait") && resting.contains("Try again in"),
+        "{resting}"
+    );
+    assert_eq!(count(&hits, "/library"), before + 1);
+}
+
+/// At a start: a signed-in account whose last full sync failed, or is older than a day, is
+/// synced after the first pages; one synced lately is not.
+#[test]
+fn a_start_syncs_an_account_whose_last_sync_failed_or_is_old() {
+    type Started = (tempfile::TempDir, Library, PluginHost, Arc<Mutex<Vec<Hit>>>);
+    let begin = |id: &str, kept: Result<(usize, usize, usize), String>, at: i64| -> Started {
+        let (base, hits) = small_service(small());
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path()).unwrap();
+        // Signed in at the start (this pretend plugin keeps it in a setting).
+        let js = JS.replace(
+            "signed_in: !!account(),",
+            "signed_in: !!account() || !!setting(\"signed\"),",
+        );
+        install_plugin(&library, id, &toml(id), "main.js", &js);
+        library
+            .set_json(
+                &format!("plugin:{id}"),
+                &json!({ "base": base, "signed": true }),
+            )
+            .unwrap();
+        crate::account_sync::note_end(&library, id, &kept, None, at);
+        let (host, _) = start(&library);
+        wait(|| {
+            host.plugins()
+                .iter()
+                .any(|p| p.manifest.id == id)
+                .then_some(())
+        });
+        host.send(PluginEvent::Enable(id.into(), true));
+        (dir, library, host, hits)
+    };
+    let now = chrono::Utc::now().timestamp();
+    let failed = begin(
+        "start-failed",
+        Err("The service answered 503".into()),
+        now - 60,
+    );
+    let old = begin(
+        "start-old",
+        Ok((3, 3, 0)),
+        now - crate::account_sync::STALE_AFTER - 60,
+    );
+    let fresh = begin("start-fresh", Ok((3, 3, 0)), now - 60);
+    wait(|| (account_playlists(&failed.1, "start-failed").len() == 3).then_some(()));
+    wait(|| (account_playlists(&old.1, "start-old").len() == 3).then_some(()));
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(
+        count(&fresh.3, "/library"),
+        0,
+        "synced lately: not again at the start"
+    );
+}
