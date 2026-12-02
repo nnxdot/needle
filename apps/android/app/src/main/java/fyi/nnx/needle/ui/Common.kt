@@ -174,6 +174,32 @@ fun fileUri(path: String?): Uri? = path?.let {
  * Puts songs next, or at the end of what is to play, and says so. Off the main thread: the core
  * looks each song up, which for a long playlist takes a moment. `ids` is read there too.
  */
+/**
+ * Plays a Needle playlist (from `start`; `shuffle`: in a random order) by the core, off the main
+ * thread: an account playlist whose songs wait is read first (up to a minute; "Loading <name>…"
+ * shows when it takes a moment). An error is the core's plain line.
+ */
+fun playPlaylist(id: String, name: String? = null, shuffle: Boolean = false, start: Int = 0, then: () -> Unit = {}) {
+    startedFrom.value = null
+    NeedleApp.instance.scope.launch(Dispatchers.IO) {
+        val slow = launch { kotlinx.coroutines.delay(700); showMessage(if (name != null) "Loading $name…" else "Loading songs…") }
+        val played = runCatching { core.playPlaylist(id, start.coerceAtLeast(0).toUInt(), shuffle) }
+        slow.cancel()
+        played.onSuccess { n ->
+            if (n == 0u) showMessage("Nothing to play yet") else { NeedleApp.instance.openPlayer.tryEmit(Unit); then() }
+        }.onFailure { showMessage(it.message ?: "Could not play this playlist") }
+    }
+}
+
+/** "Play next" or "Add to queue" for a whole Needle playlist by the core (a waiting one is read first). */
+fun queuePlaylist(id: String, next: Boolean) {
+    NeedleApp.instance.scope.launch(Dispatchers.IO) {
+        runCatching { core.queuePlaylist(id, next) }
+            .onSuccess { n -> showMessage(if (n == 0u) "Nothing to add yet" else if (next) "Plays next" else "Added to the queue") }
+            .onFailure { showMessage(it.message ?: "Could not add them") }
+    }
+}
+
 fun addToQueue(next: Boolean, ids: () -> List<String>) {
     NeedleApp.instance.scope.launch(Dispatchers.IO) {
         runCatching {

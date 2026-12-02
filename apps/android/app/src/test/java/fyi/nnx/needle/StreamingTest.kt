@@ -22,6 +22,8 @@ import fyi.nnx.needle.ui.folderAddedLine
 import fyi.nnx.needle.ui.folderName
 import fyi.nnx.needle.ui.WebSignIns
 import fyi.nnx.needle.ui.hasCookie
+import fyi.nnx.needle.ui.isSyncingLine
+import fyi.nnx.needle.ui.syncSummary
 import fyi.nnx.needle.ui.items
 import fyi.nnx.needle.ui.playlistItemsLine
 import fyi.nnx.needle.ui.restLineFor
@@ -396,5 +398,20 @@ class StreamingTest {
         assertEquals("Lantern asked Needle to wait. Try again in 42 s.", t.line)
         assertEquals(42_500L, t.againMs)
         assertEquals(60_000L, SourceTrouble(tube, "Too many requests").againMs)
+    }
+
+    // ---- The account's playlist sync: read again quickly only while it syncs
+
+    @Test
+    fun onlyASyncUnderWayIsReadQuickly() {
+        assertTrue(isSyncingLine("Syncing playlists…"))
+        assertFalse(isSyncingLine("Playlists synced 2 min ago · 30 playlists"))
+        assertFalse(isSyncingLine("Playlist sync failed: The service answered 503. Needle tries again in 5 min."))
+        assertFalse(isSyncingLine(""))
+        // The row's short line; a failure's reason and its next try under the group.
+        assertEquals("Playlist sync failed" to "The service answered 503. Needle tries again in 1 min.",
+            syncSummary("Playlist sync failed: The service answered 503. Needle tries again in 1 min."))
+        assertEquals("Playlists synced 2 min ago · 30 playlists" to null, syncSummary("Playlists synced 2 min ago · 30 playlists"))
+        assertEquals(null to null, syncSummary(""))
     }
 }

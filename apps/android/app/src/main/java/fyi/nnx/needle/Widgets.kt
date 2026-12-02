@@ -503,7 +503,9 @@ class PlayPlaylist : ActionCallback {
         val id = parameters[PlaylistKey] ?: return
         val core = NeedleApp.instance.core
         // A library that cannot answer leaves the press undone; it does not close Needle.
-        runCatching { core.play(core.playlistSongs(id).map { it.id }, 0u) }.onSuccess { fyi.nnx.needle.ui.startedFrom.value = null }
+        // By the core, off the main thread: a waiting account playlist is read first.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { core.playPlaylist(id, 0u, false) } }
+            .onSuccess { fyi.nnx.needle.ui.startedFrom.value = null }
         startPlaybackService(context)
         NeedleApp.instance.wake()
         updateWidgets(context, recent = false)

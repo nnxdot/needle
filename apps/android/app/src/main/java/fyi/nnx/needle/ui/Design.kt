@@ -568,10 +568,11 @@ fun PlaylistSheet(
     val ids = detail.songs.map { it.id }
     val kind = if (detail.rule != null) "Smart playlist" else count(ids.size, "song")
     ActionSheet(art, detail.name, if (detail.readOnly) "Read-only on the server · $kind" else kind, onDismiss) { act ->
-        if (ids.isNotEmpty()) {
+        // By the core: a waiting account playlist is read first (its songs are not here yet).
+        if (ids.isNotEmpty() || detail.server) {
             MenuGroup {
-                MenuRow(Icons.Rounded.QueuePlayNext, "Play next") { act { addToQueue(next = true) { ids } } }
-                MenuRow(Icons.AutoMirrored.Rounded.QueueMusic, "Add to queue") { act { addToQueue(next = false) { ids } } }
+                MenuRow(Icons.Rounded.QueuePlayNext, "Play next") { act { queuePlaylist(detail.id, next = true) } }
+                MenuRow(Icons.AutoMirrored.Rounded.QueueMusic, "Add to queue") { act { queuePlaylist(detail.id, next = false) } }
             }
         }
         // One the server lets you only read keeps its name and songs: no Edit, order, or Delete.

@@ -302,6 +302,28 @@ fun playSourceSongs(songs: List<CatalogueSong>, start: Int = 0) {
     }
 }
 
+/** A source playlist's rows (songs and videos) from `start`, in their order: a video plays as a video. */
+fun playSourceRows(rows: List<fyi.nnx.needle.core.CataloguePlaylistRow>, start: Int = 0) {
+    if (rows.isEmpty()) return
+    rows.forEach { (it as? fyi.nnx.needle.core.CataloguePlaylistRow.Song)?.song?.let(SourceSongs::keep) }
+    startedFrom.value = null
+    NeedleApp.instance.scope.launch(Dispatchers.IO) {
+        runCatching { NeedleApp.instance.core.playCatalogueRows(rows, start.coerceIn(0, rows.size - 1).toUInt()) }
+            .onSuccess { NeedleApp.instance.openPlayer.tryEmit(Unit) }
+            .onFailure { showMessage(it.message ?: "Could not play these") }
+    }
+}
+
+/** "Play next" or "Add to queue" for a source playlist's rows, in their order. */
+fun queueSourceRows(rows: List<fyi.nnx.needle.core.CataloguePlaylistRow>, next: Boolean) {
+    if (rows.isEmpty()) return
+    NeedleApp.instance.scope.launch(Dispatchers.IO) {
+        runCatching { NeedleApp.instance.core.queueCatalogueRows(rows, next) }
+            .onSuccess { n -> showMessage(if (n == 0u) "Nothing could be added" else if (next) "Plays next" else "Added to the queue") }
+            .onFailure { showMessage(it.message ?: "Could not add them") }
+    }
+}
+
 /** "Add to library": the songs become library rows (a row keeps its source). */
 fun addSourceSongs(songs: List<CatalogueSong>) {
     if (songs.isEmpty()) return
