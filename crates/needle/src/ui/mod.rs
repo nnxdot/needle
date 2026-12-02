@@ -2266,7 +2266,11 @@ impl AppView {
                     self.playlists = self.library.playlists().unwrap_or_default();
                     match result {
                         Ok(()) => {
-                            if self.playlist_read_failed.as_ref().is_some_and(|(f, _)| *f == id) {
+                            if self
+                                .playlist_read_failed
+                                .as_ref()
+                                .is_some_and(|(f, _)| *f == id)
+                            {
                                 self.playlist_read_failed = None;
                             }
                             if self.page == Page::Playlist(id) {
@@ -3294,7 +3298,8 @@ impl AppView {
             let items = needle_core::catalogue::row_items(&rows, &reason);
             if !items.is_empty() {
                 let start = index.min(items.len() - 1);
-                self.player.send(needle_core::audio::Command::PlayAt(items, start));
+                self.player
+                    .send(needle_core::audio::Command::PlayAt(items, start));
                 return;
             }
         }

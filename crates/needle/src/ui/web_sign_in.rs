@@ -381,8 +381,7 @@ impl AppView {
             .filter(|id| web_sign_in::account(id).can().playlists)
             .map(|id| {
                 let running = needle_core::plugins::playlists_syncing(&id);
-                let line =
-                    needle_core::account_sync::status_line(&self.library, &id, running, now);
+                let line = needle_core::account_sync::status_line(&self.library, &id, running, now);
                 (id, line)
             })
             .collect();

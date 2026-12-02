@@ -919,14 +919,19 @@ impl AppView {
                         }
                         // The last good shelves stay, with the line above them.
                         HomeAnswer::Resting(seconds) => {
-                            let until = std::time::Instant::now()
-                                + Duration::from_secs(seconds.max(1));
+                            let until =
+                                std::time::Instant::now() + Duration::from_secs(seconds.max(1));
                             rest_ends = Some(rest_ends.map_or(until, |r| r.min(until)));
-                            self.cat.home_lines.insert(info.id.clone(), HomeLine::Resting(info.name.clone(), until));
+                            self.cat.home_lines.insert(
+                                info.id.clone(),
+                                HomeLine::Resting(info.name.clone(), until),
+                            );
                             self.keep_home_place(info);
                         }
                         HomeAnswer::Failed(line) => {
-                            self.cat.home_lines.insert(info.id.clone(), HomeLine::Failed(line));
+                            self.cat
+                                .home_lines
+                                .insert(info.id.clone(), HomeLine::Failed(line));
                             self.keep_home_place(info);
                         }
                     }
@@ -1003,7 +1008,10 @@ impl AppView {
                     let items = if page.rows.is_empty() {
                         playlist_tracks(&page)
                             .into_iter()
-                            .map(|track| needle_core::audio::QueueItem { track, reason: reason.clone() })
+                            .map(|track| needle_core::audio::QueueItem {
+                                track,
+                                reason: reason.clone(),
+                            })
                             .collect()
                     } else {
                         catalogue::row_items(&page.rows, &reason)
@@ -1389,7 +1397,9 @@ impl AppView {
     pub(super) fn open_playlist_rows(&self) -> Option<Vec<catalogue::PlaylistRow>> {
         match &self.cat.opened {
             Some((page, Opened::Playlist(p)))
-                if *page == self.page && !p.rows.is_empty() && p.rows.len() == self.tracks.len() =>
+                if *page == self.page
+                    && !p.rows.is_empty()
+                    && p.rows.len() == self.tracks.len() =>
             {
                 Some(p.rows.clone())
             }

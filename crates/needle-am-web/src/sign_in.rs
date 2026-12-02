@@ -546,7 +546,10 @@ fn open_and_wait(
         // The done page with the account: its page values (the chosen channel), as the page
         // set them by its own script; asked each second for up to 5 seconds.
         if let Some((text, since, got)) = finishing.as_mut() {
-            let answer = values_answer.lock().unwrap_or_else(|e| e.into_inner()).take();
+            let answer = values_answer
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
             if let Some(json) = answer {
                 values_asked = None;
                 for (field, value) in read_values(&json) {
@@ -572,10 +575,11 @@ fn open_and_wait(
             if values_asked.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
                 values_asked = Some(Instant::now());
                 let (slot, poke) = (values_answer.clone(), wake_from_any);
-                let _ = webview.evaluate_script_with_callback(&values_script(&paths), move |json| {
-                    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(json);
-                    poke();
-                });
+                let _ =
+                    webview.evaluate_script_with_callback(&values_script(&paths), move |json| {
+                        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(json);
+                        poke();
+                    });
             }
         }
         let got = unsafe { GetMessageW(&mut msg, None, 0, 0) };
@@ -672,7 +676,8 @@ fn safe_page_values(asked: &[(String, String)]) -> Vec<(String, String)> {
     let part_ok = |p: &str| {
         !p.is_empty()
             && !p.as_bytes()[0].is_ascii_digit()
-            && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
+            && p.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
     };
     asked
         .iter()
@@ -855,14 +860,21 @@ mod tests {
         assert!(under("www.youtube.com", "youtube.com") && under("youtube.com", "youtube.com"));
         assert!(!under("evilyoutube.com", "youtube.com"));
         let asked = vec![
-            ("data_sync_id".to_string(), "yt.config_.DATASYNC_ID".to_string()),
-            ("auth_user".to_string(), "yt.config_.SESSION_INDEX".to_string()),
+            (
+                "data_sync_id".to_string(),
+                "yt.config_.DATASYNC_ID".to_string(),
+            ),
+            (
+                "auth_user".to_string(),
+                "yt.config_.SESSION_INDEX".to_string(),
+            ),
             ("bad".to_string(), "alert(1)".to_string()),
             ("bad2".to_string(), "a.b.c.d.e.f.g.h.i".to_string()),
         ];
         let safe = safe_page_values(&asked);
         assert_eq!(safe.len(), 2);
-        let answer = serde_json::to_string(r#"{"data_sync_id":"123||456","auth_user":"1"}"#).unwrap();
+        let answer =
+            serde_json::to_string(r#"{"data_sync_id":"123||456","auth_user":"1"}"#).unwrap();
         assert_eq!(
             read_values(&answer),
             vec![

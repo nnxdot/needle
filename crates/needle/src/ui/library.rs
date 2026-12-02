@@ -299,7 +299,10 @@ impl AppView {
             format!("{} {noun}", thousands(shown))
         };
         // An account playlist whose songs wait: their count (greyed) and "Loading songs…".
-        if let Some(line) = playlist.as_ref().and_then(|l| self.waiting_playlist_line(l)) {
+        if let Some(line) = playlist
+            .as_ref()
+            .and_then(|l| self.waiting_playlist_line(l))
+        {
             summary = line;
         }
         // A source playlist with music videos: both counted ("3 songs · 9 videos"), and what
@@ -316,7 +319,11 @@ impl AppView {
             };
             if videos > 0 {
                 summary = if songs > 0 {
-                    format!("{} · {}", plural(songs, "song", "songs"), plural(videos, "video", "videos"))
+                    format!(
+                        "{} · {}",
+                        plural(songs, "song", "songs"),
+                        plural(videos, "video", "videos")
+                    )
                 } else {
                     plural(videos, "video", "videos")
                 };
