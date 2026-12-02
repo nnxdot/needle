@@ -911,6 +911,45 @@ final class Store {
         }
     }
 
+    /// A Needle playlist from `start` (`play_playlist`): an account playlist whose songs wait is
+    /// read first (up to a minute, off the main thread); an error is the core's plain line.
+    /// `done` runs once it plays or failed (a button's busy sign).
+    func playPlaylist(_ id: String, from start: Int = 0, shuffled: Bool = false, done: (@MainActor () -> Void)? = nil) {
+        activateAudio()
+        Task {
+            if await ask({ try $0.playPlaylist(id: id, start: UInt32(max(0, start)), shuffle: shuffled) }) != nil { played() }
+            done?()
+        }
+    }
+
+    /// "Play next" or "Add to queue" for a whole Needle playlist (`queue_playlist`).
+    func queuePlaylist(_ id: String, next: Bool) {
+        Task {
+            if let n = await ask({ try $0.queuePlaylist(id: id, next: next) }) {
+                message = n == 0 ? "Nothing to add" : (next ? "Plays next" : "Added to the queue")
+            }
+        }
+    }
+
+    /// A source playlist's rows (songs and music videos) from the row at `start`, in their order:
+    /// a video plays as a video item (`play_catalogue_rows`).
+    func playRows(_ rows: [CataloguePlaylistRow], from start: Int) {
+        guard rows.indices.contains(start) else { return }
+        activateAudio()
+        let at = UInt32(start)
+        run { $0.playCatalogueRows(rows: rows, start: at) }
+        played()
+    }
+
+    /// "Play next" or "Add to queue" for a source playlist's rows (`queue_catalogue_rows`).
+    func queueRows(_ rows: [CataloguePlaylistRow], next: Bool) {
+        let core = core
+        Task {
+            let n = await Task.detached { core.queueCatalogueRows(rows: rows, next: next) }.value
+            message = n == 0 ? "Nothing to add" : (next ? "Plays next" : "Added to the queue")
+        }
+    }
+
     /// Goes back or on by `seconds` in the song.
     func jumpBy(_ seconds: Double) {
         guard let p = playback else { return }
@@ -985,7 +1024,7 @@ final class Store {
         case .previous: previous()
         case .playAlbum(let key): playAlbum(key: key)
         case .playPlaylist(let id):
-            playIDs { try $0.playlistSongs(id: id).map(\.id) }
+            playPlaylist(id)
         case .favourites:
             run { core in
                 let ids = try core.favorites().map(\.id).shuffled()

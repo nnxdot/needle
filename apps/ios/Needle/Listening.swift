@@ -190,7 +190,7 @@ struct FoldersView: View {
                             .overlay { if folder.artwork == nil { Image(systemName: "folder.fill").foregroundStyle(.white) } }
                         VStack(alignment: .leading, spacing: 2) {
                             Text(folder.name)
-                            Text(count(Int(folder.songs), "song")).font(.needle(.caption)).foregroundStyle(.secondary)
+                            if folder.songs > 0 { Text(count(Int(folder.songs), "song")).font(.needle(.caption)).foregroundStyle(.secondary) }
                         }
                     }
                 }

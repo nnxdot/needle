@@ -22,6 +22,10 @@ final class Streaming {
     private(set) var index = SourceIndex()
     /// Home's shelves from the sources, at its end.
     private(set) var home: [HomeShelf] = []
+    /// A source whose Home could not be read at the last ask: its plain line (with Try again).
+    private(set) var homeProblems: [String: String] = [:]
+    /// A reload after a source's rest, waiting (one at a time).
+    @ObservationIgnored private var afterRest: Task<Void, Never>?
     /// A source's Home is being asked (Home keeps "No music yet" away until it answers).
     private(set) var homeLoading = false
     @ObservationIgnored private var homeAsked: Date?
@@ -354,6 +358,7 @@ final class Streaming {
         defer { homeLoading = false }
         var shelves: [HomeShelf] = []
         var answered = false
+        var problems: [String: String] = [:]
         defer {
             // No source answered (its plugin not loaded yet, no network): asked again the next
             // time Home shows, not a minute later.
@@ -361,20 +366,69 @@ final class Streaming {
         }
         for source in asked {
             let id = source.id
+            // Resting (the source asked Needle to wait): not asked now; its last good shelves stay,
+            // and Home asks again by itself when the rest ends.
+            if source.restingSeconds > 0 {
+                shelves += home.filter { $0.source.id == id }
+                askAfterRest(source.restingSeconds)
+                continue
+            }
             var found: [CatalogueShelf]?
             #if DEBUG
             if let fake, fake.answers(id) { found = await fake.home(id) }
             #endif
-            if found == nil { found = await store.load { try $0.catalogueHome(source: id) } }
-            if found != nil { answered = true }
-            for shelf in (found ?? []).prefix(3) where !(shelf.songs.isEmpty && shelf.albums.isEmpty && shelf.artists.isEmpty && shelf.playlists.isEmpty) {
+            if found == nil {
+                switch await store.attempt({ try $0.catalogueHome(source: id) }) {
+                case .success(let read): found = read
+                case .failure(let problem): problems[id] = problem.words
+                }
+            }
+            guard let found else {
+                // A failed reload keeps the last good shelves (never the empty welcome).
+                shelves += home.filter { $0.source.id == id }
+                continue
+            }
+            answered = true
+            for shelf in found.prefix(3) where !(shelf.songs.isEmpty && shelf.albums.isEmpty && shelf.artists.isEmpty && shelf.playlists.isEmpty) {
                 shelves.append(HomeShelf(source: source, shelf: shelf))
             }
         }
+        if problems != homeProblems { homeProblems = problems }
         withFade(.easeOut(duration: 0.15)) { home = shelves }
     }
 
+    /// Home asks the sources again a moment after a rest ends (the sources read again first).
+    private func askAfterRest(_ seconds: UInt32) {
+        guard afterRest == nil else { return }
+        afterRest = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Double(seconds) + 1))
+            guard let self, !Task.isCancelled else { return }
+            self.afterRest = nil
+            await self.readSources()
+            self.homeAsked = nil
+            await self.loadHome()
+        }
+    }
+
+    /// "Try again" on Home: the sources' shelves asked again now.
+    func retryHome() {
+        homeAsked = nil
+        Task { await loadHome() }
+    }
+
     private var searchingHome: [CatalogueSource] { sources.filter { $0.canHome && mayAsk($0) } }
+
+    /// The sources whose shelves Home shows (on, with a Home): while any is on, Home never falls
+    /// back to the empty-library welcome.
+    var homeSources: [CatalogueSource] { searchingHome }
+
+    /// A source's music video as a list row (a playlist's own order): it plays as a video item.
+    func videoSong(_ v: CatalogueVideo) -> Song {
+        Song(id: "video:" + v.key, title: v.title, artist: v.artist, album: "", duration: v.duration, trackNumber: 0,
+             format: "", artwork: v.cover.isEmpty ? nil : v.cover, rating: 0, quality: "", source: v.source,
+             abilities: nil, isVideo: true, webUrl: v.webUrl, shownTitle: "", sourceItemId: v.id,
+             sourceArtistId: v.artistId, sourceAlbumId: "")
+    }
 
     // MARK: Pages
 

@@ -281,7 +281,7 @@ final class VideoShow {
         } else {
             lines.append("no picture engine now")
         }
-        lines.append("first frame: last start \(lastFirstFrame.map { "\($0) ms" } ?? "-"), last switch \(lastSwitchLive.map { "\($0) ms" } ?? "-")")
+        lines.append("first frame: last start \(lastFirstFrame.map { "\($0) ms" } ?? "not yet"), last switch \(lastSwitchLive.map { "\($0) ms" } ?? "not yet")")
         // The core's facts of the last 40 plugin calls and the last switch (wait-free).
         if let core {
             lines.append("Plugin calls:")

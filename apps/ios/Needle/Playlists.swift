@@ -41,6 +41,13 @@ struct PlaylistView: View {
     private var sourceList: CataloguePlaylist? { store.streaming.cataloguePlaylist(playlist) }
     /// Its songs as the source gave them (they play through the source).
     @State private var sourceSongs: [CatalogueSong]?
+    /// A source's playlist as ONE list in its own order: songs and music videos (rows).
+    @State private var sourceRows: [CataloguePlaylistRow]?
+    /// Items of a source's playlist that are not available.
+    @State private var unavailable: UInt32 = 0
+    /// An account playlist whose songs wait: being read now, or why they could not be.
+    @State private var readingSongs = false
+    @State private var readProblem: String?
     @State private var late = false
     /// What can be done to it here (a playlist on Apple Music takes only new songs).
     private var canRename: Bool { detail?.canRename ?? current?.canRename ?? playlist.canRename }
@@ -153,6 +160,11 @@ struct PlaylistView: View {
                             Button("Edit", systemImage: "pencil") { editing = true }
                         }
                         if let source = sourceList {
+                            // The page's rows, songs and videos in their order.
+                            if let rows = sourceRows, !rows.isEmpty {
+                                Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") { store.queueRows(rows, next: true) }
+                                Button("Add to Queue", systemImage: "text.line.last.and.arrowtriangle.forward") { store.queueRows(rows, next: false) }
+                            }
                             if let list = sourceSongs, !list.isEmpty {
                                 Button("Add to Library", systemImage: "plus.circle") { store.streaming.add(list) }
                             }
@@ -228,7 +240,7 @@ struct PlaylistView: View {
                 .padding(.bottom, 10)
             Text(name).font(.needle(.title2).bold()).multilineTextAlignment(.center)
             about(songs, center: true)
-            if !songs.isEmpty { PlayButtons(songs: songs, catalogue: sourceSongs).padding(.top, 8) }
+            if !songs.isEmpty { PlayButtons(songs: songs, catalogue: sourceSongs, rows: sourceRows).padding(.top, 8) }
         }
     }
 
@@ -243,7 +255,7 @@ struct PlaylistView: View {
                 Text(detail?.rule != nil ? "Smart playlist" : "Playlist").font(.needle(.subheadline).weight(.semibold)).foregroundStyle(.secondary)
                 Text(name).font(.needleTitle(size: 38, relativeTo: .largeTitle)).lineLimit(2).minimumScaleFactor(0.7)
                 about(songs, center: false)
-                if !songs.isEmpty { PlayButtons(songs: songs, catalogue: sourceSongs).padding(.top, 10) }
+                if !songs.isEmpty { PlayButtons(songs: songs, catalogue: sourceSongs, rows: sourceRows).padding(.top, 10) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -267,15 +279,28 @@ struct PlaylistView: View {
         } else if readOnly {
             Label("Read-only on the server", systemImage: "server.rack").font(.needle(.caption)).foregroundStyle(.secondary)
         }
+        let waiting = current?.songsWaiting ?? playlist.songsWaiting
         if sourceList != nil, detail == nil {
             // Still coming: nothing is counted yet (never "0 songs").
             EmptyView()
         } else if sourceList != nil, songs.isEmpty {
             Text("\(sourceList?.source.name ?? "The source") gave no songs for this playlist.")
                 .font(.needle(.footnote)).foregroundStyle(.secondary)
+        } else if waiting || readingSongs {
+            // An account playlist listed but not read yet: its listed count, then its songs.
+            let listed = Int((current ?? playlist).listedCount)
+            Text((listed > 0 ? count(listed, "song") + " · " : "") + (readProblem ?? "Loading songs…"))
+                .font(.needle(.footnote)).foregroundStyle(.secondary)
         } else {
+            // Every item counted: songs and videos ("3 songs · 9 videos").
+            let videos = songs.filter(\.isVideo).count, tunes = songs.count - videos
             let seconds = songs.reduce(0) { $0 + $1.duration }
-            Text(count(songs.count, "song") + (seconds > 0 ? " · " + clock(seconds) : "")).font(.needle(.footnote)).foregroundStyle(.secondary)
+            let counted = videos == 0 ? count(tunes, "song") : tunes == 0 ? count(videos, "video") : count(tunes, "song") + " · " + count(videos, "video")
+            Text(counted + (seconds > 0 ? " · " + clock(seconds) : "")).font(.needle(.footnote)).foregroundStyle(.secondary)
+            if unavailable > 0 {
+                Text(unavailable == 1 ? "1 item is not available" : "\(unavailable) items are not available")
+                    .font(.needle(.footnote)).foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -310,6 +335,9 @@ struct PlaylistView: View {
         case .success(let read):
             detail = read
             problem = nil
+            // The covers of the songs on screen come first (an account's arrive a few at a time).
+            let shown = Array(read.songs.prefix(60).map(\.id))
+            if !shown.isEmpty { store.run { $0.wantCovers(ids: shown) } }
         case .failure(let error):
             // Gone from the library (a server sync took it away): say so, and go back.
             if await store.load({ try $0.playlists().contains { $0.id == id } }) == false {
@@ -327,6 +355,21 @@ struct PlaylistView: View {
         if current == nil || current?.picture != detail?.artwork || Int(current?.songs ?? 0) != detail?.songs.count
             || current?.artwork != (detail?.artwork ?? detail?.songs.first(where: { $0.artwork != nil })?.artwork) {
             current = await store.load { try $0.playlists().first { $0.id == id } } ?? nil
+        }
+        // An account playlist listed but not read yet: its songs are read now (up to a minute,
+        // off the main thread), then the playlist is read again; an error is its plain line.
+        if (current ?? playlist).songsWaiting, !readingSongs {
+            readingSongs = true
+            readProblem = nil
+            let answer = await store.attempt { try $0.readServerPlaylist(id: id) }
+            readingSongs = false
+            switch answer {
+            case .success:
+                current = await store.load { try $0.playlists().first { $0.id == id } } ?? nil
+                if let read = await store.load({ try $0.playlistDetail(id: id) }) { detail = read }
+            case .failure(let error):
+                readProblem = error.words
+            }
         }
     }
 
@@ -351,17 +394,40 @@ struct PlaylistView: View {
 
     private func show(_ page: CataloguePlaylistPage) {
         sourceSongs = page.songs
+        // ONE list in the playlist's own order: songs and music videos (older answers: songs).
+        let rows = page.rows.isEmpty ? page.songs.map { CataloguePlaylistRow.song(song: $0) } : page.rows
+        sourceRows = rows
+        unavailable = page.unavailable
+        let streaming = store.streaming
+        let shown: [Song] = rows.map { row in
+            switch row {
+            case .song(let song): streaming.song(song)
+            case .video(let video): streaming.videoSong(video)
+            }
+        }
+        let videos = rows.compactMap { row -> CatalogueVideo? in
+            if case .video(let video) = row { return video }
+            return nil
+        }
+        if !videos.isEmpty { VideoShow.shared.remember(videos) }
         // Its owner, unless that is the source itself (the mark line says it once).
         let owner = page.playlist.owner == page.playlist.source.name ? "" : page.playlist.owner
         detail = PlaylistDetail(id: playlist.id, name: page.playlist.title, description: owner, rule: nil,
-                                songs: store.streaming.songs(page.songs), positions: [], artwork: nil, server: true, readOnly: true,
+                                songs: shown, positions: [], artwork: nil, server: true, readOnly: true,
                                 source: page.playlist.source, canRename: false, canReorder: false, canRemoveSongs: false,
                                 canDelete: false, canAddSongs: false)
     }
 
-    /// Plays from the row pressed: a source's playlist through its source.
+    /// Plays from the row pressed: a source's playlist through its source, its rows in their
+    /// order from that row (songs as songs, videos as video items: play_catalogue_rows).
     private func play(_ songs: [Song], from i: Int) {
-        if let sourceSongs { store.streaming.play(sourceSongs, from: i) } else { store.play(songs, from: i) }
+        if let rows = sourceRows, rows.indices.contains(i) {
+            store.playRows(rows, from: i)
+        } else if let sourceSongs {
+            store.streaming.play(sourceSongs, from: i)
+        } else {
+            store.play(songs, from: i)
+        }
     }
 
     private func export() {

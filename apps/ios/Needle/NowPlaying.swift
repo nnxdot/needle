@@ -1918,7 +1918,10 @@ struct UpNextSheet: View {
         let seconds = songs.reduce(0) { $0 + $1.duration }
         VStack(alignment: .leading, spacing: 0) {
             Text("Up next").font(.needle(.title2).bold()).padding(.top, 24)
-            Text(songs.isEmpty ? "Nothing yet" : "\(count(songs.count, "song")) · \(Int((seconds / 60).rounded())) minutes")
+            // Video items count as videos: "3 songs · 2 videos · 12 minutes".
+            let videos = songs.filter(\.isVideo).count, tunes = songs.count - videos
+            let counted = [tunes > 0 ? count(tunes, "song") : nil, videos > 0 ? count(videos, "video") : nil].compactMap { $0 }.joined(separator: " · ")
+            Text(songs.isEmpty ? "Nothing yet" : "\(counted) · \(Int((seconds / 60).rounded())) minutes")
                 .font(.needle(.subheadline)).foregroundStyle(.white.opacity(0.66)).padding(.top, 2)
             UpNextActions(addSongs: addSongs).padding(.top, 14).padding(.bottom, 6)
             QueuePane(onPane: true, titled: false)

@@ -355,6 +355,7 @@ struct SongRow: View {
     private func title(_ playing: Bool) -> some View {
         HStack(spacing: 5) {
             Text(litMatches(song.title, match, accent: store.colors.accent)).foregroundStyle(playing ? lit : AnyShapeStyle(.primary)).lineLimit(1)
+            if song.signsVideo { VideoSign() }
             if let source = mark {
                 SourceMark(source: source, size: 11).foregroundStyle(.secondary)
             }
@@ -840,6 +841,8 @@ struct PlayButtons: View {
     /// A source's page: the source's own list, which plays through the source (the songs that
     /// are not out yet are left out).
     var catalogue: [CatalogueSong]?
+    /// A source playlist's rows (songs and music videos): Play plays them all, in their order.
+    var rows: [CataloguePlaylistRow]?
 
     var body: some View {
         // In a wide window two pills of their own size, at the left, as on the Mac; on a phone
@@ -866,7 +869,9 @@ struct PlayButtons: View {
     }
 
     private func play(shuffled: Bool) {
-        if let catalogue, !catalogue.isEmpty {
+        if let rows, !rows.isEmpty {
+            store.playRows(shuffled ? rows.shuffled() : rows, from: 0)
+        } else if let catalogue, !catalogue.isEmpty {
             let first = catalogue.firstIndex(where: \.playable) ?? 0
             store.streaming.play(catalogue, from: first, shuffled: shuffled)
         } else if shuffled {

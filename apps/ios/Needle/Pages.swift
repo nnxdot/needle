@@ -179,7 +179,7 @@ struct HomeView: View {
     private func nothing(_ home: Home) -> Bool {
         home.recent.isEmpty && home.added.isEmpty && home.mostPlayed.isEmpty && starts.isEmpty
             && favorites.isEmpty && days.isEmpty && artists.isEmpty && reviewYear == nil
-            && store.streaming.home.isEmpty && !store.streaming.homeLoading
+            && store.streaming.home.isEmpty && !store.streaming.homeLoading && store.streaming.homeSources.isEmpty
     }
 
     /// The greeting for an hour of the day: night runs from 22 to 4, so 1 in the morning is
@@ -416,7 +416,8 @@ private struct QuickStartTile: View {
     private func playPlaylist(_ playlist: Playlist, shuffled: Bool) {
         let id = playlist.id
         store.starting(start.id)
-        store.playIDs({ try $0.playlistSongs(id: id).map(\.id) }, shuffled: shuffled)
+        // The core reads an account playlist whose songs wait first (play_playlist).
+        store.playPlaylist(id, shuffled: shuffled)
     }
 }
 
@@ -631,7 +632,12 @@ struct PlaylistsView: View {
                                 }
                             }
                             // A source's playlist whose count is not known yet says no "0 songs".
-                            Text(playlist.smart ? "Smart playlist" : playlist.source != nil && playlist.songs == 0 ? (playlist.source?.name ?? "") : count(Int(playlist.songs), "song"))
+                            if playlist.songsWaiting {
+                                // Listed by the account, its songs not read yet (read on open or play).
+                                Text(playlist.listedCount > 0 ? count(Int(playlist.listedCount), "song") : (playlist.source?.name ?? "")).foregroundStyle(.tertiary)
+                            } else {
+                                Text(playlist.smart ? "Smart playlist" : playlist.source != nil && playlist.songs == 0 ? (playlist.source?.name ?? "") : count(Int(playlist.songs), "song"))
+                            }
                             if playlist.readOnly { Text("· Read-only on the server") }
                         }
                         .font(.needle(.subheadline)).foregroundStyle(.secondary).lineLimit(1)

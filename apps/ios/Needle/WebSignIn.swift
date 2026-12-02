@@ -613,6 +613,28 @@ struct SourceAccountSection: View {
             } else {
                 Section("Account") {
                     SettingLabel(title: "Signed in", detail: "Home, search and the heart use your account", icon: "person.crop.circle.badge.checkmark", tint: .green)
+                    // The account's playlists: how their sync goes, and Sync now.
+                    if !source.syncStatus.isEmpty || source.canEditPlaylists {
+                        HStack(spacing: 12) {
+                            if !source.syncStatus.isEmpty {
+                                Text(source.syncStatus).font(.needle(.footnote)).foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 0)
+                            if source.canEditPlaylists {
+                                Button("Sync Now") { syncNow(source) }
+                                    .buttonStyle(.bordered)
+                                    .disabled(source.syncStatus.hasPrefix("Syncing"))
+                            }
+                        }
+                        // Read again when it shows, and every few seconds while it syncs.
+                        .task(id: source.syncStatus) {
+                            await store.streaming.readSources()
+                            while !Task.isCancelled, source.syncStatus.hasPrefix("Syncing") {
+                                try? await Task.sleep(for: .seconds(3))
+                                await store.streaming.readSources()
+                            }
+                        }
+                    }
                     Button(role: .destructive) { askSignOut = true } label: {
                         Label("Sign out", systemImage: "rectangle.portrait.and.arrow.right")
                     }
@@ -622,6 +644,19 @@ struct SourceAccountSection: View {
                         Text("Needle forgets the account. You can sign in again at any time.")
                     }
                 }
+            }
+        }
+    }
+}
+
+extension SourceAccountSection {
+    /// "Sync now": a full sync of the account's playlists (it returns at once); a refusal (one
+    /// under way, a rest, signed out) is the core's plain line, as a message.
+    private func syncNow(_ source: CatalogueSource) {
+        let id = source.id
+        Task {
+            if await store.ask({ try $0.sourceSyncPlaylists(plugin: id) }) != nil {
+                await store.streaming.readSources()
             }
         }
     }
