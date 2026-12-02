@@ -402,6 +402,12 @@ fun litText(text: String, words: String?, color: Color): androidx.compose.ui.tex
     }
 }
 
+/**
+ * A service's text as shown: null when it is empty or only a dash or a dot ("-", "—", "•"),
+ * which a service sends for "not known". An unknown thing shows nothing.
+ */
+fun shownText(text: String?): String? = text?.trim()?.takeUnless { t -> t.isEmpty() || t.all { it in "-‐‑‒–—―−•·." } }
+
 /** "1 song", "8,214 songs". */
 fun count(n: Int, word: String) = if (n == 1) "1 $word" else "${number(n.toLong())} ${word}s"
 
@@ -467,11 +473,21 @@ fun PlaylistLine(playlist: fyi.nnx.needle.core.Playlist, style: androidx.compose
                 modifier = Modifier.size(14.dp),
             )
         }
-        val songs = if (playlist.smart) "Smart playlist" else count(playlist.songs.toInt(), "song")
+        // A playlist of a source (YouTube Music, Apple Music) whose count the service did not
+        // give: no "0 songs", nothing.
+        val unknown = playlist.songs == 0u && playlist.source?.kind.let { it == "catalogue" || it == "built_in" }
+        // An account playlist listed but not read yet: the count its list gave, greyed.
+        val waiting = playlist.songsWaiting
+        val songs = when {
+            playlist.smart -> "Smart playlist"
+            waiting -> playlist.listedCount.takeIf { it > 0u }?.let { count(it.toInt(), "song") }
+            unknown -> null
+            else -> count(playlist.songs.toInt(), "song")
+        }
         Text(
-            if (playlist.readOnly) "Read-only · $songs" else songs,
+            listOfNotNull(if (playlist.readOnly) "Read-only" else null, songs).joinToString(" · "),
             style = style,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (waiting) 0.6f else 1f),
             maxLines = 1,
         )
     }
@@ -768,7 +784,8 @@ fun SongRow(
                         PlayingBars(isPlaying)
                     } else {
                         Text(
-                            if (song.trackNumber > 0) song.trackNumber.toString() else "–",
+                            // No track number (a source's list): its place in the list, never a dash.
+                            if (song.trackNumber > 0) song.trackNumber.toString() else place?.let { (it.index + 1).toString() }.orEmpty(),
                             style = numberStyle,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,

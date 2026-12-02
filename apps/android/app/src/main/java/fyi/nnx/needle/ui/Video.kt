@@ -42,6 +42,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -769,6 +770,59 @@ fun VideoShelf(title: String, videos: List<CatalogueVideo>, modifier: Modifier =
         val w = videoTileWidth()
         LazyRow(contentPadding = PaddingValues(horizontal = Edge), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             itemsIndexed(videos, key = { _, v -> v.key }) { i, _ -> VideoTile(videos, i, Modifier.width(w)) }
+        }
+    }
+}
+
+// ---------- A source's music video as a row of a list (a playlist's own order)
+
+/** The video rows shown, by the row's id: a tap plays them as videos, their menu adds them to a playlist. */
+object SourceVideoRows {
+    private val byRow = java.util.concurrent.ConcurrentHashMap<String, CatalogueVideo>()
+    const val PREFIX = SourceRowPrefix + "video:"
+
+    fun keep(row: String, video: CatalogueVideo) {
+        byRow[row] = video
+    }
+
+    fun of(row: String): CatalogueVideo? = byRow[row]
+}
+
+/** A source's music video as a row like a song's: its picture, title, artist and length; the row shows the small video mark. */
+fun CatalogueVideo.asRow(): Song {
+    val row = SourceVideoRows.PREFIX + key
+    SourceVideoRows.keep(row, this)
+    return Song(
+        id = row,
+        title = title,
+        artist = artist,
+        album = "",
+        duration = duration,
+        trackNumber = 0,
+        format = "",
+        artwork = cover.ifEmpty { null },
+        rating = 0,
+        source = source,
+        isVideo = true,
+        webUrl = webUrl,
+        sourceItemId = id,
+        sourceArtistId = artistId,
+    )
+}
+
+/** A video row's menu: play it, or add it to a playlist (the core keeps the video for playlists). */
+@Composable
+fun androidx.compose.foundation.layout.ColumnScope.SourceVideoMenuRows(video: CatalogueVideo, onAct: (Boolean, () -> Unit) -> Unit) {
+    MenuGroup {
+        MenuRow(androidx.compose.material.icons.Icons.Rounded.PlayArrow, "Play") { onAct(false) { playSourceVideos(listOf(video), 0) } }
+        MenuRow(androidx.compose.material.icons.Icons.AutoMirrored.Rounded.PlaylistAdd, "Add to a playlist") {
+            onAct(true) {
+                fyi.nnx.needle.NeedleApp.instance.scope.launch {
+                    offMain { core.catalogueKeepVideos(listOf(video)) }
+                        .onSuccess { ids -> if (ids.isNotEmpty()) Ui.sheet.value = Sheet.AddToPlaylist(ids) }
+                        .onFailure { showMessage(it.message ?: "Could not add it") }
+                }
+            }
         }
     }
 }
