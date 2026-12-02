@@ -595,6 +595,32 @@ struct SourceAccountPart: View {
                         .font(.needle(.caption)).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                // The account's playlists: how their sync goes (the core's one line), and Sync Now
+                // for a signed-in source that keeps playlists there.
+                if !source.syncStatus.isEmpty || (source.signedIn && source.canEditPlaylists) {
+                    HStack(spacing: 10) {
+                        if !source.syncStatus.isEmpty {
+                            Text(source.syncStatus).font(.needle(.caption)).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 8)
+                        if source.signedIn, source.canEditPlaylists {
+                            Button("Sync Now") { syncNow(source) }
+                                .controlSize(.small)
+                                .disabled(syncing(source))
+                        }
+                    }
+                    .padding(.leading, 28)
+                }
+            }
+            // The sync line changes in the core: read when the part shows, and every 3 s while
+            // it says the playlists are syncing.
+            .task(id: syncing(source)) {
+                await Streaming.shared.readSources()
+                while syncing(source), !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(3))
+                    await Streaming.shared.readSources()
+                }
             }
             .confirmationDialog("Sign out of \(source.name)?", isPresented: $askSignOut) {
                 Button("Sign Out", role: .destructive) { WebSignIns.shared.signOut(source) }
@@ -602,6 +628,23 @@ struct SourceAccountPart: View {
             } message: {
                 Text("Needle forgets the account. You can sign in again at any time.")
             }
+        }
+    }
+
+    /// The core says the account's playlists are being synced now.
+    private func syncing(_ source: CatalogueSource) -> Bool {
+        Streaming.shared.sources.first { $0.id == source.id }?.syncStatus.hasPrefix("Syncing") == true
+    }
+
+    /// "Sync Now": the core starts it and returns at once; a refusal (one under way, a rest,
+    /// signed out) is its own plain line.
+    private func syncNow(_ source: CatalogueSource) {
+        let id = source.id
+        Task {
+            if case .failure(let failure) = await store.read({ try $0.sourceSyncPlaylists(plugin: id) }) {
+                store.notify(failure.message)
+            }
+            await Streaming.shared.readSources()
         }
     }
 }

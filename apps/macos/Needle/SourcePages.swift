@@ -271,8 +271,11 @@ struct SourcePageVideos: View {
     let route: Route
     let model: SongsModel
 
+    private var isPlaylistRoute: Bool { if case .sourcePlaylist = route { true } else { false } }
+
     var body: some View {
-        if let ref = route.sourceRef, VideoShow.shared.offered, !model.tracks.isEmpty {
+        // A source playlist lists its videos as rows (in its own order): no shelf of its own.
+        if let ref = route.sourceRef, !ref.playlist, VideoShow.shared.offered, !model.tracks.isEmpty, !isPlaylistRoute {
             let streaming = Streaming.shared
             let videos = (ref.playlist ? streaming.playlistPages[ref.key]?.videos : streaming.albumPages[ref.key]?.videos) ?? []
             if !videos.isEmpty {

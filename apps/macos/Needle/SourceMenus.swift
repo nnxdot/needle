@@ -81,10 +81,18 @@ struct SourceGroupMenu: View {
     let route: Route
 
     var body: some View {
-        Button("Play") { songs { Streaming.shared.play($0, from: 0) } }
-        Button("Shuffle") { songs { Streaming.shared.play($0, from: 0, shuffled: true) } }
-        Button("Play Next") { songs { Streaming.shared.queue($0, next: true) } }
-        Button("Add to Queue") { songs { Streaming.shared.queue($0, next: false) } }
+        if case .sourcePlaylist = route {
+            // A source playlist: its rows (songs and videos) in its own order, as its page plays them.
+            Button("Play") { rows { list in store.run { $0.playCatalogueRows(rows: list, start: 0) } } }
+            Button("Shuffle") { rows { list in let mixed = list.shuffled(); store.run { $0.playCatalogueRows(rows: mixed, start: 0) } } }
+            Button("Play Next") { rows { list in queue(list, next: true) } }
+            Button("Add to Queue") { rows { list in queue(list, next: false) } }
+        } else {
+            Button("Play") { songs { Streaming.shared.play($0, from: 0) } }
+            Button("Shuffle") { songs { Streaming.shared.play($0, from: 0, shuffled: true) } }
+            Button("Play Next") { songs { Streaming.shared.queue($0, next: true) } }
+            Button("Add to Queue") { songs { Streaming.shared.queue($0, next: false) } }
+        }
         Button("Add to Library") { songs { Streaming.shared.add($0) } }
         Divider()
         switch route {
@@ -109,6 +117,27 @@ struct SourceGroupMenu: View {
     private func openIn(_ ref: SourceRef) -> some View {
         if let (words, link) = Streaming.openIn(ref.name, ref.web) {
             Button(words) { NSWorkspace.shared.open(link) }
+        }
+    }
+
+    /// A source playlist's rows (its first page), asked of its source, then `then` with them.
+    private func rows(_ then: @escaping @MainActor ([CataloguePlaylistRow]) -> Void) {
+        guard let ref = route.sourceRef else { return }
+        Task {
+            let (source, id) = (ref.source, ref.id)
+            guard let page = await store.ask({ try $0.cataloguePlaylist(source: source, id: id, page: 0) }) else { return }
+            let list = Streaming.rows(page)
+            guard !list.isEmpty else { return }
+            then(list)
+        }
+    }
+
+    /// "Play Next" or "Add to Queue" for a source playlist's rows (`queue_catalogue_rows`).
+    private func queue(_ list: [CataloguePlaylistRow], next: Bool) {
+        Task {
+            guard let n = await store.ask({ $0.queueCatalogueRows(rows: list, next: next) }) else { return }
+            store.notify(n == 1 ? (next ? "Playing next." : "Added to the queue.")
+                         : next ? "\(n) items play next." : "Added \(n) items to the queue.")
         }
     }
 

@@ -208,7 +208,8 @@ struct SearchPage: View {
         }
         // Again when the sources change (a plugin that came on after the text was typed).
         // A source's sign-in or sign-out asks it again at once (its answers are the account's).
-        .task(id: "\(query)|\(Streaming.shared.searching.map { "\($0.id):\($0.accountChanges)" })") { await sources.run(query) }
+        // A rest that ends asks again too (the list is read again when it ends, `Streaming.loadHome`).
+        .task(id: "\(query)|\(Streaming.shared.searching.map { "\($0.id):\($0.accountChanges):\($0.restingSeconds > 0)" })") { await sources.run(query) }
         .task(id: "\(query.isEmpty)|\(recentVersion)|\(store.libraryVersion)") {
             let json = await store.load { try $0.recentSearchesJson(limit: 8) }
             recent = JSON.decode([RecentFind].self, json) ?? []

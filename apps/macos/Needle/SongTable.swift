@@ -207,7 +207,8 @@ struct SongTable: View {
             .customizationID("artist")
             .defaultVisibility(.hidden)
         TableColumn("Album", value: \.album) { row in
-            Text(row.track.displayAlbum).foregroundStyle(colors.ink2)
+            // A music video has no album: nothing, never "Unknown album".
+            Text(row.track.isVideo ? "" : row.track.displayAlbum).foregroundStyle(colors.ink2)
         }
         // A most width, so the title gets its room first.
         .width(min: 80, ideal: widths.album, max: 300)
