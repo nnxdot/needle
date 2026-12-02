@@ -32,12 +32,12 @@ const size = (kind: string) => sizes[kind] ?? "";
 
 // Where the music comes from, in six points (2.1).
 const rules = [
-  ["music-notes", "Apple Music, signed in", "Your Apple Music library sits with your own music, and Search finds the rest. It needs an Apple Music plan. Not on Linux."],
+  ["music-notes", "Apple Music, signed in", "Your Apple Music library sits with your own music, and Search finds the rest. Apple plays these songs itself, so the equaliser rests for them. It needs an Apple Music plan. Not on Linux."],
   ["puzzle-piece", "Plugins that bring a service", "Search a music service, and open its albums, artists, and playlists in Needle's own pages."],
+  ["user-circle-check", "Your own account", "A plugin can sign in with your account. Home, your library, likes, and playlists then come from it, and the heart likes the song there. Change your playlists, videos too. A spare account is safer. Not on Linux yet."],
   ["link-simple", "Add from a link", "One link installs a plugin and keeps it up to date. A plugin that is not from the Needle team says so."],
   ["seal-check", "A mark for where it is from", "A small mark beside each song from a server, Apple Music, or a plugin. Your files have none."],
-  ["queue", "One queue for all of it", "Mix them in one queue and one playlist. Plays, hearts, lyrics, and Last.fm work for every song."],
-  ["swap", "Tools rest, then come back", "Apple plays its songs itself, so the equaliser rests for such a song, and is back with the next."],
+  ["queue", "One queue for all of it", "Mix them in one queue and one playlist, or put a whole folder in a playlist at once. Plays, hearts, lyrics, and Last.fm work for every song."],
 ];
 
 // The genre map: each genre a bubble, as big as its songs, where they sound. Made up.
@@ -120,7 +120,7 @@ const platforms = [
     <div class="wrap">
       <div class="head" data-reveal>
         <h2 id="look-title">All your music, <span class="em">in one library.</span></h2>
-        <p>Sign in to Apple Music, or add a plugin that brings a music service. Their songs sit with your own, in the same pages, with a small mark.</p>
+        <p>Sign in to Apple Music, or add a plugin that brings a music service, with your own account if you like. Their songs sit with your own, in the same pages, with a small mark.</p>
       </div>
       <div class="look-pair" data-reveal>
         <figure class="frame look-desk">

@@ -12,6 +12,7 @@
       <a href="#data">Songs and listens</a>
       <a href="#sources">Music servers</a>
       <a href="#catalogue">Music services</a>
+      <a href="#account">Signing in with an account</a>
       <a href="#link">Sharing by link</a>
       <a href="#lyrics">Lyrics</a>
       <a href="#limits">Limits and safety</a>
@@ -75,6 +76,7 @@ author = "you"</code></pre></li>
               <tr><td><code>permissions</code></td><td>No</td><td>A list of what the plugin may do. The default is none.</td></tr>
               <tr><td><code>heavy</code></td><td>No</td><td><code>true</code> lets the plugin use <a href="#javascript"><code>run_heavy</code></a>. People see it before they turn the plugin on.</td></tr>
               <tr><td><code>mark</code></td><td>No</td><td>A small one-colour mark for a <a href="#catalogue">music service</a>, as SVG path data, such as <code>"M2 2h12v12H2z"</code>. See <a href="#catalogue">Your mark</a>.</td></tr>
+              <tr><td><code>web_sign_in</code></td><td>No</td><td>The one site a <a href="#catalogue">music service</a> may sign in to with the listener's own account, such as <code>"https://music.example.com"</code>. It is a permission: people see it before they turn the plugin on. See <a href="#account">Signing in with an account</a>.</td></tr>
               <tr><td><code>opens</code></td><td>No</td><td>File types the plugin opens when they are dropped on Needle's window, such as <code>["json", "lrc"]</code>. It gets them through <a href="#events"><code>on_file_dropped(file)</code></a>. Theme files (<code>.toml</code>) always go to Needle's themes.</td></tr>
             </tbody>
           </table>
@@ -370,8 +372,9 @@ fn run(command, ids) {
         <p>Numbers may also be text; empty or missing fields are fine.</p>
         <h3>Helpers for servers</h3>
         <dl class="api">
-          <dt><code>secret(key)</code>, <code>set_secret(key, value)</code>, <code>delete_secret(key)</code></dt><dd>Keep a password or token in the system's credential store (Windows Credential Manager, GNOME Keyring or KWallet on Linux, or the macOS Keychain), under this plugin's name, instead of in Needle's files. Always allowed.</dd>
+          <dt><code>secret(key)</code>, <code>set_secret(key, value)</code>, <code>delete_secret(key)</code></dt><dd>Keep a password or token in the system's credential store (Windows Credential Manager, GNOME Keyring or KWallet on Linux, the Keychain on a Mac, iPhone, or iPad, or Needle's private app storage on Android), under this plugin's name, instead of in Needle's library files. Always allowed.</dd>
           <dt><code>md5(text)</code></dt><dd>The MD5 hash of the text, as 32 hex digits (Subsonic's salted sign-in uses it).</dd>
+          <dt><code>sha1(text)</code></dt><dd>The SHA-1 hash of the text, as 40 hex digits (some services sign requests with it).</dd>
           <dt><code>random_text(length)</code></dt><dd>Random letters and digits.</dd>
           <dt><code>url_encode(text)</code></dt><dd>Text made safe for a web address.</dd>
         </dl>
@@ -385,7 +388,7 @@ fn run(command, ids) {
           <table>
             <thead><tr><th>Function</th><th>Needed</th><th>Gives</th></tr></thead>
             <tbody>
-              <tr><td><code>catalogue()</code></td><td>Yes</td><td><code>#{ name, capabilities, stream_only }</code>. <code>capabilities</code> lists what it can do, from <code>"search"</code>, <code>"album"</code>, <code>"artist"</code>, <code>"playlist"</code>, <code>"home"</code>, <code>"radio"</code>, <code>"song"</code>, <code>"library"</code>, and <code>"video"</code>. Needle refuses to ask for anything not on the list.</td></tr>
+              <tr><td><code>catalogue()</code></td><td>Yes</td><td><code>#{ name, capabilities, stream_only }</code>. <code>capabilities</code> lists what it can do, from <code>"search"</code>, <code>"album"</code>, <code>"artist"</code>, <code>"playlist"</code>, <code>"home"</code>, <code>"radio"</code>, <code>"song"</code>, <code>"library"</code>, and <code>"video"</code>, and with an account <code>"history"</code>, <code>"like"</code>, and <code>"playlists"</code>. Needle refuses to ask for anything not on the list. A plugin that signs in also gives <code>sign_in</code>, <code>signed_in</code>, and <code>web_sign_in</code> (see <a href="#account">Signing in with an account</a>).</td></tr>
               <tr><td><code>find(query, kinds, page)</code></td><td>For <code>"search"</code></td><td><code>#{ songs, albums, artists, playlists, videos, more }</code>. <code>kinds</code> holds some of <code>"song"</code>, <code>"album"</code>, <code>"artist"</code>, <code>"playlist"</code>; <code>page</code> counts from 0; <code>more</code> is <code>true</code> when there is a next page.</td></tr>
               <tr><td><code>album(id)</code></td><td>For <code>"album"</code></td><td>An album, with its <code>songs</code>.</td></tr>
               <tr><td><code>artist(id)</code></td><td>For <code>"artist"</code></td><td>An artist, with <code>songs</code> (the top ones), <code>albums</code>, <code>singles</code>, and <code>related</code> artists. It may also give <code>description</code>, <code>banner</code> (a wide https picture), <code>playlists</code>, <code>appears_on</code>, and <code>videos</code>.</td></tr>
@@ -393,7 +396,7 @@ fn run(command, ids) {
               <tr><td><code>home()</code></td><td>For <code>"home"</code></td><td>A list of shelves, each <code>#{ title, songs, albums, artists, playlists }</code>.</td></tr>
               <tr><td><code>radio(seed)</code></td><td>For <code>"radio"</code></td><td>A list of songs. <code>seed</code> is <code>#{ kind, id }</code>, where <code>kind</code> is <code>"song"</code>, <code>"artist"</code>, or <code>"album"</code>.</td></tr>
               <tr><td><code>song(id)</code></td><td>For <code>"song"</code></td><td>One song.</td></tr>
-              <tr><td><code>library(page)</code></td><td>For <code>"library"</code></td><td>The listener's own saved music on the service: <code>#{ songs, albums, playlists, more }</code>.</td></tr>
+              <tr><td><code>library(page)</code></td><td>For <code>"library"</code></td><td>The listener's own saved music on the service: <code>#{ songs, albums, artists, playlists, more }</code>. A plugin with <code>"playlists"</code> is also asked <code>library(page, kinds)</code> (see <a href="#account">Signing in with an account</a>).</td></tr>
               <tr><td><code>video(id)</code></td><td>For videos</td><td>A music video's links: <code>#{ sound, picture, muxed }</code>. <code>sound</code> is the video's own sound (<code>#{ url, format }</code>), <code>picture</code> the picture alone (<code>#{ url, mime, codec, width, height }</code>), or <code>muxed</code> one link with both.</td></tr>
               <tr><td><code>stream(id)</code></td><td>Yes</td><td>The song's sound: an <code>http://</code> or <code>https://</code> link, or <code>#{ url, expires_at, format, headers }</code>. <code>expires_at</code> is in seconds since 1970; <code>headers</code> are sent with every request for it.</td></tr>
               <tr><td><code>stream_failed(id, status)</code></td><td>No</td><td>A link was refused while playing, before Needle asks <code>stream(id)</code> once more.</td></tr>
@@ -415,6 +418,70 @@ fn run(command, ids) {
         <p>A link can run out. When its <code>expires_at</code> has passed, or a link is refused while playing, Needle asks <code>stream(id)</code> once more and goes on from the same place. A second failure is shown to the listener.</p>
         <h3>Your mark</h3>
         <p><code>mark</code> in <code>plugin.toml</code> is a small one-colour SVG path that Needle shows beside your songs, albums, and playlists, where it shows the server mark. Path data only (no <code>&lt;svg&gt;</code>, no colours), starting with <code>M</code> or <code>m</code>, at most 2,048 characters; drawn in a 16 × 16 box is a good start. Without one, Needle shows a plain plugin mark. Do not use another company's logo unless its rules allow it.</p>
+
+        <h3 id="account">Signing in with an account</h3>
+        <p>A music service can sign in with the listener's own account. The listener signs in on the service's own page, in a window of Needle. At the end, Needle gives the plugin the cookies of one site. The listener never sees or types a cookie. Windows, the Mac, iPhone, iPad, and Android have this window. Linux does not have it yet.</p>
+        <p><b>The permission.</b> A sign-in is a permission for one site. Name it in <code>plugin.toml</code>, and the same in the <a href="#link">list file</a>:</p>
+<pre><code>web_sign_in = "https://music.example.com"</code></pre>
+        <p>It is <code>https://</code> and a host, with nothing after the host: no path, port, or query. Before they say yes, people read <i>Can sign in to music.example.com with your account and act for you there</i>. An update that adds or changes it waits for a new yes. A plugin from a link may sign in only to the site people said yes to. A plugin put in the plugins folder by hand may sign in to the site its <code>plugin.toml</code> names.</p>
+        <p>Sites of sign-in and mail services are never allowed, and no host under them: <code>google.com</code>, <code>gmail.com</code>, <code>googlemail.com</code>, <code>apple.com</code>, <code>icloud.com</code>, <code>live.com</code>, <code>outlook.com</code>, <code>hotmail.com</code>, <code>microsoftonline.com</code>, <code>microsoft.com</code>, <code>yahoo.com</code>, <code>proton.me</code>, and <code>protonmail.com</code>. Their session is a person's whole account. The sign-in page itself may be on such a site; the cookie site may not.</p>
+        <p><b>What <code>catalogue()</code> says.</b></p>
+<pre><code>function catalogue() {
+  return {
+    name: "Example Music",
+    capabilities: ["search", "album", "home", "library", "history", "like", "playlists"],
+    sign_in: "web",
+    signed_in: !!secret("cookies"),
+    web_sign_in: {
+      start_url: "https://accounts.example.com/sign-in?next=music",
+      done_url: "https://music.example.com/",
+      cookie_site: "https://music.example.com",
+      done_cookie: "SESSION",
+      page_values: { page_id: "app.config.PAGE_ID" },
+    },
+  };
+}</code></pre>
+        <dl class="fields">
+          <dt><code>sign_in</code></dt><dd><code>"web"</code> for a sign-in on the service's own page.</dd>
+          <dt><code>signed_in</code></dt><dd><code>true</code> while the plugin has an account. Needle reads it each time it reads <code>catalogue()</code>.</dd>
+          <dt><code>start_url</code></dt><dd>The page the window opens first.</dd>
+          <dt><code>done_url</code></dt><dd>The sign-in is done when the window reaches this page: the same scheme and host, and a path that starts with this one's. It must be on the cookie site.</dd>
+          <dt><code>cookie_site</code></dt><dd>The site whose cookies Needle reads: <code>https://</code> and a host, with no path. It must be the site of <code>web_sign_in</code> in <code>plugin.toml</code>.</dd>
+          <dt><code>done_cookie</code></dt><dd>Optional. The name of a cookie that must be on the cookie site before the sign-in counts as done, such as the service's session cookie. A plain cookie name, at most 64 characters. Once it is there, the window shows <b>Finish sign-in</b>, which opens <code>done_url</code>.</dd>
+          <dt><code>page_values</code></dt><dd>Optional. Up to 4 values that the done page holds beside the cookies, such as the channel the person chose, as <code>{ field: "dotted.path" }</code>. A field is 1 to 32 letters, digits, or <code>_</code>, and never <code>cookies</code>. A path is up to 8 names of <code>window</code> properties joined by dots (letters, digits, <code>_</code>, and <code>$</code>), never a call or an index. Needle reads them on the done page.</dd>
+        </dl>
+        <p>All links are https. A <code>web_sign_in</code> that is not right is no sign-in: the apps show none. The window keeps storage of its own, apart from the web browser, and the app empties it before and after.</p>
+        <p><b>Signing in and out.</b></p>
+        <dl class="api">
+          <dt><code>sign_in(fields)</code></dt><dd><code>fields.cookies</code> is the cookie site's cookies as the text of a <code>Cookie</code> header (<code>name=value; name=value</code>), HttpOnly ones too: one line, at most 16 KB. <code>fields.auth_user</code> is the account's number when the app knew it (digits only; often missing, which means the first account). Each page value comes as <code>fields.&lt;field&gt;</code>, only when it is at most 256 letters, digits, and <code>- _ | . :</code>; anything else is left out. Check them, <code>throw</code> a sentence when you cannot use them, and keep them with <a href="#sources"><code>set_secret</code></a>. Needle then reads <code>catalogue()</code> again. If <code>signed_in</code> is not <code>true</code>, people read <i>Signing in did not work</i>. Needle hides every field from its log.</dd>
+          <dt><code>sign_out()</code></dt><dd>Delete what you kept, with <code>delete_secret</code>. Songs added to the library stay.</dd>
+        </dl>
+        <p><b>The account's requests.</b> Send the <code>Cookie</code> and <code>Authorization</code> headers yourself, with <a href="#functions"><code>http_request</code> and <code>http_requests</code></a>. Needle sends them only to the host of <code>web_sign_in</code>, over https. To any other host they are left out of the request, and the log says so, without them.</p>
+        <p><b>When the session ends.</b> When the service no longer takes the cookies, delete them, call <code>answers_changed()</code>, and go on without an account. Never stop working. Needle reads <code>catalogue()</code> again. If <code>signed_in</code> went from <code>true</code> to <code>false</code>, people read <i>Signed out of Example Music. Sign in again.</i></p>
+        <p>After a sign-in, a sign-out, or <code>answers_changed()</code>, Needle forgets what it kept of the plugin's answers (links made ready, a rest it asked for, likes), and the apps load Home and the plugin's pages again. The plugin's own cache (<code>cache_set</code>) stays, so keep the account's answers apart there and delete them yourself.</p>
+        <p><b>A changed site.</b> If an update changes or takes away <code>web_sign_in</code>, or the plugin no longer names the site people said yes to, Needle signs the plugin out before it asks it anything. It calls <code>sign_out()</code>, deletes every secret the plugin kept, and takes the account's playlists out of Needle. People read <i>Signed out of Example Music: it now signs in to music.example.org. Sign in again.</i></p>
+        <p><b>What the account adds.</b> With an account, a song may say <code>liked</code> (<code>true</code> or <code>false</code>), an artist page <code>subscribed</code>, and <code>library(page)</code> may give <code>artists</code>. Three capabilities let the plugin act on the account. Needle asks these functions only while <code>signed_in</code> is <code>true</code> and the capability is listed:</p>
+        <div class="table">
+          <table>
+            <thead><tr><th>Function</th><th>Needs</th><th>What it does</th></tr></thead>
+            <tbody>
+              <tr><td><code>history()</code></td><td><code>"history"</code></td><td>The account's recently played songs, as a list of songs.</td></tr>
+              <tr><td><code>like_song(id, liked)</code></td><td><code>"like"</code></td><td>Needle's heart on a song of the service: <code>liked</code> is <code>true</code> or <code>false</code>. One call for each tap, never sent again. To refuse, give <code>#{ error: "A sentence" }</code> or throw: the heart goes back, and people read <i>Example Music did not take the like.</i></td></tr>
+              <tr><td><code>library(page, kinds)</code></td><td><code>"playlists"</code></td><td>The account's playlists, for the sync. <code>kinds</code> is a list of some of <code>"songs"</code>, <code>"albums"</code>, <code>"artists"</code>, and <code>"playlists"</code>; the sync asks for <code>["playlists"]</code> only. The library page asks <code>library(page)</code>, with no kinds, for all four, so a Rhai plugin defines both. Each playlist is <code>#{ id, title, count, can, changed }</code>. <code>can</code> lists what the account may do to it, from <code>"rename"</code>, <code>"delete"</code>, <code>"add"</code>, <code>"remove"</code>, and <code>"reorder"</code>; none means Needle only reads it. <code>changed</code> is optional text that changes when the playlist does; without it, the title and count stand in.</td></tr>
+              <tr><td><code>playlist(id, page)</code></td><td><code>"playlist"</code></td><td>For an account playlist: <code>playlist.can</code> as above, and its rows in <code>songs</code>, in the playlist's order, songs and music videos together (a video has its <code>type</code>). Each row has <code>set_video_id</code>, the entry's own id, as a song can be in a playlist twice. Videos given in a list of their own (<code>videos</code>) need <code>index</code>, their place in the playlist from 0. Without it they go at the end, and Needle never reorders that playlist.</td></tr>
+              <tr><td><code>create_playlist(title, ids)</code></td><td><code>"playlists"</code></td><td>A new playlist with these songs (the service's ids), in one request. Gives <code>#{ id }</code>, or the id as text.</td></tr>
+              <tr><td><code>edit_playlist(id, actions)</code></td><td><code>"playlists"</code></td><td>One request for all of one change. The actions come in this order: <code>#{ action: "rename", title }</code>, <code>#{ action: "remove", id, set_video_id, video }</code>, <code>#{ action: "move", set_video_id, before }</code> (<code>before</code> is the <code>set_video_id</code> of the entry it goes before, or <code>""</code> for the end), and <code>#{ action: "add", id, video }</code> (at the end, in order). <code>video</code> is <code>true</code> for a music video. Gives <code>#{ added: [#{ id, set_video_id }] }</code>.</td></tr>
+              <tr><td><code>delete_playlist(id)</code></td><td><code>"playlists"</code></td><td>Deletes the playlist on the service.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>A refusal is the answer <code>#{ error: "A sentence" }</code>: Needle does not send that change again, and the listener's version stays as a playlist of their own. A thrown error (no network, the session ended) means "try again later": the change waits, and goes again once the plugin is signed in and reachable. With <code>retry_after</code>, Needle asks nothing for that many seconds. The sync reads the playlists' songs one playlist at a time in the background, with at most half of the plugin's requests a minute, so the listener's own requests always go.</p>
+        <p><b>Helpers.</b> These are always allowed.</p>
+        <dl class="api">
+          <dt><code>answers_changed()</code></dt><dd>Your answers are not what they were, for example because the session ended. Needle reads <code>catalogue()</code> again, and the apps load the plugin's pages again.</dd>
+          <dt><code>low_data()</code></dt><dd><code>true</code> while Low data mode is on. Then pick no large formats.</dd>
+          <dt><code>sha1(text)</code></dt><dd>The SHA-1 hash of the text, as 40 hex digits, for a request's signature.</dd>
+        </dl>
       </section>
 
       <section id="link">
@@ -429,6 +496,7 @@ fn run(command, ids) {
   "author": "Who made it",
   "permissions": ["network"],
   "heavy": false,
+  "web_sign_in": "https://music.example.com",
   "files": [
     { "path": "plugin.toml", "sha256": "&lt;64 hex digits&gt;" },
     { "path": "main.js", "url": "https://example.org/v1.2.0/main.js", "sha256": "&lt;64 hex digits&gt;" }
@@ -436,10 +504,10 @@ fn run(command, ids) {
 }</code></pre>
         <ul class="points">
           <li>Every file needs its SHA-256. If one does not match, nothing is installed. <code>url</code> is optional: without it, the file is next to the list.</li>
-          <li>The list's <code>id</code>, <code>version</code>, <code>permissions</code>, and <code>heavy</code> must be the same as in <code>plugin.toml</code>, and the entry script must be in <code>files</code>.</li>
+          <li>The list's <code>id</code>, <code>version</code>, <code>permissions</code>, <code>heavy</code>, and <code>web_sign_in</code> must be the same as in <code>plugin.toml</code>, and the entry script must be in <code>files</code>. Leave out <code>web_sign_in</code> when the plugin does not sign in.</li>
           <li>The list may be up to 1 MB, each file up to 8 MB, and all files together up to 32 MB, with 1 to 64 files. Paths stay inside the plugin's folder, and none may start with a dot.</li>
           <li>Refused: the id of a plugin that comes with Needle, and a folder with that id that did not come from the same link.</li>
-          <li><b>Updates.</b> Needle checks the link once a day, and when someone presses <b>Update now</b>. A newer version that asks for nothing new is installed at once, with a notice. One that asks for more permissions, or for <code>heavy</code>, waits until they say yes. An update keeps whether the plugin was on. Files the new version does not have are removed; the cache stays.</li>
+          <li><b>Updates.</b> Needle checks the link once a day, and when someone presses <b>Update now</b>. A newer version that asks for nothing new is installed at once, with a notice. One that asks for more permissions, for <code>heavy</code>, or for a new or changed <code>web_sign_in</code>, waits until they say yes. An update keeps whether the plugin was on. Files the new version does not have are removed; the cache stays.</li>
         </ul>
         <h3>Unverified plugins</h3>
         <p>A plugin is verified when it comes with Needle and its files are as Needle wrote them, or when it comes from an <code>https://</code> link on Needle's own site, <code>needle.nnx.fyi</code>, and its files are unchanged since. Every other plugin shows <b>Unverified</b> beside its name. Before such a plugin is added, Needle shows <b>Unverified plugin</b>: the Needle team did not check the plugin or its developer; it can have content that the Needle team did not approve, and the Needle team is not responsible for it. Nothing is blocked; people decide for themselves.</p>

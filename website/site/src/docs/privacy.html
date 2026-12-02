@@ -13,7 +13,7 @@
       <header class="doc-head">
         <h1>Your music stays <em>yours.</em></h1>
         <p class="lede">Needle is a music player that runs on your computer and your phone. It has no account, no ads, and no tracking. This page lists everything Needle can send over the internet, and when.</p>
-        <p class="fine">Last changed 23 November 2026. Applies to Needle 2.1.0 and later.</p>
+        <p class="fine">Last changed 1 December 2026. Applies to Needle 2.1.0 and later.</p>
       </header>
 
       <section id="short">
@@ -23,7 +23,7 @@
           <li>Needle does not collect statistics about how you use it, and it has no ads.</li>
           <li>Needle goes online only for the things listed below. Most are off until you turn them on.</li>
           <li>We (NNX, who make Needle) receive only the update check, a crash report if Needle crashes, and, if you use Apple Music, a request for a short-lived pass. You can turn off the first two; the third happens only while you use Apple Music.</li>
-          <li>Apple Music and plugins that bring a music service talk to their own services, not to us.</li>
+          <li>Apple Music and plugins that bring a music service talk to their own services, not to us. When you sign in to a plugin's service, the sign-in goes only to that service.</li>
         </ul>
       </section>
 
@@ -63,6 +63,7 @@
               <tr><td>Lyrics plugins</td><td>What the plugin uses; NetEase Cloud Music for the NetEase lyrics plugin that comes with Needle</td><td>For songs with no lyrics of their own and no timed ones on LRCLIB: the song's title, artist, album, and length.</td></tr>
               <tr><td>Translating lyrics</td><td>Android: Google's ML Kit. iPhone and Mac: Apple's Translation. Windows and Linux: a plugin you add.</td><td>On Android, iPhone, and Mac, the lyrics are translated on your device; a language pack downloads once. A plugin sends what it says it sends.</td></tr>
               <tr><td>Plugins, also those that bring a music service</td><td>The service the plugin is made for</td><td>Only plugins you turn on that ask for the "network" permission can go online, and each makes its own requests to its service. A plugin for a music service usually sends your searches, the pages you open, and the songs you play. Covers, and the pictures and sound of videos, come from that service's servers. The plugin's writer is responsible for what it sends. A plugin that is not from the Needle team is marked "Unverified". Check a plugin before you turn it on.</td></tr>
+              <tr><td>Signing in to a plugin's service (not on Linux)</td><td>The one site the plugin may sign in to, which you see before you turn the plugin on</td><td>You sign in on the service's own page, in a window of Needle. That window has storage of its own, apart from your web browser, and Needle empties it before and after. Needle does not ask for your password. At the end, Needle gives the plugin that one site's sign-in cookies. The plugin keeps them where Needle keeps passwords (see <a href="#data">Your data</a>). They are sent only to that one site: Needle leaves them out of a request to any other site, and out of its log and crash reports. Needle's own servers never get them. Signing out tells the plugin to delete them. The service then gets what its own app would get from your account: your searches, what you play, your likes, and changes to your playlists. A plugin can use the sign-in to act for you on that site, so add only plugins you trust.</td></tr>
               <tr><td>Plugins from a link</td><td>The server of the link</td><td>When you add a plugin from a link, and once a day after, to look for a new version: a download of its list file and its files. Nothing about you or your music.</td></tr>
             </tbody>
           </table>
@@ -82,7 +83,7 @@
       <section id="data">
         <h2>Your data</h2>
         <p>Needle's data folder is <code>%LOCALAPPDATA%\nnx\Needle\data</code> on Windows, <code>~/.local/share/needle</code> on Linux, and <code>~/Library/Application Support/studio.nnx.Needle</code> on a Mac. On a phone, it is Needle's own app storage. It holds the library database, covers, backups of tags Needle changed, plugins, and logs. The log file is <code>logs\needle.log</code>. It stays on your computer unless you share it. Uninstalling Needle leaves this folder, so you do not lose your history; delete it to remove everything.</p>
-        <p>Passwords and keys for Last.fm, ListenBrainz, AcoustID, music servers, and your Apple Music sign-in are kept in Windows Credential Manager, in GNOME Keyring or KWallet on Linux, in the Keychain on a Mac or iPhone, and in Needle's private app storage on Android, not in Needle's library files.</p>
+        <p>Passwords and keys for Last.fm, ListenBrainz, AcoustID, music servers, your Apple Music sign-in, and what plugins keep, such as the sign-in cookies of a plugin's service, are kept in Windows Credential Manager, in GNOME Keyring or KWallet on Linux, in the Keychain on a Mac or iPhone, and in Needle's private app storage on Android, not in Needle's library files.</p>
       </section>
 
       <section id="changes">
