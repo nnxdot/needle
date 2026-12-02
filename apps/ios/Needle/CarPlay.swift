@@ -55,8 +55,16 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             item.handler = { [weak self] _, done in
                 Task { @MainActor in
                     let id = playlist.id
+                    // A playlist whose songs wait (an account's, not read yet): it plays at once,
+                    // the core reading it first (play_playlist); others list their songs.
+                    if playlist.songsWaiting {
+                        self?.store?.playPlaylist(id)
+                        self?.showPlayer()
+                        done()
+                        return
+                    }
                     let songs = await self?.store?.load { try $0.playlistSongs(id: id) } ?? []
-                    self?.showSongs(songs, title: playlist.name)
+                    self?.showSongs(songs, title: playlist.name, playlist: id)
                     done()
                 }
             }
@@ -93,11 +101,12 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     }
 
     /// A list of songs; chosen, one plays (with the rest after it) and Now Playing opens.
-    private func showSongs(_ songs: [Song], title: String) {
+    private func showSongs(_ songs: [Song], title: String, playlist: String? = nil) {
         let items = songs.prefix(CPListTemplate.maximumItemCount).enumerated().map { index, song in
             let item = CPListItem(text: song.title, detailText: song.artist, image: nil)
             item.handler = { [weak self] _, done in
-                self?.store?.play(songs, from: index)
+                // A playlist's song plays the playlist from it (play_playlist).
+                if let playlist { self?.store?.playPlaylist(playlist, from: index) } else { self?.store?.play(songs, from: index) }
                 self?.showPlayer()
                 done()
             }

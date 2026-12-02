@@ -414,13 +414,25 @@ struct SourceShelves: View {
 
     var body: some View {
         let streaming = store.streaming
+        // A source that rests or could not be read, with no shelves kept: one plain line.
+        ForEach(streaming.homeSources.filter { s in !streaming.home.contains { $0.source.id == s.id } }, id: \.id) { source in
+            if source.restingSeconds > 0 {
+                SourceHomeLine(text: "\(source.name) asked Needle to wait. Try again in \(source.restingSeconds) s.", retry: nil)
+            } else if let problem = streaming.homeProblems[source.id] {
+                SourceHomeLine(text: "\(source.name): \(problem)", retry: { streaming.retryHome() })
+            }
+        }
         ForEach(streaming.home) { item in
             let shelf = item.shelf
             VStack(alignment: .leading, spacing: 0) {
-                // Above a signed-out source's first shelf: "Sign in to <host> for <plugin>".
+                // Above a signed-out source's first shelf: "Sign in to <host> for <plugin>"; above a
+                // resting one's kept shelves: its rest.
                 if streaming.home.first(where: { $0.source.id == item.source.id })?.id == item.id,
-                   let now = streaming.sources.first(where: { $0.id == item.source.id }), now.webSignIn != nil, !now.signedIn {
-                    SourceSignInLine(source: now)
+                   let now = streaming.sources.first(where: { $0.id == item.source.id }) {
+                    if now.webSignIn != nil, !now.signedIn { SourceSignInLine(source: now) }
+                    if now.restingSeconds > 0 {
+                        SourceHomeLine(text: "\(now.name) asked Needle to wait. Try again in \(now.restingSeconds) s.", retry: nil)
+                    }
                 }
                 HStack(spacing: 7) {
                     SourceMark(source: item.source.source, size: 15).foregroundStyle(.secondary)
@@ -449,6 +461,24 @@ struct SourceShelves: View {
             }
             .transition(.opacity)
         }
+    }
+}
+
+/// One plain line on Home for a source: its rest, or why its shelves could not be read (with
+/// Try again).
+struct SourceHomeLine: View {
+    @Environment(\.wide) private var wide
+    let text: String
+    let retry: (() -> Void)?
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(text).font(.needle(.footnote)).foregroundStyle(.secondary).lineLimit(3)
+            Spacer(minLength: 0)
+            if let retry { Button("Try Again", action: retry).font(.needle(.footnote)).buttonStyle(.bordered) }
+        }
+        .padding(.horizontal, Tiles.margin(wide))
+        .padding(.top, 14)
     }
 }
 
