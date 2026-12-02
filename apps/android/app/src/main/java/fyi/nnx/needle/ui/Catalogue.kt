@@ -279,12 +279,27 @@ fun fyi.nnx.needle.core.CataloguePlaylistPage.items(): List<CataloguePlaylistRow
 fun playlistItemsLine(items: List<CataloguePlaylistRow>): String? {
     if (items.isEmpty()) return null
     val videos = items.count { it is CataloguePlaylistRow.Video }
-    val songs = items.size - videos
-    return when {
-        videos == 0 -> count(songs, "song")
-        songs == 0 -> count(videos, "video")
-        else -> "${count(songs, "song")} · ${count(videos, "video")}"
-    }
+    return songsAndVideos(items.size - videos, videos)
+}
+
+/** "3 songs", "2 videos", or "3 songs · 2 videos": a playlist header's and Up next's words. */
+fun songsAndVideos(songs: Int, videos: Int): String = when {
+    videos == 0 -> count(songs, "song")
+    songs == 0 -> count(videos, "video")
+    else -> "${count(songs, "song")} · ${count(videos, "video")}"
+}
+
+/**
+ * Up next's top line: its songs and videos ("3 songs · 2 videos"), then its length when every
+ * item is read (the first 200 are) and every length is known. Items not read yet count as songs.
+ */
+fun upNextLine(total: Int, read: List<Song>): String {
+    val all = maxOf(total, read.size)
+    val videos = read.count { it.isVideo }
+    val words = songsAndVideos(all - videos, videos)
+    if (all == 0 || all > read.size || read.any { it.duration <= 0 }) return words
+    val minutes = kotlin.math.round(read.sumOf { it.duration } / 60).toInt()
+    return "$words · " + if (minutes >= 60) "${minutes / 60} h ${minutes % 60} min" else if (minutes == 1) "1 minute" else "$minutes minutes"
 }
 
 @Composable

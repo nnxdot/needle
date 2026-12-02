@@ -2664,17 +2664,9 @@ private fun UpNextSheet(version: ULong, count: Int, art: String?, onAddSongs: ()
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.85f).padding(horizontal = 20.dp)) {
             UpNextPanel(version, titled = false) { list ->
                 Text("Up next", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 4.dp).semantics { heading() })
-                val songs = maxOf(count, list.size)
-                val words = buildString {
-                    append(if (songs == 1) "1 song" else "$songs songs")
-                    // The length only when every song is read (the first 200 are) and every
-                    // length is known (a source may give none).
-                    if (songs > 0 && songs <= list.size && list.none { it.duration <= 0 }) {
-                        val minutes = kotlin.math.round(list.sumOf { it.duration } / 60).toInt()
-                        append(" · ")
-                        append(if (minutes >= 60) "${minutes / 60} h ${minutes % 60} min" else if (minutes == 1) "1 minute" else "$minutes minutes")
-                    }
-                }
+                // Songs and videos counted apart, as a playlist's header says them; the length
+                // only when every item is read and every length is known.
+                val words = upNextLine(count, list)
                 Text(words, style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.66f), modifier = Modifier.padding(start = 4.dp, top = 2.dp))
                 UpNextActions(Modifier.padding(top = 14.dp, bottom = 8.dp)) {
                     if (!acted) {
