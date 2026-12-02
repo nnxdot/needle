@@ -765,19 +765,25 @@ impl AppView {
         let library = self.library.clone();
         let sender = self.sender.clone();
         let host = self.plugins.clone();
-        std::thread::spawn(move || {
-            // An account playlist whose songs wait: read first (it goes first), then played.
-            let mut playlist = playlist;
-            if playlist.server.as_ref().is_some_and(|s| s.songs_waiting) {
-                if let Err(error) = host.read_playlist_now(&library, &playlist.id) {
-                    let _ = sender.send(super::Event::Error(format!("{error:#}")));
-                    return;
-                }
-                if let Ok(Some(read)) = library.playlist_by_id(&playlist.id) {
-                    playlist = read;
-                }
+        // An account playlist whose songs wait: busy (its page says "Loading songs…") while
+        // the core reads them first.
+        let waiting = playlist.server.as_ref().is_some_and(|s| s.songs_waiting);
+        if waiting {
+            if !self.playlists_reading.insert(playlist.id.clone()) {
+                return;
             }
-            let event = match library.playlist_tracks(&playlist) {
+            self.notify(format!("Loading the songs of “{}”…", playlist.name));
+        }
+        std::thread::spawn(move || {
+            // The core's one way to play a Needle playlist: it reads a waiting one first.
+            let read = host.playlist_tracks_now(&library, &playlist.id);
+            if waiting {
+                let _ = sender.send(super::Event::PlaylistRead(
+                    playlist.id.clone(),
+                    read.as_ref().map(|_| ()).map_err(|e| format!("{e:#}")),
+                ));
+            }
+            let event = match read {
                 Ok(mut tracks) => {
                     if shuffle {
                         use rand::seq::SliceRandom;
@@ -786,7 +792,6 @@ impl AppView {
                     let reason = format!("From the playlist {}", playlist.name);
                     let items: Vec<_> = tracks
                         .into_iter()
-                        .filter(|t| !t.missing)
                         .map(|track| needle_core::audio::QueueItem {
                             track,
                             reason: reason.clone(),

@@ -3263,6 +3263,17 @@ impl AppView {
 
     /// Play everything the current view matches — across pages — starting at `index` of the shown page.
     fn play_view(&mut self, index: usize, shuffle: bool, cx: &mut Context<Self>) {
+        // An account playlist whose songs still wait: the core reads them first, then plays.
+        if let Page::Playlist(id) = &self.page
+            && let Some(playlist) = self
+                .playlists
+                .iter()
+                .find(|p| &p.id == id && p.server.as_ref().is_some_and(|s| s.songs_waiting))
+                .cloned()
+        {
+            self.play_playlist(playlist, shuffle, false);
+            return;
+        }
         // A source's song not out yet does not start.
         if !shuffle
             && self
@@ -3277,6 +3288,16 @@ impl AppView {
         } else {
             self.reason(cx)
         };
+        // A source playlist's rows (songs and videos, in its order): the core's queue items,
+        // from the row pressed.
+        if !shuffle && let Some(rows) = self.open_playlist_rows() {
+            let items = needle_core::catalogue::row_items(&rows, &reason);
+            if !items.is_empty() {
+                let start = index.min(items.len() - 1);
+                self.player.send(needle_core::audio::Command::PlayAt(items, start));
+                return;
+            }
+        }
         let start = index;
         let complete = self.tracks.len() >= self.matched_total;
         let sender = self.sender.clone();
