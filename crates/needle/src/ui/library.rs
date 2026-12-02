@@ -167,7 +167,13 @@ impl AppView {
                 None => self.catalogue_artist_page(width, cx),
             },
             Page::Catalogue { .. } => self.collection(width, window, cx).into_any_element(),
-            _ if self.total == 0 && self.scan.is_none() && !self.loading => {
+            // Home stays Home while a catalogue source is on (its shelves, its lines), even
+            // with no songs of one's own.
+            _ if self.total == 0
+                && self.scan.is_none()
+                && !self.loading
+                && !(self.page == Page::Home && self.web_sign_ins.catalogue_on) =>
+            {
                 self.onboarding(cx).into_any_element()
             }
             Page::Home => self.home_view(width, cx).into_any_element(),
@@ -292,6 +298,37 @@ impl AppView {
         } else {
             format!("{} {noun}", thousands(shown))
         };
+        // An account playlist whose songs wait: their count (greyed) and "Loading songs…".
+        if let Some(line) = playlist.as_ref().and_then(|l| self.waiting_playlist_line(l)) {
+            summary = line;
+        }
+        // A source playlist with music videos: both counted ("3 songs · 9 videos"), and what
+        // the service says cannot play here.
+        if source_page.as_ref().is_some_and(|s| s.playlist) && !source_empty && !self.loading {
+            let videos = self
+                .tracks
+                .iter()
+                .filter(|t| needle_core::video::is_video(t))
+                .count();
+            let songs = self.tracks.len() - videos;
+            let plural = |n: usize, one: &str, many: &str| {
+                format!("{} {}", thousands(n), if n == 1 { one } else { many })
+            };
+            if videos > 0 {
+                summary = if songs > 0 {
+                    format!("{} · {}", plural(songs, "song", "songs"), plural(videos, "video", "videos"))
+                } else {
+                    plural(videos, "video", "videos")
+                };
+            }
+            let unavailable = self.open_playlist_unavailable();
+            if unavailable > 0 {
+                summary.push_str(&format!(
+                    " · {} not available",
+                    plural(unavailable as usize, "item is", "items are")
+                ));
+            }
+        }
         // No "0 min" when the source gave no lengths.
         if noun == "tracks" && count > 0 && count <= self.tracks.len() && duration >= 0.5 {
             summary.push_str(&format!(" · {}", human_duration(duration)));
