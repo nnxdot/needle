@@ -999,11 +999,19 @@ impl AppView {
             Msg::PlayList(result, reason) => match result {
                 Ok(page) => {
                     super::video_ui::remember_pictures(&page.videos);
-                    let tracks = playlist_tracks(&page);
-                    if tracks.is_empty() {
+                    // Its rows as the core makes them (songs and videos, in order).
+                    let items = if page.rows.is_empty() {
+                        playlist_tracks(&page)
+                            .into_iter()
+                            .map(|track| needle_core::audio::QueueItem { track, reason: reason.clone() })
+                            .collect()
+                    } else {
+                        catalogue::row_items(&page.rows, &reason)
+                    };
+                    if items.is_empty() {
                         self.fail("There is nothing to play there.");
                     } else {
-                        self.play_tracks(tracks, &reason);
+                        let _ = self.sender.send(super::Event::Play(items, None));
                     }
                 }
                 Err(error) => self.fail(error),
@@ -1374,6 +1382,19 @@ impl AppView {
                 CatKind::Artist => "artist",
             }
         )))
+    }
+
+    /// The open source playlist's rows, when the page shows them all as they are (its rows
+    /// are its list one for one).
+    pub(super) fn open_playlist_rows(&self) -> Option<Vec<catalogue::PlaylistRow>> {
+        match &self.cat.opened {
+            Some((page, Opened::Playlist(p)))
+                if *page == self.page && !p.rows.is_empty() && p.rows.len() == self.tracks.len() =>
+            {
+                Some(p.rows.clone())
+            }
+            _ => None,
+        }
     }
 
     /// How many items of the open source playlist its service says cannot play here.

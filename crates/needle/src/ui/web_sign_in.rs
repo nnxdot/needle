@@ -49,6 +49,10 @@ pub struct WebSignIns {
     checked: Option<Instant>,
     /// A catalogue source is turned on (Home then never shows the empty-library welcome).
     pub catalogue_on: bool,
+    /// Each signed-in source's account playlist sync, as the core says it ("Playlists synced
+    /// 2 min ago · 30 playlists", "Syncing playlists…"), read again while Settings shows.
+    pub sync_lines: std::collections::HashMap<String, String>,
+    sync_read: Option<Instant>,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -312,6 +316,7 @@ impl AppView {
             return;
         }
         self.web_sign_ins.checked = Some(Instant::now());
+        self.follow_sync_lines(cx);
         let ids: Vec<String> = self
             .plugins
             .plugins()
@@ -350,6 +355,53 @@ impl AppView {
         if !self.cat.searched.is_empty() {
             self.cat.search.clear();
             self.search_catalogues(cx);
+        }
+        cx.notify();
+    }
+
+    /// The account playlist sync lines, read again every 2 seconds while Settings shows (the
+    /// core's `account_sync::status_line`), so "Syncing playlists…" moves on by itself.
+    fn follow_sync_lines(&mut self, cx: &mut Context<Self>) {
+        if self.page != super::Page::Settings
+            || self
+                .web_sign_ins
+                .sync_read
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(2))
+        {
+            return;
+        }
+        self.web_sign_ins.sync_read = Some(Instant::now());
+        let now = chrono::Utc::now().timestamp();
+        let lines: std::collections::HashMap<String, String> = self
+            .plugins
+            .plugins()
+            .into_iter()
+            .filter(|p| p.enabled && p.catalogue.is_some())
+            .map(|p| p.manifest.id)
+            .filter(|id| web_sign_in::account(id).can().playlists)
+            .map(|id| {
+                let running = needle_core::plugins::playlists_syncing(&id);
+                let line =
+                    needle_core::account_sync::status_line(&self.library, &id, running, now);
+                (id, line)
+            })
+            .collect();
+        if lines != self.web_sign_ins.sync_lines {
+            self.web_sign_ins.sync_lines = lines;
+            cx.notify();
+        }
+    }
+
+    /// "Sync now": the account's playlists synced now (it returns at once; the line follows
+    /// it). Its refusal ("… are syncing now.", a rest, signed out) as a plain message.
+    fn sync_now(&mut self, source: &str, cx: &mut Context<Self>) {
+        match self.plugins.sync_playlists_now(source) {
+            Ok(()) => {
+                // The line says so at once.
+                self.web_sign_ins.sync_read = None;
+                self.follow_sync_lines(cx);
+            }
+            Err(line) => self.notify(format!("{line:#}")),
         }
         cx.notify();
     }
@@ -415,6 +467,14 @@ impl AppView {
             );
         let part = if account.signed_in {
             let out = id.clone();
+            let sync = id.clone();
+            // The account's playlists: how their sync goes, one quiet line, with Sync now.
+            let sync_line = self
+                .web_sign_ins
+                .sync_lines
+                .get(&id)
+                .filter(|l| !l.is_empty() && account.can().playlists)
+                .cloned();
             part.child(row(
                 "Signed in",
                 "Home, search and the heart use your account".into(),
@@ -423,6 +483,14 @@ impl AppView {
                     .on_click(cx.listener(move |this, _, _, cx| this.web_sign_out(&out, cx)))
                     .into_any_element(),
             ))
+            .when_some(sync_line, |el, line| {
+                el.child(super::widgets::text_and_button(
+                    faint(line, cx),
+                    small_button(SharedString::from(format!("sync-now-{id}")), "Sync now")
+                        .ghost()
+                        .on_click(cx.listener(move |this, _, _, cx| this.sync_now(&sync, cx))),
+                ))
+            })
         } else if cfg!(windows) {
             let (start, start_name) = (id.clone(), name.clone());
             let about = if state.window_open {
