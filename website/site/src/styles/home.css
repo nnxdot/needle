@@ -148,11 +148,20 @@ section { position: relative; }
   transform: scale(var(--zoom)); transform-origin: var(--at);
 }
 .bento .card > p { margin-bottom: 24px; }
-.c-crate .crop { height: 380px; --zoom: 1.45; --at: 46% 48%; }
-.c-numbers .crop { --zoom: 1.9; --at: 24% 16%; }
-.c-glass .crop { --zoom: 1.5; --at: 40% 24%; }
-.c-artists .crop { --zoom: 1.3; --at: 30% 24%; }
-.c-buttons .crop { --zoom: 1.5; --at: 90% 8%; }
+/* Each crop shows one part of its picture (the pictures are 2x: 2760 x 1760). */
+/* Crate and Buttons grow to the card's height (a taller card beside them leaves no gap). */
+.c-crate .crop { height: auto; flex: 1 0 380px; --zoom: 1.8; --at: 42% 68%; }
+.c-numbers .crop { --zoom: 2.3; --at: 28% 16%; }
+.c-glass .crop { --zoom: 1.66; --at: 42% 14%; }
+.c-artists .crop { --zoom: 1.2; --at: 94% 27%; }
+.c-buttons .crop { height: auto; flex: 1 0 300px; --zoom: 2.1; --at: 60% 51%; }
+/* A phone's crop is nearly square: the same parts, framed for it. */
+@media (max-width: 900px) {
+  .c-numbers .crop { --zoom: 1.6; --at: 29% 21%; }
+  .c-glass .crop { --zoom: 1.2; --at: 41% 33%; }
+  .c-artists .crop { --zoom: 1.2; --at: 41% 53%; }
+  .c-buttons .crop { --zoom: 1.45; --at: 61% 53%; }
+}
 
 .mood { display: block; width: 100%; max-width: 360px; margin: 20px auto 0; aspect-ratio: 1; }
 .mood line { stroke: var(--hair-2); stroke-width: .3; }

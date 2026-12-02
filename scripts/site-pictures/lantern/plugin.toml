@@ -1,0 +1,6 @@
+id = "lantern"
+name = "Lantern"
+version = "1.0.0"
+entry = "main.js"
+permissions = ["network"]
+mark = "M6 1h4v2H6zM4 4h8v8.5A2.5 2.5 0 0 1 9.5 15h-3A2.5 2.5 0 0 1 4 12.5z"
