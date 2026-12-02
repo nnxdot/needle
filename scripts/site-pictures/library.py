@@ -1,14 +1,21 @@
 """A made-up library for the website's pictures: the site's own made-up albums (covers are
-free Unsplash photos, website/site/public/img/covers), as silent 24-bit / 48 kHz FLAC files
-with real tags, a cover.jpg in each album folder, and timed lyrics for "Opening".
+free Unsplash photos, website/site/public/img/covers), as silent FLAC files with real tags
+(16-bit / 44.1 kHz, and 24-bit / 96 kHz for Red Light Only, so 8 % is hi-res), a cover.jpg
+in each album folder, and timed lyrics for "Opening".
 
-Writes the FLAC files by hand (CONSTANT subframes of silence), so they are a few KB each."""
+Writes the FLAC files by hand (CONSTANT subframes of silence), with a padding block so each
+file is as big as a real one (about 1.1 GB in all, for "Your library" in numbers)."""
 import os, struct, sys
 from PIL import Image
 
 # python library.py <music folder to make> <repo>/website/site/public/img/covers
 ROOT, COVERS = sys.argv[1], sys.argv[2]
-RATE, BITS, CHANNELS, BLOCK = 48000, 24, 2, 4096
+CHANNELS, BLOCK = 2, 4096
+# The albums in hi-res; the rest are CD quality.
+HI_RES = {'red-light-only'}
+# (sample rate, bits): the frame header's codes for them, and the bytes a real file has per second.
+FORMATS = {(44100, 16): (0b1001, 0b100, 112_000), (96000, 24): (0b1011, 0b110, 360_000)}
+RATE, BITS = 44100, 16
 
 # album id, title, artist, year, genre, songs (title, length "m:ss")
 ALBUMS = [
@@ -79,13 +86,14 @@ def utf8_number(n):
 def frame(number, samples):
     # Block size: 4096 by code, or a last, shorter block as 16 bits after the header.
     code = 0b1100 if samples == BLOCK else 0b0111
-    head = bytes([0xFF, 0xF8, (code << 4) | 0b1010, (0b0001 << 4) | (0b110 << 1)])
+    rate_code, bits_code, _ = FORMATS[(RATE, BITS)]
+    head = bytes([0xFF, 0xF8, (code << 4) | rate_code, (0b0001 << 4) | (bits_code << 1)])
     head += utf8_number(number)
     if code == 0b0111:
         head += struct.pack('>H', samples - 1)
     head += bytes([crc8(head)])
-    # Two CONSTANT subframes of 0: a header byte (type 000000) and a 24-bit value each.
-    body = head + bytes([0, 0, 0, 0]) * CHANNELS
+    # Two CONSTANT subframes of 0: a header byte (type 000000) and a value of BITS each.
+    body = head + bytes(1 + BITS // 8) * CHANNELS
     return body + struct.pack('>H', crc16(body))
 
 
@@ -100,7 +108,13 @@ def flac(path, tags, seconds):
     vc += b''.join(struct.pack('<I', len(c)) + c for c in comments)
     out = bytearray(b'fLaC')
     out += bytes([0]) + len(info).to_bytes(3, 'big') + info
-    out += bytes([0x80 | 4]) + len(vc).to_bytes(3, 'big') + vc
+    out += bytes([4]) + len(vc).to_bytes(3, 'big') + vc
+    # Padding up to a real file's size, in blocks of at most 16 MB; the last block says so.
+    pad = max(0, int(seconds * FORMATS[(RATE, BITS)][2]))
+    parts = [min(pad - i, 0xFFFFFF) for i in range(0, pad, 0xFFFFFF)] or [0]
+    for i, size in enumerate(parts):
+        out += bytes([(0x80 if i == len(parts) - 1 else 0) | 1]) + size.to_bytes(3, 'big')
+        out += bytes(size)
     n, left = 0, total
     while left > 0:
         samples = min(BLOCK, left)
@@ -117,6 +131,7 @@ def seconds(text):
 
 
 for album_id, album, artist, year, genre, songs in ALBUMS:
+    RATE, BITS = (96000, 24) if album_id in HI_RES else (44100, 16)
     folder = os.path.join(ROOT, artist, album)
     os.makedirs(folder, exist_ok=True)
     Image.open(os.path.join(COVERS, album_id + '.webp')).convert('RGB').resize((1000, 1000)).save(
