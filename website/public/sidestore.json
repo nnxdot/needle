@@ -49,6 +49,15 @@
             ],
             "versions": [
                 {
+                    "version": "2.1.0",
+                    "buildVersion": "1",
+                    "date": "2026-12-01",
+                    "localizedDescription": "Needle 2.1.0: Apple Music, music services from plugins, and music videos.\n\n- Apple Music: sign in, and your Apple Music library sits with your own music.\n- Plugins that bring a music service, and sign-in with your own account: Home, library, likes and playlists come from it.\n- Music videos: a Song | Video switch in the player that keeps your place.\n- A whole folder into a playlist.\n- Each artist counts, lyrics for any song, and lossless at a glance.",
+                    "downloadURL": "https://needle.nnx.fyi/download/Needle-2.1.0-ios.ipa",
+                    "size": 22427520,
+                    "minOSVersion": "26.0"
+                },
+                {
                     "version": "2.0.7",
                     "buildVersion": "1",
                     "date": "2026-11-19",
