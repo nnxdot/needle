@@ -1,3 +1,4 @@
+pub mod account_sync;
 pub mod analysis;
 pub mod apple_music;
 pub mod artists;

@@ -830,6 +830,31 @@ impl PluginHost {
         }
     }
 
+    /// A full sync of a source's account playlists now (it lists them; their songs then come
+    /// one playlist at a time), in the listener's line. `Err` with a plain line while one is
+    /// under way, while the source rests (with the seconds left), or while it is signed out.
+    pub fn sync_playlists_now(&self, plugin: &str) -> Result<()> {
+        let name = crate::catalogue::source_name(plugin).unwrap_or_else(|| plugin.to_string());
+        if !crate::web_sign_in::account(plugin).can().playlists {
+            bail!("Sign in to {name} to sync its playlists.");
+        }
+        if let Some(rest) = crate::sources::rest_line(plugin) {
+            bail!(rest.message);
+        }
+        if playlists_syncing(plugin) {
+            bail!("The playlists of {name} are syncing now.");
+        }
+        SYNC_ASKED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(plugin.to_string());
+        self.send(PluginEvent::SourcePlaylists {
+            plugin: plugin.to_string(),
+            only_edited: false,
+        });
+        Ok(())
+    }
+
     pub fn plugins(&self) -> Vec<PluginInfo> {
         self.infos.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
@@ -916,6 +941,31 @@ fn run(
                 refresh_source(plugin, &library);
                 refresh_catalogue(plugin, &library);
                 let id = plugin.info.manifest.id.clone();
+                // A signed-in account whose last full playlist sync failed, never ran, or is
+                // older than a day: synced after the first pages, once a run.
+                let web = plugin
+                    .info
+                    .catalogue
+                    .as_ref()
+                    .is_some_and(|c| c.sign_in == crate::catalogue::SignIn::WebPage);
+                if web && crate::web_sign_in::account(&id).can().playlists {
+                    crate::account_sync::restore_facts(&library, std::iter::once(id.as_str()));
+                    if crate::account_sync::due_at_start(&library, &id, now)
+                        && START_SYNCS
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(id.clone())
+                    {
+                        let (tx, id) = (tx.clone(), id.clone());
+                        std::thread::spawn(move || {
+                            std::thread::sleep(ACCOUNT_SYNC_AFTER_START);
+                            let _ = tx.send(PluginEvent::SourcePlaylists {
+                                plugin: id,
+                                only_edited: false,
+                            });
+                        });
+                    }
+                }
                 let keeps_playlists = plugin.native.is_some();
                 if let Some(source) = &mut plugin.info.source {
                     // Playlist changes made in Needle that wait for the server (also ones made
@@ -1423,7 +1473,11 @@ fn run(
                         .map_or_else(|| plugin.clone(), |c| c.name.clone());
                     // Changes made in Needle are the listener's: in the listener's line. A full
                     // sync (a sign-in, Update now) lists in the background line.
-                    let first = only_edited.then(|| first_tx.clone());
+                    let asked = SYNC_ASKED
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&plugin);
+                    let first = (only_edited || asked).then(|| first_tx.clone());
                     let make = {
                         let (tx, plugin) = (tx.clone(), plugin.clone());
                         move || -> Box<dyn SyncedServer> {
@@ -1437,7 +1491,22 @@ fn run(
                             })
                         }
                     };
-                    sync_playlists(&library, &actions, &tx, plugin, only_edited, Box::new(make));
+                    // One full sync at a time: one under way takes this one's place.
+                    let started = only_edited
+                        || FULL_SYNCS
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(plugin.clone());
+                    if started {
+                        sync_playlists(
+                            &library,
+                            &actions,
+                            &tx,
+                            plugin,
+                            only_edited,
+                            Box::new(make),
+                        );
+                    }
                 }
             }
             PluginEvent::ReadPlaylists(plugin) => {
@@ -1915,6 +1984,72 @@ fn plugin_call(
 
 type MakeServer = Box<dyn FnOnce() -> Box<dyn SyncedServer> + Send>;
 
+// ---- Full syncs of account playlists: one at a time, tried again later ------------------------
+
+/// Sources whose full playlist sync is under way.
+static FULL_SYNCS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+/// Sources with a later try of a full sync set (one at a time).
+static SYNC_TRIES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+/// Sources whose next full sync is the listener's own (`PluginHost::sync_playlists_now`).
+static SYNC_ASKED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+/// Sources whose full sync at the app's start was set (once a run).
+static START_SYNCS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+/// The wait after a start before its full sync (after Home and the first page).
+#[cfg(not(test))]
+const ACCOUNT_SYNC_AFTER_START: Duration = Duration::from_secs(20);
+#[cfg(test)]
+const ACCOUNT_SYNC_AFTER_START: Duration = Duration::from_millis(200);
+
+/// A full sync under way, until dropped.
+struct Running(String);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        FULL_SYNCS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+    }
+}
+
+/// Whether a full sync of `plugin`'s playlists is under way.
+pub fn playlists_syncing(plugin: &str) -> bool {
+    FULL_SYNCS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(plugin)
+}
+
+/// Try a failed full sync of `plugin`'s account playlists once more after `wait`: one try at a
+/// time, none after a sign-out.
+fn try_sync_again(library: &Library, tx: &Sender<PluginEvent>, plugin: &str, wait: Duration) {
+    if !SYNC_TRIES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(plugin.to_string())
+    {
+        return;
+    }
+    let (library, tx, plugin) = (library.clone(), tx.clone(), plugin.to_string());
+    std::thread::spawn(move || {
+        std::thread::sleep(wait);
+        SYNC_TRIES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&plugin);
+        if crate::web_sign_in::account(&plugin).can().playlists
+            && !crate::server_playlists::is_signing_out(&library, &plugin)
+        {
+            let _ = tx.send(PluginEvent::SourcePlaylists {
+                plugin,
+                only_edited: false,
+            });
+        } else {
+            crate::account_sync::tried(&library, &plugin);
+        }
+    });
+}
+
 // ---- Account playlists whose songs wait ---------------------------------------------------------
 
 /// The gap between two background reads of a source's playlists.
@@ -2034,7 +2169,7 @@ fn read_waiting(
                 .flatten()
                 .and_then(|p| p.server)
                 .is_some_and(|s| !s.songs_waiting);
-            crate::plugin_calls::note_read(read_ok);
+            crate::account_sync::note_read(&library, &plugin, read_ok);
             let still = library
                 .playlist_by_id(&crate::server_playlists::playlist_id(&plugin, &id))
                 .ok()
@@ -2100,6 +2235,8 @@ fn sync_playlists(
     }
     let (library, actions, tx) = (library.clone(), actions.clone(), tx.clone());
     std::thread::spawn(move || {
+        // An account's full sync: "under way" until this thread ends, however it ends.
+        let _running = (!only_edited).then(|| Running(plugin.clone()));
         if only_edited {
             std::thread::sleep(Duration::from_secs(2));
             PLAYLISTS_WAITING
@@ -2123,14 +2260,33 @@ fn sync_playlists(
         let name = server.name();
         let notify = |text: String| actions(HostAction::Notify(format!("{name}: {text}.")));
         let result = crate::server_playlists::sync(&library, &plugin, server.as_ref(), only_edited);
-        // A full sync's end, for the facts (no names, no ids).
+        // A full sync's end, for the facts and the account's status (no names, no ids); an
+        // account's that failed is tried again once, later.
         if !only_edited {
-            crate::plugin_calls::note_sync(
-                &result
-                    .as_ref()
-                    .map(|r| (r.listed, r.added, r.songs_waiting))
-                    .map_err(|e| format!("{e:#}")),
-            );
+            let ended = result
+                .as_ref()
+                .map(|r| (r.listed, r.added, r.songs_waiting))
+                .map_err(|e| format!("{e:#}"));
+            if server.songs_later() {
+                // An account always lists its own "Liked music": none listed is a failure.
+                let ended = match ended {
+                    Ok((0, _, _)) => {
+                        crate::logfile::warn(
+                            "An account playlist sync listed no playlists: it is tried again later",
+                        );
+                        Err("The service listed no playlists".to_string())
+                    }
+                    other => other,
+                };
+                let rest = crate::sources::resting(&plugin).and_then(|r| r.retry_after);
+                let now = chrono::Utc::now().timestamp();
+                match crate::account_sync::note_end(&library, &plugin, &ended, rest, now) {
+                    Some(wait) => try_sync_again(&library, &tx, &plugin, wait),
+                    None => crate::account_sync::tried(&library, &plugin),
+                }
+            } else {
+                crate::plugin_calls::note_sync(&ended);
+            }
         }
         match result {
             Ok(report) => {
