@@ -2,6 +2,9 @@
 Apple Music, music services from plugins, and music videos.
 ! **Apple Music.** Sign in under Settings › Music servers. Your Apple Music library then sits with your own music, in Songs, Albums, Artists and Playlists, with a small mark, and Search finds the rest of Apple Music. It needs an Apple Music plan. Apple plays these songs itself, so a few tools (the equaliser, speed, Play on) rest while one plays, and come back by themselves.
 - [plugin] **Plugins that bring a music service.** A plugin can now search a service, open its albums, artists and playlists in Needle's own pages, and play them. Settings › Plugins › Add from a link… installs one from its link and keeps it up to date. A song you add sits in your library with the plugin's mark.
+- **Sign in to a music service.** A plugin that asks for it can sign in with your own account under Settings › Plugins. Home, your library, likes and playlists then come from that account, and the heart likes the song there. A spare account is safer.
+- **A whole folder into a playlist.** Add all the songs of a folder to a playlist at once, or make a playlist that follows the folder.
+- A song in Up next plays when you pick it, also after many presses of Previous.
 - [video] **Music videos.** A song that has a video gets a Song | Video switch in the player. The switch keeps your place, and the sound blends from one to the other. Turn the phone on its side for the whole screen. Videos have their own row in Search and on an artist's page.
 - [artists] **Each artist counts.** A song by several artists shows under each of them, and each name is its own link. An artist's menu can split a joined name or keep it as one.
 - [lyrics] **Time the lyrics of any song.** Also for a song from a server, Apple Music, or a plugin. A song's lyrics show for its video too.
