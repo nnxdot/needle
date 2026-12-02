@@ -245,6 +245,12 @@ fn a_sign_in_lists_first_and_reads_the_songs_one_playlist_at_a_time() {
             .then_some(())
     });
 
+    // The facts tell the sync: 30 listed, and the reads since.
+    let facts = crate::plugin_calls::facts_text();
+    assert!(
+        facts.contains("Account playlists: the last sync"),
+        "{facts}"
+    );
     // A sign-out stops the reading at once.
     host.send(PluginEvent::SourceSignOut(ID.into()));
     wait(|| (!web_sign_in::account(ID).signed_in).then_some(()));
