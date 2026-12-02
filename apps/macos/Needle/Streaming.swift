@@ -71,7 +71,9 @@ final class Streaming {
 
     /// The core's list of sources now (a read of memory, cheap), kept when it changed.
     func readSources() async {
-        let list = await store.load { $0.catalogueSources() } ?? []
+        // A read that fails keeps the list as it was: Home never falls back to the empty
+        // library's welcome while a source is on.
+        guard let list = await store.load({ $0.catalogueSources() }) else { return }
         guard list != sources || !read else { return }
         read = true
         // A source whose account changed (a sign-in, a sign-out, a session that ended): its
@@ -84,6 +86,16 @@ final class Streaming {
         indexRead = nil
         await readIndex()
         watchAccounts()
+        // A source that rests: read again by itself when its rest ends (Home and Search then ask
+        // it again at once).
+        if let rest = list.map(\.restingSeconds).filter({ $0 > 0 }).min(), restWake == nil {
+            restWake = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(Double(rest) + 1))
+                guard let self, !Task.isCancelled else { return }
+                self.restWake = nil
+                await self.loadHome(force: true)
+            }
+        }
     }
 
     /// Goes up when a source's account changes: the pages that show a source's answers have it
@@ -97,10 +109,11 @@ final class Streaming {
             artistPages = artistPages.filter { !$0.key.hasPrefix(prefix) }
             playlistPages = playlistPages.filter { !$0.key.hasPrefix(prefix) }
             pageSongs = pageSongs.filter { !$0.key.hasPrefix("source-page:" + prefix) }
+            pageRows = pageRows.filter { !$0.key.hasPrefix("source-page:" + prefix) }
         }
         accountEpoch += 1
         // Home at once, not after the "once a minute" rule (`account_changes` is in its key).
-        Task { await loadHome() }
+        Task { await loadHome(force: true) }
     }
 
     /// While a source signs in on its service's page, the core may end its session by itself
@@ -357,9 +370,42 @@ final class Streaming {
             return true
         }
         guard rule.hasPrefix("source-page:") else { return false }
+        // A source playlist is one list of songs and videos in its own order: a row plays the
+        // page's rows from it, in order, songs as songs and videos as video items (the core's
+        // `play_catalogue_rows`); Shuffle plays them all in a random order.
+        if let rows = pageRows[rule], !rows.isEmpty {
+            let list = shuffle ? rows.shuffled() : rows
+            let at = shuffle ? 0 : min(max(0, start), rows.count - 1)
+            store.run { $0.playCatalogueRows(rows: list, start: UInt32(at)) }
+            VideoShow.shared.readSoon()
+            return true
+        }
         guard let songs = pageSongs[rule], !songs.isEmpty else { return true }
         play(songs, from: min(max(0, start), songs.count - 1), shuffled: shuffle)
         return true
+    }
+
+    /// A source playlist's rows in its own order (songs and videos), by the page's rule.
+    @ObservationIgnored private var pageRows: [String: [CataloguePlaylistRow]] = [:]
+
+    /// A playlist page's rows: the core's `rows` (in the playlist's order, every page), else its
+    /// songs then its videos (an older answer).
+    static func rows(_ page: CataloguePlaylistPage) -> [CataloguePlaylistRow] {
+        page.rows.isEmpty ? page.songs.map { .song(song: $0) } + page.videos.map { .video(video: $0) } : page.rows
+    }
+
+    /// A source's music video as the app's own row: its wide picture, its length, the Video
+    /// sign (`Track.isVideo`); the core's id for it, so the playing row lights.
+    func videoTrack(_ v: CatalogueVideo) -> Track {
+        let item = "video:" + v.id
+        let id = SourceIDs.trackID(source: v.source.id, id: item) ?? ("source:" + v.key)
+        return Track(id: id, path: SourceIDs.path(source: v.source.id, id: item), title: v.title, artist: v.artist, album: "",
+                     albumArtist: "", genre: "", year: 0, trackNumber: 0, disc: 0, duration: v.duration,
+                     sampleRate: 0, bitDepth: 0, channels: 0, format: "", bitrate: 0, bpm: nil, rating: 0, addedAt: 0, fileSize: 0,
+                     artwork: v.cover.isEmpty ? nil : v.cover, replayGain: nil, albumReplayGain: nil, musicbrainzId: nil, playCount: 0,
+                     lastPlayed: nil, missing: false, cue: nil,
+                     catalogue: CatalogueIDs(artistId: nil, albumId: nil, videoId: v.id, songId: nil, webUrl: v.webUrl,
+                                             picture: v.cover.isEmpty ? nil : v.cover))
     }
 
     /// A source's album or playlist, into the app's song list (`SongsModel`): asked of its source,
@@ -372,35 +418,47 @@ final class Streaming {
         model.playlistID = nil
         model.explanation = nil
         let playlist = { if case .sourcePlaylist = route { true } else { false } }()
-        if let known = playlist ? playlistPages[ref.key]?.songs : albumPages[ref.key]?.songs {
-            fill(model, known, rule: rule)
+        if playlist, let known = playlistPages[ref.key] {
+            fill(model, Self.rows(known), rule: rule, unavailable: Int(known.unavailable))
+        } else if !playlist, let known = albumPages[ref.key]?.songs {
+            fill(model, known.map { .song(song: $0) }, rule: rule, unavailable: 0)
         } else {
             model.loading = true
         }
         let (source, id) = (ref.source, ref.id)
-        let songs: Result<[CatalogueSong], Failure>
+        let rows: Result<([CataloguePlaylistRow], Int), Failure>
         if playlist {
             let page = await store.read { try $0.cataloguePlaylist(source: source, id: id, page: 0) }
-            if case .success(let p) = page { playlistPages[ref.key] = p; VideoShow.shared.remember(p.videos) }
-            songs = page.map(\.songs)
+            if case .success(let p) = page { playlistPages[ref.key] = p; VideoShow.shared.remember(p.videos + Self.rows(p).compactMap { if case .video(let v) = $0 { v } else { nil } }) }
+            rows = page.map { (Self.rows($0), Int($0.unavailable)) }
         } else {
             let page = await store.read { try $0.catalogueAlbum(source: source, id: id) }
             if case .success(let p) = page { albumPages[ref.key] = p; VideoShow.shared.remember(p.videos) }
-            songs = page.map(\.songs)
+            rows = page.map { ($0.songs.map { .song(song: $0) }, 0) }
         }
         model.loading = false
-        switch songs {
-        case .success(let list):
+        switch rows {
+        case .success(let (list, unavailable)):
             model.error = nil
-            fill(model, list, rule: rule)
+            fill(model, list, rule: rule, unavailable: unavailable)
         case .failure(let failure):
             if model.tracks.isEmpty { model.error = failure.message }
         }
     }
 
-    private func fill(_ model: SongsModel, _ list: [CatalogueSong], rule: String) {
-        pageSongs[rule] = list
-        let rows = tracks(list)
+    private func fill(_ model: SongsModel, _ list: [CataloguePlaylistRow], rule: String, unavailable: Int) {
+        let songs = list.compactMap { row -> CatalogueSong? in if case .song(let s) = row { s } else { nil } }
+        pageSongs[rule] = songs
+        pageRows[rule] = list
+        model.sourceSongs = songs.count
+        model.sourceVideos = list.count - songs.count
+        model.unavailable = unavailable
+        let rows = list.map { row -> Track in
+            switch row {
+            case .song(let s): track(s)
+            case .video(let v): videoTrack(v)
+            }
+        }
         guard rows.map(\.id) != model.tracks.map(\.id) || model.total != rows.count else { return }
         model.tracks = rows
         model.total = rows.count
@@ -441,6 +499,11 @@ final class Streaming {
     /// why, so Search never shows a silent nothing.
     func searchOneOrError(_ query: String, source: CatalogueSource) async -> CatalogueGroup {
         let id = source.id
+        // The source asked Needle to wait: it is not asked; its group says so.
+        if source.restingSeconds > 0 {
+            return CatalogueGroup(source: source, songs: [], albums: [], artists: [], playlists: [], more: false,
+                                  error: "\(source.name) asked Needle to wait. Try again in \(source.restingSeconds) s.", videos: [])
+        }
         switch await store.read({ try $0.catalogueSearchSource(source: id, query: query, page: 0) }) {
         case .success(let group): return group
         case .failure(let failure):
@@ -451,26 +514,63 @@ final class Streaming {
 
     /// Each source's home shelves (its first three), at most once a minute. A source that is not
     /// asked (Apple Music signed out) shows none.
-    func loadHome() async {
+    func loadHome(force: Bool = false) async {
         // The core's list now (a source may have come on since the last read).
         await readSources()
         let asked = sources.filter { $0.canHome && mayAsk($0) }
         // Each source's account changes in the key: a sign-in or a sign-out reads Home at once.
         let key = asked.map { "\($0.id):\($0.accountChanges)" }.joined(separator: "|")
-        if key == homeFor, let homeAsked, Date().timeIntervalSince(homeAsked) < 60 { return }
+        if !force, key == homeFor, let homeAsked, Date().timeIntervalSince(homeAsked) < 60 { return }
         homeAsked = Date()
         homeFor = key
-        guard !asked.isEmpty else { if !home.isEmpty { home = [] }; return }
+        guard !asked.isEmpty else {
+            if !home.isEmpty { home = [] }
+            if !homeLines.isEmpty { homeLines = [:] }
+            return
+        }
         var shelves: [HomeShelf] = []
+        var lines: [String: String] = [:]
+        var soonest: UInt32?
         for source in asked {
             let id = source.id
-            let found = await store.load { try $0.catalogueHome(source: id) } ?? []
-            for shelf in found.prefix(3) where !(shelf.songs.isEmpty && shelf.albums.isEmpty && shelf.artists.isEmpty && shelf.playlists.isEmpty) {
-                shelves.append(HomeShelf(source: source, shelf: shelf))
+            // A failed or resting read keeps that source's last good shelves.
+            let kept = home.filter { $0.source.id == id }
+            if source.restingSeconds > 0 {
+                // The source asked Needle to wait: not asked now; read again when the rest ends.
+                lines[id] = "\(source.name) asked Needle to wait. Try again in \(source.restingSeconds) s."
+                soonest = min(soonest ?? source.restingSeconds, source.restingSeconds)
+                shelves += kept
+                continue
+            }
+            switch await store.read({ try $0.catalogueHome(source: id) }) {
+            case .success(let found):
+                for shelf in found.prefix(3) where !(shelf.songs.isEmpty && shelf.albums.isEmpty && shelf.artists.isEmpty
+                                                    && shelf.playlists.isEmpty && shelf.videos.isEmpty) {
+                    shelves.append(HomeShelf(source: source, shelf: shelf))
+                }
+            case .failure(let failure):
+                lines[id] = failure.message.isEmpty ? "\(source.name) could not load its Home." : failure.message
+                shelves += kept
             }
         }
         withAnimation(store.motion ? .easeOut(duration: 0.15) : nil) { home = shelves }
+        homeLines = lines
+        restWake?.cancel()
+        restWake = nil
+        if let soonest {
+            restWake = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(Double(soonest) + 1))
+                guard let self, !Task.isCancelled else { return }
+                self.restWake = nil
+                await self.loadHome(force: true)
+            }
+        }
     }
+
+    /// Each source's line above its shelves on Home: a rest ("asked Needle to wait") or a failed
+    /// read (with Try Again beside it), by source id.
+    private(set) var homeLines: [String: String] = [:]
+    @ObservationIgnored private var restWake: Task<Void, Never>?
 
     // MARK: Links from a song
 

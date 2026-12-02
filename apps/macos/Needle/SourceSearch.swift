@@ -339,6 +339,17 @@ struct SourceShelves: View {
         ForEach(streaming.sources.filter { $0.webSignIn != nil && !$0.signedIn && $0.canHome }, id: \.id) { source in
             SourceSignInLine(source: source)
         }
+        // A source that rests ("asked Needle to wait": it loads again by itself) or could not
+        // load its Home (Try Again): one plain line; its last good shelves stay under it.
+        ForEach(streaming.sources.filter { streaming.homeLines[$0.id] != nil }, id: \.id) { source in
+            HStack(spacing: 10) {
+                Text(streaming.homeLines[source.id] ?? "").font(.needle(.callout)).foregroundStyle(store.colors.ink2).lineLimit(2)
+                Spacer(minLength: 8)
+                if source.restingSeconds == 0 {
+                    Button("Try Again") { Task { await streaming.loadHome(force: true) } }.buttonStyle(.link)
+                }
+            }
+        }
         ForEach(streaming.home) { item in
             let shelf = item.shelf
             VStack(alignment: .leading, spacing: 10) {

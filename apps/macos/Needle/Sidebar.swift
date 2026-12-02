@@ -259,13 +259,18 @@ struct PlaylistRow: View {
         guard let model = store.playlistModel(id) else { store.playlistGone(id); return }
         let rule = model.query ?? ""
         let reason = "From your playlist \(playlist.name)"
+        // Picked songs: the core's play of the playlist (a waiting account playlist is read first).
+        if rule.isEmpty { store.playPlaylist(id, shuffle: shuffle); return }
         Task {
-            _ = await store.ask { try $0.playView(query: rule, playlist: rule.isEmpty ? id : nil, filter: "", start: 0, shuffle: shuffle, reason: reason) }
+            _ = await store.ask { try $0.playView(query: rule, playlist: nil, filter: "", start: 0, shuffle: shuffle, reason: reason) }
         }
     }
 
     private func enqueue() {
         let id = playlist.id
+        guard let model = store.playlistModel(id) else { store.playlistGone(id); return }
+        // Picked songs: `queue_playlist` (a waiting account playlist is read first).
+        if model.query == nil { store.queuePlaylist(id, next: false); return }
         Task {
             if let songs = await store.ask({ try $0.playlistSongs(id: id) }) {
                 store.enqueue(songs.map(\.id))

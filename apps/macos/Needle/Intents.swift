@@ -100,7 +100,15 @@ struct PlayPlaylistIntent: AudioPlaybackIntent {
         // Gone meanwhile: never an empty rule, which plays the whole library.
         guard let model = Store.shared.playlistModel(id) else { throw NeedleIntentError.say("That playlist is gone") }
         let rule = model.query ?? ""
-        try await play(rule: rule, playlist: rule.isEmpty ? id : nil, reason: "From your playlist \(model.name)", shuffle: false)
+        if rule.isEmpty {
+            // Picked songs: the core's play of the playlist (a waiting account playlist is read
+            // first, up to a minute).
+            let core = Store.shared.core
+            let n = try await Task.detached { try core.playPlaylist(id: id, start: 0, shuffle: false) }.value
+            if n == 0 { throw NeedleIntentError.say("Nothing here can be played") }
+            return .result()
+        }
+        try await play(rule: rule, playlist: nil, reason: "From your playlist \(model.name)", shuffle: false)
         return .result()
     }
 }

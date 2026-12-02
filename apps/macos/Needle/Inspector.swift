@@ -120,11 +120,14 @@ struct Details: View {
                 }
                 Divider()
                 VStack(alignment: .leading, spacing: 0) {
-                    fact("Quality", track.quality)
-                    fact("Sample rate", String(format: "%.1f kHz · ", Double(track.sampleRate) / 1000) + channels(track.channels))
-                    fact("Length", clock(track.duration))
-                    fact("Year", track.year > 0 ? String(track.year) : "—")
-                    fact("Genre", track.genre.isEmpty ? "—" : track.genre)
+                    // A number or a word that is not known: no row (never a dash or a zero).
+                    if !track.quality.isEmpty { fact("Quality", track.quality) }
+                    if track.sampleRate > 0 {
+                        fact("Sample rate", String(format: "%.1f kHz", Double(track.sampleRate) / 1000) + (channels(track.channels).map { " · " + $0 } ?? ""))
+                    }
+                    if track.duration > 0 { fact("Length", clock(track.duration)) }
+                    if track.year > 0 { fact("Year", String(track.year)) }
+                    if !track.genre.isEmpty { fact("Genre", track.genre) }
                     fact("Sound", sound ?? track.bpm.map { String(format: "%.0f BPM", $0) } ?? "Not measured yet")
                     fact("Plays", track.playCount == 0 ? "Never played" : "\(track.playCount)" + (track.lastPlayed.map { " · last \(day($0))" } ?? ""))
                     fact("Added", day(track.addedAt))
@@ -210,9 +213,9 @@ struct Details: View {
         .padding(.vertical, 4)
     }
 
-    private func channels(_ n: Int) -> String {
+    private func channels(_ n: Int) -> String? {
         switch n {
-        case 0: "—"
+        case 0: nil
         case 1: "mono"
         case 2: "stereo"
         default: "\(n) channels"
@@ -275,7 +278,11 @@ struct QueuePanel: View {
             HStack(alignment: .firstTextBaseline) {
                 Text("Next up").font(.needle(.headline))
                 if let n = store.playback?.queue, n > 0 {
-                    Text("\(n.formatted()) · \(clock(store.queueSeconds))").font(.needle(.caption)).foregroundStyle(.secondary)
+                    // Music videos counted as videos, not as songs ("3 songs · 2 videos · 12:00").
+                    let videos = store.queue.filter(\.isVideo).count
+                    let songs = max(0, Int(n) - videos)
+                    let parts = [songs > 0 ? count(songs, "song") : nil, videos > 0 ? count(videos, "video") : nil, clock(store.queueSeconds)]
+                    Text(parts.compactMap { $0 }.joined(separator: " · ")).font(.needle(.caption)).foregroundStyle(.secondary)
                 }
                 Spacer()
                 if store.playback?.queue ?? 0 > 0 {

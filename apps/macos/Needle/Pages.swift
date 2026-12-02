@@ -166,7 +166,9 @@ enum QuickStart: Identifiable {
             guard let model = store.playlistModel(id) else { store.playlistGone(id); return }
             let rule = model.query ?? ""
             let reason = "From your playlist \(playlist.name)"
-            Task { _ = await store.ask { try $0.playView(query: rule, playlist: rule.isEmpty ? id : nil, filter: "", start: 0, shuffle: shuffle, reason: reason) } }
+            // Picked songs: the core's play of the playlist (a waiting account playlist is read first).
+            if rule.isEmpty { store.playPlaylist(id, shuffle: shuffle); return }
+            Task { _ = await store.ask { try $0.playView(query: rule, playlist: nil, filter: "", start: 0, shuffle: shuffle, reason: reason) } }
         }
     }
 }

@@ -600,9 +600,12 @@ final class Store {
 
     /// Loads the playlists away from the window (a smart playlist's count runs its search).
     func reloadPlaylists() {
-        Task {
-            if let next = await load({ try $0.playlists() }) { playlists = next }
-        }
+        Task { await reloadPlaylistsNow() }
+    }
+
+    /// The playlists again, waited for (an account playlist that was just read).
+    func reloadPlaylistsNow() async {
+        if let next = await load({ try $0.playlists() }) { playlists = next }
     }
 
     func reloadPlugins() {
@@ -1077,11 +1080,50 @@ final class Store {
         // A source's album or playlist page: its songs through the source.
         if Streaming.shared.playPage(rule: rule, start: start, shuffle: shuffle) { return }
         let filter = playlist == nil ? "" : search.trimmingCharacters(in: .whitespaces)
+        // A playlist of picked songs, not narrowed by a search: the core's own play (it reads
+        // an account playlist that waits first).
+        if let id = playlist, filter.isEmpty {
+            playPlaylist(id, start: start, shuffle: shuffle)
+            return
+        }
         let reason = reason
         Task {
             guard let n = await ask({ try $0.playView(query: rule, playlist: playlist, filter: filter, start: UInt32(start), shuffle: shuffle, reason: reason) }) else { return }
             if n == 0 { notify("Nothing here can be played. The files may be unavailable.") }
             else if n >= 50_000 { notify("Playing the first 50,000 matching tracks.") }
+        }
+    }
+
+    /// Plays a Needle playlist of picked songs from anywhere (its page, the side bar, Home,
+    /// Shortcuts): `play_playlist`, which reads an account playlist that waits first (up to a
+    /// minute, off the main thread; "Loading songs…" meanwhile). An error: the core's line.
+    func playPlaylist(_ id: String, start: Int = 0, shuffle: Bool = false) {
+        let waiting = playlists.first(where: { $0.id == id })?.songsWaiting == true
+        if waiting { notify("Loading songs…") }
+        Task {
+            switch await read({ try $0.playPlaylist(id: id, start: UInt32(max(0, start)), shuffle: shuffle) }) {
+            case .success(let n):
+                if n == 0 { notify("Nothing here can be played. The files may be unavailable.") }
+                if waiting { await reloadPlaylistsNow(); libraryChanged() }
+            case .failure(let failure):
+                notify(failure.message.isEmpty ? "Its songs could not be read now. Try again in a moment." : failure.message)
+            }
+        }
+    }
+
+    /// "Play Next" (`next`) or "Add to Queue" for a whole Needle playlist (`queue_playlist`: a
+    /// waiting account playlist is read first).
+    func queuePlaylist(_ id: String, next: Bool) {
+        let waiting = playlists.first(where: { $0.id == id })?.songsWaiting == true
+        if waiting { notify("Loading songs…") }
+        Task {
+            switch await read({ try $0.queuePlaylist(id: id, next: next) }) {
+            case .success(let n):
+                notify(n == 0 ? "Nothing here can be played." : next ? "\(count(Int(n), "track")) play next." : "Added \(count(Int(n), "track")) to the queue.")
+                if waiting { await reloadPlaylistsNow(); libraryChanged() }
+            case .failure(let failure):
+                notify(failure.message.isEmpty ? "Its songs could not be read now. Try again in a moment." : failure.message)
+            }
         }
     }
 

@@ -14,6 +14,15 @@ final class SongsModel {
     var rule = ""
     var playlistID: String?
     var playlist: PlaylistModel?
+    /// A source playlist's rows: how many are songs and videos, and how many items are not
+    /// available there.
+    var sourceSongs = 0
+    var sourceVideos = 0
+    var unavailable = 0
+    /// An account playlist that waits: its songs are being read now ("Loading songs…"), or the
+    /// read's plain line when it could not be done.
+    var readingSongs = false
+    var readProblem: String?
     @ObservationIgnored private var generation = 0
     /// Counts each new set of tracks, so the table can find its chosen songs again.
     var version = 0
@@ -42,6 +51,22 @@ final class SongsModel {
                 return
             }
             self.rule = rule
+            // An account playlist listed but not read yet: its songs are read now, on open
+            // ("Loading songs…"), then it is listed again; a read that cannot be done says why.
+            if store.playlists.first(where: { $0.id == id })?.songsWaiting == true, !readingSongs {
+                readingSongs = true
+                readProblem = nil
+                let result = await store.read { try $0.readServerPlaylist(id: id) }
+                readingSongs = false
+                guard mine == generation else { return }
+                switch result {
+                case .success:
+                    await store.reloadPlaylistsNow()
+                    store.libraryChanged()
+                case .failure(let failure):
+                    readProblem = failure.message.isEmpty ? "Its songs could not be read now. Try again in a moment." : failure.message
+                }
+            }
         } else {
             playlist = nil
             playlistID = nil
@@ -115,6 +140,14 @@ struct SongsPage: View {
             await model.load(store, route)
         }
         .onChange(of: store.search) { _, _ in model.offset = 0 }
+        // The songs this page shows now get their covers first (an account's songs get theirs
+        // a few at a time).
+        .onChange(of: model.version) { _, _ in
+            let ids = model.tracks.prefix(100).map(\.id)
+            guard !ids.isEmpty else { return }
+            let core = store.core
+            Task.detached { core.wantCovers(ids: Array(ids)) }
+        }
     }
 
     private struct Key: Hashable {
@@ -289,7 +322,15 @@ struct SongsHeader: View {
                         .buttonStyle(.link)
                         .font(.needle(.title3).weight(.medium))
                 }
-                Text(summary(album)).font(.needle(.callout)).foregroundStyle(colors.ink2)
+                Text(summary(album)).font(.needle(.callout)).foregroundStyle(waitingPlaylist != nil ? colors.ink3 : colors.ink2)
+                if model.unavailable > 0 {
+                    // Items the service lists but cannot play here.
+                    Text(model.unavailable == 1 ? "1 item is not available" : "\(model.unavailable) items are not available")
+                        .font(.needle(.callout)).foregroundStyle(colors.ink3)
+                }
+                if let problem = model.readProblem {
+                    Text(problem).font(.needle(.callout)).foregroundStyle(colors.danger).lineLimit(2)
+                }
                 if model.playlist?.readOnly == true {
                     // The server mark, and why nothing here can change.
                     Label("Read-only on the server", systemImage: "server.rack")
@@ -329,6 +370,12 @@ struct SongsHeader: View {
         (route == .songs || route == .favorites || route == .recent) && store.search.isEmpty
     }
 
+    /// The page's account playlist while its songs are not read yet.
+    private var waitingPlaylist: Playlist? {
+        guard case .playlist(let id) = route, !model.readingSongs else { return nil }
+        return store.playlists.first { $0.id == id && $0.songsWaiting }
+    }
+
     private var title: String {
         if case .playlist = route { return store.pagePlaylist?.name ?? "Playlist" }
         if route == .songs && !store.search.isEmpty { return "Results" }
@@ -348,7 +395,21 @@ struct SongsHeader: View {
     }
 
     private func summary(_ album: Track?, quality: Bool = true) -> String {
+        // An account playlist that waits: "Loading songs…" while they are read; else the count
+        // its list gave (the header shows it greyed), nothing when it gave none.
+        if model.readingSongs { return "Loading songs…" }
+        if let waiting = waitingPlaylist {
+            return waiting.listedCount > 0 ? count(Int(waiting.listedCount), "song") : ""
+        }
         if model.loading && model.tracks.isEmpty { return "Loading…" }
+        // A source playlist with music videos among its rows: both counted.
+        if model.sourceVideos > 0 {
+            let parts = [model.sourceSongs > 0 ? count(model.sourceSongs, "song") : nil, count(model.sourceVideos, "video")]
+            var text = parts.compactMap { $0 }.joined(separator: " · ")
+            let length = model.tracks.reduce(0) { $0 + $1.duration }
+            if length > 0 { text += " · " + longTime(length) }
+            return text
+        }
         var text = model.total == 1 ? "1 track" : "\(model.total.formatted()) tracks"
         if model.total > 0 && model.total <= model.tracks.count {
             text += " · " + longTime(model.tracks.reduce(0) { $0 + $1.duration })
