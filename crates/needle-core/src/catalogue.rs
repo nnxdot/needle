@@ -642,6 +642,26 @@ pub enum PlaylistRow {
     Video(CatalogueVideo),
 }
 
+impl PlaylistRow {
+    /// What it plays as: a song through its source, a video as a video item.
+    pub fn track(&self) -> Track {
+        match self {
+            PlaylistRow::Song(song) => song_track(song),
+            PlaylistRow::Video(video) => video_track(video),
+        }
+    }
+}
+
+/// A playlist page's rows (songs and videos) as queue items, in their order.
+pub fn row_items(rows: &[PlaylistRow], reason: &str) -> Vec<crate::audio::QueueItem> {
+    rows.iter()
+        .map(|row| crate::audio::QueueItem {
+            track: row.track(),
+            reason: reason.to_string(),
+        })
+        .collect()
+}
+
 /// One row of a home page.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Shelf {

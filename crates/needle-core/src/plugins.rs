@@ -830,6 +830,25 @@ impl PluginHost {
         }
     }
 
+    /// A Needle playlist's songs to play (missing ones left out), in its order: an account
+    /// playlist whose songs wait is read first, in the listener's line (see
+    /// [`PluginHost::read_playlist_now`]). `Err` with a plain line when they cannot be read now.
+    /// Waits up to a minute for a waiting one: call off the interface's thread.
+    pub fn playlist_tracks_now(&self, library: &Library, playlist_id: &str) -> Result<Vec<Track>> {
+        let Some(playlist) = library.playlist_by_id(playlist_id)? else {
+            bail!("That playlist is not there any more");
+        };
+        if playlist.server.as_ref().is_some_and(|s| s.songs_waiting) {
+            self.read_playlist_now(library, playlist_id)?;
+        }
+        let playlist = library.playlist_by_id(playlist_id)?.unwrap_or(playlist);
+        Ok(library
+            .playlist_tracks(&playlist)?
+            .into_iter()
+            .filter(|t| !t.missing)
+            .collect())
+    }
+
     /// A full sync of a source's account playlists now (it lists them; their songs then come
     /// one playlist at a time), in the listener's line. `Err` with a plain line while one is
     /// under way, while the source rests (with the seconds left), or while it is signed out.
