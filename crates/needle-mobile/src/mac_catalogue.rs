@@ -94,6 +94,39 @@ impl Needle {
         Ok(core::add_to_library(&self.library, &songs)?)
     }
 
+    /// Play a source playlist's rows given as JSON (`[PlaylistRow]`: the page's `rows`, each
+    /// `{"kind": "song" | "video", ...}`) in their order, from the row at `start`.
+    pub fn play_catalogue_rows_json(&self, rows: String, start: u32) -> Result<()> {
+        let rows: Vec<core::PlaylistRow> = serde_json::from_str(&rows).map_err(failed)?;
+        let items = core::row_items(&rows, "From a music source");
+        if !items.is_empty() {
+            let start = (start as usize).min(items.len() - 1);
+            self.player.send(Command::PlayAt(items, start));
+        }
+        Ok(())
+    }
+
+    /// "Play next" (`next` true) or "Add to queue" for rows given as JSON (as
+    /// `play_catalogue_rows_json`). Returns how many were queued.
+    pub fn queue_catalogue_rows_json(&self, rows: String, next: bool) -> Result<u32> {
+        let rows: Vec<core::PlaylistRow> = serde_json::from_str(&rows).map_err(failed)?;
+        let reason = if next {
+            "Chosen to play next by you"
+        } else {
+            "Added to the queue by you"
+        };
+        let items = core::row_items(&rows, reason);
+        let count = items.len() as u32;
+        if count > 0 {
+            self.player.send(if next {
+                Command::PlayNext(items)
+            } else {
+                Command::Enqueue(items)
+            });
+        }
+        Ok(count)
+    }
+
     /// Play catalogue songs given as JSON (`[CatalogueSong]`) from `start`.
     pub fn play_catalogue_json(&self, songs: String, start: u32) -> Result<()> {
         let songs: Vec<core::CatalogueSong> = serde_json::from_str(&songs).map_err(failed)?;

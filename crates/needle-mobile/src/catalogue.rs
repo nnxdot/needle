@@ -495,6 +495,15 @@ pub enum CataloguePlaylistRow {
     Video { video: crate::video::CatalogueVideo },
 }
 
+impl CataloguePlaylistRow {
+    fn to_core(&self) -> core::PlaylistRow {
+        match self {
+            CataloguePlaylistRow::Song { song } => core::PlaylistRow::Song(song.to_core()),
+            CataloguePlaylistRow::Video { video } => core::PlaylistRow::Video(video.core()),
+        }
+    }
+}
+
 #[derive(Clone, uniffi::Record)]
 pub struct CatalogueShelf {
     pub title: String,
@@ -1015,6 +1024,39 @@ impl Needle {
         }
         let start = (start as usize).min(items.len() - 1);
         self.player.send(Command::PlayAt(items, start));
+    }
+
+    /// Play a source playlist's rows (`CataloguePlaylistPage.rows`: songs and music videos) in
+    /// their order, from the row at `start`: a video plays as a video item.
+    pub fn play_catalogue_rows(&self, rows: Vec<CataloguePlaylistRow>, start: u32) {
+        let rows: Vec<core::PlaylistRow> = rows.iter().map(CataloguePlaylistRow::to_core).collect();
+        let items = core::row_items(&rows, "From a music source");
+        if items.is_empty() {
+            return;
+        }
+        let start = (start as usize).min(items.len() - 1);
+        self.player.send(Command::PlayAt(items, start));
+    }
+
+    /// "Play next" (`next` true) or "Add to queue" for a source playlist's rows, songs and
+    /// videos in their order. Returns how many were queued.
+    pub fn queue_catalogue_rows(&self, rows: Vec<CataloguePlaylistRow>, next: bool) -> u32 {
+        let rows: Vec<core::PlaylistRow> = rows.iter().map(CataloguePlaylistRow::to_core).collect();
+        let reason = if next {
+            "Chosen to play next by you"
+        } else {
+            "Added to the queue by you"
+        };
+        let items = core::row_items(&rows, reason);
+        let count = items.len() as u32;
+        if count > 0 {
+            self.player.send(if next {
+                Command::PlayNext(items)
+            } else {
+                Command::Enqueue(items)
+            });
+        }
+        count
     }
 
     /// "Play next" (`next` true) or "Add to queue" (`next` false) for source songs, in the

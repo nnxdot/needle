@@ -1214,6 +1214,50 @@ impl Needle {
         Ok(())
     }
 
+    /// Play a playlist from `start` (`shuffle`: in a random order). An account playlist whose
+    /// songs wait (`Playlist.songs_waiting`) is read first, as opening it does: so a Home tile,
+    /// the side bar, a menu's Play and Shuffle need nothing more. Returns how many songs play;
+    /// `Err` with a plain line when they cannot be read now. Waits up to a minute for a waiting
+    /// one: call it off the main thread.
+    pub fn play_playlist(&self, id: String, start: u32, shuffle: bool) -> Result<u32> {
+        let mut items = self.playlist_items(&id, "From a playlist")?;
+        if items.is_empty() {
+            return Ok(0);
+        }
+        if shuffle {
+            use rand::seq::SliceRandom;
+            items.shuffle(&mut rand::thread_rng());
+        }
+        let count = items.len() as u32;
+        let start = if shuffle {
+            0
+        } else {
+            (start as usize).min(items.len() - 1)
+        };
+        self.player.send(Command::PlayAt(items, start));
+        Ok(count)
+    }
+
+    /// "Play next" (`next` true) or "Add to queue" for a whole playlist: an account playlist
+    /// whose songs wait is read first. Returns how many were queued. Off the main thread.
+    pub fn queue_playlist(&self, id: String, next: bool) -> Result<u32> {
+        let reason = if next {
+            "Chosen to play next by you"
+        } else {
+            "Added to the queue by you"
+        };
+        let items = self.playlist_items(&id, reason)?;
+        let count = items.len() as u32;
+        if count > 0 {
+            self.player.send(if next {
+                Command::PlayNext(items)
+            } else {
+                Command::Enqueue(items)
+            });
+        }
+        Ok(count)
+    }
+
     pub fn play_next(&self, ids: Vec<String>) -> Result<()> {
         let items = self.items(&ids)?;
         self.player.send(Command::PlayNext(items));
@@ -1399,6 +1443,19 @@ fn with_abilities(track: &Track) -> Song {
 }
 
 impl Needle {
+    /// A playlist's songs as queue items (an account playlist whose songs wait: read first).
+    fn playlist_items(&self, id: &str, reason: &str) -> Result<Vec<QueueItem>> {
+        Ok(self
+            .plugins
+            .playlist_tracks_now(&self.library, id)?
+            .into_iter()
+            .map(|track| QueueItem {
+                track,
+                reason: reason.into(),
+            })
+            .collect())
+    }
+
     fn items(&self, ids: &[String]) -> Result<Vec<QueueItem>> {
         Ok(self
             .library

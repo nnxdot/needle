@@ -147,9 +147,25 @@ fn source_songs_queue_as_on_windows() {
     let dir = tempfile::tempdir().unwrap();
     let needle = needle(&dir);
     assert_eq!(needle.queue_catalogue_songs(vec![], true), 0);
+    // Rows (songs and videos): nothing given, nothing queued; a playlist that is not there is
+    // a plain error.
+    assert_eq!(needle.queue_catalogue_rows(vec![], false), 0);
+    needle.play_catalogue_rows(vec![], 0);
+    assert!(needle.play_playlist("gone".into(), 0, false).is_err());
+    assert!(needle.queue_playlist("gone".into(), true).is_err());
     #[cfg(feature = "desktop")]
     {
         assert_eq!(needle.queue_catalogue_json("[]".into(), false).unwrap(), 0);
+        assert_eq!(
+            needle.queue_catalogue_rows_json("[]".into(), true).unwrap(),
+            0
+        );
+        assert!(
+            needle
+                .queue_catalogue_rows_json("[{\"kind\": \"nothing\"}]".into(), true)
+                .is_err()
+        );
+        assert!(needle.play_catalogue_rows_json("[]".into(), 0).is_ok());
         assert!(
             needle
                 .queue_catalogue_json("not json".into(), true)
