@@ -138,7 +138,8 @@ object WakeAlarm {
             fyi.nnx.needle.ui.startedFrom.value = null
             runCatching {
                 when (s.what) {
-                    "playlist" -> core.play(core.playlistSongs(s.playlistId).map { it.id }.shuffled(), 0u)
+                    // By the core: a waiting account playlist is read first.
+                    "playlist" -> core.playPlaylist(s.playlistId, 0u, true)
                     "shuffle" -> core.play(core.searchSongsPage("shuffle limit 200", 0u, 200u).map { it.id }, 0u)
                     else -> {
                         // A smart mix from the song played last, or everything shuffled.

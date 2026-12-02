@@ -326,11 +326,11 @@ fun SourcePlaylistScreen(route: Route.SourcePlaylist, open: (Route) -> Unit) {
     val state = rememberLazyListState()
     var menu by remember { mutableStateOf(false) }
     val wide = isWide()
-    // Play and Shuffle: its songs (a video plays from its own row, as a video).
-    val buttons: (@Composable () -> Unit)? = if (songs.none { it.playable }) null else {
-        { PlayRow(rows.filter { !it.isVideo }, inline = wide, onPlay = { shuffle -> playSourceSongs(if (shuffle) songs.filter { it.playable }.shuffled() else songs) }) }
+    // Play and Shuffle: its rows in order, songs as songs and videos as videos.
+    val buttons: (@Composable () -> Unit)? = if (songs.none { it.playable } && videos.isEmpty()) null else {
+        { PlayRow(rows, inline = wide, onPlay = { shuffle -> playSourceRows(if (shuffle) items.shuffled() else items) }) }
     }
-    if (menu && playlist != null) SourcePlaylistSheet(playlist, songs) { menu = false }
+    if (menu && playlist != null) SourcePlaylistSheet(playlist, items) { menu = false }
     DetailFrame(art, title, { state.headerScroll() }, if (playlist != null) ({ menu = true }) else null) {
         LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(bottom = 32.dp + LocalBottomInset.current)) {
             item {
@@ -352,13 +352,8 @@ fun SourcePlaylistScreen(route: Route.SourcePlaylist, open: (Route) -> Unit) {
                 } else {
                     songList(
                         rows, null, open, numbered = false,
-                        onPlay = { i ->
-                            when (val item = items.getOrNull(i)) {
-                                is CataloguePlaylistRow.Song -> playSourceSongs(songs, songs.indexOf(item.song).coerceAtLeast(0))
-                                is CataloguePlaylistRow.Video -> playSourceVideos(videos, videos.indexOf(item.video).coerceAtLeast(0))
-                                null -> {}
-                            }
-                        },
+                        // The page's rows from the one tapped, in order (the core's mixed queue).
+                        onPlay = { i -> playSourceRows(items, i) },
                         isPlaying = { row ->
                             playingNow != null && (
                                 SourceVideoRows.of(row.id)?.let { v -> playingNow.isVideo && playingNow.title == v.title && playingNow.artist == v.artist }
@@ -1112,19 +1107,23 @@ fun SourceAlbumSheet(album: CatalogueAlbum, songs: List<CatalogueSong>?, open: (
 
 /** A source playlist's menu: Play, Shuffle, Add its songs to library, Open in <source>. */
 @Composable
-fun SourcePlaylistSheet(playlist: CataloguePlaylist, songs: List<CatalogueSong>?, onDismiss: () -> Unit) {
-    fun withSongs(then: (List<CatalogueSong>) -> Unit) {
-        if (songs != null) return then(songs)
+fun SourcePlaylistSheet(playlist: CataloguePlaylist, rows: List<CataloguePlaylistRow>?, onDismiss: () -> Unit) {
+    // Its rows (songs and videos, in order): the page's, else its first page asked now.
+    fun withRows(then: (List<CataloguePlaylistRow>) -> Unit) {
+        if (rows != null) return then(rows)
         NeedleApp.instance.scope.launch {
-            offMain { Sources.api.playlist(playlist.source.id, playlist.id, 0u).songs }
+            offMain { Sources.api.playlist(playlist.source.id, playlist.id, 0u).items() }
                 .onSuccess(then).onFailure { showMessage(plainSourceError(playlist.source.name, it.message ?: "")) }
         }
     }
-    ActionSheet(playlist.cover.ifEmpty { null }, playlist.title.ifBlank { "Playlist" }, playlist.owner.ifBlank { null }, onDismiss) { act ->
+    fun songsOf(list: List<CataloguePlaylistRow>) = list.mapNotNull { (it as? CataloguePlaylistRow.Song)?.song }
+    ActionSheet(playlist.cover.ifEmpty { null }, playlist.title.ifBlank { "Playlist" }, shownText(playlist.owner), onDismiss) { act ->
         MenuGroup {
-            MenuRow(Icons.Rounded.PlayArrow, "Play") { act { withSongs { playSourceSongs(it) } } }
-            MenuRow(Icons.Rounded.Shuffle, "Shuffle") { act { withSongs { playSourceSongs(it.filter { s -> s.playable }.shuffled()) } } }
-            MenuRow(Icons.Rounded.LibraryAdd, "Add its songs to library") { act { withSongs { addSourceSongs(it.filter { s -> s.libraryId == null && s.playable }) } } }
+            MenuRow(Icons.Rounded.PlayArrow, "Play") { act { withRows { playSourceRows(it) } } }
+            MenuRow(Icons.Rounded.Shuffle, "Shuffle") { act { withRows { playSourceRows(it.shuffled()) } } }
+            MenuRow(Icons.Rounded.QueuePlayNext, "Play next") { act { withRows { queueSourceRows(it, next = true) } } }
+            MenuRow(Icons.AutoMirrored.Rounded.QueueMusic, "Add to queue") { act { withRows { queueSourceRows(it, next = false) } } }
+            MenuRow(Icons.Rounded.LibraryAdd, "Add its songs to library") { act { withRows { addSourceSongs(songsOf(it).filter { s -> s.libraryId == null && s.playable }) } } }
         }
         openIn(playlist.source.name, playlist.webUrl)?.let { (label, url) ->
             MenuGroup { MenuRow(Icons.AutoMirrored.Rounded.OpenInNew, label) { act { openInBrowser(url) } } }

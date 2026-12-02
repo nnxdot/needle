@@ -263,7 +263,14 @@ private class Library(private val core: Needle) : MediaLibraryService.MediaLibra
                     parentId == PLAYLISTS -> core.playlistsPage(offset, size).map { folder("playlist:${it.id}", it.name, null, it.artwork) }
                     parentId == FAVORITES -> songs(core.searchSongsPage("rating >= 4 order by title", offset, size), parentId)
                     parentId.startsWith("album:") -> songs(core.albumSongsPage(parentId.removePrefix("album:"), offset, size), parentId)
-                    parentId.startsWith("playlist:") -> songs(core.playlistSongsPage(parentId.removePrefix("playlist:"), offset, size), parentId)
+                    parentId.startsWith("playlist:") -> {
+                        val id = parentId.removePrefix("playlist:")
+                        // An account playlist whose songs wait: read now, as opening its page does.
+                        if (offset == 0u && core.playlistsPage(0u, 1000u).firstOrNull { it.id == id }?.songsWaiting == true) {
+                            runCatching { core.readServerPlaylist(id) }
+                        }
+                        songs(core.playlistSongsPage(id, offset, size), parentId)
+                    }
                     else -> emptyList()
                 }
             LibraryResult.ofItemList(ImmutableList.copyOf(items), params)

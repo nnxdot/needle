@@ -26,11 +26,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -740,14 +742,33 @@ fun SourceAccount(pluginId: String) {
         }
     } else {
         var askSignOut by remember { mutableStateOf(false) }
+        // The account's playlists: how their sync goes (the core's one line), read again while
+        // this shows (every few seconds while it syncs), and Sync now.
+        val status = source.syncStatus
+        val syncing = isSyncingLine(status)
+        LaunchedEffect(source.id) {
+            while (true) {
+                Sources.refresh()
+                delay(if (isSyncingLine(Sources.list.value.firstOrNull { it.id == source.id }?.syncStatus.orEmpty())) 3_000 else 15_000)
+            }
+        }
         Group("Account") {
             SettingRow(Icons.Rounded.AccountCircle, "Signed in", "Home, search and the heart use your account")
+            if (source.canEditPlaylists || status.isNotEmpty()) {
+                Divider()
+                SettingRow(Icons.Rounded.Sync, "Playlists", syncSummary(status).first) {
+                    if (source.canEditPlaylists) FilledTonalButton(enabled = !syncing, onClick = { syncPlaylistsNow(source) }) { Text("Sync now") }
+                }
+            }
             Divider()
             SettingRow(
                 Icons.AutoMirrored.Rounded.Logout, "Sign out", "Home and search go back to the plain ones",
                 Modifier.clickable(role = androidx.compose.ui.semantics.Role.Button) { askSignOut = true },
                 titleColor = MaterialTheme.colorScheme.error,
             )
+        }
+        syncSummary(status).second?.let { why ->
+            Text(why, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = Edge, end = 16.dp, bottom = 8.dp))
         }
         if (askSignOut) {
             GlassAlertDialog(
@@ -760,6 +781,31 @@ fun SourceAccount(pluginId: String) {
                 dismissButton = { TextButton(onClick = { askSignOut = false }) { Text("Cancel") } },
             )
         }
+    }
+}
+
+/**
+ * The core's sync line for the Playlists row: the row keeps a short line (two lines at most,
+ * SETTINGS-STYLE.md); a failure's reason and when Needle tries again go under the group.
+ * "Playlist sync failed: <why>. Needle tries again in 5 min." is ("Playlist sync failed",
+ * "<why>. Needle tries again in 5 min.").
+ */
+internal fun syncSummary(status: String): Pair<String?, String?> {
+    if (status.isBlank()) return null to null
+    val failed = "Playlist sync failed"
+    if (status.startsWith("$failed:")) return failed to status.removePrefix("$failed:").trim().ifEmpty { null }
+    return status to null
+}
+
+/** Whether the core's sync line says a sync is under way ("Syncing playlists…"). */
+internal fun isSyncingLine(status: String): Boolean = status.startsWith("Syncing")
+
+/** Sync now: the core starts it and returns at once; its refusal is its plain line. */
+private fun syncPlaylistsNow(source: CatalogueSource) {
+    NeedleApp.instance.scope.launch(Dispatchers.Main) {
+        withContext(Dispatchers.IO) { runCatching { NeedleApp.instance.core.sourceSyncPlaylists(source.id) } }
+            .onFailure { showMessage(it.message?.ifBlank { null } ?: "The playlists of ${source.name} could not sync now.") }
+        Sources.refresh()
     }
 }
 

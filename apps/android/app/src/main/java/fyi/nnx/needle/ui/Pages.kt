@@ -739,8 +739,9 @@ fun PlaylistScreen(route: Route.Playlist, open: (Route) -> Unit) {
     val name = d?.name ?: route.name
     val wide = isWide()
     // No Play or Shuffle for a playlist with nothing in it (its menu still edits it).
-    val buttons: (@Composable () -> Unit)? = if (d == null || list.isEmpty()) null else {
-        { PlayRow(list, inline = wide) { if (!readOnly && d.canRename) RoundAction(Icons.Rounded.Edit, "Edit") { Ui.sheet.value = Sheet.EditPlaylist(d.id) } } }
+    // Play and Shuffle by the core (a waiting account playlist is read first).
+    val buttons: (@Composable () -> Unit)? = if (d == null || (list.isEmpty() && !waiting)) null else {
+        { PlayRow(list, inline = wide, onPlay = { shuffle -> playPlaylist(route.id, d.name, shuffle) }) { if (!readOnly && d.canRename) RoundAction(Icons.Rounded.Edit, "Edit") { Ui.sheet.value = Sheet.EditPlaylist(d.id) } } }
     }
     DetailFrame(art, name, { state.headerScroll() }, { menu = true }) {
         LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(bottom = 32.dp + LocalBottomInset.current)) {
@@ -1373,11 +1374,15 @@ private fun playQuick(q: QuickStart) {
         startYourStation()
         return
     }
+    // A playlist by the core: a waiting account playlist is read first.
+    if (q.playlist != null) {
+        playPlaylist(q.playlist.id, q.playlist.name) { startedFrom.value = q.key }
+        return
+    }
     NeedleApp.instance.scope.launch(Dispatchers.IO) {
         val ids = runCatching {
             when {
                 q.album != null -> core.albumSongs(q.album.key).map { it.id }
-                q.playlist != null -> core.playlistSongs(q.playlist.id).map { it.id }
                 else -> core.favorites().map { it.id }.shuffled()
             }
         }.getOrElse { showMessage(it.message ?: "Could not play these songs"); return@launch }
