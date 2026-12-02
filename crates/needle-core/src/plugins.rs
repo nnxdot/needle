@@ -2028,6 +2028,13 @@ fn read_waiting(
             let call = plugin_call(tx.clone(), listener.then(|| first.clone()), plugin.clone());
             let server = crate::plugin_playlists::PluginPlaylists::new(&plugin, call);
             let result = crate::server_playlists::read_one(&library, &plugin, &server, &id);
+            let read_ok = library
+                .playlist_by_id(&crate::server_playlists::playlist_id(&plugin, &id))
+                .ok()
+                .flatten()
+                .and_then(|p| p.server)
+                .is_some_and(|s| !s.songs_waiting);
+            crate::plugin_calls::note_read(read_ok);
             let still = library
                 .playlist_by_id(&crate::server_playlists::playlist_id(&plugin, &id))
                 .ok()
@@ -2115,7 +2122,17 @@ fn sync_playlists(
         }
         let name = server.name();
         let notify = |text: String| actions(HostAction::Notify(format!("{name}: {text}.")));
-        match crate::server_playlists::sync(&library, &plugin, server.as_ref(), only_edited) {
+        let result = crate::server_playlists::sync(&library, &plugin, server.as_ref(), only_edited);
+        // A full sync's end, for the facts (no names, no ids).
+        if !only_edited {
+            crate::plugin_calls::note_sync(
+                &result
+                    .as_ref()
+                    .map(|r| (r.listed, r.added, r.songs_waiting))
+                    .map_err(|e| format!("{e:#}")),
+            );
+        }
+        match result {
             Ok(report) => {
                 for note in &report.notes {
                     notify(note.clone());

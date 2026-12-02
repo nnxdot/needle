@@ -171,6 +171,8 @@ pub struct Report {
     pub waits: Vec<String>,
     /// Playlists whose songs wait to be read (see `Server::songs_later`).
     pub songs_waiting: usize,
+    /// Playlists the server listed.
+    pub listed: usize,
 }
 
 impl Report {
@@ -352,6 +354,7 @@ pub fn sync(
     };
     run.check_account()?;
     let listed = server.playlists().map_err(anyhow::Error::new)?;
+    run.report.listed = listed.len();
     run.all(&listed, only_edited)?;
     run.report.waiting = pending_on(&run.db, plugin)?;
     if run.misses >= STOP_AFTER && run.report.waiting {
@@ -1763,7 +1766,10 @@ mod tests {
         );
         // Sending only what changed in Needle asks nothing more of the server.
         assert_eq!(
-            sync(&library, "subsonic", &fake, true).unwrap(),
+            Report {
+                listed: 0,
+                ..sync(&library, "subsonic", &fake, true).unwrap()
+            },
             Report::default()
         );
         assert_eq!(*fake.saved.borrow(), 1);
@@ -2268,7 +2274,10 @@ mod tests {
         fake.lists.borrow_mut().push(remote("1", "Mix", &["a"]));
         signing_out(&library, "test-signing-out", true);
         assert_eq!(
-            sync(&library, "test-signing-out", &fake, false).unwrap(),
+            Report {
+                listed: 0,
+                ..sync(&library, "test-signing-out", &fake, false).unwrap()
+            },
             Report::default()
         );
         signing_out(&library, "test-signing-out", false);

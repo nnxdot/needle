@@ -156,6 +156,69 @@ fn short(error: &str) -> String {
     words.chars().take(80).collect()
 }
 
+// ---- The last account playlist sync ------------------------------------------------------------
+
+/// The last full sync of an account's (or a music server's) playlists, and the background reads
+/// of their songs since.
+#[derive(Clone, Debug)]
+struct SyncFact {
+    at: Instant,
+    listed: usize,
+    added: usize,
+    waiting: usize,
+    end: String,
+    read: usize,
+    not_read: usize,
+}
+
+static SYNC: Mutex<Option<SyncFact>> = Mutex::new(None);
+
+/// A full playlist sync ended: what it listed, added and left waiting for their songs, and how
+/// it ended (`Err`: the error's first words, with no link).
+pub(crate) fn note_sync(result: &Result<(usize, usize, usize), String>) {
+    let (listed, added, waiting, end) = match result {
+        Ok((listed, added, waiting)) => (*listed, *added, *waiting, "ok".to_string()),
+        Err(error) => (0, 0, 0, format!("error: {}", short(error))),
+    };
+    *SYNC.lock().unwrap_or_else(|e| e.into_inner()) = Some(SyncFact {
+        at: Instant::now(),
+        listed,
+        added,
+        waiting,
+        end,
+        read: 0,
+        not_read: 0,
+    });
+}
+
+/// A background read of one playlist's songs ended (`read`: its songs are there now).
+pub(crate) fn note_read(read: bool) {
+    if let Some(fact) = SYNC.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        if read {
+            fact.read += 1;
+        } else {
+            fact.not_read += 1;
+        }
+    }
+}
+
+/// The line about the last playlist sync (no names, no ids).
+fn sync_line() -> String {
+    match SYNC.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        None => "Account playlists: no sync since the start.".into(),
+        Some(f) => format!(
+            "Account playlists: the last sync {:.1} min ago: {} listed, {} new, {} waiting for their songs, {}; since then {} read, {} not read.",
+            f.at.elapsed().as_secs_f64() / 60.,
+            f.listed,
+            f.added,
+            f.waiting,
+            f.end,
+            f.read,
+            f.not_read
+        ),
+    }
+}
+
 // ---- The last switch -------------------------------------------------------------------------
 
 /// The last switch: when it was pressed, and each step since (once each), in ms from the press.
@@ -257,6 +320,7 @@ pub fn facts_text() -> String {
         None => text.push_str("No switch yet.\n"),
     }
     let _ = writeln!(text, "{}", crate::video_quality::facts_line());
+    let _ = writeln!(text, "{}", sync_line());
     text
 }
 
@@ -337,5 +401,32 @@ mod tests {
         assert!(background_held().is_some_and(|w| w <= LISTENER_SOON));
         listener_sent();
         assert!(background_held().is_none());
+    }
+
+    /// The facts say how the last playlist sync ended and what was read since; a failed one
+    /// says so, with no link.
+    #[test]
+    fn the_facts_tell_the_last_playlist_sync() {
+        note_sync(&Ok((30, 2, 28)));
+        note_read(true);
+        note_read(true);
+        note_read(false);
+        let line = sync_line();
+        assert!(
+            line.contains(
+                "30 listed, 2 new, 28 waiting for their songs, ok; since then 2 read, 1 not read"
+            ),
+            "{line}"
+        );
+        note_sync(&Err(
+            "The service answered 429 for https://music.example.com/x".into(),
+        ));
+        let line = sync_line();
+        assert!(
+            line.contains("error: The service answered 429 for"),
+            "{line}"
+        );
+        assert!(!line.contains("music.example.com"), "{line}");
+        assert!(facts_text().contains("Account playlists: the last sync"));
     }
 }
