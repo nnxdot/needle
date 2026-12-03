@@ -296,7 +296,7 @@ mod tests {
                 .with_no_client_auth()
                 .with_single_cert(vec![made.0.clone()], made.1.clone_key())
                 .unwrap();
-            let client = config_with(&[made.2.clone()]);
+            let client = config_with(std::slice::from_ref(&made.2));
             let mut client = rustls::ClientConnection::new(
                 Arc::new(client),
                 ServerName::try_from(host).unwrap(),
