@@ -7,7 +7,8 @@ apt-get update -qq
 apt-get install -y -qq build-essential pkg-config cmake clang curl git ca-certificates \
   libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev \
   libx11-xcb-dev libxcb1-dev libxi-dev libxcursor-dev libxrandr-dev libfontconfig-dev \
-  libfreetype-dev libssl-dev libzstd-dev libvulkan-dev rpm file \n  libwebkit2gtk-4.1-dev >/dev/null
+  libfreetype-dev libssl-dev libzstd-dev libvulkan-dev rpm file \
+  libwebkit2gtk-4.1-dev >/dev/null
 if [ ! -x "$CARGO_HOME/bin/cargo" ]; then
   curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path >/dev/null
 fi
@@ -20,9 +21,11 @@ fi
 cd /src
 # The web sign-in window is its own small program (WebKitGTK; Needle itself has no GTK).
 cargo build --release --locked -p needle -p needle-web-sign-in --bins
-strip "$CARGO_TARGET_DIR/release/needle-desktop" "$CARGO_TARGET_DIR/release/needle" \n  "$CARGO_TARGET_DIR/release/needle-web-sign-in"
+strip "$CARGO_TARGET_DIR/release/needle-desktop" "$CARGO_TARGET_DIR/release/needle" \
+  "$CARGO_TARGET_DIR/release/needle-web-sign-in"
 mkdir -p /src/dist/linux/bin
-cp "$CARGO_TARGET_DIR/release/needle-desktop" "$CARGO_TARGET_DIR/release/needle" \n  "$CARGO_TARGET_DIR/release/needle-web-sign-in" /src/dist/linux/bin/
+cp "$CARGO_TARGET_DIR/release/needle-desktop" "$CARGO_TARGET_DIR/release/needle" \
+  "$CARGO_TARGET_DIR/release/needle-web-sign-in" /src/dist/linux/bin/
 echo "NEEDED:"
 objdump -p /src/dist/linux/bin/needle-desktop | grep NEEDED
 objdump -T /src/dist/linux/bin/needle-desktop | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1
