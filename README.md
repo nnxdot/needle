@@ -206,7 +206,7 @@ Other commands include `devices`, `exclusive`, `history`, `demo`, `import-playli
 
 ## Build and verify
 
-Source access is governed by the [proprietary license](license.md); it does not grant permission to modify or redistribute Needle.
+Needle is source-available under the [PolyForm Noncommercial License 1.0.0 with extra permissions](LICENSE.md). You may change and fork it for noncommercial purposes; see [CONTRIBUTING.md](CONTRIBUTING.md) to send changes.
 
 For Windows development, install Rust and the Visual Studio C++ build tools/Windows SDK. GPUI and its component library are pinned; dependencies are in Cargo.lock.
 
@@ -245,6 +245,6 @@ On Windows, sign each release APK with `scripts/sign-android-release.ps1`, passi
 
 ## License
 
-Needle is proprietary software. Official releases are free for personal, non-commercial use. Modification, redistribution, and commercial use require permission except where applicable law or separate terms allow them. See [license.md](license.md) for the full terms.
+Needle is source-available under the PolyForm Noncommercial License 1.0.0, with extra permissions. Anyone may use the official releases for any purpose, also at work. You may read, change, and fork the code, and share your fork for free, for noncommercial purposes; donations are fine. You may not sell Needle or a fork, or make money from it in another way, and a fork needs its own name and icon. See [LICENSE.md](LICENSE.md) for the full terms, and [CONTRIBUTING.md](CONTRIBUTING.md) and the [CLA](CLA.md) to contribute.
 
 Third-party components retain their own licenses. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) and [third-party/licenses.txt](third-party/licenses.txt).
