@@ -137,7 +137,7 @@ pub fn state() -> TokenState {
 
 /// One GET to the service. The token never goes into an error or a log line.
 fn ask_service() -> Answer {
-    let client = match reqwest::blocking::Client::builder()
+    let client = match needle_core::tls::client_builder()
         .timeout(Duration::from_secs(15))
         .user_agent(concat!("Needle/", env!("CARGO_PKG_VERSION")))
         .build()

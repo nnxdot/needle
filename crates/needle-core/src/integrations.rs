@@ -25,7 +25,7 @@ pub(crate) fn client() -> Result<Client> {
 }
 
 fn new_client() -> Result<Client> {
-    Ok(Client::builder()
+    Ok(crate::tls::client_builder()
         .timeout(Duration::from_secs(20))
         .user_agent(std::env::var("NEEDLE_HTTP_USER_AGENT").unwrap_or_else(|_| {
             concat!(

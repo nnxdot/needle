@@ -568,7 +568,7 @@ mod tests {
     use super::*;
 
     fn post(port: u16, path: &str, body: Value, origin: Option<&str>) -> (u16, Value) {
-        let client = reqwest::blocking::Client::new();
+        let client = crate::tls::client();
         let mut request = client
             .post(format!("http://127.0.0.1:{port}{path}"))
             .json(&body);

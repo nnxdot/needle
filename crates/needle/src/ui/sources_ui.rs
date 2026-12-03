@@ -167,6 +167,10 @@ impl AppView {
                 .flex_col()
                 .gap_2()
                 .child(strong(status))
+                // How the connection to the server is encrypted (post-quantum or not).
+                .when(!source.address.is_empty(), |el| {
+                    el.child(meta(needle_core::tls::line_for_url(&source.address), cx))
+                })
                 .children(switches)
                 .when(kept_songs > 0, |el| {
                     el.child(

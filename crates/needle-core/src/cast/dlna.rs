@@ -65,7 +65,7 @@ pub(crate) fn describe(description: &str, xml: &str) -> Option<(String, String)>
 
 impl Renderer {
     pub fn connect(description: &str) -> Result<Self> {
-        let client = reqwest::blocking::Client::builder()
+        let client = crate::tls::client_builder()
             .timeout(Duration::from_secs(8))
             .build()?;
         let xml = client.get(description).send()?.error_for_status()?.text()?;

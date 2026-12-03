@@ -1693,7 +1693,7 @@ fn waits_for_network(error: &anyhow::Error) -> bool {
 /// try) instead of hanging it.
 fn stream_client() -> Result<reqwest::blocking::Client> {
     static CLIENT: LazyLock<Result<reqwest::blocking::Client, String>> = LazyLock::new(|| {
-        reqwest::blocking::Client::builder()
+        crate::tls::client_builder()
             .connect_timeout(Duration::from_secs(15))
             .timeout(STALL)
             .build()

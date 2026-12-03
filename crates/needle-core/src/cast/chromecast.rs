@@ -158,7 +158,9 @@ fn tls(address: SocketAddr) -> Result<Tls> {
         .context("The Chromecast did not answer")?;
     socket.set_read_timeout(Some(Duration::from_millis(100)))?;
     socket.set_nodelay(true)?;
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    // The same crypto as every other connection (a Chromecast does not offer post-quantum
+    // yet; its own certificate cannot be checked, see `AnyCertificate`).
+    let provider = crate::tls::provider();
     let config = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()?
         .dangerous()
