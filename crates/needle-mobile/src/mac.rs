@@ -373,8 +373,10 @@ impl Needle {
             *server = None;
             return;
         }
-        if settings.remote_key.len() < 16 {
-            let key = remote::new_key();
+        // A key from before 2.1.1 (in the address, not encrypted) is replaced: phones scan
+        // the new QR code once.
+        if !remote::is_secret(&settings.remote_key) {
+            let key = remote::new_secret();
             settings = match self.save_settings_with(|s| s.remote_key = key) {
                 Ok(s) => s,
                 Err(_) => return,
@@ -1127,7 +1129,7 @@ impl Needle {
 
     /// A new address for the phone remote: phones with the old one no longer work.
     pub fn new_remote_address(&self) -> Result<()> {
-        let key = remote::new_key();
+        let key = remote::new_secret();
         self.save_settings_with(|s| s.remote_key = key)?;
         *DESK.remote.lock().unwrap() = None;
         self.apply_remote();

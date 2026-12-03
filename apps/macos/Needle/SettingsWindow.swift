@@ -319,7 +319,7 @@ struct PlaybackSettingsView: View {
                                 store.notify("The remote has a new address. Phones with the old one no longer work.")
                             }
                         }
-                        Text("Anyone who has the address and can reach this Mac on a private network (your Wi-Fi, or a VPN) can control Needle and play its music. The address travels unencrypted, so use the remote only on networks you trust. Choose New address to lock others out.")
+                        Text("Anyone who has the whole address and can reach this Mac on a private network (your Wi-Fi, or a VPN) can control Needle and play its music. What the phone and Needle send each other is encrypted, but the page itself is not, so use the remote only on networks you trust. Choose New address to lock others out.")
                             .font(.needle(.caption)).foregroundStyle(.secondary)
                     }
                 }
