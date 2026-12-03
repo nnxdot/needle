@@ -11,6 +11,8 @@ Required Notice: Copyright (c) 2026 NNX (https://needle.nnx.fyi)
 - You may read, change, and fork Needle, and share your changes and forks for
   free, for any noncommercial purpose.
 - You may send issues and pull requests to Needle (see [CONTRIBUTING.md](CONTRIBUTING.md)).
+- Anyone may use Needle to listen to and play music, for any purpose, also at
+  work, in a shop, or on a stream.
 - You may not sell Needle or a fork of it, or make money from it in another way.
 - A fork must use its own name and icon.
 
@@ -31,6 +33,12 @@ They take nothing away from it.
    your work on Needle. This does not by itself make your use commercial, as
    long as the fork is free for everyone, with no part of it behind a payment,
    and with no ads.
+3. **Listening to music.** Anyone may use Needle to listen to and play music
+   for any purpose, also at work, in a shop or café, on a stream, or at an
+   event. This covers the official releases, your own builds of the official
+   source, and free forks. It covers using the software only: it does not let
+   you sell Needle or a fork. These terms give no rights to the music itself:
+   the music you play keeps its own rights and licenses.
 
 ## What the licensor counts as commercial
 

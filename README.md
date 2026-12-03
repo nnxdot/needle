@@ -245,6 +245,6 @@ On Windows, sign each release APK with `scripts/sign-android-release.ps1`, passi
 
 ## License
 
-Needle is source-available under the PolyForm Noncommercial License 1.0.0, with extra permissions. Anyone may use the official releases for any purpose, also at work. You may read, change, and fork the code, and share your fork for free, for noncommercial purposes; donations are fine. You may not sell Needle or a fork, or make money from it in another way, and a fork needs its own name and icon. See [LICENSE.md](LICENSE.md) for the full terms, and [CONTRIBUTING.md](CONTRIBUTING.md) and the [CLA](CLA.md) to contribute.
+Needle is source-available under the PolyForm Noncommercial License 1.0.0, with extra permissions. Anyone may use the official releases for any purpose, also at work, and anyone may use Needle to listen to and play music anywhere, also in a shop or on a stream. You may read, change, and fork the code, and share your fork for free, for noncommercial purposes; donations are fine. You may not sell Needle or a fork, or make money from it in another way, and a fork needs its own name and icon. See [LICENSE.md](LICENSE.md) for the full terms, and [CONTRIBUTING.md](CONTRIBUTING.md) and the [CLA](CLA.md) to contribute.
 
 Third-party components retain their own licenses. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) and [third-party/licenses.txt](third-party/licenses.txt).
