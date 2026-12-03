@@ -287,7 +287,10 @@ fn check_at(url: &str, current: &str) -> Result<Option<Release>> {
 /// The public keys that sign Needle's releases: SLH-DSA-SHA2-256s, 64 bytes each, in hex.
 /// The release key goes here before the first signed release (`needle-sign public` prints the
 /// line); see UPDATE-SIGNING.md. With none, no release after [`LAST_UNSIGNED`] installs.
-pub const UPDATE_KEYS: &[&str] = &[];
+pub const UPDATE_KEYS: &[&str] = &[
+    // eead207649fe65a1, made 2026-12-03 for 2.1.1.
+    "58401a3ebd65f8de3c37700b0b14e8b7b1ae56591935fdc98802e2e0928dee045f1e97fe809986c15145f4fbade5d9fa239c6506265ce90cfc7102e7313fd074",
+];
 
 /// The signature's file name, next to SHA256SUMS.txt.
 pub const SIGNATURE_FILE: &str = "SHA256SUMS.txt.sig";
