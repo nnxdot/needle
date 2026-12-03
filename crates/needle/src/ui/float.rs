@@ -91,17 +91,12 @@ impl AppView {
         let Some(track) = self.playback.current.as_ref().map(|i| i.track.clone()) else {
             return;
         };
-        let favorite = self
+        let rating = self
             .tracks
             .iter()
             .find(|t| t.id == track.id)
-            .map_or(track.rating, |t| t.rating)
-            >= 4;
-        let rating = if favorite { 0 } else { 5 };
-        self.set_rating(std::slice::from_ref(&track.id), rating);
-        if let Some(item) = self.playback.current.as_mut() {
-            item.track.rating = rating;
-        }
+            .map_or(track.rating, |t| t.rating);
+        self.press_heart(&track, rating);
     }
 }
 
@@ -405,9 +400,9 @@ impl Render for FloatView {
                             .text_size(px(14.))
                             .font_weight(FontWeight::BOLD)
                             .truncate()
-                            .child(
-                                track.map_or("Nothing playing".to_string(), |t| t.title.clone()),
-                            ),
+                            .child(track.map_or("Nothing playing".to_string(), |t| {
+                                needle_core::video::shown_title(t)
+                            })),
                     )
                     .child(
                         div()

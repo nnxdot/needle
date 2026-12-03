@@ -18,6 +18,7 @@ import fyi.nnx.needle.core.Album
 import fyi.nnx.needle.core.Needle
 import fyi.nnx.needle.core.Song
 import fyi.nnx.needle.ui.asPlayback
+import fyi.nnx.needle.ui.shownCover
 import java.io.File
 
 /**
@@ -50,6 +51,9 @@ class PlaybackService : MediaLibraryService() {
         session = MediaLibrarySession.Builder(this, player, callback).setSessionActivity(open).build()
         focus = AudioFocus(this).also { it.start() }
         locks = PlaybackLocks(this).also { it.start() }
+        // Apple Music's player (the hidden player page and its audio focus) lives with this
+        // service: the core plays Apple Music songs there, and Android shows them as any song.
+        fyi.nnx.needle.applemusic.AppleMusicHost.start(this)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
@@ -105,6 +109,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        fyi.nnx.needle.applemusic.AppleMusicHost.release()
         focus?.stop()
         focus = null
         locks?.stop()
@@ -258,7 +263,14 @@ private class Library(private val core: Needle) : MediaLibraryService.MediaLibra
                     parentId == PLAYLISTS -> core.playlistsPage(offset, size).map { folder("playlist:${it.id}", it.name, null, it.artwork) }
                     parentId == FAVORITES -> songs(core.searchSongsPage("rating >= 4 order by title", offset, size), parentId)
                     parentId.startsWith("album:") -> songs(core.albumSongsPage(parentId.removePrefix("album:"), offset, size), parentId)
-                    parentId.startsWith("playlist:") -> songs(core.playlistSongsPage(parentId.removePrefix("playlist:"), offset, size), parentId)
+                    parentId.startsWith("playlist:") -> {
+                        val id = parentId.removePrefix("playlist:")
+                        // An account playlist whose songs wait: read now, as opening its page does.
+                        if (offset == 0u && core.playlistsPage(0u, 1000u).firstOrNull { it.id == id }?.songsWaiting == true) {
+                            runCatching { core.readServerPlaylist(id) }
+                        }
+                        songs(core.playlistSongsPage(id, offset, size), parentId)
+                    }
                     else -> emptyList()
                 }
             LibraryResult.ofItemList(ImmutableList.copyOf(items), params)
@@ -382,11 +394,12 @@ private fun makeCover(path: String): ByteArray? = runCatching {
  */
 fun songItem(song: Song, id: String, queued: Boolean = false, playing: Boolean = false): MediaItem {
     val metadata = MediaMetadata.Builder()
-        .setTitle(song.title)
+        // A music video of a song shows its song's title.
+        .setTitle(song.shownTitle.ifEmpty { song.title })
         .setArtist(song.artist)
         .setAlbumTitle(song.album)
         .apply {
-            val art = song.artwork
+            val art = song.shownCover
             // The computer's covers come over the home network; Android fetches those itself.
             if (art != null && art.startsWith("http")) {
                 if (playing || !queued) setArtworkUri(Uri.parse(art))
@@ -485,7 +498,8 @@ private class NeedlePlayer(looper: Looper, private val core: Needle) : SimpleBas
             (listOf(current) + fyi.nnx.needle.ui.Controls.upNextFirst(10)).mapIndexed { i, song ->
                 MediaItemData.Builder("$i:${song.id}")
                     .setMediaItem(songItem(song, "$i:${song.id}", queued = true, playing = i == 0))
-                    .setDurationUs((song.duration * 1_000_000).toLong())
+                    // An unknown length is told as unknown: no time and no knob, never 0:00.
+                    .setDurationUs(if (song.duration > 0) (song.duration * 1_000_000).toLong() else androidx.media3.common.C.TIME_UNSET)
                     .build()
             }.also { playlist = it; playlistKey = key }
         }

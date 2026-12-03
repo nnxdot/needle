@@ -853,6 +853,8 @@ pub struct Window {
     pub(crate) tooltip_bounds: Option<TooltipBounds>,
     next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>>,
     pub(crate) dirty_views: FxHashSet<EntityId>,
+    /// Needle patch: the entities whose notify asked for this frame (not their ancestors).
+    notified: FxHashSet<EntityId>,
     focus_listeners: SubscriberSet<(), AnyWindowFocusListener>,
     pub(crate) focus_lost_listeners: SubscriberSet<(), AnyObserver>,
     default_prevented: bool,
@@ -1245,6 +1247,7 @@ impl Window {
             next_tooltip_id: TooltipId::default(),
             tooltip_bounds: None,
             dirty_views: FxHashSet::default(),
+            notified: FxHashSet::default(),
             focus_listeners: SubscriberSet::new(),
             focus_lost_listeners: SubscriberSet::new(),
             default_prevented: true,
@@ -1715,6 +1718,13 @@ impl Window {
         RefCell::borrow_mut(&self.next_frame_callbacks).push(Box::new(callback));
     }
 
+    /// Needle patch: whether this frame was asked for by `entity`'s notify alone (no other
+    /// entity's, and not a refresh), so a cached view that `entity` does not change may be
+    /// reused (`AnyView::fresh(false)`).
+    pub fn notified_only(&self, entity: EntityId) -> bool {
+        !self.refreshing && self.notified.len() == 1 && self.notified.contains(&entity)
+    }
+
     /// Schedule a frame to be drawn on the next animation frame.
     ///
     /// This is useful for elements that need to animate continuously, such as a video player or an animated GIF.
@@ -2159,6 +2169,7 @@ impl Window {
 
     fn invalidate_entities(&mut self) {
         let mut views = self.invalidator.take_views();
+        self.notified.clone_from(&views);
         for entity in views.drain() {
             self.mark_view_dirty(entity);
         }
@@ -2232,7 +2243,12 @@ impl Window {
 
         // Layout all root elements.
         let mut root_element = self.root.as_ref().unwrap().clone().into_any();
-        root_element.prepaint_as_root(Point::default(), root_size.into(), self, cx);
+        // Needle patch: the frame log's split (layout with the views' render, prepaint, paint).
+        let split_start = Instant::now();
+        root_element.layout_as_root(root_size.into(), self, cx);
+        let split_layout = Instant::now();
+        root_element.prepaint_at(Point::default(), self, cx);
+        let split_prepaint = Instant::now();
 
         #[cfg(any(feature = "inspector", debug_assertions))]
         let inspector_element = self.prepaint_inspector(_inspector_width, cx);
@@ -2265,7 +2281,13 @@ impl Window {
 
         // Now actually paint the elements.
         self.invalidator.set_phase(DrawPhase::Paint);
+        let split_paint = Instant::now();
         root_element.paint(self, cx);
+        frame_log::split(
+            split_layout - split_start,
+            split_prepaint - split_layout,
+            split_paint.elapsed(),
+        );
 
         #[cfg(any(feature = "inspector", debug_assertions))]
         self.paint_inspector(inspector_element, cx);
@@ -3081,6 +3103,32 @@ impl Window {
             border_widths: quad.border_widths.scale(scale_factor),
             border_style: quad.border_style,
         });
+    }
+
+    /// Needle patch (glass trial; the idea from GPUI Box `Window::paint_backdrop_blur`,
+    /// Apache-2.0, see NEEDLE-BACKDROP-BLUR.md): what is already painted under `bounds` is
+    /// blurred there (a gaussian of about `blur_radius`), inside the rounded corners. Paint a
+    /// see-through fill after it. The DirectX renderer draws it; elsewhere nothing changes.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn paint_backdrop_blur(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        blur_radius: Pixels,
+    ) {
+        self.invalidator.debug_assert_paint();
+        let scale_factor = self.scale_factor();
+        let content_mask = self.content_mask().scale(scale_factor);
+        self.next_frame
+            .scene
+            .insert_backdrop_blur(crate::scene::BackdropBlur {
+                order: 0,
+                blur_radius: blur_radius.scale(scale_factor),
+                bounds: bounds.scale(scale_factor),
+                content_mask,
+                corner_radii: corner_radii.scale(scale_factor),
+            });
     }
 
     /// Paint the given `Path` into the scene for the next frame at the current z-index.
@@ -5349,6 +5397,30 @@ pub fn frame_log_note(line: impl FnOnce() -> String) {
     frame_log::note(line);
 }
 
+/// Needle patch: whether a window's renderer can draw a backdrop blur (`Styled::backdrop_blur`):
+/// the DirectX renderer, once its blur shaders are ready. False elsewhere, and before the first
+/// window opens.
+pub fn backdrop_blur_available() -> bool {
+    BACKDROP_BLUR_READY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) static BACKDROP_BLUR_READY: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Needle patch (glass trial): whether the `NEEDLE_FRAME_LOG` file is on (the renderer then
+/// times its frames on the graphics chip).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn frame_log_enabled() -> bool {
+    frame_log::enabled()
+}
+
+/// Needle patch (glass trial): one frame's time on the graphics chip, and of its blurs (ms).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn frame_log_gpu(frame_ms: f64, blur_ms: f64, blurs: usize) {
+    frame_log::gpu(frame_ms, blur_ms, blurs);
+}
+
 /// Needle patch: with `NEEDLE_FRAME_LOG` set to a file path, lines are added there with how
 /// many frames were drawn and how long building (render, layout, paint) and presenting them
 /// took: every 5 seconds, or per step once `frame_log_phase` names one. Off by default; used
@@ -5366,7 +5438,18 @@ mod frame_log {
         presents: Vec<f64>,
         last_end: Option<Instant>,
         longest_gap: f64,
+        /// From one frame's start to the next: the longest, and how many took longer than
+        /// `NEEDLE_FRAME_LOG_LIMIT_MS` (2 frame times; default 8.4, a 239 Hz display's).
+        last_start: Option<Instant>,
+        longest_period: f64,
+        over_limit: usize,
+        /// The root's layout (with the views' render), prepaint and paint, each frame (ms).
+        split: Vec<(f64, f64, f64)>,
         wakes: std::collections::HashMap<String, usize>,
+        /// Glass trial: each frame's time on the graphics chip, and of its blurs (ms).
+        gpu: Vec<f64>,
+        gpu_blur: Vec<f64>,
+        blurs: usize,
     }
 
     fn stats() -> Option<&'static Mutex<Stats>> {
@@ -5387,7 +5470,14 @@ mod frame_log {
                     presents: Vec::new(),
                     last_end: None,
                     longest_gap: 0.,
+                    last_start: None,
+                    longest_period: 0.,
+                    over_limit: 0,
+                    split: Vec::new(),
                     wakes: std::collections::HashMap::new(),
+                    gpu: Vec::new(),
+                    gpu_blur: Vec::new(),
+                    blurs: 0,
                 }))
             })
             .as_ref()
@@ -5410,8 +5500,32 @@ mod frame_log {
         let mut draws = std::mem::take(&mut s.draws);
         let mut presents = std::mem::take(&mut s.presents);
         let gap = std::mem::take(&mut s.longest_gap);
+        let period = std::mem::take(&mut s.longest_period);
+        let over = std::mem::take(&mut s.over_limit);
+        s.last_start = None;
+        let split = std::mem::take(&mut s.split);
+        let n = split.len().max(1) as f64;
+        let mean = |f: fn(&(f64, f64, f64)) -> f64| split.iter().map(f).sum::<f64>() / n;
+        let split = format!(
+            "layout {:.2} prepaint {:.2} paint {:.2}",
+            mean(|t| t.0),
+            mean(|t| t.1),
+            mean(|t| t.2)
+        );
+        let mut gpu = std::mem::take(&mut s.gpu);
+        let mut gpu_blur = std::mem::take(&mut s.gpu_blur);
+        let gpu = if gpu.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " | gpu ms {} | blur gpu ms {} | blurs a frame at most {}",
+                summary(&mut gpu),
+                summary(&mut gpu_blur),
+                std::mem::take(&mut s.blurs)
+            )
+        };
         let line = format!(
-            "{:<18} {:6.1} frames/s | build ms {} | present ms {} | longest gap ms {gap:6.1}\n",
+            "{:<18} {:6.1} frames/s | {frames} frames | build ms {} | {split} | present ms {} | longest gap ms {gap:6.1} | longest frame ms {period:6.1} | over the limit {over}{gpu}\n",
             s.phase.as_deref().unwrap_or("-"),
             frames as f64 / seconds,
             summary(&mut draws),
@@ -5430,6 +5544,12 @@ mod frame_log {
         let Some(stats) = stats() else {
             return;
         };
+        // Naming every wake-up costs each frame several ms (a line of text for each animated
+        // element): only when asked (NEEDLE_FRAME_LOG_WAKES), so the frame times stay true.
+        static WAKES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*WAKES.get_or_init(|| std::env::var_os("NEEDLE_FRAME_LOG_WAKES").is_some()) {
+            return;
+        }
         let reason = reason();
         let mut s = stats.lock().unwrap_or_else(|p| p.into_inner());
         *s.wakes.entry(reason).or_default() += 1;
@@ -5456,10 +5576,37 @@ mod frame_log {
             s.presents.clear();
             s.wakes.clear();
             s.longest_gap = 0.;
+            s.longest_period = 0.;
+            s.over_limit = 0;
+            s.split.clear();
             s.since = Instant::now();
         }
         s.phase = Some(name.to_string());
         s.last_end = None;
+        s.last_start = None;
+    }
+
+    pub(super) fn split(layout: Duration, prepaint: Duration, paint: Duration) {
+        let Some(stats) = stats() else {
+            return;
+        };
+        let ms = |d: Duration| d.as_secs_f64() * 1000.;
+        let mut s = stats.lock().unwrap_or_else(|p| p.into_inner());
+        s.split.push((ms(layout), ms(prepaint), ms(paint)));
+    }
+
+    pub(super) fn enabled() -> bool {
+        stats().is_some()
+    }
+
+    pub(super) fn gpu(frame_ms: f64, blur_ms: f64, blurs: usize) {
+        let Some(stats) = stats() else {
+            return;
+        };
+        let mut s = stats.lock().unwrap_or_else(|p| p.into_inner());
+        s.gpu.push(frame_ms);
+        s.gpu_blur.push(blur_ms);
+        s.blurs = s.blurs.max(blurs);
     }
 
     pub(super) fn record(started: Instant, drawn: Instant, ended: Instant) {
@@ -5478,6 +5625,20 @@ mod frame_log {
             }
         }
         s.last_end = Some(ended);
+        if let Some(last) = s.last_start {
+            let period = (started - last).as_secs_f64() * 1000.;
+            let limit = std::env::var("NEEDLE_FRAME_LOG_LIMIT_MS")
+                .ok()
+                .and_then(|v| v.parse::<f64>().ok())
+                .unwrap_or(8.4);
+            if period < 1000. {
+                s.longest_period = s.longest_period.max(period);
+                if period > limit {
+                    s.over_limit += 1;
+                }
+            }
+        }
+        s.last_start = Some(started);
         if s.phase.is_none() && s.since.elapsed() >= Duration::from_secs(5) {
             flush(&mut s);
         }

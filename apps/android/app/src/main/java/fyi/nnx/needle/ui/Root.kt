@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -41,7 +42,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -58,6 +58,9 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -95,6 +98,13 @@ sealed interface Route {
     data class AlbumOf(val title: String, val songId: String) : Route
     data class Artist(val name: String) : Route
     data class Playlist(val id: String, val name: String) : Route
+    /**
+     * A catalogue source's album, artist, or playlist (Apple Music, a plugin), in the app's own
+     * album, artist, and playlist pages. What its tile said fills the header while it comes.
+     */
+    data class SourceAlbum(val source: String, val id: String, val title: String, val artist: String = "", val cover: String = "", val year: Long = 0) : Route
+    data class SourceArtist(val source: String, val id: String, val name: String, val cover: String = "") : Route
+    data class SourcePlaylist(val source: String, val id: String, val title: String, val cover: String = "") : Route
     data class Genre(val name: String) : Route
     /** The songs a rule finds (Fix my library's cards: songs with no genre, …). */
     data class Rule(val title: String, val query: String) : Route
@@ -161,8 +171,10 @@ fun NeedleRoot() {
         if (!songNow) kotlinx.coroutines.delay(1500)
         hasSong = songNow
     }
-    val playingArt by remember { androidx.compose.runtime.derivedStateOf { playbackState.value?.current?.artwork } }
+    val playingArt by remember { androidx.compose.runtime.derivedStateOf { playbackState.value?.current?.shownCover } }
     val reduce = reduceMotion()
+    // The Material style: nothing blurs, so nothing is captured for it (material/Style.kt).
+    val material = materialStyle()
     // A foldable half closed (Fold.kt): held as a book, the library at the left of the crease
     // and the player at its right; standing as a laptop (tabletop), the pages above the crease
     // and the bar of controls below it. Flat or closed, the screen is used whole, by its width.
@@ -274,15 +286,19 @@ fun NeedleRoot() {
     // Nothing playing (the computer went, or Needle came back without its song): the player is
     // shut, so Back is not spent on it, and it does not open by itself with the next song.
     LaunchedEffect(hasSong) { if (!hasSong) playerOpen = false }
-    // Held as a book, the player is always there at the right: never opened over the library.
-    LaunchedEffect(book, playerOpen) { if (book && playerOpen) playerOpen = false }
+    // `playerOpen` is one fact: the listener wants the player. A change of the fold's posture or
+    // of the screen never writes it (unfolded through the book posture, the player closed: the
+    // testers' Galaxy Z Fold7). Held as a book, the player is the fixed pane at the right whatever
+    // it holds; `playerOver` is the player as a sheet over the pages (every other layout).
+    val playerOver = playerOpen && !book
     // Back first stops choosing songs, when some are chosen.
     val choosing by Selection.songs.collectAsState()
     // What the bars at the foot hold, for their room (see footRoom).
-    val holds = listOf(hasSong, playerOpen, choosing.isNotEmpty(), wide, book)
+    val holds = listOf(hasSong, playerOver, choosing.isNotEmpty(), wide, book)
     // Not while the player covers the bar of chosen songs: Back closes the player first.
-    BackHandler(enabled = choosing.isNotEmpty() && !playerOpen) { Selection.clear() }
-    BackHandler(enabled = playerOpen) { playerOpen = false }
+    BackHandler(enabled = choosing.isNotEmpty() && !playerOver) { Selection.clear() }
+    // Held as a book, Back goes to the library's pages: the pane stays.
+    BackHandler(enabled = playerOver) { playerOpen = false }
     // The pages: Android's predictive back. The back swipe shows the page behind sliding in as the
     // finger moves (the same motion as Back, held at the swipe's place), and goes there on release;
     // let go early, it slides back. Back pressed (a remote, a key) plays it whole.
@@ -291,7 +307,7 @@ fun NeedleRoot() {
     val backScope = androidx.compose.runtime.rememberCoroutineScope()
     var swiping by remember { mutableStateOf(false) }
     LaunchedEffect(pageTarget) { if (!swiping) pageMotion.animateTo(pageTarget) }
-    androidx.activity.compose.PredictiveBackHandler(enabled = !playerOpen && choosing.isEmpty() && stack.size > 1 && !(wide && isSide(tab, stack))) { progress ->
+    androidx.activity.compose.PredictiveBackHandler(enabled = !playerOver && choosing.isEmpty() && stack.size > 1 && !(wide && isSide(tab, stack))) { progress ->
         val from = tab to stack
         val behind = tab to stack.dropLast(1)
         try {
@@ -322,7 +338,7 @@ fun NeedleRoot() {
     // app. A page opened from the page takes the focus, and so does the page under the player
     // or the guide when it closes; otherwise Android would give it to the side bar's first
     // button when what had it goes.
-    val covered = welcoming || (playerOpen && hasSong)
+    val covered = welcoming || (playerOver && hasSong)
     val keys = usingKeys()
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
     val pageFocus = remember { androidx.compose.ui.focus.FocusRequester() }
@@ -358,7 +374,10 @@ fun NeedleRoot() {
                 Modifier
                     .fillMaxSize()
                     .onGloballyPositioned { coverClip.layout = it }
-                    .onSizeChanged { window = with(density) { androidx.compose.ui.unit.DpSize(it.width.toDp(), it.height.toDp()) } }
+                    .onSizeChanged {
+                        window = with(density) { androidx.compose.ui.unit.DpSize(it.width.toDp(), it.height.toDp()) }
+                        RootSize.changed()
+                    }
                     .onPreviewKeyEvent { lastKey = android.os.SystemClock.uptimeMillis(); false }
                     // A remote's up or down held goes faster the longer it is held (a long
                     // playlist), as only what nothing below used for itself (a slider's arrows).
@@ -414,7 +433,7 @@ fun NeedleRoot() {
                     contentWindowInsets = androidx.compose.material3.ScaffoldDefaults.contentWindowInsets.only(
                         androidx.compose.foundation.layout.WindowInsetsSides.Horizontal,
                     ),
-                    modifier = Modifier.then(aboveCrease).then(if (wide) Modifier.paneSheet() else Modifier).nestedScroll(pageScroll).hazeSource(haze),
+                    modifier = Modifier.then(aboveCrease).then(if (wide) Modifier.paneSheet() else Modifier).nestedScroll(pageScroll).then(if (material) Modifier else Modifier.hazeSource(haze)),
                 ) { padding ->
                     androidx.compose.animation.core.rememberTransition(pageMotion, label = "page").AnimatedContent(
                         transitionSpec = {
@@ -457,7 +476,7 @@ fun NeedleRoot() {
                         ) {
                             val route = pages.last()
                             pageStates.SaveableStateProvider(pageKey(pageTab, pages.lastIndex, route)) {
-                            val fullBleed = route is Route.AlbumPage || route is Route.AlbumOf || route is Route.Artist || route is Route.Playlist
+                            val fullBleed = route is Route.AlbumPage || route is Route.AlbumOf || route is Route.Artist || route is Route.Playlist || route is Route.SourceAlbum || route is Route.SourceArtist || route is Route.SourcePlaylist
                             // Every page runs on behind the dock; its list leaves room at the foot.
                             CompositionLocalProvider(LocalBottomInset provides dockRoom) {
                                 // On the page's colour, so a page sliding off over another hides it.
@@ -479,8 +498,12 @@ fun NeedleRoot() {
                 // What scrolls up blurs and fades into the page under the status bar (on a tablet,
                 // under the top of the sheet), rather than stopping at a hard edge. Not on the
                 // album, artist, and playlist pages, which run their cover up under it.
-                val bleeds = stack.last().let { it is Route.AlbumPage || it is Route.AlbumOf || it is Route.Artist || it is Route.Playlist }
-                val edge by androidx.compose.animation.core.animateFloatAsState(if (bleeds) 0f else 1f, tween(200), label = "top edge")
+                val bleeds = stack.last().let { it is Route.AlbumPage || it is Route.AlbumOf || it is Route.Artist || it is Route.Playlist || it is Route.SourceAlbum || it is Route.SourceArtist || it is Route.SourcePlaylist }
+                // Nor on Search and the Library: their own pinned part (the field and kinds, the bar
+                // of words) stays at the top, and their lists fade under it (Design.kt pinnedFade);
+                // this edge would lie on the pinned part.
+                val pinnedTop = stack.last().let { it == Route.Search || it == Route.Library }
+                val edge by androidx.compose.animation.core.animateFloatAsState(if (bleeds || pinnedTop) 0f else 1f, tween(200), label = "top edge")
                 if (edge > 0f) {
                     val status = if (wide) 0.dp else with(LocalDensity.current) { androidx.compose.foundation.layout.WindowInsets.statusBars.getTop(this).toDp() }
                     TopEdge(status, 20.dp, scrolledPages[shownKey] == true, Modifier.align(androidx.compose.ui.Alignment.TopStart).then(if (wide) Modifier.paneSheet() else Modifier).then(Modifier.alpha(edge)))
@@ -491,7 +514,7 @@ fun NeedleRoot() {
                     val shown = pane
                     Column(Modifier.align(androidx.compose.ui.Alignment.TopEnd)) {
                     AnimatedVisibility(
-                        visible = shown != null && hasSong && !playerOpen,
+                        visible = shown != null && hasSong && !playerOver,
                         // Reduce motion: a fade alone (Motion.kt).
                         enter = if (reduce) fadeIn(tween(150)) else fadeIn(tween(200)) + slideInHorizontally(tween(260)) { it / 3 },
                         exit = if (reduce) fadeOut(tween(150)) else fadeOut(tween(150)) + slideOutHorizontally(tween(200)) { it / 3 },
@@ -515,9 +538,11 @@ fun NeedleRoot() {
                                 footRoom = if (footHolds == holds) maxOf(footRoom, it.height) else it.height
                                 footHolds = holds
                             }
-                            .navigationBarsPadding()
+                            // The Material style's navigation bar keeps clear of the system's bar
+                            // itself, and sits on the screen's foot (material/MaterialChrome.kt).
+                            .then(if (material && !wide) Modifier else Modifier.navigationBarsPadding())
                             .padding(horizontal = if (wide) 20.dp else 10.dp)
-                            .padding(bottom = FootGap)
+                            .padding(bottom = if (material && !wide) 0.dp else FootGap)
                             // The bars themselves: a page's flying cover passes under them.
                             .onGloballyPositioned { coverClip.foot = it },
                     ) {
@@ -526,10 +551,10 @@ fun NeedleRoot() {
                         if (!typing) {
                             if (!wide) {
                                 // Held as a book, the player is at the right: the tabs alone here.
-                                Dock(tab, chooseTab, hasSong && !playerOpen && !book, { playerOpen = true }, null)
+                                Dock(tab, chooseTab, hasSong && !playerOver && !book, { playerOpen = true }, null)
                             } else {
                                 AnimatedVisibility(
-                                    visible = hasSong && !playerOpen,
+                                    visible = hasSong && !playerOver,
                                     enter = if (reduce) fadeIn(tween(150)) else fadeIn(tween(200)) + slideInVertically(tween(250)) { it / 2 },
                                     exit = fadeOut(tween(150)),
                                 ) {
@@ -562,8 +587,30 @@ fun NeedleRoot() {
                 }
                 }
                 }
+                // Set at the press, in the same frame as the player's first one: the music
+                // video's engine starts or wakes at the motion's end, not before.
+                val playerVisible = (playerOpen || book) && hasSong
+                val motion = remember { androidx.compose.animation.core.MutableTransitionState(playerVisible) }
+                motion.targetState = playerVisible
+                playerMotion = motion
+                LaunchedEffect(motion) {
+                    androidx.compose.runtime.snapshotFlow { motion.isIdle }.collect { idle ->
+                        if (idle) fyi.nnx.needle.video.VideoShow.settled()
+                    }
+                }
+                // Held as a book: the room at the hinge has one steady fill (the library's), in
+                // every frame, whatever the player shows.
+                if (book && hinge != null && hinge.right > hinge.left) {
+                    Box(
+                        Modifier
+                            .offset(x = hinge.left)
+                            .width(hinge.right - hinge.left)
+                            .fillMaxHeight()
+                            .background(MaterialTheme.colorScheme.background),
+                    )
+                }
                 AnimatedVisibility(
-                    visible = (playerOpen || book) && hasSong,
+                    visibleState = motion,
                     // Held as a book: the player has the right of the crease.
                     modifier = if (book && hinge != null) {
                         Modifier.align(androidx.compose.ui.Alignment.TopEnd).then(Modifier.fillMaxHeight()).width((window.width - hinge.right).coerceAtLeast(0.dp))
@@ -578,19 +625,26 @@ fun NeedleRoot() {
                     CompositionLocalProvider(LocalAnimated provides this) {
                         Box(Modifier.focusLayer()) {
                             FullPlayer(
-                                onClose = { playerOpen = false },
-                                open = { playerOpen = false; open(it) },
-                                onThrown = { playerThrown = true; playerOpen = false },
+                                // Held as a book the player is a fixed pane: it does not close.
+                                onClose = { if (!book) playerOpen = false },
+                                open = { if (!book) playerOpen = false; open(it) },
+                                onThrown = { if (!book) { playerThrown = true; playerOpen = false } },
+                                fixed = book,
+                                onUse = { playerOpen = true },
                             )
                         }
                     }
                 }
                 // Messages show above everything, the player too, and clear of the bars below.
                 val bars = with(LocalDensity.current) { barHeight.toDp() }
-                SnackbarHost(
-                    snackbar,
+                // Needle's own host for Material's messages: each fades in and out (over the
+                // player it lies on the song's title, so the two cross-fade there rather than one
+                // taking the other's place in a frame). TalkBack hears it as a polite live region.
+                val message = snackbar.currentSnackbarData
+                AnimatedContent(
+                    message,
                     // Over the player, at the top: at the foot it would cover the player's buttons.
-                    if (playerOpen && hasSong) {
+                    if (playerOver && hasSong) {
                         Modifier.align(androidx.compose.ui.Alignment.TopCenter).statusBarsPadding().padding(top = 56.dp)
                     } else {
                         Modifier
@@ -601,16 +655,27 @@ fun NeedleRoot() {
                             .then(if (bars == 0.dp) Modifier.navigationBarsPadding() else Modifier)
                             .padding(bottom = bars + 8.dp)
                     },
+                    transitionSpec = {
+                        (fadeIn(tween(if (reduce) 150 else 240)) togetherWith fadeOut(tween(if (reduce) 120 else 200)))
+                            .using(androidx.compose.animation.SizeTransform(clip = false))
+                    },
+                    contentAlignment = androidx.compose.ui.Alignment.Center,
+                    label = "message",
                 ) { data ->
+                    if (data == null) return@AnimatedContent
                     // A tap or a swipe sends it away at once.
                     val swipe = androidx.compose.material3.rememberSwipeToDismissBoxState()
                     LaunchedEffect(swipe.currentValue) {
                         if (swipe.currentValue != androidx.compose.material3.SwipeToDismissBoxValue.Settled) data.dismiss()
                     }
-                    androidx.compose.material3.SwipeToDismissBox(swipe, backgroundContent = {}) {
+                    androidx.compose.material3.SwipeToDismissBox(
+                        swipe,
+                        backgroundContent = {},
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    ) {
                         // On glass, over the page it blurs; over the player (not what the glass
                         // blurs), its solid fill.
-                        CompositionLocalProvider(LocalHaze provides if (playerOpen && hasSong) null else haze) {
+                        CompositionLocalProvider(LocalHaze provides if (playerOver && hasSong) null else haze) {
                             GlassMessage(
                                 data.visuals.message,
                                 action = data.visuals.actionLabel?.let { label -> label to { data.performAction() } },
@@ -623,6 +688,15 @@ fun NeedleRoot() {
                 // The visualizer full screen, over everything, while a song is there.
                 val fullVisualizer by Ui.fullVisualizer.collectAsState()
                 if (fullVisualizer && hasSong) Box(Modifier.focusLayer()) { FullVisualizer { Ui.fullVisualizer.value = false } }
+                // A music video's picture, full screen (the player's button, or the phone on its side).
+                val fullVideo by VideoUi.full.collectAsState()
+                if (fullVideo && hasSong) Box(Modifier.focusLayer()) {
+                    FullVideo {
+                        if (VideoUi.fullBySide) VideoUi.sideClosed = NeedleApp.instance.playback.value?.current?.id
+                        VideoUi.fullBySide = false
+                        VideoUi.full.value = false
+                    }
+                }
                 Overlays(snackbar)
                 if (welcoming) Box(Modifier.focusLayer()) { WelcomeGuide(open) }
             }
@@ -647,6 +721,9 @@ private fun Page(route: Route, open: (Route) -> Unit) {
         is Route.AlbumOf -> AlbumOfScreen(route, open)
         is Route.Artist -> ArtistScreen(route.name, open)
         is Route.Playlist -> PlaylistScreen(route, open)
+        is Route.SourceAlbum -> SourceAlbumScreen(route, open)
+        is Route.SourceArtist -> SourceArtistScreen(route, open)
+        is Route.SourcePlaylist -> SourcePlaylistScreen(route, open)
         is Route.Genre -> GenreScreen(route.name, open)
         is Route.Rule -> RuleScreen(route.title, route.query, open)
         is Route.SettingsPage -> SettingsSectionScreen(route.section, open)
@@ -793,6 +870,9 @@ private fun routeJson(route: Route): org.json.JSONObject {
         is Route.AlbumOf -> kind("albumOf", "title" to route.title, "song" to route.songId)
         is Route.Artist -> kind("artist", "name" to route.name)
         is Route.Playlist -> kind("playlist", "id" to route.id, "name" to route.name)
+        is Route.SourceAlbum -> kind("sourceAlbum", "source" to route.source, "id" to route.id, "title" to route.title, "artist" to route.artist, "cover" to route.cover, "year" to route.year)
+        is Route.SourceArtist -> kind("sourceArtist", "source" to route.source, "id" to route.id, "name" to route.name, "cover" to route.cover)
+        is Route.SourcePlaylist -> kind("sourcePlaylist", "source" to route.source, "id" to route.id, "title" to route.title, "cover" to route.cover)
         is Route.Genre -> kind("genre", "name" to route.name)
         is Route.Rule -> kind("rule", "title" to route.title, "query" to route.query)
         is Route.SettingsPage -> kind("settingsPage", "section" to route.section.name)
@@ -845,6 +925,9 @@ private fun routeFrom(o: org.json.JSONObject?): Route? {
             "albumOf" -> Route.AlbumOf(o.getString("title"), o.getString("song"))
             "artist" -> Route.Artist(o.getString("name"))
             "playlist" -> Route.Playlist(o.getString("id"), o.getString("name"))
+            "sourceAlbum" -> Route.SourceAlbum(o.getString("source"), o.getString("id"), o.getString("title"), str("artist").orEmpty(), str("cover").orEmpty(), o.optLong("year", 0))
+            "sourceArtist" -> Route.SourceArtist(o.getString("source"), o.getString("id"), o.getString("name"), str("cover").orEmpty())
+            "sourcePlaylist" -> Route.SourcePlaylist(o.getString("source"), o.getString("id"), o.getString("title"), str("cover").orEmpty())
             "genre" -> Route.Genre(o.getString("name"))
             "rule" -> Route.Rule(o.getString("title"), o.getString("query"))
             "settingsPage" -> Route.SettingsPage(SettingsSection.valueOf(o.getString("section")))

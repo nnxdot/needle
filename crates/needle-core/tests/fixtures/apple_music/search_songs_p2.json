@@ -1,0 +1,97 @@
+{
+ "results": {
+  "songs": {
+   "href": "/v1/catalog/us/search?limit=3&offset=3&term=radiohead&types=songs",
+   "next": "/v1/catalog/us/search?offset=6&term=radiohead&types=songs",
+   "data": [
+    {
+     "id": "1097861842",
+     "type": "songs",
+     "href": "/v1/catalog/us/songs/1097861842",
+     "attributes": {
+      "albumName": "OK Computer",
+      "artistName": "Radiohead",
+      "artwork": {
+       "url": "https://is1-ssl.mzstatic.com/image/thumb/Music116/v4/07/60/ba/0760ba0f-148c-b18f-d0ff-169ee96f3af5/634904078164.png/{w}x{h}bb.jpg",
+       "width": 4000,
+       "height": 4000
+      },
+      "discNumber": 1,
+      "durationInMillis": 229120,
+      "genreNames": [
+       "Alternative",
+       "Music"
+      ],
+      "isrc": "GBAYE9700386",
+      "name": "No Surprises",
+      "playParams": {
+       "id": "1097861842",
+       "kind": "song"
+      },
+      "releaseDate": "1997-05-21",
+      "trackNumber": 10,
+      "url": "https://music.apple.com/us/album/no-surprises/1097861387?i=1097861842"
+     }
+    },
+    {
+     "id": "1109715293",
+     "type": "songs",
+     "href": "/v1/catalog/us/songs/1109715293",
+     "attributes": {
+      "albumName": "In Rainbows",
+      "artistName": "Radiohead",
+      "artwork": {
+       "url": "https://is1-ssl.mzstatic.com/image/thumb/Music126/v4/dd/50/c7/dd50c790-99ac-d3d0-5ab8-e3891fb8fd52/634904032463.png/{w}x{h}bb.jpg",
+       "width": 4000,
+       "height": 4000
+      },
+      "discNumber": 1,
+      "durationInMillis": 228747,
+      "genreNames": [
+       "Alternative",
+       "Music"
+      ],
+      "isrc": "GBSTK0700005",
+      "name": "All I Need",
+      "playParams": {
+       "id": "1109715293",
+       "kind": "song"
+      },
+      "releaseDate": "2007-10-10",
+      "trackNumber": 5,
+      "url": "https://music.apple.com/us/album/all-i-need/1109714933?i=1109715293"
+     }
+    },
+    {
+     "id": "1097861836",
+     "type": "songs",
+     "href": "/v1/catalog/us/songs/1097861836",
+     "attributes": {
+      "albumName": "OK Computer",
+      "artistName": "Radiohead",
+      "artwork": {
+       "url": "https://is1-ssl.mzstatic.com/image/thumb/Music116/v4/07/60/ba/0760ba0f-148c-b18f-d0ff-169ee96f3af5/634904078164.png/{w}x{h}bb.jpg",
+       "width": 4000,
+       "height": 4000
+      },
+      "discNumber": 1,
+      "durationInMillis": 264067,
+      "genreNames": [
+       "Alternative",
+       "Music"
+      ],
+      "isrc": "GBAYE9701368",
+      "name": "Karma Police",
+      "playParams": {
+       "id": "1097861836",
+       "kind": "song"
+      },
+      "releaseDate": "1997-05-21",
+      "trackNumber": 6,
+      "url": "https://music.apple.com/us/album/karma-police/1097861387?i=1097861836"
+     }
+    }
+   ]
+  }
+ }
+}

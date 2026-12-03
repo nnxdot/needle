@@ -42,7 +42,9 @@ struct AppearanceView: View {
                 ColorPicker(selection: Binding(
                     get: { Color(hex: app.accentColor) ?? ThemeColors.amber },
                     set: { c in store.updateApp { $0.accentColor = c.hex } }), supportsOpacity: false) {
-                    SettingLabel(title: "Accent", detail: app.accentColor.isEmpty ? "The theme's own" : "Your color", icon: "circle.lefthalf.filled", tint: .blue)
+                    // Says when Colors from the music takes its place (issue 10 of 2.1.0); it still acts
+                    // while nothing plays, so it is not greyed.
+                    SettingLabel(title: "Accent", detail: (app.accentColor.isEmpty ? "The theme's own" : "Your color") + (app.ambientColors ? "; the cover's while a song plays" : ""), icon: "circle.lefthalf.filled", tint: .blue)
                 }
                 if !app.accentColor.isEmpty {
                     Button("Use the theme's accent") { store.updateApp { $0.accentColor = "" } }
@@ -103,6 +105,10 @@ struct AppearanceView: View {
                             .accessibilityLabel("Softness")
                     }
                 }
+                // The Windows words (PORT-1123 P4); kept on this device.
+                Toggle(isOn: $videoGlow) {
+                    SettingLabel(title: "Video glow", detail: "The playing video, blurred, behind the player.", icon: "sparkles.tv", tint: .purple)
+                }
                 toggle("Moving covers", "A video, or an animated WebP or GIF, beside the songs.", "play.rectangle.fill", .purple, \.animatedCovers)
                 // A dependent row (SETTINGS-STYLE.md): only while Moving covers is on.
                 if app.animatedCovers {
@@ -111,25 +117,50 @@ struct AppearanceView: View {
                 }
                 toggle("Volume slider", "Under the controls.", "speaker.wave.2.fill", .gray, \.volumeSlider)
                 toggle("Swipe the cover to skip", "Next or last song.", "hand.draw.fill", .gray, \.swipeCover)
+                // Kept on this device (2.1.0), as Video glow.
+                Toggle(isOn: $swipeUpQueue) {
+                    SettingLabel(title: "Swipe up for Up next", detail: "On the cover, as down closes the player.", icon: "hand.point.up.left.fill", tint: .gray)
+                }
                 toggle("Open the player on play", "When you choose a song.", "arrow.up.forward.app.fill", .gray, \.openPlayerOnPlay)
-                toggle("Keep the screen on", "While the player shows, lyrics or not.", "sun.max.fill", .yellow, \.keepScreenOnPlayer)
+                // One row, with when under it while on (issue 11 of 2.1.0, as on Android). The two
+                // saved switches stay: "While the player shows" is the player's, "Only with
+                // lyrics" the lyrics' alone, so a choice made before keeps its meaning.
+                Toggle(isOn: Binding(get: { app.keepScreenOnPlayer || app.keepScreenOnLyrics }, set: { on in
+                    withAnimation(Motion.of(.snappy(duration: 0.3))) {
+                        store.updateApp { $0.keepScreenOnPlayer = on; if !on { $0.keepScreenOnLyrics = false } }
+                    }
+                })) {
+                    SettingLabel(title: "Keep the screen on", detail: "While Needle's player is open.", icon: "sun.max.fill", tint: .yellow)
+                }
+                if app.keepScreenOnPlayer || app.keepScreenOnLyrics {
+                    Picker("When", selection: Binding(get: { app.keepScreenOnPlayer ? "player" : "lyrics" }, set: { v in
+                        store.updateApp { $0.keepScreenOnPlayer = v == "player"; $0.keepScreenOnLyrics = true }
+                    })) {
+                        Text("While the player shows").tag("player")
+                        Text("Only with lyrics").tag("lyrics")
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                    .padding(.leading, 16)
+                }
             }
             .id("player")
             Section("The mini player and lists") {
                 toggle("Lyrics in the mini player", "The line being sung, in place of the artist.", "quote.bubble.fill", .pink, \.miniPlayerLyrics)
-                toggle("Mark server songs", "A small server icon beside their artist.", "server.rack", .cyan, \.serverMark)
+                toggle("Mark where songs are from", "A small mark beside a song from a music server, Apple Music, or a plugin.", "server.rack", .cyan, \.serverMark)
                 SketchRow(title: "Song rows", detail: "Compact fits more songs on screen.") {
                     SketchChoice(caption: "Roomy", chosen: app.density != "compact", part: .rowsRoomy) { store.updateApp { $0.density = "comfortable" } }
                     SketchChoice(caption: "Compact", chosen: app.density == "compact", part: .rowsCompact) { store.updateApp { $0.density = "compact" } }
                 }
             }
             .id("lists")
-            Section("Lyrics") {
-                toggle("Live lyrics", "They move with the song, the line playing lit.", "text.quote", .orange, \.liveLyrics)
-                // The player's own switch keeps the screen on with the lyrics too.
-                if !app.keepScreenOnPlayer {
-                    toggle("Keep the screen on", "While the lyrics show.", "sun.max.fill", .yellow, \.keepScreenOnLyrics)
-                }
+            Section {
+                toggle("Live lyrics", "They move with the song, the line playing lit.", "quote.bubble", .orange, \.liveLyrics)
+            } header: {
+                Text("Lyrics")
+            } footer: {
+                // Keeping the screen on with the lyrics is one choice of the player's row above.
+                Text("Keep the screen on, under The player, can be set to only with lyrics.")
             }
             Section("Text") {
                 NavigationLink(value: Route.fonts(true)) {
@@ -176,8 +207,14 @@ struct AppearanceView: View {
         }
     }
 
+    @AppStorage(VideoShow.glowKey) private var videoGlow = true
+    @AppStorage(NowPlayingView.swipeUpKey) private var swipeUpQueue = true
+
     private func toggle(_ title: String, _ detail: String, _ icon: String, _ tint: Color, _ key: WritableKeyPath<AppSettings, Bool>) -> some View {
-        Toggle(isOn: Binding(get: { store.app[keyPath: key] }, set: { v in store.updateApp { $0[keyPath: key] = v } })) {
+        // Animated, so a row that shows under a switch (On mobile data, Softness) grows in.
+        Toggle(isOn: Binding(get: { store.app[keyPath: key] }, set: { v in
+            withAnimation(Motion.of(.snappy(duration: 0.3))) { store.updateApp { $0[keyPath: key] = v } }
+        })) {
             SettingLabel(title: title, detail: detail, icon: icon, tint: tint)
         }
     }

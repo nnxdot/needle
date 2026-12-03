@@ -133,6 +133,8 @@ struct SearchPage: View {
     @AppStorage("search-browse") private var browseBy = "genres"
     @State private var width: CGFloat = 900
     @Namespace private var chipSpace
+    /// The music sources' groups (Apple Music, plugins), under the library's results.
+    @State private var sources = SourceSearch()
 
     /// The content is too narrow for two columns.
     private var narrow: Bool { width - 56 < 640 }
@@ -161,6 +163,14 @@ struct SearchPage: View {
                 .padding(.horizontal, 28)
                 .padding(.top, 12)
                 .padding(.bottom, 28)
+            }
+            // The results fade out softly under the title and chips, never cut by a straight
+            // line (issue 6 of 2.1.0); at rest they start below the fade.
+            .mask {
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 12)
+                    Rectangle()
+                }
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
@@ -196,6 +206,10 @@ struct SearchPage: View {
             // The chip chosen finds nothing for these words: back to All.
             if chip != .all, let next, !next.isEmpty, next.count(chip) == 0 { chip = .all }
         }
+        // Again when the sources change (a plugin that came on after the text was typed).
+        // A source's sign-in or sign-out asks it again at once (its answers are the account's).
+        // A rest that ends asks again too (the list is read again when it ends, `Streaming.loadHome`).
+        .task(id: "\(query)|\(Streaming.shared.searching.map { "\($0.id):\($0.accountChanges):\($0.restingSeconds > 0)" })") { await sources.run(query) }
         .task(id: "\(query.isEmpty)|\(recentVersion)|\(store.libraryVersion)") {
             let json = await store.load { try $0.recentSearchesJson(limit: 8) }
             recent = JSON.decode([RecentFind].self, json) ?? []
@@ -219,10 +233,13 @@ struct SearchPage: View {
             rules
         } else if let found {
             if found.isEmpty {
-                nothing(query)
+                // The empty state only when the library AND every source asked have nothing.
+                if sources.quiet(query) { nothing(query) } else { SourceResults(search: sources, words: words) }
             } else {
                 switch chip {
-                case .all: all(found, query: query)
+                case .all:
+                    all(found, query: query)
+                    SourceResults(search: sources, words: words)
                 case .songs: songsPage(found, query: query)
                 case .albums: albumsPage(found)
                 case .artists: artistsPage(found)
@@ -365,58 +382,53 @@ struct SearchPage: View {
 
     // MARK: Top result
 
-    /// The best match on a card that takes its cover's colour: the cover blurred behind a veil,
-    /// with a thin glass edge. Wide: the cover above the text; narrow: beside it.
+    /// The best match as one low, wide card that takes its cover's colour (the cover blurred
+    /// behind a veil): the cover at the left filling the card's height, then a quiet label in
+    /// normal letters, the name bold, the detail line, and Needle's pills (the search polish,
+    /// 2026-11-23).
     private func topResult(_ best: FoundData.Best, query: String) -> some View {
         let colors = store.colors
         let (name, detail, kind) = describe(best)
         let second: String = best.kind == "song" ? "Play next" : "Shuffle"
+        let side: CGFloat = 104
         let picture = Group {
             if best.kind == "artist", let artist = best.artist {
-                ArtistPhoto(name: artist.name, side: narrow ? 96 : 116)
+                ArtistPhoto(name: artist.name, side: side)
             } else if let album = best.album {
-                Cover(path: album.artwork, seed: album.album + album.artist, side: narrow ? 96 : 116, corner: 10)
+                Cover(path: album.artwork, seed: album.album + album.artist, side: side, corner: 10)
                     .modifier(TravelingCover(id: album.query, on: store.travelingTile == "search-top|" + album.query))
             } else {
-                Cover(path: best.track?.artwork, seed: (best.track?.album ?? "") + (best.track?.artist ?? ""), side: narrow ? 96 : 116, corner: 10)
+                Cover(path: best.track?.artwork, seed: (best.track?.album ?? "") + (best.track?.artist ?? ""), side: side, corner: 10)
             }
         }
-        .shadow(color: .black.opacity(0.36), radius: 10, y: 8)
+        .shadow(color: .black.opacity(0.3), radius: 8, y: 5)
         let text = VStack(alignment: .leading, spacing: 2) {
-            Text("Top result · \(kind)".uppercased())
-                .font(.needle(.caption).weight(.bold)).kerning(1)
-                .foregroundStyle(colors.accent)
-            Text(litText(name, words)).font(store.display(narrow ? 20 : 23, weight: .heavy)).lineLimit(2)
-                .padding(.top, 2)
+            Text("Top result · \(kind)")
+                .font(.needle(.caption))
+                .foregroundStyle(colors.ink2)
+            Text(litText(name, words)).font(store.display(20, weight: .heavy)).lineLimit(1)
             if !detail.isEmpty {
                 Text(detail).font(.needle(.callout)).foregroundStyle(colors.ink.opacity(0.78)).lineLimit(1)
             }
             HStack(spacing: 8) {
-                Button { play(best, shuffle: false) } label: { Label("Play", systemImage: "play.fill") }
-                    .glassButton(prominent: true)
+                NeedlePill(title: "Play", systemImage: "play.fill", prominent: true) { play(best, shuffle: false) }
                 if best.kind == "song" {
-                    Button { playNext(best) } label: { Label("Play next", systemImage: "text.line.first.and.arrowtriangle.forward") }
-                        .glassButton()
+                    NeedlePill(title: "Play next", systemImage: "text.line.first.and.arrowtriangle.forward") { playNext(best) }
                 } else {
-                    Button { play(best, shuffle: true) } label: { Label("Shuffle", systemImage: "shuffle") }
-                        .glassButton()
+                    NeedlePill(title: "Shuffle", systemImage: "shuffle") { play(best, shuffle: true) }
                 }
             }
-            .controlSize(.large)
-            .padding(.top, narrow ? 9 : 12)
+            .padding(.top, 8)
         }
         let shape = RoundedRectangle(cornerRadius: Radius.large, style: .continuous)
-        return Group {
-            if narrow {
-                HStack(spacing: 14) { picture; text; Spacer(minLength: 0) }
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                VStack(alignment: .leading, spacing: 14) { picture; text }
-                    .padding(18)
-                    .frame(width: 292, alignment: .leading)
-            }
+        return HStack(spacing: 16) {
+            picture
+            text
+            Spacer(minLength: 0)
         }
+        .padding(12)
+        .frame(width: narrow ? nil : 400, alignment: .leading)
+        .frame(maxWidth: narrow ? .infinity : nil, alignment: .leading)
         .background {
             ZStack {
                 colors.raised
@@ -427,18 +439,19 @@ struct SearchPage: View {
                         Cover(path: best.album?.artwork ?? best.track?.artwork, seed: name + detail, side: 240, corner: 0)
                     }
                 }
-                .scaleEffect(1.6)
+                .scaleEffect(1.8)
                 .blur(radius: 28)
-                .saturation(1.5)
-                .opacity(0.8)
-                LinearGradient(colors: [colors.canvas.opacity(colors.dark ? 0.38 : 0.46), colors.canvas.opacity(0.8)],
-                               startPoint: .top, endPoint: .bottom)
+                .saturation(1.4)
+                .opacity(0.7)
+                LinearGradient(colors: [colors.canvas.opacity(colors.dark ? 0.42 : 0.5), colors.canvas.opacity(0.78)],
+                               startPoint: .leading, endPoint: .trailing)
             }
             .allowsHitTesting(false)
         }
         .clipShape(shape)
-        .overlay(shape.strokeBorder(Color.white.opacity(colors.dark ? 0.16 : 0.9), lineWidth: 1))
-        .shadow(color: .black.opacity(colors.dark ? 0.34 : 0.18), radius: 13, y: 10)
+        // A thin quiet edge, never a bright one.
+        .overlay(shape.strokeBorder(colors.ink.opacity(0.1), lineWidth: 1))
+        .shadow(color: .black.opacity(colors.dark ? 0.28 : 0.14), radius: 10, y: 6)
         .contentShape(shape)
         .onTapGesture { open(best) }
         .accessibilityElement(children: .combine)
@@ -756,7 +769,7 @@ struct SearchPage: View {
 
 /// A song in Search: its cover, title above the second line, and its length; Play shows on the
 /// cover under the pointer.
-private struct SearchSongRow: View {
+struct SearchSongRow: View {
     private var store: Store { .shared }
     let track: Track
     let title: AttributedString
@@ -776,10 +789,15 @@ private struct SearchSongRow: View {
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).lineLimit(1)
-                Text(detail).font(.needle(.caption)).foregroundStyle(store.colors.ink2).lineLimit(1)
+                HStack(spacing: 4) {
+                    if store.settings.serverMark, let source = Streaming.shared.mark(of: track) { SourceMark(source: source, size: 9) }
+                    Text(detail).lineLimit(1)
+                }
+                .font(.needle(.caption)).foregroundStyle(store.colors.ink2)
             }
             Spacer()
-            Text(clock(track.duration)).font(.needle(.caption)).monospacedDigit().foregroundStyle(store.colors.ink3)
+            // No length known (a source gives none): nothing, never "0:00".
+            if track.duration > 0 { Text(clock(track.duration)).font(.needle(.caption)).monospacedDigit().foregroundStyle(store.colors.ink3) }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
@@ -789,6 +807,10 @@ private struct SearchSongRow: View {
         // One click plays at once: no double-click gesture beside it, which made SwiftUI hold
         // every single click for the double-click time.
         .onTapGesture(perform: play)
+        // The app's own song menu (a source's song gets the source's).
+        .contextMenu { SongMenu(tracks: [track]) }
+        // Not out yet: grey, and a click starts nothing.
+        .opacity(Streaming.shared.notOut(track) ? 0.45 : 1)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
         .accessibilityAction(named: "Play") { play() }

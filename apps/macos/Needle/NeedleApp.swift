@@ -52,8 +52,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MainActor.assumeIsolated { GlobalKeys.apply() }
         // Siri and Spotlight learn the playlists' names for "Play <playlist> in Needle".
         NeedleShortcuts.updateAppShortcutParameters()
+        // The music sources (Apple Music, plugins) and the music videos' pictures.
+        MainActor.assumeIsolated {
+            Streaming.shared.start()
+            VideoShow.shared.start(Store.shared)
+        }
         #if DEBUG
-        MainActor.assumeIsolated { TestRenders.start() }
+        MainActor.assumeIsolated {
+            TestRenders.start()
+            AppleMusicTest.startIfAsked()
+            StreamingTest.startIfAsked()
+        }
         #endif
     }
 
@@ -222,6 +231,11 @@ struct NeedleCommands: Commands {
 
     /// From the menu or its key (⌘J, ⌘L, ⌘I): at once.
     private func togglePanel(_ panel: Store.Panel) {
+        // Over the big player, ⌘L and ⌘J open its own pane: the window's panel is behind it.
+        if store.big || store.immersive, panel != .details {
+            store.toggleBigPane(panel == .lyrics ? .lyrics : .queue, animated: false)
+            return
+        }
         store.togglePanel(panel, animated: false)
     }
 

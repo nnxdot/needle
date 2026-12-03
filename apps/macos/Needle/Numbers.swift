@@ -74,7 +74,8 @@ struct NumbersPage: View {
                         tile("\(n.songs.formatted())", "songs")
                         tile("\(n.albums.formatted())", "albums")
                         tile("\(n.artists.formatted())", "artists")
-                        tile(n.size > 0 ? ByteCountFormatter.string(fromByteCount: n.size, countStyle: .file) : "—", "on this Mac")
+                        // Not known (songs that only stream): no tile, never a dash.
+                        if n.size > 0 { tile(ByteCountFormatter.string(fromByteCount: n.size, countStyle: .file), "on this Mac") }
                         if n.serverSongs > 0 { tile("\(n.serverSongs.formatted())", "from your server") }
                     }
                     HStack(alignment: .top, spacing: 36) {

@@ -153,8 +153,10 @@ impl AppView {
                             Err(e) => this.fail(format!("{e:#}")),
                         }
                         cx.notify();
-                    }))),
+                    })))
+                    .children(self.plugin_link_buttons(cx)),
             )
+            .children(self.plugin_link_part(cx))
             .when(list.is_empty(), |el| {
                 el.child(meta("No plugins yet. Add the examples, or put a plugin folder in the plugins folder and press Reload.", cx))
             })
@@ -187,11 +189,31 @@ impl AppView {
                                     .flex()
                                     .flex_col()
                                     .gap_1()
-                                    .child(strong(format!(
-                                        "{}{}",
-                                        plugin.manifest.name,
-                                        if plugin.manifest.version.is_empty() { String::new() } else { format!("  {}", plugin.manifest.version) }
-                                    )))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(strong(format!(
+                                                "{}{}",
+                                                plugin.manifest.name,
+                                                if plugin.manifest.version.is_empty() { String::new() } else { format!("  {}", plugin.manifest.version) }
+                                            )))
+                                            // Not from the Needle team: a small quiet label.
+                                            .when(!plugin.verified, |el| {
+                                                el.child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .px(px(7.))
+                                                        .rounded_full()
+                                                        .border_1()
+                                                        .border_color(p.line)
+                                                        .text_size(px(11.))
+                                                        .text_color(p.ink_3)
+                                                        .child(needle_core::plugins::UNVERIFIED_LABEL),
+                                                )
+                                            }),
+                                    )
                                     .when(!plugin.manifest.description.is_empty(), |el| el.child(meta(plugin.manifest.description.clone(), cx).w_full()))
                                     .when(!plugin.manifest.author.is_empty(), |el| {
                                         el.child(
@@ -209,7 +231,7 @@ impl AppView {
                                                     )
                                                     .tooltip(|window, cx| {
                                                         gpui_component::tooltip::Tooltip::new(
-                                                            "Verified: comes with Needle and is unchanged",
+                                                            "Verified: from the Needle team",
                                                         )
                                                         .build(window, cx)
                                                     })
@@ -226,7 +248,8 @@ impl AppView {
                             }))),
                     )
                     .child(
-                        div().flex().gap_2().children(plugin.manifest.permissions.iter().map(|permission| {
+                        // Its permissions, its web sign-in's site among them.
+                        div().flex().flex_wrap().gap_2().children(plugin.manifest.permission_texts().into_iter().map(|permission| {
                             div()
                                 .px(px(8.))
                                 .py(px(2.))
@@ -235,7 +258,7 @@ impl AppView {
                                 .border_color(p.line)
                                 .text_size(px(11.5))
                                 .text_color(p.ink_2)
-                                .child(permission.describe())
+                                .child(permission)
                         })).when(plugin.lyrics, |el| {
                             el.child(
                                 div()
@@ -251,9 +274,11 @@ impl AppView {
                     )
                     .when(plugin.manifest.permissions.is_empty(), |el| el.child(faint("Needs no permissions.", cx)))
                     .when(!enabled && !plugin.manifest.permissions.is_empty(), |el| el.child(faint("Turning it on allows everything listed above.", cx)))
+                    .when(!enabled && plugin.manifest.heavy, |el| el.child(faint(plugins::HEAVY_DESCRIPTION, cx).w_full()))
                     .when(enabled && !plugin.effects.is_empty(), |el| el.child(faint(format!("Adds to Sound › Effects: {}.", plugin.effects.join(", ")), cx).w_full()))
                     .when_some(plugin.error.clone(), |el, error| el.child(meta(error, cx).w_full().text_color(p.danger)))
                     .children(self.source_block(&plugin, cx))
+                    .children(self.account_part(&plugin, cx))
                     .when_some(plugin.update.clone(), |el, version| {
                         let (take, keep) = (plugin.manifest.id.clone(), plugin.manifest.id.clone());
                         el.child(
@@ -311,6 +336,6 @@ impl AppView {
                 }
                 out
             })
-            .child(faint("Plugins are Rhai scripts in their own folders. Each one lists what it may do, and nothing runs until you turn it on. Learn to write one at needle.nnx.fyi/plugins.", cx).w_full())
+            .child(faint("Plugins are small scripts (Rhai or JavaScript) in their own folders. Each one lists what it may do, and nothing runs until you turn it on. Learn to write one at needle.nnx.fyi/plugins.", cx).w_full())
     }
 }

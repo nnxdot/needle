@@ -1,3 +1,4 @@
+import QuartzCore
 import SwiftUI
 
 /// The player, after Apple Music's: one capsule of glass floating over the page, with the
@@ -23,8 +24,11 @@ struct PlayerBar: View {
                 .font(.system(size: 16))
                 .foregroundStyle(store.colors.ink)
                 .fixedSize()
+                // Thin dividers make three groups: the buttons, the song, the tools.
+                BarDivider()
                 NowScreen()
                     .frame(maxWidth: .infinity)
+                BarDivider()
                 HStack(spacing: narrow ? 10 : 14) {
                     ForEach(after, id: \.self) { PlayerButton(name: $0, volumeWidth: wide ? 64 : 0) }
                     if shown.count < PlayerButtons.all.count { MoreButton(shown: shown) }
@@ -32,13 +36,20 @@ struct PlayerBar: View {
                 .font(.system(size: 14))
                 .fixedSize()
             }
-            .padding(.leading, narrow ? 16 : 22)
+            .padding(.leading, narrow ? 12 : 16)
             .padding(.trailing, narrow ? 14 : 20)
             .frame(width: geo.size.width, height: geo.size.height)
         }
-        .frame(height: 56)
-        .frame(maxWidth: 820)
-        .pane(Capsule(), interactive: true, tinted: true, id: "player", in: space)
+        .frame(height: 62)
+        .frame(maxWidth: 860)
+        // Darker glass with a little of the cover's colour, so covers behind it do not shine
+        // through.
+        .pane(Capsule(), tint: Self.darker, interactive: true, tinted: true, id: "player", in: space)
+    }
+
+    /// The bars' glass a little darker (the bars' polish, 2026-11-23).
+    @MainActor static var darker: Color {
+        Store.shared.colors.dark ? .black.opacity(0.28) : .black.opacity(0.08)
     }
 }
 
@@ -47,6 +58,9 @@ struct PlayerBar: View {
 /// and the volume.
 struct TopPlayer: View {
     private var store: Store { .shared }
+    /// The tools (the buttons after the song) here too; off where they sit in a glass pill of
+    /// their own beside it (`TopTools`).
+    var tools = true
 
     var body: some View {
         HStack(spacing: 16) {
@@ -62,21 +76,23 @@ struct TopPlayer: View {
             .fixedSize()
             TopScreen()
                 .frame(width: TopPlayer.screen)
-            HStack(spacing: 14) {
-                ForEach(after, id: \.self) { PlayerButton(name: $0, play: 24, volumeWidth: 60) }
-                if shown.count < PlayerButtons.all.count { MoreButton(shown: shown) }
+            if tools {
+                HStack(spacing: 14) {
+                    ForEach(after, id: \.self) { PlayerButton(name: $0, play: 24, volumeWidth: 60) }
+                    if shown.count < PlayerButtons.all.count { MoreButton(shown: shown) }
+                }
+                .font(.system(size: 13))
+                .fixedSize()
             }
-            .font(.system(size: 13))
-            .fixedSize()
         }
         .padding(.leading, 12)
         .padding(.trailing, 14)
     }
 
     /// The screen's width, fixed.
-    static let screen: CGFloat = 300
+    static let screen: CGFloat = 320
     /// About the whole player's width, for the window's least width.
-    static let width: CGFloat = 700
+    static let width: CGFloat = 760
 }
 
 /// The title bar with the player in it (macOS 26): the sidebar's button, Back, Forward, and the
@@ -94,12 +110,26 @@ struct TitleBarGlass: View {
         let lyrics = LyricStrip.shows
         GlassGroup(spacing: 8) {
             HStack(spacing: 6) {
+                // The fold button a round glass button of its own; Back, Forward and the
+                // palette one small capsule (the top's polish, 2026-11-23).
+                SidebarButton()
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(store.colors.ink)
+                    .frame(width: Self.height, height: Self.height)
+                    .pane(Circle(), interactive: true, id: "fold", in: glass)
                 buttons
                     .frame(height: Self.height)
                     .pane(Capsule(), interactive: true, id: "buttons", in: glass)
-                TopPlayer()
+                TopPlayer(tools: false)
                     .frame(height: Self.height)
-                    .pane(Capsule(), interactive: true, tinted: true, id: "player", in: glass)
+                    .pane(Capsule(), tint: PlayerBar.darker, interactive: true, tinted: true, id: "player", in: glass)
+                // The tools in one glass pill of their own, with the volume at its end (never
+                // glass on the player's glass).
+                TopTools()
+                    .frame(height: Self.height)
+                    .pane(Capsule(), tint: PlayerBar.darker, interactive: true, tinted: true, id: "tools", in: glass)
                 if lyrics {
                     LyricStrip(inBar: true, space: glass)
                         .frame(minWidth: 140, idealWidth: 300, maxWidth: 300)
@@ -111,7 +141,6 @@ struct TitleBarGlass: View {
 
     private var buttons: some View {
         HStack(spacing: 14) {
-            SidebarButton()
             Button { store.goBack() } label: { Image(systemName: "chevron.left") }
                 .help("Back · ⌘[")
                 .accessibilityLabel("Back")
@@ -132,147 +161,130 @@ struct TitleBarGlass: View {
     }
 }
 
-/// The title bar player's screen: a panel a little sunk into the glass, the cover at its left
-/// (it opens the big player), the song and "artist — album" in its middle (they open the
-/// album and the artist), and where the song is along its foot, to click or drag; the times
-/// show at its ends while the pointer is over it.
+/// The title bar player's song, with no box round it (the top bar's polish, 2026-11-23): the
+/// cover (it opens the big player), the title (it opens the album) and the artists (each its
+/// own link) on one line, and under them the seek line with both times and the badge.
 struct TopScreen: View {
     private var store: Store { .shared }
     @State private var held: Double?
-    @State private var hover = false
 
     var body: some View {
         let colors = store.colors
         let p = store.playback
         let has = p?.hasSong == true
-        let duration = max(p?.duration ?? 0, 0.01)
-        let shape = RoundedRectangle(cornerRadius: Radius.small, style: .continuous)
-        HStack(spacing: 0) {
-            Group {
-                if let p, has {
-                    Button { store.openBig() } label: {
-                        Cover(path: p.artwork, seed: p.album + p.artist, side: 30, corner: 5)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Open the big player · ⌘P")
-                } else {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous).fill(colors.raised).frame(width: 30, height: 30)
-                        .overlay { Image(systemName: "music.note").font(.system(size: 12)).foregroundStyle(colors.ink3) }
+        HStack(spacing: 8) {
+            if let p, has {
+                Button { store.openBig() } label: {
+                    Cover(path: p.artwork, seed: p.album + p.artist, side: 30, corner: 5)
                 }
-            }
-            .padding(.leading, 4)
-            ZStack {
-                VStack(spacing: 0) {
-                    if let p, has {
+                .buttonStyle(.plain)
+                .help("Open the big player · ⌘P")
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 6) {
                         Button { if let c = store.current { store.navigate(c.albumRoute) } } label: {
                             Text(p.title).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(colors.ink).lineLimit(1)
                         }
                         .buttonStyle(.plain)
-                        Button { store.navigate(.artist(store.current?.artist ?? p.artist)) } label: {
-                            Text([p.artist, p.album].filter { !$0.isEmpty }.joined(separator: " — "))
-                                .font(.system(size: 10.5)).foregroundStyle(colors.ink2).lineLimit(1)
-                        }
-                        .buttonStyle(.plain)
-                    } else {
-                        Text("Needle").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(colors.ink2)
+                        .layoutPriority(1)
+                        ArtistLinks(names: store.playingArtists, font: .system(size: 10.5), color: colors.ink2)
                     }
+                    SeekLine(held: $held, small: true)
                 }
-                // Room for the times kept while a song plays, so the title never moves or cuts
-                // shorter under the pointer: only the times fade in.
-                .padding(.horizontal, has ? 40 : 8)
-                if hover, let p, has {
-                    PlayTimes(held: held, duration: p.duration, apart: true)
-                    .font(.system(size: 9.5, weight: .medium).monospacedDigit())
-                    .foregroundStyle(colors.ink3)
-                    .padding(.horizontal, 8)
-                    .transition(.opacity)
-                }
+            } else {
+                RoundedRectangle(cornerRadius: 6, style: .continuous).fill(colors.raised).frame(width: 30, height: 30)
+                    .overlay { Image(systemName: "music.note").font(.system(size: 12)).foregroundStyle(colors.ink3) }
+                Text("Needle").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(colors.ink2)
+                Spacer(minLength: 0)
             }
-            .frame(maxWidth: .infinity)
         }
+        .padding(.leading, 4)
         .frame(height: 36)
-        .background(colors.ink.opacity(colors.dark ? 0.07 : 0.05), in: shape)
-        .overlay(shape.strokeBorder(colors.ink.opacity(0.07), lineWidth: 0.5))
-        // Where the song is, along the screen's foot.
-        .overlay(alignment: .bottom) {
-            PositionBar(held: $held, duration: duration, tint: colors.ink.opacity(0.7), track: .clear, area: 6)
-            .disabled(!has)
-            .overlay { LoopMarks(duration: duration) }
-            // Under the words, not the cover.
-            .padding(.leading, 40)
-            .padding(.trailing, 8)
-        }
-        .clipShape(shape)
-        .contentShape(shape)
-        // Only an opacity fade (the times), so it stays with Reduce motion too.
-        .onHover { h in withAnimation(.easeOut(duration: 0.15)) { hover = h } }
+        .contentShape(Rectangle())
         .contextMenu { if let c = store.current { SongMenu(tracks: [c], playing: true) } }
     }
 }
 
-/// The player's small screen: the cover (it opens the big player), the title (it opens the
-/// album) and artist, and along its foot a thin line for where the song is; click or drag the
-/// line to move. The times show while the pointer is over it.
+/// The player's song: the cover (it opens the big player), the title (it opens the album), the
+/// artists (each its own link) and album, and the seek line with both times and the badge.
 struct NowScreen: View {
     private var store: Store { .shared }
     /// Smaller, for the title bar.
     var small = false
     @State private var held: Double?
-    @State private var hover = false
 
     var body: some View {
         let colors = store.colors
-        let side: CGFloat = small ? 22 : 34
+        let side: CGFloat = small ? 22 : 40
+        let p = store.playback
+        let has = p?.hasSong == true
+        // No box inside the bar: the cover, the song, and its seek line lie on the bar itself.
+        HStack(spacing: 10) {
+            if let p, has {
+                Button { store.openBig() } label: { Cover(path: p.artwork, seed: p.album + p.artist, side: side, corner: small ? 4 : 6) }
+                    .buttonStyle(.plain)
+                    .help("Open the big player · ⌘P")
+                VStack(alignment: .leading, spacing: 1) {
+                    Button { if let c = store.current { store.navigate(c.albumRoute) } } label: {
+                        Text(p.title).font(.system(size: small ? 11.5 : 13, weight: .semibold)).foregroundStyle(colors.ink).lineLimit(1)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Go to the album")
+                    HStack(spacing: 0) {
+                        // Each artist its own link.
+                        ArtistLinks(names: store.playingArtists, font: .system(size: small ? 10.5 : 12), color: colors.ink2)
+                        if !p.album.isEmpty {
+                            Text(" — " + p.album).font(.system(size: small ? 10.5 : 12)).foregroundStyle(colors.ink2).lineLimit(1)
+                        }
+                    }
+                    SeekLine(held: $held, small: small)
+                }
+            } else {
+                RoundedRectangle(cornerRadius: 6, style: .continuous).fill(colors.raised).frame(width: side, height: side)
+                    .overlay { Image(systemName: "music.note").foregroundStyle(colors.ink3) }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Nothing playing").font(.system(size: small ? 12 : 13, weight: .semibold)).foregroundStyle(colors.ink2)
+                    Text("Double-click a track to start.").font(.system(size: small ? 11 : 12)).foregroundStyle(colors.ink3)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .contentShape(Rectangle())
+        .contextMenu { if let c = store.current { SongMenu(tracks: [c], playing: true) } }
+    }
+}
+
+/// A bar's seek line: the time played, the line (thicker under the pointer, a knob while held),
+/// the time left, and the quality badge (the bars' polish, 2026-11-23).
+struct SeekLine: View {
+    private var store: Store { .shared }
+    @Binding var held: Double?
+    var small = false
+
+    var body: some View {
+        let colors = store.colors
         let p = store.playback
         let has = p?.hasSong == true
         let duration = max(p?.duration ?? 0, 0.01)
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                if let p, has {
-                    Button { store.openBig() } label: { Cover(path: p.artwork, seed: p.album + p.artist, side: side, corner: small ? 4 : 5) }
-                        .buttonStyle(.plain)
-                        .help("Open the big player · ⌘P")
-                    VStack(alignment: .leading, spacing: small ? 0 : 1) {
-                        HStack(spacing: 8) {
-                            Button { if let c = store.current { store.navigate(c.albumRoute) } } label: {
-                                Text(p.title).font(.system(size: small ? 11.5 : 13, weight: .semibold)).foregroundStyle(colors.ink).lineLimit(1)
-                            }
-                            .buttonStyle(.plain)
-                            Spacer(minLength: 0)
-                            if hover {
-                                PlayTimes(held: held, duration: p.duration, apart: false)
-                                    .font(.system(size: small ? 9 : 10).monospacedDigit())
-                                    .foregroundStyle(colors.ink3)
-                                    .fixedSize()
-                            }
-                        }
-                        Button { store.navigate(.artist(store.current?.artist ?? p.artist)) } label: {
-                            Text([p.artist, p.album].filter { !$0.isEmpty }.joined(separator: " — "))
-                                .font(.system(size: small ? 10.5 : 12))
-                                .foregroundStyle(colors.ink2)
-                                .lineLimit(1)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                } else {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous).fill(colors.raised).frame(width: side, height: side)
-                        .overlay { Image(systemName: "music.note").foregroundStyle(colors.ink3) }
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Nothing playing").font(.system(size: small ? 12 : 13, weight: .semibold)).foregroundStyle(colors.ink2)
-                        Text("Double-click a track to start.").font(.system(size: small ? 11 : 12)).foregroundStyle(colors.ink3)
-                    }
-                }
-                Spacer(minLength: 0)
+        // A song with no known length: no times, and nothing to drag (rule A9).
+        let known = (p?.duration ?? 0) > 0
+        HStack(spacing: 6) {
+            if known {
+                PlayTimes(held: held, duration: p?.duration ?? 0, apart: true, part: .played)
+                    .frame(minWidth: 28, alignment: .leading)
             }
-            // In the title bar it takes only the height its words need: the bar is low.
-            .frame(height: small ? nil : 38)
-            PositionBar(held: $held, duration: duration, tint: colors.accent, area: small ? 4 : 10)
-            .disabled(!has)
-            .overlay { LoopMarks(duration: duration) }
+            PositionBar(held: $held, duration: duration, tint: colors.accent, area: small ? 8 : 10)
+                .disabled(!has || !known)
+                .overlay { LoopMarks(duration: duration) }
+            if known {
+                PlayTimes(held: held, duration: p?.duration ?? 0, apart: true, part: .left)
+                    .frame(minWidth: 32, alignment: .trailing)
+            }
+            if has, let p, let format = store.playingFormat {
+                QualityBadge(level: p.qualityLevel, format: format, detail: store.playingFormatDetail, small: true, kbps: p.bitrateKbps)
+            }
         }
-        .contentShape(Rectangle())
-        .onHover { hover = $0 }
-        .contextMenu { if let c = store.current { SongMenu(tracks: [c], playing: true) } }
+        .font(.system(size: small ? 9 : 10).monospacedDigit())
+        .foregroundStyle(colors.ink3)
     }
 }
 
@@ -284,10 +296,17 @@ private struct PlayTimes: View {
     let held: Double?
     let duration: Double
     let apart: Bool
+    /// One of the two times only (a seek line's ends).
+    var part: Part = .both
+    enum Part { case both, played, left }
 
     var body: some View {
         let position = held.map { $0 * duration } ?? store.playhead.position
-        if apart {
+        if part == .played {
+            Text(clock(store.playback?.hasSong == true ? position : 0))
+        } else if part == .left {
+            Text("-" + clock(store.playback?.hasSong == true ? max(0, duration - position) : 0))
+        } else if apart {
             HStack {
                 Text(clock(position))
                 Spacer()
@@ -350,7 +369,7 @@ struct MoreButton: View {
         let looping = store.playback?.loopStart != nil
         let hidden = PlayerButtons.all.filter { $0 != "play" && !shown.contains($0) }
         Menu {
-            if let p = store.playback, p.hasSong, let c = store.current {
+            if let p = store.playback, p.hasSong, let c = store.playingTrack {
                 Button(SignalPath.describe(p, c).0) { openSettings() }
                 Divider()
             }
@@ -575,9 +594,22 @@ struct SeekBar: View {
     private var store: Store { .shared }
     var small = false
     var light = false
+    /// The big player's, as the phone's: what has played in the accent, and under the bar the
+    /// time played at the left, the time left at the right, and `format` in a small pill
+    /// between them (Song format on).
+    var foot = false
+    var format: String? = nil
+    /// The format's tooltip: what plays and how.
+    var formatDetail: String? = nil
+    /// The quality badge's level (the core's `quality_level`): with `format`, the badge.
+    var level = ""
     @State private var held: Double?
     /// The song's loud and quiet shape (the big seek bar only), once measured.
     @State private var shape: [Float] = []
+    /// How much of the shape is known (a stream's fills in as it loads; 1: whole), and when each
+    /// bar became known (for the loading wave's rise, DESIGN part 22).
+    @State private var knownUntil: Double = 1
+    @State private var rises: [Double] = []
     /// Lets go of the place held a moment after a drag ends; a new drag cancels it, so its own
     /// place is not taken back.
     @State private var release: Task<Void, Never>?
@@ -586,16 +618,104 @@ struct SeekBar: View {
         let p = store.playback
         let duration = max(p?.duration ?? 0, 0.01)
         let position = held ?? store.playhead.position
-        HStack(spacing: 8) {
-            if !small {
-                Text(clock(p?.hasSong == true ? position : 0)).monospacedDigit().frame(width: 42, alignment: .trailing)
+        Group {
+            if foot {
+                VStack(spacing: 2) {
+                    line(p, position: position, duration: duration)
+                    ZStack {
+                        // A song with no known length shows no time (rule A9).
+                        HStack {
+                            if (p?.duration ?? 0) > 0 {
+                                Text(clock(p?.hasSong == true ? position : 0))
+                                Spacer()
+                                Text("-" + clock(p?.hasSong == true ? max(0, duration - position) : 0))
+                            } else {
+                                Spacer()
+                            }
+                        }
+                        // No words known: no badge (never an empty box).
+                        if let format, !format.isEmpty, p?.hasSong == true {
+                            QualityBadge(level: level, format: format, detail: formatDetail, light: true, kbps: p?.bitrateKbps)
+                                .frame(maxWidth: 180)
+                        }
+                    }
+                    .monospacedDigit()
+                    .foregroundStyle(.white.opacity(0.62))
+                }
+            } else {
+                HStack(spacing: 8) {
+                    if !small {
+                        Text(clock(p?.hasSong == true ? position : 0)).monospacedDigit().frame(width: 42, alignment: .trailing)
+                    }
+                    line(p, position: position, duration: duration)
+                    if !small {
+                        Text(clock(p?.duration ?? 0)).monospacedDigit().frame(width: 42, alignment: .leading)
+                    }
+                }
             }
-            Group {
-                if !small, store.settings.seekStyle != "shape", p?.hasSong == true {
+        }
+        .font(.needle(.caption))
+        .foregroundStyle(light ? .white.opacity(0.8) : store.colors.ink3)
+        .task(id: small ? nil : store.current?.id ?? store.playback?.current) {
+            shape = []
+            knownUntil = 1
+            rises = []
+            guard !small, let id = store.current?.id ?? store.playback?.current else { return }
+            // A song with a file of its own: its shape, measured once.
+            if let track = store.current, track.id == id, !track.streamed {
+                let found = await Waveforms.heights(track.id, store: store)
+                if !Task.isCancelled { shape = found }
+                return
+            }
+            knownUntil = 0
+            // A stream (a server's, a source's): its shape fills in as it loads (the core's
+            // `waveform_shape`): the known part drawn, the rest in the waiting form; "waiting"
+            // the waiting form; "none" (an outside player, Apple Music) the quiet form, kept.
+            let core = store.core
+            while !Task.isCancelled {
+                let got = await Task.detached { try? core.waveformShape(id: id, count: 140) }.value
+                guard let got, !Task.isCancelled else { return }
+                switch got.state {
+                case "known":
+                    rises = LoadingShapeSeek.rises(rises, count: got.heights.count, from: knownUntil, to: 1, now: CACurrentMediaTime())
+                    shape = got.heights
+                    knownUntil = 1
+                    return
+                case "partial":
+                    let n = Double(max(1, got.heights.count))
+                    rises = LoadingShapeSeek.rises(rises, count: got.heights.count, from: knownUntil, to: got.knownUntil, now: CACurrentMediaTime())
+                    shape = got.heights.enumerated().map { i, h in (Double(i) + 0.5) / n <= got.knownUntil ? max(h, 0.06) : LoadingShapeSeek.dot }
+                    knownUntil = got.knownUntil
+                case "none":
+                    shape = []
+                    knownUntil = 1
+                    return
+                default:
+                    shape = []
+                    knownUntil = 0
+                }
+                // While the sound downloads, about each 0.5 s (a repeat ask is cheap); else 2 s.
+                try? await Task.sleep(for: .seconds(store.playback?.soundLoading == true ? 0.5 : 2))
+            }
+        }
+    }
+
+    /// Shape's waiting form: low even bars, until the song's own shape is known.
+    private static let waiting = [Float](repeating: 0.14, count: 96)
+
+    /// The bar itself, in the chosen style.
+    private func line(_ p: MacPlayback?, position: Double, duration: Double) -> some View {
+        let lit: Color = foot ? store.colors.accent : light ? .white : store.colors.accent
+        return Group {
+                // The big player's Shape bar before the song's shape is known: the style's own
+                // quiet waiting form (low even bars), never another style, never the system's slider.
+                let style = store.settings.seekStyle
+                let heights = foot && shape.isEmpty ? Self.waiting : shape
+                if !small, style != "shape", p?.hasSong == true {
                     // Wave, Line, or Thick (Settings › Appearance › Seek bar).
-                    StyledSeekLine(style: store.settings.seekStyle, fraction: min(position / duration, 1),
+                    StyledSeekLine(style: style, fraction: min(position / duration, 1),
                                    moving: p?.playing == true && held == nil && store.motion,
-                                   lit: light ? .white : store.colors.accent,
+                                   lit: lit,
                                    dim: light ? .white.opacity(0.28) : store.colors.ink3.opacity(0.45))
                         .frame(height: 30)
                         .contentShape(Rectangle())
@@ -612,10 +732,13 @@ struct SeekBar: View {
                             }
                         }
                         .accessibilityRepresentation { slider(position: position, duration: duration) }
-                } else if !small, !shape.isEmpty, p?.hasSong == true {
-                    WaveformSeek(heights: shape, fraction: min(position / duration, 1),
-                                 lit: light ? .white : store.colors.accent,
-                                 dim: light ? .white.opacity(0.28) : store.colors.ink3.opacity(0.45)) { place in
+                } else if !small, !heights.isEmpty, p?.hasSong == true {
+                    // The shape, with the loading wave over its dots while the sound downloads.
+                    LoadingShapeSeek(heights: heights, knownUntil: shape.isEmpty ? 0 : knownUntil,
+                                     loading: p?.soundLoading == true && (shape.isEmpty || knownUntil < 1),
+                                     rises: rises, fraction: min(position / duration, 1),
+                                     lit: lit,
+                                     dim: light ? .white.opacity(0.28) : store.colors.ink3.opacity(0.45)) { place in
                         if let place {
                             release?.cancel()
                             if held == nil { store.core.scrub(held: true) }
@@ -633,27 +756,6 @@ struct SeekBar: View {
                 }
             }
             .overlay { LoopMarks(duration: duration) }
-            if !small {
-                Text(clock(p?.duration ?? 0)).monospacedDigit().frame(width: 42, alignment: .leading)
-            }
-        }
-        .font(.needle(.caption))
-        .foregroundStyle(light ? .white.opacity(0.8) : store.colors.ink3)
-        .task(id: small ? nil : store.current?.id) {
-            shape = []
-            guard !small, let track = store.current else { return }
-            while !Task.isCancelled {
-                let found = await Waveforms.heights(track.id, store: store)
-                if !found.isEmpty {
-                    if !Task.isCancelled { shape = found }
-                    return
-                }
-                // A server song's shape is measured once its whole file is here: the plain
-                // slider until then, asked again every 10 s.
-                guard track.streamed else { return }
-                try? await Task.sleep(for: .seconds(10))
-            }
-        }
     }
 
     private func slider(position: Double, duration: Double) -> some View {
@@ -702,7 +804,7 @@ struct SignalPath: View {
     @Environment(\.openSettings) private var openSettings
 
     var body: some View {
-        if let p = store.playback, p.hasSong, let c = store.current {
+        if let p = store.playback, p.hasSong, let c = store.playingTrack {
             let (short, detail) = path(p, c)
             Button { openSettings() } label: {
                 Label(short, systemImage: "waveform.path")
@@ -979,5 +1081,26 @@ struct SpeakersPicker: View {
             }
         }
         dismiss()
+    }
+}
+
+/// The title bar player's tools (the buttons chosen after the song, the volume last), in one
+/// glass pill of their own beside the player.
+struct TopTools: View {
+    private var store: Store { .shared }
+
+    var body: some View {
+        let shown = PlayerButtons.chosen(store.settings.playerButtons).filter { $0 != "speakers" }
+        let (_, after) = PlayerButtons.split(shown)
+        // The volume at the pill's end.
+        let ordered = after.filter { $0 != "volume" } + (after.contains("volume") ? ["volume"] : [])
+        HStack(spacing: 14) {
+            ForEach(ordered.filter { $0 != "volume" }, id: \.self) { PlayerButton(name: $0, play: 24) }
+            if shown.count < PlayerButtons.all.count { MoreButton(shown: shown) }
+            if ordered.contains("volume") { PlayerButton(name: "volume", play: 24, volumeWidth: 60) }
+        }
+        .font(.system(size: 13))
+        .fixedSize()
+        .padding(.horizontal, 14)
     }
 }

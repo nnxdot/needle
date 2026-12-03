@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -27,7 +28,6 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Extension
-import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.RemoveCircleOutline
 import androidx.compose.material.icons.rounded.Star
@@ -60,6 +60,8 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.Modifier
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.luminance
@@ -172,6 +174,32 @@ fun fileUri(path: String?): Uri? = path?.let {
  * Puts songs next, or at the end of what is to play, and says so. Off the main thread: the core
  * looks each song up, which for a long playlist takes a moment. `ids` is read there too.
  */
+/**
+ * Plays a Needle playlist (from `start`; `shuffle`: in a random order) by the core, off the main
+ * thread: an account playlist whose songs wait is read first (up to a minute; "Loading <name>…"
+ * shows when it takes a moment). An error is the core's plain line.
+ */
+fun playPlaylist(id: String, name: String? = null, shuffle: Boolean = false, start: Int = 0, then: () -> Unit = {}) {
+    startedFrom.value = null
+    NeedleApp.instance.scope.launch(Dispatchers.IO) {
+        val slow = launch { kotlinx.coroutines.delay(700); showMessage(if (name != null) "Loading $name…" else "Loading songs…") }
+        val played = runCatching { core.playPlaylist(id, start.coerceAtLeast(0).toUInt(), shuffle) }
+        slow.cancel()
+        played.onSuccess { n ->
+            if (n == 0u) showMessage("Nothing to play yet") else { NeedleApp.instance.openPlayer.tryEmit(Unit); then() }
+        }.onFailure { showMessage(it.message ?: "Could not play this playlist") }
+    }
+}
+
+/** "Play next" or "Add to queue" for a whole Needle playlist by the core (a waiting one is read first). */
+fun queuePlaylist(id: String, next: Boolean) {
+    NeedleApp.instance.scope.launch(Dispatchers.IO) {
+        runCatching { core.queuePlaylist(id, next) }
+            .onSuccess { n -> showMessage(if (n == 0u) "Nothing to add yet" else if (next) "Plays next" else "Added to the queue") }
+            .onFailure { showMessage(it.message ?: "Could not add them") }
+    }
+}
+
 fun addToQueue(next: Boolean, ids: () -> List<String>) {
     NeedleApp.instance.scope.launch(Dispatchers.IO) {
         runCatching {
@@ -203,6 +231,13 @@ fun hasCoverAccess(context: android.content.Context): Boolean {
     }
 }
 
+/**
+ * The Play build on Android 13 and newer: no pictures or videos beside the songs (it has no
+ * picture and video permissions), so nothing promises them (a cover.jpg, a cover.mp4, an
+ * artist's picture in the music folder). Android 8 to 12 read them with the music.
+ */
+val folderPicturesHidden: Boolean get() = fyi.nnx.needle.BuildConfig.PLAY && android.os.Build.VERSION.SDK_INT >= 33
+
 /** What Android 13 and newer ask about for covers beside the songs: pictures and videos. */
 private val coverPermissions = arrayOf(android.Manifest.permission.READ_MEDIA_IMAGES, android.Manifest.permission.READ_MEDIA_VIDEO)
 
@@ -213,6 +248,8 @@ private val coverPermissions = arrayOf(android.Manifest.permission.READ_MEDIA_IM
 @Composable
 fun FolderCoversAccess(modifier: Modifier = Modifier) {
     if (android.os.Build.VERSION.SDK_INT < 33) return
+    // The Play build does not ask for pictures and videos (they are not in its manifest).
+    if (fyi.nnx.needle.BuildConfig.PLAY) return
     val context = androidx.compose.ui.platform.LocalContext.current
     var allowed by remember { mutableStateOf(hasCoverAccess(context)) }
     // Checked again when Needle comes back (from Android's Settings): the folders are read
@@ -391,11 +428,21 @@ fun litText(text: String, words: String?, color: Color): androidx.compose.ui.tex
     }
 }
 
+/**
+ * A service's text as shown: null when it is empty or only a dash or a dot ("-", "—", "•"),
+ * which a service sends for "not known". An unknown thing shows nothing.
+ */
+fun shownText(text: String?): String? = text?.trim()?.takeUnless { t -> t.isEmpty() || t.all { it in "-‐‑‒–—―−•·." } }
+
 /** "1 song", "8,214 songs". */
 fun count(n: Int, word: String) = if (n == 1) "1 $word" else "${number(n.toLong())} ${word}s"
 
-/** "12 songs, 48 minutes", as at the foot of an Apple Music album. */
+/**
+ * "12 songs, 48 minutes", as at the foot of an Apple Music album. "12 songs" alone when a
+ * song's length is not known (a source that gives none), never a false "0 minutes".
+ */
 fun songsAndLength(songs: List<Song>): String {
+    if (songs.any { it.duration <= 0 }) return count(songs.size, "song")
     val minutes = Math.round(songs.sumOf { it.duration } / 60).toInt()
     val length = if (minutes >= 60) "${minutes / 60} hr ${minutes % 60} min" else count(minutes, "minute")
     return "${count(songs.size, "song")}, $length"
@@ -406,7 +453,7 @@ fun songsAndLength(songs: List<Song>): String {
  * large, cropped first letter, different for every album (`seed`) and the same every time.
  */
 @Composable
-fun Cover(path: String?, modifier: Modifier = Modifier, shape: Shape = CoverShape, seed: String? = null) {
+fun Cover(path: String?, modifier: Modifier = Modifier, shape: Shape = CoverShape, seed: String? = null, alignment: Alignment = Alignment.Center) {
     Box(
         modifier
             .clip(shape)
@@ -418,6 +465,7 @@ fun Cover(path: String?, modifier: Modifier = Modifier, shape: Shape = CoverShap
                 model = coverRequest(fileUri(path)),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                alignment = alignment,
                 modifier = Modifier.fillMaxSize(),
             )
             !seed.isNullOrBlank() -> MadeUpCover(seed)
@@ -439,7 +487,11 @@ fun Cover(path: String?, modifier: Modifier = Modifier, shape: Shape = CoverShap
 @Composable
 fun PlaylistLine(playlist: fyi.nnx.needle.core.Playlist, style: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.bodyMedium) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (playlist.readOnly || (playlist.server && NeedleApp.instance.app.collectAsState().value.serverMark)) {
+        // Where it lives (a music server, Apple Music), with the source's own mark.
+        val source = playlist.source
+        if (source != null && (playlist.readOnly || NeedleApp.instance.app.collectAsState().value.serverMark)) {
+            SourceMark(source, 14.dp)
+        } else if (playlist.readOnly || (playlist.server && NeedleApp.instance.app.collectAsState().value.serverMark)) {
             Icon(
                 Icons.Rounded.Dns,
                 contentDescription = if (playlist.readOnly) "Read-only on the server" else "On your music server",
@@ -447,11 +499,21 @@ fun PlaylistLine(playlist: fyi.nnx.needle.core.Playlist, style: androidx.compose
                 modifier = Modifier.size(14.dp),
             )
         }
-        val songs = if (playlist.smart) "Smart playlist" else count(playlist.songs.toInt(), "song")
+        // A playlist of a source (YouTube Music, Apple Music) whose count the service did not
+        // give: no "0 songs", nothing.
+        val unknown = playlist.songs == 0u && playlist.source?.kind.let { it == "catalogue" || it == "built_in" }
+        // An account playlist listed but not read yet: the count its list gave, greyed.
+        val waiting = playlist.songsWaiting
+        val songs = when {
+            playlist.smart -> "Smart playlist"
+            waiting -> playlist.listedCount.takeIf { it > 0u }?.let { count(it.toInt(), "song") }
+            unknown -> null
+            else -> count(playlist.songs.toInt(), "song")
+        }
         Text(
-            if (playlist.readOnly) "Read-only · $songs" else songs,
+            listOfNotNull(if (playlist.readOnly) "Read-only" else null, songs).joinToString(" · "),
             style = style,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (waiting) 0.6f else 1f),
             maxLines = 1,
         )
     }
@@ -572,7 +634,11 @@ fun AlbumTile(album: Album, modifier: Modifier = Modifier, open: ((Route) -> Uni
     var menu by remember { mutableStateOf(false) }
     val haptics = rememberHaptics()
     val tile = rememberTileId()
-    if (menu) AlbumSheet(album, open) { menu = false }
+    if (menu) {
+        // A source's album (Search, Home, a source's artist) has the source's menu.
+        val fromSource = SourceItems.album(album.key)
+        if (fromSource != null) SourceAlbumSheet(fromSource, null, open) { menu = false } else AlbumSheet(album, open) { menu = false }
+    }
     Column(
         modifier
             .pressScale(interaction)
@@ -587,13 +653,17 @@ fun AlbumTile(album: Album, modifier: Modifier = Modifier, open: ((Route) -> Uni
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = if (small) 6.dp else 8.dp),
         )
-        Text(
-            album.artist,
-            style = if (small) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            // Where it is from, when all its songs come from one source.
+            (SourceItems.album(album.key)?.source ?: albumSource(album))?.let { SongMark(it, if (small) 12.dp else 14.dp) }
+            Text(
+                album.artist,
+                style = if (small) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -611,9 +681,10 @@ fun SongMenu(
     open: ((Route) -> Unit)?,
     shown: Boolean,
     remove: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
     onShown: (Boolean) -> Unit,
 ) {
-    IconButton(onClick = { onShown(true) }) {
+    IconButton(onClick = { onShown(true) }, modifier = modifier) {
         Icon(Icons.Rounded.MoreVert, contentDescription = "More", tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     if (shown) SongSheet(song, open, remove) { onShown(false) }
@@ -658,6 +729,8 @@ fun SongRow(
     open: ((Route) -> Unit)?,
     modifier: Modifier = Modifier,
     number: Boolean = false,
+    /** The digits of the list's longest track number, so every row's number column is as wide. */
+    numberDigits: Int = 2,
     divider: Boolean = true,
     remove: (() -> Unit)? = null,
     /** Shown at the end instead of the menu, such as a handle to drag the row by. */
@@ -684,8 +757,11 @@ fun SongRow(
     // Not the whole playback: a row would redraw at every tick of the playing position.
     val isPlaying = playing && NeedleApp.instance.isPlaying.collectAsState().value
     val colors = MaterialTheme.colorScheme
+    // A source's song not out yet: greyed, and a press starts nothing (it is left out of Play).
+    val notOut = song.isSourceRow() && SourceSongs.of(song.id)?.playable == false
     Column(
         modifier
+            .then(if (notOut) Modifier.alpha(0.42f) else Modifier)
             .fillMaxWidth()
             .then(
                 if (place == null) {
@@ -714,25 +790,39 @@ fun SongRow(
             ),
     ) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = rows.height).padding(start = if (place == null) Edge else 14.dp, end = 4.dp),
+            // In a panel the row's end is the panel's: the menu's dots line up under the "All 20 ›"
+            // above it. On the page, they sit at the page's margin.
+            Modifier.fillMaxWidth().heightIn(min = rows.height).padding(start = if (place == null) Edge else 14.dp, end = if (place == null) 4.dp else 0.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(rows.gap),
         ) {
             if (number) {
-                Box(Modifier.width(22.dp)) {
+                // As wide as the list's longest number (126 on a long album or playlist), the same
+                // on every row so the titles line up; never less than the old two digits' 22 dp.
+                val numberStyle = MaterialTheme.typography.bodyLarge
+                val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+                val density = androidx.compose.ui.platform.LocalDensity.current
+                val numberWidth = remember(numberDigits, numberStyle, density) {
+                    with(density) { measurer.measure("0".repeat(numberDigits.coerceAtLeast(2)), numberStyle).size.width.toDp() }
+                }.coerceAtLeast(22.dp)
+                Box(Modifier.width(numberWidth)) {
                     if (playing) {
                         PlayingBars(isPlaying)
                     } else {
                         Text(
-                            if (song.trackNumber > 0) song.trackNumber.toString() else "–",
-                            style = MaterialTheme.typography.bodyLarge,
+                            // No track number (a source's list): its place in the list, never a dash.
+                            if (song.trackNumber > 0) song.trackNumber.toString() else place?.let { (it.index + 1).toString() }.orEmpty(),
+                            style = numberStyle,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }
             } else {
-                Box(Modifier.size(rows.cover), contentAlignment = Alignment.Center) {
-                    Cover(song.artwork, Modifier.fillMaxSize(), SmallCoverShape, seed = song.album + song.artist)
+                // A music video in a playlist: its wide picture (16:9), as a video shows elsewhere.
+                Box(if (song.isVideo) Modifier.height(rows.cover).aspectRatio(16f / 9f) else Modifier.size(rows.cover), contentAlignment = Alignment.Center) {
+                    Cover(song.shownCover, Modifier.fillMaxSize(), SmallCoverShape, seed = song.album + song.artist)
                     if (playing) {
                         Box(Modifier.fillMaxSize().clip(SmallCoverShape).background(Color.Black.copy(alpha = 0.45f)))
                         PlayingBars(isPlaying, color = Color.White)
@@ -749,17 +839,12 @@ fun SongRow(
                 )
                 if (!number) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        // A song on a music server (Navidrome, Subsonic), not on the phone, while
-                        // Settings › Appearance › Mark server songs is on. Only a server song's row
-                        // reads the setting.
-                        if (song.fromServer() && NeedleApp.instance.app.collectAsState().value.serverMark) {
-                            Icon(
-                                Icons.Rounded.Dns,
-                                contentDescription = "On your music server",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(14.dp),
-                            )
-                        }
+                        // Where the song is from (a music server, Apple Music, a plugin), while
+                        // Settings › Appearance › Mark where songs are from is on. A file on the
+                        // phone has none. Only a row with a source reads the setting.
+                        val from = song.source ?: if (song.fromServer()) ServerSource else null
+                        if (from != null) SongMark(from)
+                        if (song.signsVideo()) VideoSign()
                         Text(
                             if (detail == null) song.artist else "${song.artist} · $detail",
                             style = MaterialTheme.typography.bodyMedium,
@@ -786,19 +871,32 @@ fun SongRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                // An unknown length shows no time (never "0:00").
                 androidx.compose.foundation.text.BasicText(
-                    time(song.duration),
+                    if (song.duration > 0) time(song.duration) else "",
                     Modifier.width(56.dp).wrapContentWidth(Alignment.End),
                     style = small,
                     color = { quiet },
                     maxLines = 1,
                 )
             }
-            when {
-                // The row is the one stop that chooses; the box only shows it.
-                choosing -> androidx.compose.material3.Checkbox(chosen, onCheckedChange = null, modifier = Modifier.padding(12.dp))
-                trailing != null -> trailing()
-                else -> SongMenu(song, open, menu, remove) { menu = it }
+            // The buttons at the row's end, as one compact group with no row gap between them:
+            // a source's song not in the library yet has a "+" that adds it (as on the computer),
+            // so the songs that are not the listener's are plain to see in any list; then the menu.
+            // Drawn 40 and 32 dp wide; each still takes a whole finger (48 dp) to touch.
+            val adds = if (!choosing && song.isSourceRow() && !notOut) SourceSongs.of(song.id) else null
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (adds != null) {
+                    IconButton(onClick = { addSourceSongs(listOf(adds)) }, modifier = Modifier.size(40.dp)) {
+                        Icon(androidx.compose.material.icons.Icons.Rounded.Add, contentDescription = "Add to library", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                when {
+                    // The row is the one stop that chooses; the box only shows it.
+                    choosing -> androidx.compose.material3.Checkbox(chosen, onCheckedChange = null, modifier = Modifier.padding(12.dp))
+                    trailing != null -> trailing()
+                    else -> SongMenu(song, open, menu, remove, Modifier.size(width = 32.dp, height = 40.dp)) { menu = it }
+                }
             }
         }
         if (divider && place == null) {

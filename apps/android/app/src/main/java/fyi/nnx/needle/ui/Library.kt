@@ -140,7 +140,7 @@ fun LibraryScreen(open: (Route) -> Unit) {
     }
     val sizes by sizesLoad
     // With the side bar, Settings is at its foot instead.
-    Page("Library", subtitle = sizes?.joinToString(" · "), actions = {
+    Page("Library", subtitle = sizes?.joinToString(" · "), pinned = true, actions = {
         if (!hasSideBar()) IconButton(onClick = { open(Route.Settings) }) { Icon(Icons.Rounded.Settings, contentDescription = "Settings") }
     }) { padding, scroll ->
         // Pulled down, it reads the music folders again; Needle's own glass sign (PullGlass)
@@ -155,7 +155,8 @@ fun LibraryScreen(open: (Route) -> Unit) {
         ) {
             Column(Modifier.fillMaxSize()) {
                 FilterBar(filter) { filter = it }
-                AnimatedContent(filter, transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(120)) }, label = "filter") { f ->
+                // Under the pinned bar of words: the lists fade out under it.
+                AnimatedContent(filter, Modifier.pinnedFade(), transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(120)) }, label = "filter") { f ->
                     when (f) {
                         Filter.All -> Overview(open, scroll) { sort = Sort.Recent; filter = Filter.Albums }
                         Filter.Albums -> Albums(sort, { sort = it }, open, scroll)
@@ -798,15 +799,18 @@ internal fun ArtistTile(artist: fyi.nnx.needle.core.Artist, modifier: Modifier, 
         modifier.pressScale(interaction).clickable(interactionSource = interaction, indication = null) { open(Route.Artist(artist.name)) },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Cover(photo ?: artist.artwork, Modifier.fillMaxWidth().aspectRatio(1f), artistShape(), seed = artist.name)
-        Text(
-            litText(artist.name.ifBlank { "Unknown artist" }, lit, MaterialTheme.colorScheme.primary),
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 8.dp),
-        )
+        Cover(photo ?: artist.artwork, Modifier.fillMaxWidth().aspectRatio(1f), artistShape(), seed = artist.name, alignment = ArtistFace)
+        Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            // Where they are from, when all their songs come from one source.
+            artistSource(artist.name, artist.songs.toInt())?.let { SongMark(it) }
+            Text(
+                litText(artist.name.ifBlank { "Unknown artist" }, lit, MaterialTheme.colorScheme.primary),
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

@@ -600,8 +600,17 @@ impl AppView {
                 |this, on, _| this.settings.music_colors = on,
                 cx,
             )))
-            .when(!s.music_colors && self.accent_choice_applies(cx), |el| {
-                el.child(self.accent_settings(cx))
+            // The Color row stays where it cannot act, greyed, with the reason (2.1.0 item 10):
+            // hidden, nobody knows it is there.
+            .child({
+                let why_off = if !self.accent_choice_applies(cx) {
+                    Some("Set by your theme.")
+                } else if s.music_colors {
+                    Some("Off while Colors from the music is on: the covers give the colors.")
+                } else {
+                    None
+                };
+                self.accent_settings(why_off, cx)
             })
             .child(setting_row(
                 "Film grain",
@@ -698,7 +707,7 @@ impl AppView {
             .child(self.switch_row(
                 "immersive-cover",
                 "Immersive cover",
-                "In the big player, the cover fills the left side and fades into its colors.",
+                "In the big player, the cover fills the top and melts into its colors.",
                 s.immersive_cover,
                 |this, on, _| this.settings.immersive_cover = on,
                 cx,
@@ -711,6 +720,17 @@ impl AppView {
                 |this, on, _| this.settings.animated_covers = on,
                 cx,
             ))
+            // Only where music videos play (Windows).
+            .when(super::video_ui::offered(), |el| {
+                el.child(self.switch_row(
+                    "video-glow",
+                    "Video glow",
+                    "The playing video, blurred, behind the player.",
+                    self.video.glow_on,
+                    |this, on, _| this.set_video_glow(on),
+                    cx,
+                ))
+            })
             .child({
                 let weak = cx.entity().downgrade();
                 let at = needle_core::model::SEEK_STYLES
@@ -737,6 +757,21 @@ impl AppView {
                     cx,
                 )
             })
+            // The big player's Play button, in one of six styles (the phone's).
+            .child(setting_row(
+                "Buttons",
+                "Play, pause, and skip in the big player.",
+                self.play_style_row(cx),
+                cx,
+            ))
+            .child(self.switch_row(
+                "song-format",
+                "Song format",
+                "The format between the times under the big player's seek bar.",
+                self.big_opts.format_chip,
+                |this, on, _| this.set_format_chip(on),
+                cx,
+            ))
             .child(self.switch_row(
                 "player-lyrics",
                 "Lyrics under the player",
@@ -747,8 +782,8 @@ impl AppView {
             ))
             .child(self.switch_row(
                 "server-mark",
-                "Mark server songs",
-                "A small server icon beside the artist of a song from your music server.",
+                "Mark where songs are from",
+                "A small mark beside a song from a music server, Apple Music, or a plugin.",
                 s.server_mark,
                 |this, on, _| this.settings.server_mark = on,
                 cx,
@@ -932,7 +967,8 @@ impl AppView {
                                     .text_color(p.ink)
                                     .truncate()
                                     .child(if titles {
-                                        "Good evening"
+                                        // The greeting Home shows now, in each font.
+                                        super::home::greeting_now()
                                     } else {
                                         "Harbor Lights · Mara Quinn · 3:48"
                                     }),

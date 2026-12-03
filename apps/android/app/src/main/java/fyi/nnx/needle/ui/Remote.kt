@@ -50,6 +50,10 @@ fun PcState.asPlayback() = Playback(
     queueVersion = ((current?.id ?: "") + upNext.joinToString { it.id }).hashCode().toULong(),
     loading = false,
     error = null,
+    // The computer's lyrics' clock (DESIGN part 20).
+    lyricsShift = lyricsShift,
+    lyricsTimed = lyricsTimed,
+    soundLoading = soundLoading,
 )
 
 /** Whether the phone is showing (and working) the computer's player just now. */
@@ -120,10 +124,15 @@ object Controls {
         }
     } else core.setRepeat(mode)
 
-    /** Plays the song `index` places into what is up next. */
+    /**
+     * Plays the song `index` places into what is up next. The core checks the song's id as well
+     * as the place (`jumpTo`): a tap just after Previous, before the list is read again, never
+     * plays the row above or below; a song gone from the list says "That song is no longer up
+     * next." (the player's error, shown once).
+     */
     fun jump(index: Int, song: Song) = if (song.onComputer()) {
         pc { core.pcJump(index.toUInt(), song.id.removePrefix(PcPrefix)) }
-    } else core.jump(index.toUInt())
+    } else core.jumpTo(song.id, index.toUInt())
 
     /**
      * The first few songs up next, for Android's media session: the whole queue (a whole library

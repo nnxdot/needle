@@ -34,6 +34,10 @@ pub fn bind_keys(cx: &mut App) {
 /// system.
 pub struct Timing {
     pub track: Track,
+    /// Whose lyrics these are (the lyrics answer's `belongs_to`): the playing item's id, or for
+    /// a video showing its song's lyrics, the song's. The listener's own lyrics are kept in the
+    /// library under it, with no file needed, for every kind of song.
+    pub saves_to: String,
     pub editor: LyricTiming,
     /// Asking for the words first, when the song has none.
     pub writing: Option<Entity<InputState>>,
@@ -61,13 +65,16 @@ impl AppView {
         };
         let track = item.track;
         self.big = false;
-        if track.cue.is_some() {
-            self.notify("This song is part of a CUE sheet, so it has no file of its own to put lyrics beside.");
-            return;
-        }
         let lyrics = match &self.lyrics {
             Some((id, lyrics)) if *id == track.id => lyrics.clone(),
             _ => None,
+        };
+        // The lyrics shown are the song's (a video showing its song's): the edit is the song's.
+        let owner = self.lyrics_owner.clone();
+        let saves_to = if !owner.is_empty() {
+            owner
+        } else {
+            track.id.clone()
         };
         let editor = match &lyrics {
             Some(l) => LyricTiming::from_lyrics(l),
@@ -83,6 +90,7 @@ impl AppView {
         let focus = self.timing_focus.clone();
         self.timing = Some(Timing {
             track,
+            saves_to,
             editor,
             writing,
         });
@@ -105,6 +113,21 @@ impl AppView {
             self.notify("Write the words first, one line per sung line.");
             return;
         }
+        // The words are kept at once (the song's own lyrics), timed or not.
+        match media::save_lyrics_text(&self.library, &timing.saves_to, &text) {
+            Ok(()) => {
+                let shown = media::own_lyrics(&self.library, &timing.saves_to);
+                self.lyrics = Some((timing.track.id.clone(), shown));
+                self.lyric_line = None;
+            }
+            Err(e) => {
+                self.fail(format!("Could not save the lyrics: {e:#}"));
+                return;
+            }
+        }
+        let Some(timing) = &mut self.timing else {
+            return;
+        };
         timing.editor = editor;
         timing.editor.changed = true;
         timing.writing = None;
@@ -115,12 +138,19 @@ impl AppView {
     fn timing_position(&self) -> Option<f64> {
         let timing = self.timing.as_ref()?;
         let current = self.playback.current.as_ref()?;
-        (current.track.id == timing.track.id).then_some(self.playback.position)
+        // The lyrics' clock (DESIGN part 20): a video's place moved to its song's; nothing
+        // while that shift is not known.
+        (current.track.id == timing.track.id && self.playback.lyrics_timed)
+            .then_some(self.heard_place() + self.playback.lyrics_shift)
     }
 
     fn timing_tap(&mut self, cx: &mut Context<Self>) {
         let Some(position) = self.timing_position() else {
-            self.notify("Play the song to tap along with it.");
+            self.notify(if self.playback.lyrics_timed {
+                "Play the song to tap along with it."
+            } else {
+                "The video is not lined up with its song yet. Try again in a moment."
+            });
             cx.notify();
             return;
         };
@@ -145,8 +175,8 @@ impl AppView {
             cx.notify();
             return;
         };
-        match media::save_lrc(&timing.track, &lines) {
-            Ok(path) => {
+        match media::save_lyrics_timed(&self.library, &timing.saves_to, &lines) {
+            Ok(()) => {
                 timing.changed = false;
                 let plain = lines
                     .iter()
@@ -160,17 +190,13 @@ impl AppView {
                         lines,
                         plain,
                         instrumental: false,
-                        source: LyricsSource::Sidecar,
+                        source: LyricsSource::Own,
                         provider: String::new(),
                     }),
                 ));
                 self.lyric_line = None;
                 self.follow_lyrics();
-                let name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                self.notify(format!("Saved as {name}, beside the song."));
+                self.notify("Lyrics saved.");
             }
             Err(e) => self.fail(format!("Could not save the lyrics: {e:#}")),
         }
@@ -192,6 +218,11 @@ impl AppView {
                 .into_any_element();
         };
         let playing_this = self.timing_position().is_some();
+        // The song playing now cannot be timed here (no exact time from its player): the page
+        // waits, keeping the work, and never closes by itself.
+        let waiting = self
+            .resting(super::resting::Tool::TimingEditor)
+            .then(|| super::resting::waiting_line(&self.playing_from()));
         let header = div()
             .flex()
             .items_end()
@@ -210,7 +241,8 @@ impl AppView {
                             cx,
                         )
                         .truncate(),
-                    ),
+                    )
+                    .children(waiting.map(|line| faint(line, cx))),
             )
             .when(timing.writing.is_none(), |el| {
                 el.child(segmented(
@@ -393,7 +425,7 @@ impl AppView {
                         if let Some(time) = time
                             && this.timing_position().is_some()
                         {
-                            this.player.send(Command::Seek((time - 2.).max(0.)));
+                            this.player.send(Command::SeekLyrics((time - 2.).max(0.)));
                         }
                         cx.notify();
                     }))
@@ -471,7 +503,7 @@ impl AppView {
                             if let Some(time) = t.selected.and_then(|i| t.lines[i].time)
                                 && this.timing_position().is_some()
                             {
-                                this.player.send(Command::Seek((time - 2.).max(0.)));
+                                this.player.send(Command::SeekLyrics((time - 2.).max(0.)));
                             }
                         }
                         window.focus(&this.timing_focus);

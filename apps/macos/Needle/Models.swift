@@ -57,6 +57,8 @@ struct Track: Codable, Identifiable, Hashable {
     var lastPlayed: Int?
     var missing: Bool
     var cue: Cue?
+    /// A catalogue source's own ids for the song (its artist, album, video, page), when it is one.
+    var catalogue: CatalogueIDs? = nil
 
     struct Cue: Codable, Hashable {
         var audio: String
@@ -115,9 +117,14 @@ struct AlbumSummary: Codable, Identifiable, Hashable {
     var formats: String
     var addedAt: Int
     var playCount: Int
+    /// A music source's album or playlist shown as this tile (Search, Home, a source's pages).
+    var source: SourceRef? = nil
     var id: String { key }
     var title: String { album.isEmpty ? "Unknown album" : album }
-    var route: Route { .album(album: album, artist: artist, query: query) }
+    var route: Route {
+        if let source { return source.playlist ? .sourcePlaylist(source, title: album) : .sourceAlbum(source, title: album, artist: artist) }
+        return .album(album: album, artist: artist, query: query)
+    }
 }
 
 struct ArtistSummary: Codable, Identifiable, Hashable {
@@ -127,7 +134,9 @@ struct ArtistSummary: Codable, Identifiable, Hashable {
     var artwork: String?
     /// The letter the artist files under in the A–Z bar ("A"–"Z", "#", or another script's).
     var letter: String
-    var id: String { name }
+    /// A music source's artist shown as this tile (Search, Home, a source's pages).
+    var source: SourceRef? = nil
+    var id: String { source.map { "source:" + $0.key } ?? name }
     var title: String { name.isEmpty ? "Unknown artist" : name }
 }
 
@@ -155,8 +164,21 @@ struct PlaylistModel: Codable, Identifiable, Hashable {
 
     var smart: Bool { query != nil }
     /// On a music server that lets this person only read it (another person's playlist, a
-    /// smart one there): its name and songs cannot change here, and it cannot be deleted.
-    var readOnly: Bool { server?.readOnly == true }
+    /// smart one there), or an account's playlist whose rights allow nothing: its name and songs
+    /// cannot change here, and it cannot be deleted.
+    var readOnly: Bool {
+        server?.readOnly == true || server?.rights.map { !($0.rename || $0.reorder || $0.remove || $0.delete || $0.add) } == true
+    }
+    /// Its name, order and songs stay as the service has them: read-only, or it takes only new
+    /// songs (an Apple Music playlist).
+    var fixed: Bool { readOnly || server?.appendOnly == true }
+    /// What an account's playlist allows (its `rights`; "Liked music": add and remove only).
+    /// A playlist with no rights given: what `fixed` and `readOnly` say.
+    var mayAdd: Bool { !smart && !readOnly && server?.rights?.add != false }
+    var mayRemove: Bool { !readOnly && server?.appendOnly != true && server?.rights?.remove != false }
+    var mayReorder: Bool { !fixed && server?.rights?.reorder != false }
+    var mayRename: Bool { !fixed && server?.rights?.rename != false }
+    var mayDelete: Bool { !fixed && server?.rights?.delete != false }
 
     static func new() -> PlaylistModel {
         PlaylistModel(id: "", name: "", query: nil, trackIds: [], updatedAt: 0, description: "", cover: nil, rules: nil)
@@ -172,6 +194,18 @@ struct ServerLink: Codable, Hashable {
     var comment: String
     /// The server lets this person only read it.
     var readOnly: Bool? = nil
+    /// The service lets Needle only add songs to it (an Apple Music playlist).
+    var appendOnly: Bool? = nil
+    /// An account's playlist on a plugin source: what the service lets Needle do with it.
+    var rights: Rights? = nil
+
+    struct Rights: Codable, Hashable {
+        var rename: Bool
+        var reorder: Bool
+        var remove: Bool
+        var delete: Bool
+        var add: Bool
+    }
 }
 
 struct RuleSet: Codable, Hashable {
@@ -259,6 +293,10 @@ struct NeedleSettings: Decodable, Equatable {
     var displayFont = "system"
     var textFont = "system"
     var playerButtons = PlayerButtons.core
+    /// The big player's pill of tools, in order (`player_tools`, 2.1.0; More always after it).
+    var playerTools = PlayerButtons.defaultTools
+    /// The heart beside the song's name in the big player.
+    var playerHeart = true
     var artistOrder = "name"
     var albumArtistsOnly = false
     /// The Artists page leaves out artists whose every song is on a Various Artists album.

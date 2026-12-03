@@ -55,6 +55,14 @@ pub struct LibraryChoices {
     /// Songs tagged as a compilation, with no album artist, are one album by Various Artists.
     #[uniffi(default = true)]
     pub compilations_various: bool,
+    /// The tools in the pill under the player, in order (see [`Needle::player_tools`]): known
+    /// ones only, each once, at most 4. "More" is not in it: put it last, always. Read from
+    /// `library_choices` before changing it, so a list never set keeps Needle's own.
+    #[uniffi(default = [])]
+    pub player_tools: Vec<String>,
+    /// The heart beside the song's title in the player shows.
+    #[uniffi(default = true)]
+    pub player_heart: bool,
 }
 
 /// One genre on the genre map: as big as `songs`, at (`x` bright, `y` lively), each 0 to 1.
@@ -240,6 +248,47 @@ static SWEEP: OnceLock<PictureSweep> = OnceLock::new();
 
 #[uniffi::export]
 impl Needle {
+    /// Facts for test builds, as plain text (wait-free): the last 40 plugin calls (what, why:
+    /// listener / ahead / pair, the wait in the plugin's line, the run, the requests with their
+    /// time in the network and their size, heavy work, how it ended) and the steps of the last
+    /// Song | Video switch in ms from the press. No links, ids or keys.
+    pub fn plugin_call_facts(&self) -> String {
+        needle_core::plugin_calls::facts_text()
+    }
+
+    /// The listener's choice for a joined artist name ("Simon & Garfunkel", "A, B & C"): "one"
+    /// (one artist), "separate" (separate artists), or "" (no choice: Needle decides).
+    pub fn artist_credit_choice(&self, name: String) -> String {
+        self.library
+            .artist_credit_choice(&name)
+            .map_or("", |c| c.name())
+            .into()
+    }
+
+    /// Set the listener's choice for a joined artist name: "one", "separate", or "" to take it
+    /// back (Needle decides again). It wins over everything else, survives a library refresh
+    /// and is in the backup. Read the artist list again after it.
+    pub fn set_artist_credit_choice(&self, name: String, choice: String) -> Result<()> {
+        let choice = match choice.as_str() {
+            "" => None,
+            other => Some(
+                needle_core::artists::CreditChoice::from_name(other)
+                    .ok_or_else(|| NeedleError::Failed(format!("not a choice: {other}")))?,
+            ),
+        };
+        Ok(self.library.set_artist_credit_choice(&name, choice)?)
+    }
+
+    /// The artists an artist text names, one by one, as the artist list splits it ("LE
+    /// SSERAFIM, ILLIT, KATSEYE" → three; "Simon & Garfunkel" → one): for a song in a JSON list
+    /// with no `artists` of its own.
+    pub fn artist_names(&self, artist: String) -> Vec<String> {
+        needle_core::artists::names_of(&needle_core::model::Track {
+            artist,
+            ..Default::default()
+        })
+    }
+
     pub fn library_choices(&self) -> Result<LibraryChoices> {
         let s = self.library.settings()?;
         Ok(LibraryChoices {
@@ -262,6 +311,8 @@ impl Needle {
             seek_style: s.seek_style.clone(),
             album_grouping: s.album_grouping.clone(),
             compilations_various: s.compilations_various,
+            player_tools: s.player_tools().into_iter().map(String::from).collect(),
+            player_heart: s.player_heart,
         })
     }
 
@@ -293,6 +344,8 @@ impl Needle {
                 s.album_grouping = value.album_grouping.clone();
             }
             s.compilations_various = value.compilations_various;
+            s.player_tools = value.player_tools.clone();
+            s.player_heart = value.player_heart;
         })?;
         if s.album_grouping != before.album_grouping
             || s.compilations_various != before.compilations_various
@@ -431,6 +484,33 @@ impl Needle {
             .iter()
             .map(|b| b.to_string())
             .collect()
+    }
+
+    /// Every tool the pill under the player can show, in Needle's own order: "lyrics",
+    /// "queue", "speakers", "sleep", "speed", "sound", "loop", "video", "timing". At most
+    /// [`Needle::player_tools_max`] are in the pill, then More; the rest are in More.
+    pub fn player_tools(&self) -> Vec<String> {
+        needle_core::model::PLAYER_TOOLS
+            .iter()
+            .map(|t| t.to_string())
+            .collect()
+    }
+
+    /// The most tools the pill holds, More not counted.
+    pub fn player_tools_max(&self) -> u32 {
+        needle_core::model::MAX_PLAYER_TOOLS as u32
+    }
+
+    /// The pill's tools as chosen, cleaned as `library_choices` gives them (for the Mac, which
+    /// reads the raw `player_tools` and `player_heart` in `settings_json`).
+    pub fn chosen_player_tools(&self) -> Result<Vec<String>> {
+        Ok(self
+            .library
+            .settings()?
+            .player_tools()
+            .into_iter()
+            .map(String::from)
+            .collect())
     }
 
     /// Artists in the order chosen: guests after "feat." and both halves of "A & B" (when
@@ -686,6 +766,47 @@ impl Needle {
         Ok(self.library.waveform_now(&track)?.heights(count as usize))
     }
 
+    /// A song's shape for the seek bar as far as it is known now, with how much is known
+    /// (`state`): "known" (all of it), "partial" (a stream that downloads: `heights` up to
+    /// `known_until` of the bar, 0 to 1, fill in; ask again every few seconds), "waiting"
+    /// (nothing yet: show the chosen style's waiting form, never another style), "none" (an
+    /// outside player plays it, as Apple Music does: there is no sound to measure; show the
+    /// style's quiet form). `id` is a library song or the playing / queued item. Off the main
+    /// thread (the first time takes about a second).
+    pub fn waveform_shape(&self, id: String, count: u32) -> Result<WaveformShape> {
+        let track = match self.library.track(&id)? {
+            Some(row) => row,
+            None => {
+                let state = self.player.state();
+                match state
+                    .current
+                    .iter()
+                    .chain(state.queue.iter())
+                    .find(|i| i.track.id == id)
+                {
+                    Some(item) => item.track.clone(),
+                    None => {
+                        return Ok(WaveformShape {
+                            heights: vec![],
+                            state: "waiting".into(),
+                            known_until: 0.,
+                        });
+                    }
+                }
+            }
+        };
+        let shape = self.library.waveform_as_known(&track)?;
+        Ok(WaveformShape {
+            heights: shape.waveform.heights(count as usize),
+            state: shape
+                .known
+                .unwrap_or(needle_core::waveform::ShapeKnown::NotYet)
+                .name()
+                .into(),
+            known_until: shape.until,
+        })
+    }
+
     /// The visualizer: the spectrum of what plays now, in `bands` bands, 0 to 1. Call it about
     /// 30 times a second while the visualizer shows; it costs nothing otherwise.
     pub fn spectrum(&self, bands: u32) -> Vec<f32> {
@@ -696,6 +817,16 @@ impl Needle {
     pub fn sound_level(&self) -> f32 {
         needle_core::scope::level()
     }
+}
+
+/// A song's shape for the seek bar, as far as it is known (see `waveform_shape`).
+#[derive(Clone, uniffi::Record)]
+pub struct WaveformShape {
+    pub heights: Vec<f32>,
+    /// "known", "partial", "waiting" or "none".
+    pub state: String,
+    /// How much of the bar `heights` covers, 0 to 1 (the rest is not known yet).
+    pub known_until: f64,
 }
 
 /// The sleep timer while it runs.

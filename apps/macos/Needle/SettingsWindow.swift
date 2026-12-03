@@ -55,6 +55,9 @@ struct SettingsWindow: View {
                 }
             }
             .formStyle(.grouped)
+            // Rows that show under a choice (Smart mixes under Crossfade, Keep album dynamics
+            // under ReplayGain) grow in and out, never in one frame (issue 7 of 2.1.0).
+            .animation(store.motion ? .snappy(duration: 0.3) : nil, value: store.settings)
             .id(tab)
             .navigationTitle(tab)
         }
@@ -206,6 +209,11 @@ struct PlaybackSettingsView: View {
 
     var body: some View {
         let s = store.settings
+        // Music videos: smaller pictures. The page's first row (the owner's choice), a plain row
+        // with no heading, a group's space under it (a Section of its own).
+        Section {
+            LowDataRow()
+        }
         Section {
             OpenRow(title: "Output device", detail: "Where the music plays.", icon: "hifispeaker",
                     value: s.outputDevice == nil ? "System default" : s.outputDevice!.hasPrefix("speaker") ? "A network speaker" : s.outputDevice!) {

@@ -45,6 +45,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -349,13 +351,21 @@ fun SpeedPitchSheet(onDismiss: () -> Unit) {
             )
             SheetSwitch("Keep the pitch", "Faster without the chipmunk voice", v?.keepPitch ?: true) { on -> apply { it.copy(keepPitch = on) } }
             SheetSwitch("Only for this song", null, v?.onlyThisSong ?: false) { on -> apply { it.copy(onlyThisSong = on) } }
-            if (speed != 1f || pitch != 0f) {
-                TextButton(onClick = {
+            // Its place is always kept, and it only fades: the sheet never changes height while
+            // the speed is dragged across 1.0x.
+            val changed = speed != 1f || pitch != 0f
+            val shown by androidx.compose.animation.core.animateFloatAsState(if (changed) 1f else 0f, label = "back to normal")
+            TextButton(
+                onClick = {
                     speed = 1f
                     pitch = 0f
                     apply { it.copy(speed = 1f, semitones = 0f) }
-                }) { Text("Back to normal") }
-            }
+                },
+                enabled = changed,
+                modifier = Modifier
+                    .then(Modifier.graphicsLayer { alpha = shown })
+                    .then(if (changed) Modifier else Modifier.clearAndSetSemantics {}),
+            ) { Text("Back to normal") }
         }
     }
 }

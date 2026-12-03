@@ -33,7 +33,9 @@ struct LyricsView: View {
         let colors = store.colors
         let ink: Color = light ? .white : colors.ink
         Group {
-            if store.current == nil {
+            // Anything that plays (a source's song or video too, which is not a library row): the
+            // core looks its lyrics up as for a library song.
+            if store.playback?.hasSong != true {
                 note("Play something to see its lyrics.")
             } else if store.lyricsLooking && store.lyrics == nil {
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -61,7 +63,7 @@ struct LyricsView: View {
         .sheet(item: $card) { LyricCardSheet(line: $0.text) }
         .onChange(of: translate) { _, _ in askTranslation() }
         .onChange(of: store.lyrics?.lines.count) { _, _ in askTranslation() }
-        .onChange(of: store.current?.id) { _, _ in askTranslation() }
+        .onChange(of: store.playback?.current) { _, _ in askTranslation() }
         .onAppear { askTranslation() }
         .translationTask(translation) { session in
             let lines = store.lyrics?.lines ?? []
@@ -102,8 +104,8 @@ struct LyricsView: View {
                         store.run { try $0.addNetease(song: id) }
                         store.notify("NetEase lyrics is on. Looking for lyrics there…")
                         Task {
-                            try? await Task.sleep(for: .milliseconds(1500))
-                            store.reloadPlugins()
+                            // Once the core has the plugin on (no fixed wait).
+                            await store.reloadPluginsUntilChanged()
                             store.reloadLyrics()
                         }
                     }
@@ -111,6 +113,7 @@ struct LyricsView: View {
                 // The timing page is in the main window: not offered in the mini player.
                 if kind != .mini {
                     Button("Write and time them") { store.big = false; store.navigate(.timing) }
+                        .rests(VideoShow.shared.playingVideo)
                 }
             }
             .controlSize(.small)
@@ -142,6 +145,10 @@ struct LyricsView: View {
                                         .equatable()
                                 }
                             }
+                            // Room for the sung line's growth (2%, after the layout): a line as
+                            // wide as the lyrics grew past their sides, to the pane's edge. Each
+                            // line keeps it, so the lines and the lit one share one inset.
+                            .padding(.horizontal, 7)
                             .scaleEffect(state == .sung && store.motion ? 1.02 : 1, anchor: center ? .center : .leading)
                             .animation(store.motion ? .smooth(duration: 0.3) : nil, value: state)
                             // The line in your language, under it (Translate on).
@@ -154,7 +161,8 @@ struct LyricsView: View {
                         }
                         .id(index)
                         .hoverHighlight(outset: 8)
-                        .onTapGesture { store.seek(l.time) }
+                        // To the line's time on the lyrics' clock (on a video: its place in the video).
+                        .onTapGesture { store.seekLyrics(l.time) }
                         .contextMenu {
                             if !l.text.trimmingCharacters(in: .whitespaces).isEmpty {
                                 Button("Share as Card…", systemImage: "square.and.arrow.up") { card = CardLine(text: l.text) }
@@ -204,6 +212,7 @@ struct LyricsView: View {
                 Button(translate ? "Hide translation" : "Translate") { translate.toggle() }
                     .buttonStyle(.link).font(.needle(.caption))
                 Button("Time these lyrics") { store.big = false; store.navigate(.timing) }
+                    .rests(VideoShow.shared.playingVideo)
                     .buttonStyle(.link).font(.needle(.caption))
             }
             .padding(.top, 20)
@@ -250,7 +259,8 @@ struct SungLine: View {
     let center: Bool
 
     var body: some View {
-        let position = store.playhead.position + 0.15
+        // The lyrics' clock (DESIGN part 20): the place moved by the newest shift.
+        let position = store.playhead.lyricsClock + 0.15
         var text = AttributedString()
         for (i, w) in line.words.enumerated() {
             let end = i + 1 < line.words.count ? line.words[i + 1].time : (next ?? w.time + 0.6)
@@ -290,7 +300,11 @@ struct TimingPage: View {
         let colors = store.colors
         VStack(alignment: .leading, spacing: 14) {
             header
-            if store.current == nil && timer == nil {
+            if VideoShow.shared.playingVideo && timer == nil {
+                // A video shows its song's lyrics on the song's times (DESIGN part 20): they are
+                // timed on the song.
+                Text("A video shows its song's lyrics. Time them while the song plays.").foregroundStyle(.secondary)
+            } else if store.current == nil && timer == nil {
                 Text("Play a song first, then time its lyrics.").foregroundStyle(.secondary)
             } else if store.current?.cue != nil && timer == nil {
                 Text("This song is part of a CUE sheet, so it has no file of its own to put lyrics beside.").foregroundStyle(.secondary)
@@ -504,12 +518,21 @@ struct TimingPage: View {
         guard let timer, let id = song else { return }
         let result = timer.finished()
         guard !result.isEmpty else { store.fail("Tap at least one line before saving."); return }
+        // Every song can be timed: a song with a file of its own gets the .lrc beside it; any
+        // other (a server's, a source's, Apple Music's, a CUE sheet's) keeps them in Needle,
+        // for the song the lyrics belong to.
+        let streamed = store.current?.id == id && store.current?.streamed == true
+        let owner = store.lyricsFor == id ? (store.lyrics?.belongsTo).flatMap { $0.isEmpty ? nil : $0 } ?? id : id
         Task {
-            if let name = await store.ask({ try $0.saveLyricsFile(id: id, lines: result) }) {
+            if !streamed, let name = await store.load({ try $0.saveLyricsFile(id: id, lines: result) }) {
                 store.notify("Saved as \(name), beside the song.")
-                dirty = false
-                store.reloadLyrics()
+            } else if await store.ask({ try $0.saveTimedLyrics(id: owner, lines: result) }) != nil {
+                store.notify("Saved in Needle, for this song.")
+            } else {
+                return
             }
+            dirty = false
+            store.reloadLyrics()
         }
     }
 }
@@ -527,7 +550,7 @@ struct LyricStrip: View {
 
     @MainActor static var shows: Bool {
         let store = Store.shared
-        guard store.settings.playerLyrics, store.current != nil, !store.big, !store.immersive else { return false }
+        guard store.settings.playerLyrics, store.playback?.hasSong == true, !store.big, !store.immersive else { return false }
         // The Lyrics panel open shows them all: the one line under the player would only repeat
         // it, and lay over it.
         if store.settings.showInspector && store.panel == .lyrics { return false }

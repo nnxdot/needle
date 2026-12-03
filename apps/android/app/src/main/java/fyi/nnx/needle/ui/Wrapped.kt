@@ -219,7 +219,7 @@ private fun TopSong(w: Wrapped) {
         Small("Your song of the year")
         Spacer(Modifier.height(24.dp))
         Cover(
-            song.artwork,
+            song.shownCover,
             Modifier.widthIn(max = 280.dp).fillMaxWidth(0.8f).aspectRatio(1f).graphicsLayer { rotationZ = if (reduce) 0f else spin },
             MaterialShapes.Cookie12Sided.toShape(),
         )
@@ -243,7 +243,7 @@ private fun TopFive(w: Wrapped) {
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Text("${i + 1}", color = Color.White, fontSize = 40.sp, fontWeight = FontWeight.Black, modifier = Modifier.width(40.dp))
-                Cover(song.artwork, Modifier.size(56.dp), RoundedCornerShape(12.dp))
+                Cover(song.shownCover, Modifier.size(56.dp), RoundedCornerShape(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(song.title, color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(song.artist, color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)

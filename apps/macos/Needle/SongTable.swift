@@ -31,15 +31,22 @@ struct SongTable: View {
     private var store: Store { .shared }
     let model: SongsModel
     let route: Route
+    /// Told the height of all its rows (and the header), so its glass card ends after the last
+    /// row and a list that fits does not scroll.
+    var contentHeight: (CGFloat) -> Void = { _ in }
     @State private var selection: Set<Int> = []
     @State private var sortOrder: [KeyPathComparator<SongRow>] = []
     @AppStorage("song-columns") private var savedColumns = Data()
     @State private var columns = TableColumnCustomization<SongRow>()
 
-    private var albumView: Bool { if case .album = route { true } else { false } }
+    private var albumView: Bool { route.isAlbumPage }
     /// A playlist of picked songs in its own order: songs can be moved about and taken out.
     private var arrangeable: Bool {
-        model.playlistID != nil && model.playlist?.readOnly != true && store.sort == nil && store.search.isEmpty
+        model.playlistID != nil && model.playlist?.mayReorder != false && store.sort == nil && store.search.isEmpty
+    }
+    /// Songs can be taken out (an account's "Liked music" too, which cannot be reordered).
+    private var removable: Bool {
+        model.playlistID != nil && model.playlist?.mayRemove != false && store.search.isEmpty
     }
     private var compact: Bool { store.compactRows }
 
@@ -59,7 +66,7 @@ struct SongTable: View {
 
     var body: some View {
         let rows = rows
-        Table(of: SongRow.self, selection: $selection, sortOrder: $sortOrder, columnCustomization: $columns) {
+        Table(of: SongRow.self, selection: $selection, sortOrder: $sortOrder, columnCustomization: shownColumns(rows)) {
             mainColumns
             moreColumns
         } rows: {
@@ -85,10 +92,15 @@ struct SongTable: View {
         } action: { _, folded in
             if store.headerFolded != folded { store.headerFolded = folded }
         }
+        .onScrollGeometryChange(for: CGFloat.self) { geometry in
+            geometry.contentSize.height + geometry.contentInsets.top + geometry.contentInsets.bottom
+        } action: { _, height in
+            contentHeight(height)
+        }
         .scrollContentBackground(.hidden)
         .environment(\.defaultMinListRowHeight, compact ? 26 : 44)
         .contextMenu(forSelectionType: Int.self) { ids in
-            SongMenu(tracks: tracks(ids), route: route, arrangeable: arrangeable, playlistID: model.playlistID)
+            SongMenu(tracks: tracks(ids), route: route, arrangeable: removable, playlistID: model.playlistID)
         } primaryAction: { ids in
             play(ids)
         }
@@ -101,7 +113,7 @@ struct SongTable: View {
             return .handled
         }
         .onDeleteCommand {
-            guard arrangeable, let playlist = model.playlistID else { return }
+            guard removable, let playlist = model.playlistID else { return }
             removeFromPlaylist(playlist, tracks(selection).map(\.id))
         }
         .onChange(of: selection) { _, ids in
@@ -129,6 +141,46 @@ struct SongTable: View {
         }
     }
 
+    /// The columns as chosen, with any column that has no value in any row left out (only for
+    /// showing: the choice kept stays the listener's own).
+    private func shownColumns(_ rows: [SongRow]) -> Binding<TableColumnCustomization<SongRow>> {
+        let empty = Self.emptyColumns(rows)
+        return Binding(get: {
+            var shown = columns
+            for id in empty { shown[visibility: id] = .hidden }
+            return shown
+        }, set: { new in
+            var kept = new
+            for id in empty { kept[visibility: id] = columns[visibility: id] }
+            columns = kept
+        })
+    }
+
+    /// The columns with no value in any row.
+    private static func emptyColumns(_ rows: [SongRow]) -> [String] {
+        guard !rows.isEmpty else { return [] }
+        let checks: [(String, (SongRow) -> Bool)] = [
+            ("artist", { !$0.artist.isEmpty }), ("album", { !$0.album.isEmpty }), ("album_artist", { !$0.albumArtist.isEmpty }),
+            ("genre", { !$0.genre.isEmpty }), ("year", { $0.year > 0 }), ("quality", { !$0.track.quality.isEmpty }),
+            ("bitrate", { $0.bitrate > 0 }), ("sample_rate", { $0.sampleRate > 0 }), ("bpm", { $0.bpm > 0 }),
+            ("plays", { $0.plays > 0 }), ("last_played", { $0.lastPlayed > 0 }), ("added", { $0.added > 0 }),
+            ("rating", { $0.rating > 0 }),
+        ]
+        return checks.filter { _, has in !rows.contains(where: has) }.map(\.0)
+    }
+
+
+    /// The title's and the album's ideal widths, from the longest texts of the first rows (the
+    /// cover and the gaps added to the title's).
+    private var widths: (title: CGFloat, album: CGFloat) {
+        let rows = model.tracks.prefix(300)
+        let font = NSFont.systemFont(ofSize: 13, weight: .medium)
+        func width(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: font]).width }
+        let title = rows.map { max(width($0.title), width($0.displayArtist) * 0.92) }.max() ?? 240
+        let album = rows.map { width($0.displayAlbum) }.max() ?? 160
+        let cover: CGFloat = albumView ? 0 : (compact ? 32 : 46)
+        return (min(560, max(240, title + cover + 24)), min(300, max(90, album + 20)))
+    }
     private var playing: String? { store.playingID }
 
     private var colors: Palette { store.colors }
@@ -144,7 +196,9 @@ struct SongTable: View {
             TitleCell(track: row.track, playing: row.track.id == playing, cover: !albumView, compact: compact,
                       showArtist: !albumView || (row.artist != row.albumArtist && !row.albumArtist.isEmpty))
         }
-        .width(min: 180, ideal: 320)
+        // The title gets its room first: its ideal from its longest text (and a minimum), the
+        // album only as wide as its longest name needs (at most 300).
+        .width(min: 200, ideal: widths.title)
         .customizationID("title")
         .disabledCustomizationBehavior(.visibility)
 
@@ -153,9 +207,11 @@ struct SongTable: View {
             .customizationID("artist")
             .defaultVisibility(.hidden)
         TableColumn("Album", value: \.album) { row in
-            Text(row.track.displayAlbum).foregroundStyle(colors.ink2)
+            // A music video has no album: nothing, never "Unknown album".
+            Text(row.track.isVideo ? "" : row.track.displayAlbum).foregroundStyle(colors.ink2)
         }
-        .width(min: 80, ideal: 220)
+        // A most width, so the title gets its room first.
+        .width(min: 80, ideal: widths.album, max: 300)
         .customizationID("album")
         .defaultVisibility(albumView ? .hidden : .automatic)
         TableColumn("Album artist", value: \.albumArtist) { row in Text(row.albumArtist).foregroundStyle(colors.ink2) }
@@ -170,8 +226,11 @@ struct SongTable: View {
             .width(min: 40, ideal: 56)
             .customizationID("year")
             .defaultVisibility(.hidden)
-        TableColumn("Quality", value: \.format) { row in Text(row.track.quality).font(.needle(.callout)).foregroundStyle(colors.ink3) }
-            .width(min: 60, ideal: 92)
+        TableColumn("Quality", value: \.format) { row in
+            // The quality badge, the exact format under the pointer.
+            QualityBadge(level: row.track.qualityLevel, format: row.track.formatName, detail: row.track.quality, small: true)
+        }
+            .width(min: 60, ideal: 108, max: 130)
             .customizationID("quality")
     }
 
@@ -212,7 +271,8 @@ struct SongTable: View {
         .width(24)
         .customizationID("heart")
         TableColumn("Time", value: \.duration) { row in
-            Text(clock(row.duration)).monospacedDigit().foregroundStyle(colors.ink3)
+            // No length known (a source's song with none): an empty cell, never "0:00".
+            Text(row.duration > 0 ? clock(row.duration) : "").monospacedDigit().foregroundStyle(colors.ink3)
                 .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .width(min: 44, ideal: 52, max: 80)
@@ -277,13 +337,26 @@ struct TitleCell: View {
     var body: some View {
         let colors = store.colors
         HStack(spacing: 10) {
-            if cover { Cover(path: track.artwork, seed: track.album + track.displayAlbumArtist, side: compact ? 22 : 36, corner: 4) }
+            if cover, track.isVideo {
+                // A music video in a playlist: its wide picture (16:9), as a video shows elsewhere.
+                let side: CGFloat = compact ? 22 : 36
+                Artwork(path: track.catalogue?.picture.flatMap { $0.isEmpty ? nil : $0 } ?? track.artwork,
+                        seed: track.title + track.displayArtist, size: Int(side * 4))
+                    .frame(width: side * 16 / 9, height: side)
+                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            } else if cover {
+                Cover(path: track.artwork, seed: track.album + track.displayAlbumArtist, side: compact ? 22 : 36, corner: 4)
+            }
             let title = HStack(spacing: 6) {
                 Text(track.title)
                     .fontWeight(.medium)
-                    .foregroundStyle(playing ? colors.accent : track.missing ? colors.ink3 : colors.ink)
+                    .foregroundStyle(playing ? colors.accent : track.missing || Streaming.shared.notOut(track) ? colors.ink3 : colors.ink)
                     .lineLimit(1)
-                if track.streamed && store.settings.serverMark {
+                if track.isVideo { VideoSign() }
+                // A song from Apple Music or a plugin: its source's mark (DESIGN part 7).
+                if let source = Streaming.shared.mark(of: track), store.settings.serverMark || Streaming.shared.isSourceOnly(track) {
+                    SourceRowSigns(track: track, source: source)
+                } else if track.streamed && store.settings.serverMark {
                     Image(systemName: "server.rack")
                         .font(.needle(.caption2))
                         .foregroundStyle(colors.ink3)
@@ -340,6 +413,8 @@ struct Heart: View {
     private var store: Store { .shared }
     let on: Bool
     var size: CGFloat = 12
+    /// Over the big player's dark colours: white when off.
+    var light = false
     let action: () -> Void
     /// Clicks, for the heart's bounce (at the click, not when the library says so).
     @State private var clicks = 0
@@ -351,7 +426,7 @@ struct Heart: View {
         } label: {
             Image(systemName: on ? "heart.fill" : "heart")
                 .font(.system(size: size))
-                .foregroundStyle(on ? store.colors.accent : store.colors.ink3)
+                .foregroundStyle(on ? store.colors.accent : light ? Color.white.opacity(0.6) : store.colors.ink3)
                 .bounce(on: clicks)
         }
         .buttonStyle(.borderless)
@@ -365,15 +440,17 @@ struct Stars: View {
     private var store: Store { .shared }
     let rating: Int
     var size: CGFloat = 14
+    /// Over the big player's dark colours: white when off.
+    var light = false
     let set: (Int) -> Void
 
     var body: some View {
-        HStack(spacing: 1) {
+        HStack(spacing: light ? 4 : 1) {
             ForEach(1...5, id: \.self) { star in
                 Button { set(rating == star ? 0 : star) } label: {
                     Image(systemName: rating >= star ? "star.fill" : "star")
                         .font(.system(size: size))
-                        .foregroundStyle(rating >= star ? store.colors.accent : store.colors.ink3)
+                        .foregroundStyle(rating >= star ? store.colors.accent : light ? Color.white.opacity(0.3) : store.colors.ink3)
                 }
                 .buttonStyle(.borderless)
                 .help("Rate \(star) of 5")

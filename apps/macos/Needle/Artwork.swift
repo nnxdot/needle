@@ -233,13 +233,15 @@ struct Artwork: View {
     let path: String?
     let seed: String
     var size: Int = 600
+    /// Where a picture that is not square is cut (an artist's photo keeps its upper middle).
+    var focus: Alignment = .center
     @State private var image: NSImage?
 
     var body: some View {
         // The space the page gives sets the size, never the picture: a cover that is not square
         // fills it, its edges cut off, instead of growing past it.
         Color.clear
-            .overlay {
+            .overlay(alignment: focus) {
                 if let image {
                     Image(nsImage: image).resizable().interpolation(.high).scaledToFill()
                         // Each picture its own view, so a new one fades over the old (see `show`).
@@ -354,7 +356,9 @@ struct ArtistPhoto: View {
     var body: some View {
         ZStack {
             if let path {
-                Artwork(path: path, seed: name, size: Int(side * 2))
+                // Made from the artist's kept picture at the tile's real pixel size (never a
+                // small copy scaled up); a picture that is not square keeps its upper middle.
+                Artwork(path: path, seed: name, size: Int(side * max(2, NSScreen.main?.backingScaleFactor ?? 2)), focus: .top)
             } else {
                 let p = SeedPalette(name)
                 LinearGradient(colors: [p.colors[0], p.colors[1].opacity(0.7)], startPoint: .topLeading, endPoint: .bottomTrailing)
@@ -423,7 +427,16 @@ struct HeaderBackdrop: View {
             LinearGradient(stops: [
                 .init(color: canvas.opacity(0.4), location: 0),
                 .init(color: canvas.opacity(0.72), location: 0.45),
-                .init(color: canvas, location: 0.9),
+                .init(color: canvas.opacity(0.85), location: 0.9),
+            ], startPoint: .top, endPoint: .bottom)
+        }
+        // It fades to nothing at its foot, eased, so no line shows where it ends, whatever is
+        // behind the page (the glass, the ambient cover, the plain colour).
+        .mask {
+            LinearGradient(stops: [
+                .init(color: .black, location: 0), .init(color: .black, location: 0.4),
+                .init(color: .black.opacity(0.55), location: 0.7), .init(color: .black.opacity(0.15), location: 0.88),
+                .init(color: .clear, location: 1),
             ], startPoint: .top, endPoint: .bottom)
         }
         .modifier(ExtendsUnderGlass())

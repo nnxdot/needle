@@ -8,6 +8,8 @@ import SwiftUI
 /// of tools. On an iPad the layout comes from the shape of the player's area (the window less
 /// the side pane): taller than wide, the phone's layout; wider, side by side.
 struct NowPlayingView: View {
+    /// Where Swipe up for Up next is kept (this device only).
+    static let swipeUpKey = "player-swipe-up-queue"
     @Environment(Store.self) private var store
     @Environment(WindowState.self) private var window
     @Environment(\.dismiss) private var dismiss
@@ -31,6 +33,11 @@ struct NowPlayingView: View {
     @State private var swipe: CGFloat = 0
     /// The pull on the cover goes sideways (true) or not (false), from its start; nil between.
     @State private var swipeSideways: Bool?
+    /// Settings › Appearance › The player › Swipe up for Up next (2.1.0, on at first; kept on
+    /// this device, as Apple Music's own gesture).
+    @AppStorage(NowPlayingView.swipeUpKey) private var swipeUpQueue = true
+    /// How far a swipe up has lifted the player (negative), before it opens Up next.
+    @State private var lift: CGFloat = 0
     /// Counts the covers thrown, so only the last throw brings the next cover in.
     @State private var coverThrows = 0
     /// The player's size: how far a thrown cover goes, and how far a pull closes.
@@ -72,12 +79,39 @@ struct NowPlayingView: View {
         return pendingLoop ?? []
     }
 
-    /// The look chosen in More: the cover, a turning record, the lyrics, or the visualizer.
+    /// The look chosen in More: the cover, a turning record, the lyrics, or the visualizer; and
+    /// "video" by itself while a video's picture shows (or a switch into one is on its way),
+    /// unless the listener chose another look for this video. The look setting is never changed.
     private var look: String {
+        if stageOn { return "video" }
         let chosen = store.choices.bigLook
         if chosen == "lyrics" && !hasLyrics { return "cover" }
         return ["cover", "record", "lyrics", "visualizer"].contains(chosen) ? chosen : "cover"
     }
+
+    /// The player's place for the picture shows the Video look.
+    private var stageOn: Bool { VideoShow.shared.stageOn(store.playback) }
+
+    /// The video behind the whole player (PORT-1123 P7): the phone's layout (an iPhone upright, an
+    /// iPad's narrow views; not beside, not with the pane, not an iPad's wide window), the Video
+    /// look, "Immersive cover" on, the lyrics not in the cover's place (they show over the dark
+    /// backdrop, the video fading out, as before P7).
+    private var wholePlayerVideo: Bool {
+        stageOn && store.app.immersiveCover && !lyricsInPlace && !paneOpen
+            && !(playerSize.height > 0 && playerSize.width >= playerSize.height * 1.1)
+            && (!WideReader.isPad || !wide)
+    }
+
+    /// P7 filled and something to show (the live frame, the last frame, the still): the backdrop
+    /// and the glow under it are not drawn, but stay built (they show in the same frame when a
+    /// panel opens or a tap gives the normal view).
+    private var pictureIsBackdrop: Bool {
+        let show = VideoShow.shared
+        return wholePlayerVideo && !show.wholeVideo && (show.live(store.playback) || !show.under(store.playback?.current).isNone)
+    }
+
+    /// The phone lies on its side (an iPhone; an iPad keeps its layouts).
+    private var sideways: Bool { !WideReader.isPad && playerSize.width > playerSize.height }
 
     /// The side pane can show: a wide window (an iPad's).
     private var paneOpen: Bool { wide && (side == "lyrics" || side == "queue") }
@@ -92,7 +126,11 @@ struct NowPlayingView: View {
         let song = store.playback?.current
         let seed = (song?.album ?? "") + (song?.artist ?? "")
         ZStack {
-            PlayerBackdrop(song: song, seed: seed)
+            // In the Video look the song's cover is not drawn: its colour only (PORT-1123 A4).
+            PlayerBackdrop(song: song, seed: seed, plain: stageOn)
+                .opacity(pictureIsBackdrop ? 0 : 1)
+                // With the picture's own fade (no black between).
+                .animation(VideoShow.fade(reduceMotion), value: pictureIsBackdrop)
             GeometryReader { geo in
                 let full = geo.size
                 let paneWidth: CGFloat = paneOpen ? min(380, max(300, full.width * 0.34)) : 0
@@ -121,7 +159,12 @@ struct NowPlayingView: View {
                     }
                 }
                 .padding(.trailing, paneOpen ? 12 : 0)
+                // A swipe up on the cover lifts the player with the finger, then Up next opens.
+                .offset(y: lift)
                 .animation(Motion.fade(.easeInOut(duration: 0.3)), value: beside)
+                // Song ↔ Video: the cover and the picture change places with one fade (0.25 s;
+                // none with Reduce motion), never a black flash.
+                .animation(VideoShow.fade(reduceMotion), value: stageOn)
                 .onChange(of: beside, initial: true) { _, now in pillShown = !now }
             }
             // How far below the screen's top the player's parts start (the immersive cover
@@ -145,9 +188,32 @@ struct NowPlayingView: View {
         // Stars changed elsewhere: read again, with no blink.
         .task(id: store.ratingVersion) { await readFavorite() }
         .fullScreenCover(isPresented: $showVisualizer) { VisualizerScreen() }
+        .background {
+            Color.clear.fullScreenCover(isPresented: Binding(get: { VideoShow.shared.fullScreen }, set: { VideoShow.shared.fullScreen = $0 })) {
+                FullVideoView()
+            }
+        }
+        // The picture engine starts after the opening motion and stops after the closing one.
+        .onAppear { VideoShow.shared.playerShown(true) }
+        .onDisappear { VideoShow.shared.playerShown(false) }
+        // A phone turned on its side shows the video large: full screen, until it stands up
+        // again (or the listener closes it while it lies on its side).
+        .onChange(of: "\(sideways)|\(look == "video" && VideoShow.shared.showsVideo(store.playback))|\(song?.id ?? "")", initial: true) { _, _ in
+            let show = VideoShow.shared
+            let videoLook = look == "video" && show.showsVideo(store.playback)
+            if sideways, videoLook, show.sideClosed != song?.id, !show.fullScreen {
+                show.fullBySide = true
+                show.fullScreen = true
+            } else if !sideways, show.fullBySide {
+                show.fullBySide = false
+                show.sideClosed = nil
+                show.fullScreen = false
+            }
+        }
         // On a phone the system's glass sheet; in a wide window More's own panel at the foot.
         .sheet(isPresented: Binding(get: { showMore && !wide }, set: { showMore = $0 }), onDismiss: runAfterSheet) {
             moreSheet(song, close: { showMore = false }, after: { work in afterSheet = work; showMore = false })
+                .modifier(DarkOverPicture(on: pictureIsBackdrop))
         }
         .overlay {
             if wide && showMore { morePanel(song) }
@@ -155,6 +221,7 @@ struct NowPlayingView: View {
         .animation(Motion.fade(.smooth(duration: 0.3)), value: showMore && wide)
         .sheet(isPresented: $showQueue, onDismiss: runAfterSheet) {
             UpNextSheet(addSongs: { afterSheet = { showAddSongs = true }; showQueue = false })
+                .modifier(DarkOverPicture(on: pictureIsBackdrop))
         }
         .sheet(isPresented: $showAddSongs) { AddSongsSheet() }
         .onChange(of: song == nil) { _, gone in if gone { dismiss() } }
@@ -172,6 +239,10 @@ struct NowPlayingView: View {
             if wide { side = asked } else if asked == "lyrics" { pane = .lyrics } else { showQueue = true }
         }
         #if DEBUG
+        // Test builds: needle://test?more=1 opens More (see `testLink`).
+        .onReceive(NotificationCenter.default.publisher(for: .testShowMore)) { _ in showMore = true }
+        .onReceive(NotificationCenter.default.publisher(for: .testClose)) { _ in showMore = false; showQueue = false }
+        .onChange(of: stageOn) { _, on in VideoTimes.shared.stage(on) }
         .task {
             let args = CommandLine.arguments
             if args.contains("-show-lyrics") { pane = .lyrics; side = "lyrics" }
@@ -196,8 +267,9 @@ struct NowPlayingView: View {
     @State private var pillShown = true
 
     private func moreSheet(_ song: Song?, close: @escaping () -> Void, after: @escaping (@escaping () -> Void) -> Void, width: CGFloat = 720) -> MoreSheet {
-        MoreSheet(song: song, loop: loop, pillShown: pillShown, setLoop: setLoop, stopLoop: stopLoop,
-                  setLook: setLook, fullScreen: { showVisualizer = true }, close: close, after: after, width: width)
+        MoreSheet(song: song, loop: loop, pillShown: pillShown, lyrics: toggleLyrics, queue: toggleQueue, setLoop: setLoop, stopLoop: stopLoop,
+                  setLook: setLook, fullScreen: { if look == "video" { VideoShow.shared.fullScreen = true } else { showVisualizer = true } },
+                  close: close, after: after, width: width)
     }
 
     /// More in a wide window (MORE.md, "Wide screens"): the phone sheet's glass, at most 720
@@ -255,6 +327,7 @@ struct NowPlayingView: View {
     /// Taller than wide: the cover across the top (or a card), then the song and its controls.
     private func phoneLayout(_ song: Song?, seed: String, area: CGSize) -> some View {
         let immersive = store.app.immersiveCover && look == "cover" && !lyricsInPlace
+        let immersiveBehind = immersive
         // The cover from the very top (under the status bar) down to the song's name, its fade
         // ending there: the status bar, the round buttons' row, and the room above the name.
         let coverHeight = roomAbove > 0 ? safeTop + 50 + roomAbove : min(area.width * 1.22, (area.height + safeTop) * 0.62)
@@ -274,12 +347,22 @@ struct NowPlayingView: View {
         }
         .frame(maxWidth: .infinity)
         .background(alignment: .topLeading) {
-            if immersive {
+            if immersiveBehind {
                 // On an iPad beside the pane the cover goes on under it and fades there.
-                SharpCover(song: song, seed: seed, animated: store.app.animatedCovers && !reduceMotion, fadeRight: paneOpen ? 116 : 0)
+                SharpCover(song: song, seed: seed, animated: store.app.animatedCovers && !reduceMotion, fadeRight: paneOpen ? 116 : 0,
+                           whole: !WideReader.isPad)
                     .frame(width: area.width + (paneOpen ? 108 : 0), height: coverHeight)
                     .offset(x: swipe, y: -safeTop)
                     .allowsHitTesting(false)
+                    .transition(.opacity)
+            } else if wholePlayerVideo {
+                // P7: the picture behind the whole player, from the screen's top to its foot.
+                // Only the picture goes edge to edge; the parts keep the phone's layout.
+                WholePlayerVideo(song: song, seed: seed,
+                                 size: CGSize(width: area.width, height: area.height + safeTop + safeBottom),
+                                 room: coverHeight, reduce: reduceMotion)
+                    .offset(x: swipe, y: -safeTop)
+                    .transition(.opacity)
             }
         }
     }
@@ -292,7 +375,9 @@ struct NowPlayingView: View {
         // From the screen's very top to its very foot (under the home line too).
         let tall = area.height + safeTop + safeBottom
         let coverWidth = min(max(tall, area.width * 0.40), area.width * 0.58)
-        let leftWidth = immersive ? coverWidth : min(area.width * 0.5, max(area.width * 0.42, min(tall * 0.62, area.width * 0.46) + 48))
+        // The Video look keeps the room of the look it took the place of: nothing moves.
+        let edgeRoom = immersive || (look == "video" && store.app.immersiveCover)
+        let leftWidth = edgeRoom ? coverWidth : min(area.width * 0.5, max(area.width * 0.42, min(tall * 0.62, area.width * 0.46) + 48))
         return ZStack(alignment: .top) {
             HStack(spacing: 0) {
                 ZStack {
@@ -305,7 +390,15 @@ struct NowPlayingView: View {
                     } else if immersive {
                         Color.clear
                             .contentShape(.rect)
-                            .gesture(store.app.swipeCover ? skipDrag : nil)
+                            .gesture(coverDrags ? skipDrag : nil)
+                    } else if look == "video" {
+                        // The whole frame in the left column, under the top buttons' row: edge to
+                        // edge only where the immersive cover is and the frame is as wide as the
+                        // column, else a card (PORT-1123 A2).
+                        VideoStage(song: song, seed: seed, lift: store.app.immersiveCover ? safeTop + 50 : nil)
+                            .padding(.top, 50)
+                            .contentShape(.rect)
+                            .gesture(coverDrags ? skipDrag : nil)
                     } else {
                         let side = max(120, min(tall * 0.62, area.width * 0.46, area.height - 40))
                         besideLook(song, seed: seed, side: side)
@@ -314,7 +407,9 @@ struct NowPlayingView: View {
                 .frame(width: leftWidth)
                 ScrollView(.vertical) {
                     VStack(spacing: 0) {
-                        Spacer(minLength: short ? 50 : 60)
+                        // Under the top buttons' row (50, it takes presses across its width) the
+                        // chip's 40 (P8): at least 90 above the title, always.
+                        Spacer(minLength: 90)
                         panel(song, compact: short, centred: false, withPill: false)
                             .frame(maxWidth: 560)
                         Spacer(minLength: short ? 8 : 24)
@@ -327,7 +422,7 @@ struct NowPlayingView: View {
                 .environment(\.compactPlayer, short)
             }
             topBar(song, roundTools: true)
-            if !immersive && !lyricsInPlace && !store.onComputer {
+            if !edgeRoom && !lyricsInPlace && !store.onComputer {
                 SpeakerPill()
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                     .padding(.trailing, 24).padding(.bottom, 16)
@@ -339,6 +434,7 @@ struct NowPlayingView: View {
                     .frame(width: coverWidth, height: tall)
                     .offset(x: swipe, y: -safeTop)
                     .allowsHitTesting(false)
+                    .transition(.opacity)
             }
         }
     }
@@ -348,14 +444,14 @@ struct NowPlayingView: View {
     private func besideLook(_ song: Song?, seed: String, side: CGFloat) -> some View {
         switch look {
         case "record":
-            RecordDisc(side: side, spinning: store.playback?.playing == true && !reduceMotion) { Artwork(path: song?.artwork, seed: seed, size: 700) }
+            RecordDisc(side: side, spinning: store.playback?.playing == true && !reduceMotion) { Artwork(path: song?.cover, seed: seed, size: 700) }
                 .offset(x: swipe)
-                .gesture(store.app.swipeCover ? skipDrag : nil)
+                .gesture(coverDrags ? skipDrag : nil)
         case "visualizer":
             VisualizerBars().frame(width: side, height: side * 0.7)
                 .contentShape(.rect)
                 .offset(x: swipe)
-                .gesture(store.app.swipeCover ? skipDrag : nil)
+                .gesture(coverDrags ? skipDrag : nil)
         default:
             cover(song, seed: seed).frame(width: side, height: side)
         }
@@ -368,8 +464,26 @@ struct NowPlayingView: View {
         if immersive {
             Color.clear
                 .contentShape(.rect)
-                .gesture(store.app.swipeCover ? skipDrag : nil)
+                .gesture(coverDrags ? skipDrag : nil)
                 .accessibilityHidden(true)
+        } else if look == "video" && wholePlayerVideo {
+            // P7: the picture is drawn behind the whole player; here only the room to tap (the
+            // normal view, or filled again) and to swipe.
+            Color.clear
+                .contentShape(.rect)
+                .onTapGesture { VideoShow.shared.toggleWhole(reduce: reduceMotion) }
+                .gesture(coverDrags ? skipDrag : nil)
+                .accessibilityHidden(true)
+        } else if look == "video" {
+            // The whole frame: edge to edge from the screen's top where the immersive cover is
+            // and the frame is as wide as the room, else a card (PORT-1123 A2; an iPad's wide
+            // window in the phone's layout keeps P2 / P3).
+            VideoStage(song: song, seed: seed, lift: store.app.immersiveCover ? safeTop + 50 : nil)
+                // A card leaves the chip's room at its foot (P8).
+                .padding(.bottom, Self.chipRoom)
+                .contentShape(.rect)
+                .offset(x: swipe)
+                .gesture(coverDrags ? skipDrag : nil)
         } else {
             GeometryReader { g in
                 // Sized from the room the area leaves, never a fixed size: as large as fits.
@@ -377,38 +491,47 @@ struct NowPlayingView: View {
                 Group {
                     switch look {
                     case "record":
-                        RecordDisc(side: side, spinning: store.playback?.playing == true && !reduceMotion) { Artwork(path: song?.artwork, seed: seed, size: 700) }
+                        RecordDisc(side: side, spinning: store.playback?.playing == true && !reduceMotion) { Artwork(path: song?.cover, seed: seed, size: 700) }
                             .offset(x: swipe)
-                            .gesture(store.app.swipeCover ? skipDrag : nil)
+                            .gesture(coverDrags ? skipDrag : nil)
                     case "visualizer":
                         VisualizerBars().frame(width: side, height: side * 0.7)
                             .contentShape(.rect)
                             .offset(x: swipe)
-                            .gesture(store.app.swipeCover ? skipDrag : nil)
+                            .gesture(coverDrags ? skipDrag : nil)
                     default:
                         cover(song, seed: seed).frame(width: side, height: side)
                     }
                 }
                 .frame(width: g.size.width, height: g.size.height)
             }
+            // The chip's room at the card's foot (P8), for every item and look.
+            .padding(.bottom, Self.chipRoom)
         }
     }
+
+    /// The "Video" chip's room (PORT-1123 P8): it needs 4 + 28 + 8 = 40 points over the title. A
+    /// card in a phone's layout is centred in its room with at least 12 under it; these 28 make
+    /// 40, always there (with or without another version, in Song and in Video), so nothing moves
+    /// when the chip comes or goes. An edge-to-edge picture keeps its room: the chip lies over its
+    /// soft foot.
+    static let chipRoom: CGFloat = 28
 
     /// The lyrics in the cover's place: the song small at the top, the words under it.
     private func lyricsInCoverPlace(_ song: Song?, seed: String) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 14) {
-                Artwork(path: song?.artwork, seed: seed, size: 240)
+                Artwork(path: song?.cover, seed: seed, size: 240)
                     .frame(width: 56, height: 56)
                     .clipShape(.soft(10))
                     .shadow(color: .black.opacity(0.3), radius: 9, y: 4)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(song?.title ?? "").font(.needle(.title3).bold()).lineLimit(1)
+                    Text(song?.shown ?? "").font(.needle(.title3).bold()).lineLimit(1)
                     artistButton(song).font(.needle(.subheadline))
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 translateButton
-                if !(song?.onComputer ?? false), chosen.contains("favorite") { heart(song) }
+                if !(song?.onComputer ?? false), PlayerButtons.heart(store.choices) { heart(song) }
             }
             .padding(.horizontal, 26)
             .padding(.top, 8)
@@ -427,9 +550,33 @@ struct NowPlayingView: View {
         VStack(spacing: 0) {
             if !lyricsInPlace {
                 title(song, size: wideTitle ? 44 : compact ? 24 : 30)
+                    // The "Video" chip (PORT-1123 P8): its left edge on the title's, 8 above it, in
+                    // room that is there already (it moves no part). A pair known later comes in
+                    // with a fade and a scale from 0.95 (150 ms); with Reduce motion a fade.
+                    .overlay(alignment: .topLeading) {
+                        let chip = VideoChip.shows(store.playback)
+                        ZStack(alignment: .bottomLeading) {
+                            if chip {
+                                VideoChip().transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.95, anchor: .bottomLeading)))
+                            }
+                        }
+                        .alignmentGuide(.top) { d in d[.bottom] + 8 }
+                        .animation(.easeOut(duration: 0.15), value: chip)
+                    }
                 PlayerLyricLine(song: song, centred: centred) { pane = .lyrics; if paneOpen || (wide && !centred) { side = "lyrics" } }
             }
             SeekBar(duration: song?.duration ?? 0, loop: loop).padding(.top, compact ? 8 : 14)
+            // The sound waits for the network (the core's `waiting_for_network`, DESIGN part 18):
+            // one quiet line, no alert; it goes when the sound comes back.
+            if store.playback?.waitingForNetwork == true, !store.onComputer {
+                Text(VideoShow.noConnection)
+                    .font(.needle(.footnote))
+                    .foregroundStyle(contrast.quiet)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity, alignment: centred ? .center : .leading)
+                    .padding(.top, 2)
+                    .transition(.opacity)
+            }
             MainButtons(chosen: chosen.filter { PlayerButtons.transport.contains($0) }, scale: compact ? 0.78 : 1)
                 .padding(.top, compact ? 4 : 10)
             if store.onComputer {
@@ -441,7 +588,9 @@ struct NowPlayingView: View {
                 ToolsPill(lyricsOn: paneOpen ? side == "lyrics" : lyricsInPlace,
                           queueOn: paneOpen ? side == "queue" : showQueue,
                           moreOn: showMore,
-                          lyrics: toggleLyrics, queue: toggleQueue, more: { showMore = true })
+                          lyrics: toggleLyrics, queue: toggleQueue, more: { showMore = true },
+                          loop: loop, setLoop: setLoop, stopLoop: stopLoop,
+                          videoOn: look == "video" && VideoShow.shared.showsVideo(store.playback), setLook: setLook)
                     .padding(.top, compact ? 12 : 20)
                     .padding(.bottom, 10)
             }
@@ -454,7 +603,7 @@ struct NowPlayingView: View {
     private func title(_ song: Song?, size: CGFloat) -> some View {
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(song?.title ?? "")
+                Text(song?.shown ?? "")
                     .font(.scaled(size, relativeTo: .title, weight: .bold))
                     .kerning(-0.3)
                     .lineLimit(1)
@@ -462,7 +611,7 @@ struct NowPlayingView: View {
                 artistButton(song).font(.scaled(size * 0.55, relativeTo: .body))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if !(song?.onComputer ?? false), chosen.contains("favorite") { heart(song) }
+            if !(song?.onComputer ?? false), PlayerButtons.heart(store.choices) { heart(song) }
         }
     }
 
@@ -475,6 +624,9 @@ struct NowPlayingView: View {
             Spacer(minLength: 8)
             if look == "visualizer" && !store.onComputer {
                 RoundGlass(symbol: "arrow.up.left.and.arrow.down.right", label: "Full screen") { showVisualizer = true }
+            }
+            if look == "video" && VideoShow.shared.showsVideo(store.playback) {
+                RoundGlass(symbol: "arrow.up.left.and.arrow.down.right", label: "Full screen") { VideoShow.shared.fullScreen = true }
             }
             if roundTools {
                 RoundGlass(symbol: "quote.bubble", label: "Lyrics", on: paneOpen ? side == "lyrics" : lyricsInPlace, action: toggleLyrics)
@@ -515,8 +667,16 @@ struct NowPlayingView: View {
 
     private func setLook(_ next: String) {
         hasLyrics = true
+        let show = VideoShow.shared
         withFade(.easeInOut(duration: 0.35)) {
-            store.updateChoices { $0.bigLook = next }
+            if next == "video" {
+                show.optedOut = nil
+                show.again()
+            } else {
+                // Another look for this video only; the next video shows its picture again.
+                if show.showsVideo(store.playback) { show.optedOut = store.playback?.current?.id }
+                store.updateChoices { $0.bigLook = next }
+            }
             if next != "lyrics" { pane = .cover }
         }
     }
@@ -529,7 +689,7 @@ struct NowPlayingView: View {
         // while it plays; still while paused or with Reduce motion), as 2.0.6 had it.
         let round = store.app.coverShape == "round"
         return RecordSpin(on: round && playing && !reduceMotion) {
-            Artwork(path: song?.artwork, seed: seed, size: 1000)
+            Artwork(path: Covers.largest(song?.cover), seed: seed, size: 1800)
                 .aspectRatio(1, contentMode: .fit)
                 // The moving cover (Moving covers on) plays in the card too, cropped to it.
                 .overlay { MovingCoverLayer(song: song, on: store.app.animatedCovers && !reduceMotion) }
@@ -544,15 +704,29 @@ struct NowPlayingView: View {
             .scaleEffect(playing || round || reduceMotion ? 1 : 0.9)
             .offset(x: swipe)
             .animation(reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.8), value: playing)
-            .gesture(store.app.swipeCover ? skipDrag : nil)
+            .gesture(coverDrags ? skipDrag : nil)
             .accessibilityHidden(true)
     }
 
     /// The artist's name, which opens the artist's page.
     @ViewBuilder
     private func artistButton(_ song: Song?) -> some View {
-        if let song, !song.onComputer, !isPlaceholderArtist(song.artist) {
-            Button { window.opening = .artist(song.artist) } label: {
+        if let song, !song.onComputer, song.artists.count > 1 {
+            // Several artists (the core's list): each name its own link (PORT-1123 A10).
+            HStack(spacing: 0) {
+                ForEach(Array(song.artists.enumerated()), id: \.offset) { i, artist in
+                    if i > 0 { Text(", ").foregroundStyle(.white.opacity(contrast.sign(0.72))) }
+                    Button { window.opening = store.streaming.route(of: artist, in: song) } label: {
+                        Text(artist.name).foregroundStyle(.white.opacity(contrast.sign(0.72))).lineLimit(1)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Opens the artist")
+                }
+            }
+            .lineLimit(1)
+        } else if let song, !song.onComputer, !isPlaceholderArtist(song.artist) {
+            // A source's song not in the library opens the source's artist.
+            Button { Task { if let route = await store.streaming.artistRoute(song) { window.opening = route } } } label: {
                 Text(song.artist).foregroundStyle(.white.opacity(contrast.sign(0.72))).lineLimit(1)
             }
             .buttonStyle(.plain)
@@ -564,15 +738,16 @@ struct NowPlayingView: View {
 
     private func heart(_ song: Song?) -> some View {
         Button {
-            guard let id = song?.id else { return }
+            guard let song else { return }
+            let wasOn = favorite
             favorite.toggle()
             if favorite { favoriteTaps += 1 }
+            // Read back (a source's song not in the library keeps no heart yet).
             Task {
-                if let now = await store.ask({ try $0.toggleFavorite(id: id) }) {
-                    if song?.id == store.playback?.current?.id { favorite = now }
-                    store.ratingsChanged()
+                if let now = await store.streaming.toggleHeart(song, wasOn: wasOn) {
+                    if song.id == store.playback?.current?.id { favorite = now }
                 } else {
-                    favorite.toggle()
+                    favorite = wasOn
                 }
             }
         } label: {
@@ -626,19 +801,34 @@ struct NowPlayingView: View {
             }
     }
 
+    /// The cover takes a drag: sideways to skip, up for Up next (each with its switch).
+    private var coverDrags: Bool { store.app.swipeCover || swipeUpQueue }
+
     /// Sideways on the cover: it follows the finger, and a long enough pull or a flick plays the
-    /// next or the last song.
+    /// next or the last song. Up (Swipe up for Up next): the player lifts a little with the
+    /// finger, and a long enough pull or a flick up opens Up next (the pane beside the player in
+    /// a wide window); else it settles back. Down is left alone: the player's own pull closes it.
     private var skipDrag: some Gesture {
         DragGesture(minimumDistance: 20, coordinateSpace: .global)
             .onChanged { g in
                 if swipeSideways == nil { swipeSideways = abs(g.translation.width) > abs(g.translation.height) }
-                guard swipeSideways == true else { return }
+                if swipeSideways == false {
+                    guard swipeUpQueue, !Motion.reduced else { return }
+                    let up = min(0, g.translation.height)
+                    lift = Motion.rubberBand(up, limit: 70)
+                    return
+                }
+                guard store.app.swipeCover else { return }
                 swipe = g.translation.width
             }
             .onEnded { g in
                 let wasSideways = swipeSideways == true
                 swipeSideways = nil
-                guard wasSideways else { return }
+                guard wasSideways else {
+                    swipedUp(g)
+                    return
+                }
+                guard store.app.swipeCover else { return }
                 let pulled = g.translation.width, speed = g.velocity.width
                 // As on every system: over 28% of the cover's width, or a flick of 800 points a
                 // second, unless the finger flicks back the other way.
@@ -651,6 +841,23 @@ struct NowPlayingView: View {
                     withAnimation(Motion.thrown(speed, over: -swipe, duration: 0.4, bounce: 0.1)) { swipe = 0 }
                 }
             }
+    }
+
+    /// A vertical drag on the cover ended: Up next opens after a pull up of 70 points or a flick
+    /// up (unless the finger flicked back down); else the player settles back.
+    private func swipedUp(_ g: DragGesture.Value) {
+        let pulled = g.translation.height, speed = g.velocity.height
+        let opens = swipeUpQueue && ((pulled < -70 && speed < 500) || speed < -700)
+        if opens {
+            if wide {
+                withMotion(.smooth(duration: 0.3)) { side = "queue" }
+            } else {
+                showQueue = true
+            }
+        }
+        if lift != 0 {
+            withAnimation(Motion.thrown(speed, over: -lift, duration: 0.35)) { lift = 0 }
+        }
     }
 
     /// The cover leaves the way it was thrown; then the song changes and the next cover comes in
@@ -713,18 +920,32 @@ struct PlayerBackdrop: View {
     let seed: String
     @State private var tone: Color
 
-    init(song: Song?, seed: String) {
+    /// The cover's colour only, no cover (the Video look).
+    var plain = false
+    @AppStorage(VideoShow.glowKey) private var glowOn = true
+
+    init(song: Song?, seed: String, plain: Bool = false) {
         self.song = song
         self.seed = seed
+        self.plain = plain
         // The colour already known, so it never starts from black.
-        _tone = State(initialValue: PageColors.cached(song?.artwork, seed: seed)?.page.darkened(to: 0.32) ?? .black)
+        _tone = State(initialValue: PageColors.cached(song?.cover, seed: seed)?.page.darkened(to: 0.32) ?? .black)
     }
 
     var body: some View {
         ZStack {
             tone
-            if store.app.coverBackdrop && !reduceTransparency {
-                CoverBackdrop(path: song?.artwork, seed: seed, blur: CGFloat(store.app.backdropBlur),
+            // "Video glow": the playing video, blurred, behind the player (PORT-1123 P4); a
+            // small frame each 0.8 s, eased, still with Reduce motion's fade off.
+            if plain, glowOn, let glow = VideoShow.shared.glow {
+                Image(uiImage: glow).resizable().interpolation(.medium).aspectRatio(contentMode: .fill)
+                    .blur(radius: 60, opaque: true)
+                    .opacity(0.75)
+                    .transition(.opacity)
+                LinearGradient(colors: [tone.opacity(0.3), tone.opacity(0.6)], startPoint: .top, endPoint: .bottom)
+            }
+            if store.app.coverBackdrop && !reduceTransparency && !plain {
+                CoverBackdrop(path: song?.cover, seed: seed, blur: CGFloat(store.app.backdropBlur),
                               moving: store.app.movingBackdrop && !(systemReduceMotion || store.app.reduceMotion))
                     .brightness(-0.08)
                 // The veil: the cover's own colour over it, deeper toward the foot.
@@ -738,14 +959,17 @@ struct PlayerBackdrop: View {
         .allowsHitTesting(false)
         .animation(Motion.fade(.easeInOut(duration: 0.5)), value: tone)
         .task(id: song?.id) {
-            let colors = await PageColors.of(song?.artwork, seed: seed)
+            let colors = await PageColors.of(song?.cover, seed: seed)
             if !Task.isCancelled { tone = colors.page.darkened(to: 0.32) }
         }
     }
 }
 
-/// The immersive cover: sharp at the top, edge to edge, going out of focus into the backdrop
-/// with no hard edge (and, beside a pane or side by side, fading out at its right too).
+/// The immersive cover (PORT-1123 A5): always whole and sharp, never cropped and never scaled
+/// above about 1.25 times its own pixels. A square as large as the room lets it be, at the top
+/// (the phone's layout) or at the left (side by side), its edges that do not reach the screen's
+/// melting into the backdrop (the soft copy behind runs to the edges, never this one). A
+/// source's sized cover link is asked at its largest.
 struct SharpCover: View {
     let song: Song?
     let seed: String
@@ -754,10 +978,22 @@ struct SharpCover: View {
     var fadeRight: CGFloat = 0
     /// The foot fades out (the phone's layout); side by side it runs to the foot.
     var fadeBottom = true
+    /// Whole and never above 1.25x its pixels (PORT-1123 A5): an iPhone held upright only. Every
+    /// wide layout (an iPad, side by side) fills its side as 2.0.7 did (PORT-1123 P2).
+    var whole = false
+    @Environment(\.displayScale) private var scale
+    @State private var pixels: CGFloat?
 
     var body: some View {
+        let path = Covers.largest(song?.cover)
+        if whole { wholeCover(path) } else { filled(path) }
+    }
+
+    /// 2.0.7's immersive cover: it fills its room, going out of focus below (the phone's layout)
+    /// and to the right; only the largest copy is new.
+    private func filled(_ path: String?) -> some View {
         GeometryReader { geo in
-            Artwork(path: song?.artwork, seed: seed, size: 1400)
+            Artwork(path: path, seed: seed, size: 1800)
                 .overlay { MovingCoverLayer(song: song, on: animated) }
                 .aspectRatio(1, contentMode: .fill)
                 .frame(width: geo.size.width, height: geo.size.height)
@@ -781,6 +1017,47 @@ struct SharpCover: View {
         }
         .accessibilityHidden(true)
     }
+
+    private func wholeCover(_ path: String?) -> some View {
+        GeometryReader { geo in
+            let room = geo.size
+            // At most 1.25 times its own pixels (unknown yet: the room's size).
+            let most = pixels.map { $0 * 1.25 / max(1, scale) } ?? .infinity
+            let side = max(1, min(room.width, room.height, most))
+            let wholeWidth = side >= room.width - 1
+            let wholeHeight = side >= room.height - 1
+            Artwork(path: path, seed: seed, size: 1800)
+                .overlay { MovingCoverLayer(song: song, on: animated) }
+                .frame(width: side, height: side)
+                .clipped()
+                // The status bar and the round buttons read over a bright cover.
+                .overlay(alignment: .top) {
+                    LinearGradient(colors: [.black.opacity(0.3), .clear], startPoint: .top, endPoint: .bottom)
+                        .frame(height: side * 0.22)
+                }
+                .mask { edges(side: side, left: !wholeWidth && fadeBottom, right: fadeRight > 0 || !wholeWidth,
+                              top: !fadeBottom && !wholeHeight, bottom: fadeBottom || !wholeHeight) }
+                .frame(width: room.width, height: room.height, alignment: fadeBottom ? .top : .leading)
+        }
+        .accessibilityHidden(true)
+        .task(id: path ?? "") {
+            guard let path else { pixels = nil; return }
+            if let image = await Covers.load(path, size: 1800) { pixels = min(image.size.width, image.size.height) * image.scale }
+        }
+    }
+
+    /// The square's soft edges: each edge that does not reach the screen melts away.
+    private func edges(side: CGFloat, left: Bool, right: Bool, top: Bool, bottom: Bool) -> some View {
+        let r = right ? min(0.4, max(0.08, fadeRight / max(1, side))) : 0
+        return LinearGradient(stops: [.init(color: top ? .clear : .black, location: 0), .init(color: .black, location: top ? 0.1 : 0),
+                                      .init(color: .black, location: bottom ? 0.5 : 1), .init(color: bottom ? .clear : .black, location: 1)],
+                              startPoint: .top, endPoint: .bottom)
+            .mask {
+                LinearGradient(stops: [.init(color: left ? .clear : .black, location: 0), .init(color: .black, location: left ? 0.1 : 0),
+                                       .init(color: .black, location: 1 - r), .init(color: right ? .clear : .black, location: 1)],
+                               startPoint: .leading, endPoint: .trailing)
+            }
+    }
 }
 
 /// The Visualizer look: bars in the accent that move with the music; still with Reduce motion.
@@ -791,10 +1068,14 @@ struct VisualizerBars: View {
 
     var body: some View {
         let accent = store.colors.accent
+        // A song with no sound in Needle's engine (Apple Music): the drawn bars take the place of
+        // the real ones for that song (DESIGN part 8); they come back with the next song.
+        let drawn = store.resting(.realVisualizer)
+        let playing = store.isPlaying
         TimelineView(.animation(minimumInterval: 1 / 30, paused: systemReduceMotion || store.app.reduceMotion)) { timeline in
             Canvas { g, size in
-                _ = timeline.date
-                let bands = store.core.spectrum(bands: UInt32(Self.bands))
+                let t = timeline.date.timeIntervalSinceReferenceDate
+                let bands = drawn ? Self.drawnBands(t, playing: playing) : store.core.spectrum(bands: UInt32(Self.bands))
                 guard bands.count == Self.bands else { return }
                 let step = size.width / CGFloat(Self.bands)
                 for (i, v) in bands.enumerated() {
@@ -805,6 +1086,15 @@ struct VisualizerBars: View {
             }
         }
         .accessibilityHidden(true)
+    }
+
+    /// The drawn bars: soft waves that move while the song plays, low while it is paused.
+    static func drawnBands(_ t: Double, playing: Bool) -> [Float] {
+        (0..<bands).map { i in
+            let x = Double(i) / Double(bands)
+            let wave = 0.5 + 0.3 * sin(t * 2.1 + x * 9) + 0.2 * sin(t * 3.3 - x * 14)
+            return Float(playing ? max(0.08, wave * (1 - x * 0.45)) : 0.06)
+        }
     }
 }
 
@@ -834,8 +1124,10 @@ struct RoundGlass: View {
     }
 }
 
-/// The pill of tools: one glass pill in the dock's shape, five icons with no names (Lyrics, Up
-/// next, Play on, Sleep timer, More); one that is on or open is in the accent.
+/// The pill of tools: one glass pill in the dock's shape, icons with no names: the tools chosen
+/// in Settings › Appearance › Player buttons (`player_tools`; Lyrics, Up next, Play on, and Sleep
+/// timer at first), then More, always, with the rest. One that is on or open is in the accent;
+/// one the playing song cannot use is greyed.
 struct ToolsPill: View {
     @Environment(Store.self) private var store
     @Environment(WindowState.self) private var window
@@ -846,18 +1138,17 @@ struct ToolsPill: View {
     let lyrics: () -> Void
     let queue: () -> Void
     let more: () -> Void
+    var loop: [Double] = []
+    var setLoop: (Double, Double) -> Void = { _, _ in }
+    var stopLoop: () -> Void = {}
+    /// The video's picture is the look now (with "video" in the pill).
+    var videoOn = false
+    var setLook: (String) -> Void = { _ in }
 
     var body: some View {
-        let sleeping = store.sleep
         HStack(spacing: 0) {
-            tool("quote.bubble", "Lyrics", on: lyricsOn, action: lyrics)
-            tool("list.bullet", "Up Next", on: queueOn, action: queue)
-            tool("airplayaudio", "Play on", on: store.onComputer) { window.sheet = .speakers }
-                .toolPopover(["speakers"])
-            if !store.onComputer {
-                tool(sleeping == nil ? "moon" : "moon.fill", "Sleep timer", on: sleeping != nil) { window.sheet = .sleep }
-                    .accessibilityValue(sleeping.map { "\(sleepClock($0.remaining)) left" } ?? "Off")
-                    .toolPopover(["sleep"])
+            ForEach(PlayerButtons.chosenTools(store.choices.playerTools), id: \.self) { name in
+                chosenTool(name)
             }
             tool("ellipsis", "More", on: moreOn, action: more)
         }
@@ -865,19 +1156,93 @@ struct ToolsPill: View {
         .glassEffect(.regular.tint((store.coverColor ?? .clear).opacity(0.22)), in: .capsule)
     }
 
+    /// One chosen tool. On the computer's player only Lyrics, Up next, and Play on act; the
+    /// others are greyed there, as one the playing song cannot use.
+    @ViewBuilder
+    private func chosenTool(_ name: String) -> some View {
+        let song = store.playback?.current
+        let pc = store.onComputer
+        switch name {
+        case "lyrics":
+            tool("quote.bubble", "Lyrics", on: lyricsOn, action: lyrics)
+        case "queue":
+            tool("list.bullet", "Up Next", on: queueOn, action: queue)
+        case "speakers":
+            tool("airplayaudio", "Play on", on: pc) { window.sheet = .speakers }
+                .toolPopover(["speakers"])
+        case "sleep":
+            let sleeping = store.sleep
+            tool(sleeping == nil ? "moon" : "moon.fill", "Sleep timer", on: sleeping != nil) { window.sheet = .sleep }
+                .accessibilityValue(sleeping.map { "\(sleepClock($0.remaining)) left" } ?? "Off")
+                .toolPopover(["sleep"])
+                .disabled(pc)
+        case "speed":
+            tool("gauge.with.dots.needle.67percent", "Speed and pitch", on: !store.tempo.neutral) { window.sheet = .speed }
+                .accessibilityValue(speedName(store.tempo.speed))
+                .toolPopover(["speed"])
+                .disabled(pc || store.resting(.speed))
+        case "sound":
+            // The equalizer is a page of Settings: the player makes way for it.
+            tool("slider.vertical.3", "Equalizer", on: false) { window.opening = .settingsSound }
+                .disabled(pc || store.resting(.eq))
+        case "loop":
+            Menu {
+                if let song {
+                    let at = min(store.position, max(0, song.duration - 1))
+                    Button("Start here (\(clock(at)))") { setLoop(at, loop.count == 2 ? max(loop[1], at + 1) : min(song.duration, at + 30)) }
+                    if loop.count == 2 {
+                        Button("End here (\(clock(at)))") { setLoop(loop[0], max(loop[0] + 1, at)) }
+                        Button("Stop repeating", role: .destructive, action: stopLoop)
+                    }
+                }
+            } label: {
+                toolIcon("repeat.1", on: loop.count == 2)
+            }
+            .buttonStyle(Pressable.sign)
+            .accessibilityLabel("A-B loop")
+            .accessibilityValue(loop.count == 2 ? "\(clock(loop[0])) to \(clock(loop[1]))" : "Off")
+            .disabled(pc || song == nil || store.resting(.abLoop))
+        case "video":
+            // The video's picture, or back to the look chosen; only while a video can show.
+            tool("play.rectangle", "Video", on: videoOn) { setLook(videoOn ? store.choices.bigLook : "video") }
+                .disabled(pc || !VideoShow.shared.showsVideo(store.playback))
+        default:
+            tool("text.badge.checkmark", "Time the lyrics", on: false) { if let song { window.sheet = .timing(song) } }
+                .disabled(pc || song == nil || store.resting(.timingEditor))
+        }
+    }
+
+    private func toolIcon(_ symbol: String, on: Bool) -> some View {
+        PillIcon(symbol: symbol, on: on)
+    }
+
     private func tool(_ symbol: String, _ label: String, on: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 21, weight: on ? .semibold : .regular))
-                .foregroundStyle(on ? store.colors.accent : .white.opacity(contrast.sign(0.9)))
-                .contentTransition(.symbolEffect(.replace))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(.rect)
+            PillIcon(symbol: symbol, on: on)
         }
         .buttonStyle(Pressable.sign)
         .hoverEffect(.highlight)
         .accessibilityLabel(label)
         .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+/// A tool's icon in the pill: in the accent while on, greyed while it cannot act.
+private struct PillIcon: View {
+    @Environment(Store.self) private var store
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.isEnabled) private var enabled
+    let symbol: String
+    let on: Bool
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 21, weight: on ? .semibold : .regular))
+            .foregroundStyle(on ? store.colors.accent : .white.opacity(contrast.sign(0.9)))
+            .opacity(enabled ? 1 : 0.35)
+            .contentTransition(.symbolEffect(.replace))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(.rect)
     }
 }
 
@@ -1104,8 +1469,10 @@ struct PlayerLyricLine: View {
                 let id = song.id
                 found = await store.load { try $0.lyrics(id: id) } ?? nil
             }
-            guard !Task.isCancelled, song.id == store.playback?.current?.id, let found, !found.instrumental else { return }
-            lines = found.lines
+            guard !Task.isCancelled, song.id == store.playback?.current?.id, let found, !found.instrumental,
+                  found.itemId.isEmpty || found.itemId == song.id else { return }
+            // Lines are lit only when they carry times (`timed`).
+            lines = found.timed ? found.lines : []
         }
     }
 
@@ -1116,8 +1483,8 @@ struct PlayerLyricLine: View {
         let centred: Bool
 
         var body: some View {
-            let position = store.position
-            let index = lines.lastIndex(where: { $0.time <= position + 0.2 }) ?? -1
+            // The lyrics' clock (DESIGN part 20); no lit line while it is not known.
+            let index = store.lyricsPosition.map { t in lines.lastIndex(where: { $0.time <= t + 0.2 }) ?? -1 } ?? -1
             let text = index >= 0 ? lines[index].text.trimmingCharacters(in: .whitespaces) : ""
             ZStack {
                 Text(text.isEmpty ? "♪" : text)
@@ -1146,8 +1513,11 @@ struct MoreSheet: View {
     @Environment(WindowState.self) private var window
     let song: Song?
     let loop: [Double]
-    /// The pill of tools is on the screen: Sleep timer and Play on are there, not here.
+    /// The pill of tools is on the screen: its chosen tools are there; the others are here.
     let pillShown: Bool
+    /// Lyrics and Up next, for when they are not in the pill.
+    let lyrics: () -> Void
+    let queue: () -> Void
     let setLoop: (Double, Double) -> Void
     let stopLoop: () -> Void
     let setLook: (String) -> Void
@@ -1226,12 +1596,13 @@ struct MoreSheet: View {
     /// The cover, the title, and the stars under it.
     private func songHead(own: Bool) -> some View {
         HStack(spacing: 14) {
-            Artwork(path: song?.artwork, seed: (song?.album ?? "") + (song?.artist ?? ""), size: 240)
+            Artwork(path: song?.cover, seed: (song?.album ?? "") + (song?.artist ?? ""), size: 240)
                 .frame(width: 56, height: 56)
                 .clipShape(.soft(10))
                 .shadow(color: .black.opacity(0.3), radius: 9, y: 4)
             VStack(alignment: .leading, spacing: 6) {
-                Text(song?.title ?? "").font(.needle(.title3).bold()).lineLimit(1).truncationMode(.tail)
+                Text(song?.shown ?? "").font(.needle(.title3).bold()).lineLimit(1).truncationMode(.tail)
+                // A source's song not in the library has no stars (nothing to keep them on).
                 if own { starsRow }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1242,10 +1613,11 @@ struct MoreSheet: View {
         HStack(spacing: 4) {
             ForEach(1...5, id: \.self) { n in
                 Button {
-                    guard let id = song?.id else { return }
+                    guard let song else { return }
                     let next = stars == n ? 0 : n
                     stars = next
-                    store.rate(id, stars: next)
+                    // Read back (a source's song not in the library keeps no stars yet).
+                    Task { stars = await store.streaming.rate(song, stars: next) }
                 } label: {
                     Image(systemName: n <= stars ? "star.fill" : "star")
                         .font(.system(size: 22, weight: .semibold))
@@ -1267,24 +1639,70 @@ struct MoreSheet: View {
     @ViewBuilder
     private var pills: some View {
         if let song {
+            let sourceOnly = store.streaming.isSourceOnly(song)
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-                pill("text.badge.plus", "Playlist", spoken: "Add to a playlist") { after { window.sheet = .addToPlaylist([song]) } }
-                pill("dot.radiowaves.left.and.right", "Radio", spoken: "Start radio") {
-                    let id = song.id
-                    store.run { try $0.startRadio(id: id) }
-                    store.playedWhenReady()
-                    close()
+                if sourceOnly, let c = store.streaming.sourceSong(song) {
+                    // A source's song not in the library: Add to library takes the playlist's place.
+                    pill("plus.circle", "Add to Library", spoken: "Add to your library") { store.streaming.add([c]); close() }
+                } else {
+                    pill("text.badge.plus", "Playlist", spoken: "Add to a playlist") { after { window.sheet = .addToPlaylist([song]) } }
                 }
+                // A source with no radio of its own (Apple Music in Needle): no Radio pill.
+                if !sourceOnly || store.streaming.hasRadio(song.source) {
+                    pill("dot.radiowaves.left.and.right", "Radio", spoken: "Start radio") {
+                        radio(song)
+                        close()
+                    }
+                }
+                // A source's song not in the library opens the source's album and artist.
                 pill("square.stack", song.album.isEmpty ? "Album" : song.album, spoken: "Go to the album, \(song.album)") {
-                    after { window.opening = .albumOf(song.id) }
+                    after { Task { window.opening = await store.streaming.albumRoute(song) } }
                 }
-                pill("music.microphone", song.artist, spoken: "Go to the artist, \(song.artist)") {
-                    after { window.opening = .artist(song.artist) }
+                if song.artists.count > 1 {
+                    // Several artists: the pill opens a choice of them (PORT-1123 A10).
+                    Menu {
+                        ForEach(Array(song.artists.enumerated()), id: \.offset) { _, artist in
+                            Button(artist.name) { let route = store.streaming.route(of: artist, in: song); after { window.opening = route } }
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "music.microphone").font(.system(size: 17, weight: .medium)).opacity(0.86).frame(width: 22)
+                            Text(song.artist).font(.needle(.subheadline).weight(.medium)).lineLimit(1).truncationMode(.tail)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(.leading, 13).padding(.trailing, 14)
+                        .frame(height: 46)
+                        .background(.white.opacity(0.1), in: .capsule)
+                        .contentShape(.capsule)
+                    }
+                    .buttonStyle(Pressable())
+                    .accessibilityLabel("Go to an artist of \(song.artist)")
+                } else {
+                    pill("music.microphone", song.artist, spoken: "Go to the artist, \(song.artist)") {
+                        after { Task { if let route = await store.streaming.artistRoute(song) { window.opening = route } } }
+                    }
+                    .disabled(isPlaceholderArtist(song.artist))
                 }
-                .disabled(isPlaceholderArtist(song.artist))
             }
             .padding(.top, 18)
         }
+    }
+
+    /// Radio from the song: Needle's own, or its source's (where the source has one).
+    private func radio(_ song: Song) {
+        if let c = store.streaming.sourceSong(song) {
+            guard store.streaming.hasRadio(c.source) else { return }
+            let (source, id) = (c.source.id, c.id)
+            Task {
+                if let songs = await store.ask({ try $0.catalogueRadio(source: source, seedKind: "song", seedId: id) }), !songs.isEmpty {
+                    store.streaming.play(songs, from: 0)
+                }
+            }
+            return
+        }
+        let id = song.id
+        store.run { try $0.startRadio(id: id) }
+        store.playedWhenReady()
     }
 
     private func pill(_ symbol: String, _ title: String, spoken: String, action: @escaping () -> Void) -> some View {
@@ -1304,42 +1722,101 @@ struct MoreSheet: View {
         .accessibilityLabel(spoken)
     }
 
-    /// The player: the look, then plain rows.
+    /// The player: the look, then plain rows. A tool the playing song cannot use rests: greyed,
+    /// with one quiet line (DESIGN part 8).
     @ViewBuilder
     private var playerPart: some View {
         Text("Look").font(.needle(.footnote)).foregroundStyle(.white.opacity(0.66)).padding(.top, wide ? 0 : 16)
-        LookChoice(chosen: store.choices.bigLook, choose: setLook).padding(.top, 6).padding(.bottom, 6)
+        let videoPlays = VideoShow.shared.showsVideo(store.playback)
+        let videoLook = videoPlays && VideoShow.shared.optedOut != store.playback?.current?.id
+        LookChoice(chosen: videoLook ? "video" : store.choices.bigLook, video: videoPlays, choose: setLook).padding(.top, 6).padding(.bottom, 6)
+        // Video quality (DESIGN part 19): only while a video's picture shows and it offers two
+        // heights or more. Read wait-free; a new link in `playback` (another height) redraws it.
+        if videoPlays, !store.onComputer, store.playback?.picture != nil {
+            let quality = store.core.videoQuality()
+            if quality.heights.count >= 2 { qualityRow(quality) }
+        }
         if let song, !song.onComputer {
-            loopRow(song)
+            RestingRow(tool: .abLoop) { loopRow(song) }
         }
         if !store.onComputer {
-            row("gauge.with.dots.needle.67percent", "Speed and pitch", detail: speedName(store.tempo.speed)) { after { window.sheet = .speed } }
+            RestingRow(tool: .speed) {
+                row("gauge.with.dots.needle.67percent", "Speed and pitch", detail: speedName(store.tempo.speed)) { after { window.sheet = .speed } }
+            }
             row("arrow.up.left.and.arrow.down.right", "Full screen") { after(fullScreen) }
         }
-        // Where the pill of tools is not on the screen, its Sleep timer and Play on are here.
-        if !pillShown {
-            if !store.onComputer {
-                row(store.sleep == nil ? "moon" : "moon.fill", "Sleep timer", detail: store.sleep.map { sleepClock($0.remaining) } ?? "Off") { after { window.sheet = .sleep } }
-            }
+        // Every tool not in the pill is here (Settings › Appearance › Player buttons). Side by
+        // side there is no pill: Lyrics and Up next are round buttons at the top then.
+        let inPill: Set<String> = pillShown ? Set(PlayerButtons.chosenTools(store.choices.playerTools)) : []
+        if pillShown {
+            if !inPill.contains("lyrics") { row("quote.bubble", "Lyrics") { after(lyrics) } }
+            if !inPill.contains("queue") { row("list.bullet", "Up Next") { after(queue) } }
+        }
+        if !inPill.contains("sleep"), !store.onComputer {
+            row(store.sleep == nil ? "moon" : "moon.fill", "Sleep timer", detail: store.sleep.map { sleepClock($0.remaining) } ?? "Off") { after { window.sheet = .sleep } }
+        }
+        if !inPill.contains("speakers") {
             row("airplayaudio", "Play on") { after { window.sheet = .speakers } }
+        }
+        if !inPill.contains("sound"), !store.onComputer {
+            RestingRow(tool: .eq) {
+                row("slider.vertical.3", "Equalizer") { after { window.opening = .settingsSound } }
+            }
         }
     }
 
-    /// The rare rows, each only where it applies.
+    /// The rare rows, each only where it applies. Keep and Save only where the core allows them
+    /// (never for a source whose songs only stream).
     @ViewBuilder
     private var rare: some View {
         if let song, !song.onComputer {
             if song.fromServer {
-                row("arrow.down.circle", "Keep on this \(Device.name.lowercased())") { store.keepOffline([song], keep: true); close() }
-                row("square.and.arrow.down", "Save to my music") { store.saveToPhone([song]); close() }
+                if store.streaming.mayKeep(song) {
+                    row("arrow.down.circle", "Keep on this \(Device.name.lowercased())") { store.keepOffline([song], keep: true); close() }
+                    row("square.and.arrow.down", "Save to my music") { store.saveToPhone([song]); close() }
+                }
+                if let source = song.source, let open = Streaming.openIn(source.name, song.webUrl) {
+                    row("arrow.up.forward.app", open.0) { UIApplication.shared.open(open.1); close() }
+                }
             } else {
                 row("tag", "Edit tags") { after { window.sheet = .tags([song.id]) } }
             }
-            row("text.badge.checkmark", "Time the lyrics") { after { window.sheet = .timing(song) } }
-            ForEach(store.songCommands) { command in
+            // Every song's lyrics can be timed (PORT-1123 A8): the core keeps them for any song.
+            RestingRow(tool: .timingEditor) {
+                row("text.badge.checkmark", "Time the lyrics") { after { window.sheet = .timing(song) } }
+            }
+            // Plugin commands act on library songs only.
+            ForEach(store.streaming.isSourceOnly(song) ? [] : store.songCommands) { command in
                 row("puzzlepiece.extension", command.command.title) { store.runCommand(command, on: [song]); close() }
             }
         }
+    }
+
+    /// "Video quality" and its value; the choices "Auto", then the heights, the chosen one
+    /// marked. One press chooses and closes the list. ("Low data mode" is in Settings only.)
+    private func qualityRow(_ quality: VideoQuality) -> some View {
+        let value = Self.qualityValue(quality)
+        return Menu {
+            Picker("Video quality", selection: Binding(get: { quality.choice }, set: { height in
+                store.run { try $0.setVideoQuality(height: height) }
+                Task { try? await Task.sleep(for: .milliseconds(150)); store.tickSoon() }
+            })) {
+                Text("Auto").tag(UInt32(0))
+                ForEach(quality.heights, id: \.self) { height in Text("\(height)p").tag(height) }
+            }
+        } label: {
+            rowLabel("sparkles.tv", text: nil, "Video quality", detail: value)
+        }
+        .accessibilityLabel("Video quality")
+        .accessibilityValue(value)
+    }
+
+    /// "Auto · 720p", "Auto · 480p · Low data", "Auto" while the height is not known, or the
+    /// chosen height ("1080p").
+    static func qualityValue(_ quality: VideoQuality) -> String {
+        if quality.choice != 0 { return "\(quality.choice)p" }
+        guard quality.playingHeight > 0 else { return "Auto" }
+        return quality.lowDataLimits ? "Auto · \(quality.playingHeight)p · Low data" : "Auto · \(quality.playingHeight)p"
     }
 
     private func loopRow(_ song: Song) -> some View {
@@ -1389,6 +1866,16 @@ struct MoreSheet: View {
 
 }
 
+/// A glass sheet over the video behind the whole player (P7): a dark layer under its parts, so
+/// they read over a bright video too.
+private struct DarkOverPicture: ViewModifier {
+    let on: Bool
+
+    func body(content: Content) -> some View {
+        content.background { if on { Color.black.opacity(0.32).ignoresSafeArea() } }
+    }
+}
+
 /// More's size: on a phone as tall as its parts (it scrolls inside when taller than the
 /// screen); in a wide window short and fitted to its two columns.
 private struct MoreSizing: ViewModifier {
@@ -1404,35 +1891,17 @@ private struct MoreSizing: ViewModifier {
     }
 }
 
-/// The four looks as one row: the chosen one filled with the accent.
+/// The looks as one row (the app's row of choices): the chosen one filled with the accent; Video
+/// first while a video's picture shows.
 private struct LookChoice: View {
-    @Environment(Store.self) private var store
     let chosen: String
+    var video = false
     let choose: (String) -> Void
-    @Namespace private var lit
 
     var body: some View {
-        HStack(spacing: 0) {
-            ForEach([("cover", "Cover"), ("record", "Record"), ("lyrics", "Lyrics"), ("visualizer", "Visualizer")], id: \.0) { id, name in
-                let on = chosen == id
-                Button { withMotion(.smooth(duration: 0.3)) { choose(id) } } label: {
-                    Text(name)
-                        .font(.needle(.subheadline).weight(.medium))
-                        .lineLimit(1).minimumScaleFactor(0.8)
-                        .foregroundStyle(on ? store.colors.onAccent : .white.opacity(0.7))
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 36)
-                        .background { if on { Capsule().fill(store.colors.accent).matchedGeometryEffect(id: "look", in: lit) } }
-                        .contentShape(.capsule)
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(on ? .isSelected : [])
-            }
-        }
-        .padding(4)
-        .background(.black.opacity(0.2), in: .capsule)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Look")
+        let looks: [ChoiceRow.Choice] = (video ? [.init(id: "video", name: "Video")] : [])
+            + [.init(id: "cover", name: "Cover"), .init(id: "record", name: "Record"), .init(id: "lyrics", name: "Lyrics"), .init(id: "visualizer", name: "Visualizer")]
+        ChoiceRow(choices: looks, chosen: chosen, label: "Look", choose: choose)
     }
 }
 
@@ -1449,7 +1918,10 @@ struct UpNextSheet: View {
         let seconds = songs.reduce(0) { $0 + $1.duration }
         VStack(alignment: .leading, spacing: 0) {
             Text("Up next").font(.needle(.title2).bold()).padding(.top, 24)
-            Text(songs.isEmpty ? "Nothing yet" : "\(count(songs.count, "song")) · \(Int((seconds / 60).rounded())) minutes")
+            // Video items count as videos: "3 songs · 2 videos · 12 minutes".
+            let videos = songs.filter(\.isVideo).count, tunes = songs.count - videos
+            let counted = [tunes > 0 ? count(tunes, "song") : nil, videos > 0 ? count(videos, "video") : nil].compactMap { $0 }.joined(separator: " · ")
+            Text(songs.isEmpty ? "Nothing yet" : "\(counted) · \(Int((seconds / 60).rounded())) minutes")
                 .font(.needle(.subheadline)).foregroundStyle(.white.opacity(0.66)).padding(.top, 2)
             UpNextActions(addSongs: addSongs).padding(.top, 14).padding(.bottom, 6)
             QueuePane(onPane: true, titled: false)
@@ -1504,7 +1976,7 @@ struct AddSongsSheet: View {
         NavigationStack {
             List(found, id: \.id) { song in
                 HStack(spacing: 12) {
-                    Artwork(path: song.artwork, seed: song.album + song.artist, size: 120)
+                    Artwork(path: song.cover, seed: song.album + song.artist, size: 120)
                         .frame(width: 44, height: 44).clipShape(.soft(Corner.smallCover))
                     VStack(alignment: .leading, spacing: 2) {
                         Text(song.title).lineLimit(1)

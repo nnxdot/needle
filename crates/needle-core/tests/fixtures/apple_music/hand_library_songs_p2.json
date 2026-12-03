@@ -1,0 +1,6 @@
+{"data": [
+  {"id": "i.8WRRgDZTZkZ9Ab", "type": "library-songs", "href": "/v1/me/library/songs/i.8WRRgDZTZkZ9Ab",
+   "attributes": {"albumName": "OK Computer", "discNumber": 1, "genreNames": ["Alternative"], "trackNumber": 1,
+    "durationInMillis": 284000, "releaseDate": "1997-05-21", "name": "Airbag", "artistName": "Radiohead", "artwork": {"width": 1200, "height": 1200, "url": "https://is1-ssl.mzstatic.com/image/thumb/Music/example.jpg/{w}x{h}bb.jpg"},
+    "playParams": {"id": "i.8WRRgDZTZkZ9Ab", "kind": "song", "isLibrary": true, "reporting": true, "catalogId": "1097861700", "reportingId": "1097861700"}}}
+ ]}

@@ -1,6 +1,5 @@
 package fyi.nnx.needle.ui
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -41,7 +40,6 @@ import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.PictureInPicture
 import androidx.compose.material.icons.rounded.ViewAgenda
@@ -104,7 +102,7 @@ private fun noteIcon(name: String): ImageVector = when (name) {
     "chevron-left" -> Icons.AutoMirrored.Rounded.ArrowBack
     "mini" -> Icons.Rounded.PictureInPicture
     "fullscreen" -> Icons.Rounded.Fullscreen
-    "lyrics" -> Icons.Rounded.Lyrics
+    "lyrics" -> LyricsIcon
     "playlist" -> Icons.AutoMirrored.Rounded.QueueMusic
     "plugin" -> Icons.Rounded.Extension
     "palette" -> Icons.Rounded.Palette
@@ -203,7 +201,7 @@ fun WhatsNewPage() {
                             Text(count(release.lines.size, "change"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Icon(Icons.Rounded.ExpandMore, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.rotate(turn))
                         }
-                        AnimatedVisibility(expanded) { Column { Divider(); Changes(release) } }
+                        Reveal(expanded) { Divider(); Changes(release) }
                     }
                 }
             }
@@ -298,7 +296,7 @@ private fun readDoc(html: String, skip: Set<String>): Pair<String, List<DocBlock
             }
             "h3" -> if (!skipping) blocks += DocBlock.Sub(strip(inner))
             "dt" -> question = strip(inner)
-            "dd" -> if (!skipping) blocks += DocBlock.Question(question ?: "", inner.trim()).also { question = null }
+            "dd" -> if (!skipping && question !in skip) blocks += DocBlock.Question(question ?: "", inner.trim()).also { question = null }
             "p" -> if (!skipping) blocks += DocBlock.Para(inner.trim())
             "li" -> if (!skipping) blocks += DocBlock.Item(inner.trim())
         }
@@ -318,8 +316,10 @@ private fun html(text: String): AnnotatedString {
 
 enum class Doc(val file: String, val title: String, val skip: Set<String>) {
     Privacy("privacy.html", "Privacy", emptySet()),
-    // Installing is about computers; the phone app installs from its own page.
-    Help("help.html", "Help", setOf("Installing")),
+    // Installing is about computers; the phone app installs from its own page. A heading or a
+    // question in `skip` is left out: where pictures and videos beside the songs are not seen
+    // (folderPicturesHidden), the answer about moving covers beside the songs.
+    Help("help.html", "Help", if (folderPicturesHidden) setOf("Installing", "Can album covers move?") else setOf("Installing")),
 }
 
 /** Privacy or Help, read from the website's own page that ships inside the app. */
@@ -369,7 +369,7 @@ private fun Question(question: String, answer: AnnotatedString) {
             Text(question, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
             Icon(Icons.Rounded.ExpandMore, contentDescription = null, modifier = Modifier.rotate(turn))
         }
-        AnimatedVisibility(open) {
+        Reveal(open) {
             Text(answer, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 10.dp))
         }
     }

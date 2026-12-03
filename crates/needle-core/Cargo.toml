@@ -8,6 +8,9 @@ license.workspace = true
 # Stem separation with ONNX Runtime, which has no prebuilt library for Android.
 default = ["stems"]
 stems = ["dep:ort"]
+# Test builds only: hooks a device test needs with no real service (a fake lyrics server).
+# Release builds never turn it on.
+test-hooks = []
 
 [dependencies]
 aes = "0.8"
@@ -35,7 +38,9 @@ realfft = "3.5"
 regex = "1"
 rubato = "0.16"
 rhai = { version = "1", features = ["serde"] }
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+# JavaScript plugins: QuickJS-ng (MIT, vendored C) through rquickjs (MIT). An interpreter, no JIT.
+rquickjs = "0.14"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "http2"] }
 rodio = { version = "=0.21.1", features = ["symphonia-all"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rusqlite = { version = "0.37", features = ["bundled", "backup", "functions"] }
@@ -53,15 +58,24 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 wasmi = { version = "2.0.0", default-features = false, features = ["std", "validate", "portable-dispatch"] }
 wat = { version = "1.259.0", default-features = false }
 
+# rquickjs ships no ready bindings for Android or iOS: there it makes them with bindgen, which
+# needs libclang at build time (scripts/android-build.sh sets it up from the NDK).
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+rquickjs = { version = "0.14", features = ["bindgen"] }
+
 [target.'cfg(windows)'.dependencies]
 wasapi = "=0.24.0"
 keyring = { version = "3.6", features = ["windows-native"] }
-windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_Pipes", "Win32_System_Threading", "Win32_UI_Shell"] }
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_Performance", "Win32_System_Pipes", "Win32_System_Threading", "Win32_UI_Shell"] }
 windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Networking_Connectivity"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The Secret Service (GNOME Keyring, KWallet) over zbus, with Rust crypto: no C libraries.
 keyring = { version = "3.6", features = ["async-secret-service", "async-io", "crypto-rust"] }
+
+# The monotonic host time a video's picture follows (see `video::host_now_ns`).
+[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "ios"))'.dependencies]
+libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The macOS Keychain.

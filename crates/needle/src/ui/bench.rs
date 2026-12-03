@@ -412,6 +412,21 @@ impl AppView {
                                 Default::default()
                             };
                             v.run_find(cx);
+                            // Scrolled down NEEDLE_SHOW_SCROLL pixels once the sources answered.
+                            if let Some(down) = std::env::var("NEEDLE_SHOW_SCROLL")
+                                .ok()
+                                .and_then(|s| s.parse::<f32>().ok())
+                            {
+                                let scroll = v.page_scroll.clone();
+                                cx.spawn(async move |view, cx| {
+                                    cx.background_executor().timer(Duration::from_secs(4)).await;
+                                    let _ = view.update(cx, |_, cx| {
+                                        scroll.set_offset(point(px(0.), px(-down)));
+                                        cx.notify();
+                                    });
+                                })
+                                .detach();
+                            }
                         }
                         cx.notify();
                     }
@@ -441,6 +456,36 @@ impl AppView {
                                 });
                             })
                             .detach();
+                        }
+                    }
+                    // "source:sample-catalogue/album/sa1/Sample Sessions": a source's page.
+                    Some(("source", what)) => {
+                        let parts: Vec<&str> = what.splitn(4, '/').collect();
+                        if let [source, kind, id, title] = parts.as_slice() {
+                            let kind = match *kind {
+                                "playlist" => super::catalogue_ui::CatKind::Playlist,
+                                "artist" => super::catalogue_ui::CatKind::Artist,
+                                _ => super::catalogue_ui::CatKind::Album,
+                            };
+                            let page = Page::Catalogue {
+                                source: source.to_string(),
+                                kind,
+                                id: id.to_string(),
+                                title: title.to_string(),
+                            };
+                            open(v, page, window, cx)
+                        }
+                    }
+                    // "album-of:Salt and Satellites": the album page of a library song of it.
+                    Some(("album-of", title)) => {
+                        let rule = format!("album = {}", super::quote(title));
+                        if let Some(track) = v
+                            .library
+                            .search_page(&rule, 0, 1)
+                            .ok()
+                            .and_then(|p| p.tracks.into_iter().next())
+                        {
+                            open(v, super::album_page(&track), window, cx)
                         }
                     }
                     // "playlist:Road trip": a playlist's page, by its name.
@@ -486,6 +531,224 @@ impl AppView {
                         open(v, Page::Wrapped(chrono::Local::now().year()), window, cx)
                     }
                     _ => open(v, Page::Songs, window, cx),
+                });
+            })
+            .detach();
+        }
+        // For screenshots: a song in Up next held and moved, as a drag in progress
+        // (NEEDLE_SHOW_QUEUE_DRAG = "x,y,down": pressed at x,y in the window, moved down that
+        // far, never let go). Input made inside this window only; the system's pointer stays.
+        if let Ok(how) = std::env::var("NEEDLE_SHOW_QUEUE_DRAG") {
+            let n: Vec<f32> = how
+                .split(',')
+                .filter_map(|s| s.trim().parse().ok())
+                .collect();
+            if let [x, y, down] = n.as_slice() {
+                let (x, y, down) = (*x, *y, *down);
+                cx.spawn_in(window, async move |_, cx| {
+                    cx.background_executor().timer(Duration::from_secs(6)).await;
+                    let _ = cx.update(|window, cx| {
+                        window.dispatch_event(
+                            PlatformInput::MouseDown(MouseDownEvent {
+                                button: MouseButton::Left,
+                                position: point(px(x), px(y)),
+                                modifiers: Modifiers::default(),
+                                click_count: 1,
+                                first_mouse: false,
+                            }),
+                            cx,
+                        );
+                    });
+                    for step in 1..=12 {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(40))
+                            .await;
+                        let at = y + down * step as f32 / 12.;
+                        let _ = cx.update(|window, cx| {
+                            window.dispatch_event(
+                                PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                                    position: point(px(x - 6.), px(at)),
+                                    pressed_button: Some(MouseButton::Left),
+                                    modifiers: Modifiers::default(),
+                                }),
+                                cx,
+                            );
+                        });
+                    }
+                })
+                .detach();
+            }
+        }
+        // For screenshots: Search with these words (NEEDLE_SHOW_SEARCH), once the window is up.
+        if let Ok(words) = std::env::var("NEEDLE_SHOW_SEARCH") {
+            cx.spawn_in(window, async move |view, cx| {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                let _ = view.update_in(cx, |v, window, cx| {
+                    open(v, Page::Search, window, cx);
+                    v.search
+                        .update(cx, |s, cx| s.set_value(words.clone(), window, cx));
+                    v.run_find(cx);
+                });
+            })
+            .detach();
+        }
+        // For screenshots: play the first music video a catalogue source finds
+        // (NEEDLE_SHOW_VIDEO = "source/words").
+        if let Ok(what) = std::env::var("NEEDLE_SHOW_VIDEO")
+            && let Some((source, words)) = what.split_once('/')
+        {
+            let (source, words) = (source.to_string(), words.to_string());
+            cx.spawn_in(window, async move |view, cx| {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                let Ok(host) = view.update(cx, |v, _| v.plugins.clone()) else {
+                    return;
+                };
+                let found = cx
+                    .background_executor()
+                    .spawn(async move {
+                        needle_core::catalogue::source(&host, &source)
+                            .and_then(|s| {
+                                s.search(&words, &[needle_core::catalogue::Kind::Video], 0)
+                                    .ok()
+                            })
+                            .map(|r| r.videos)
+                            .unwrap_or_default()
+                    })
+                    .await;
+                if let Some(first) = found.first().cloned() {
+                    let _ = view.update(cx, |v, _| {
+                        v.play_videos(std::slice::from_ref(&first), 0, "From Lantern")
+                    });
+                }
+            })
+            .detach();
+        }
+        // For screenshots: play what a catalogue source finds (NEEDLE_SHOW_PLAY_SOURCE =
+        // "source/words"), songs that are not in the library.
+        if let Ok(what) = std::env::var("NEEDLE_SHOW_PLAY_SOURCE")
+            && let Some((source, words)) = what.split_once('/')
+        {
+            let (source, words) = (source.to_string(), words.to_string());
+            cx.spawn_in(window, async move |view, cx| {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                let _ = view.update(cx, |v, _| {
+                    let (host, sender) = (v.plugins.clone(), v.sender.clone());
+                    std::thread::spawn(move || {
+                        let result = match needle_core::catalogue::source(&host, &source) {
+                            Some(s) => s
+                                .search(&words, &[needle_core::catalogue::Kind::Song], 0)
+                                .map(|r| r.songs)
+                                .map_err(|e| format!("{e:#}")),
+                            None => Err("not on".into()),
+                        };
+                        let _ = sender.send(super::Event::Catalogue(
+                            super::catalogue_ui::Msg::Play(result, "From the test".into()),
+                        ));
+                    });
+                });
+            })
+            .detach();
+        }
+        // For screenshots: the pointer moved over a place in this window, no press
+        // (NEEDLE_SHOW_HOVER = "x,y,seconds"): a hover, sent to this window only.
+        if let Ok(how) = std::env::var("NEEDLE_SHOW_HOVER") {
+            let n: Vec<f32> = how
+                .split(',')
+                .filter_map(|s| s.trim().parse().ok())
+                .collect();
+            if let [x, y, after] = n.as_slice() {
+                let (x, y, after) = (*x, *y, *after);
+                cx.spawn_in(window, async move |_, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_secs_f32(after))
+                        .await;
+                    for dx in [0., 4., 8.] {
+                        let _ = cx.update(|window, cx| {
+                            window.dispatch_event(
+                                PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                                    position: point(px(x + dx), px(y)),
+                                    pressed_button: None,
+                                    modifiers: Modifiers::default(),
+                                }),
+                                cx,
+                            );
+                        });
+                        cx.background_executor()
+                            .timer(Duration::from_millis(60))
+                            .await;
+                    }
+                })
+                .detach();
+            }
+        }
+        // For screenshots: one click inside this window (NEEDLE_SHOW_CLICK = "x,y,seconds").
+        if let Ok(how) = std::env::var("NEEDLE_SHOW_CLICK") {
+            let n: Vec<f32> = how
+                .split(',')
+                .filter_map(|s| s.trim().parse().ok())
+                .collect();
+            if let [x, y, after] = n.as_slice() {
+                let (x, y, after) = (*x, *y, *after);
+                cx.spawn_in(window, async move |_, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_secs_f32(after))
+                        .await;
+                    let at = point(px(x), px(y));
+                    let _ = cx.update(|window, cx| {
+                        window.dispatch_event(
+                            PlatformInput::MouseDown(MouseDownEvent {
+                                button: MouseButton::Left,
+                                position: at,
+                                modifiers: Modifiers::default(),
+                                click_count: 1,
+                                first_mouse: false,
+                            }),
+                            cx,
+                        );
+                        window.dispatch_event(
+                            PlatformInput::MouseUp(gpui::MouseUpEvent {
+                                button: MouseButton::Left,
+                                position: at,
+                                modifiers: Modifiers::default(),
+                                click_count: 1,
+                            }),
+                            cx,
+                        );
+                    });
+                })
+                .detach();
+            }
+        }
+        // For screenshots: the page scrolled down this far once it has drawn
+        // (NEEDLE_SHOW_PAGE_SCROLL, in pixels; Home, Search and the pages that scroll as one).
+        if let Some(down) = std::env::var("NEEDLE_SHOW_PAGE_SCROLL")
+            .ok()
+            .and_then(|s| s.parse::<f32>().ok())
+        {
+            cx.spawn_in(window, async move |view, cx| {
+                cx.background_executor().timer(Duration::from_secs(6)).await;
+                let _ = view.update(cx, |v, cx| {
+                    v.page_scroll.set_offset(point(px(0.), px(-down)));
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        // For screenshots: Settings › Plugins › Add a plugin from a link, with this link looked at
+        // (NEEDLE_SHOW_LINK).
+        if let Ok(link) = std::env::var("NEEDLE_SHOW_LINK") {
+            cx.spawn_in(window, async move |view, cx| {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                let _ = view.update(cx, |v, cx| {
+                    v.links.open = true;
+                    cx.notify();
+                });
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let _ = view.update_in(cx, |v, window, cx| {
+                    if let Some(input) = v.links.input.clone() {
+                        input.update(cx, |s, cx| s.set_value(link.clone(), window, cx));
+                        v.look_at_link(cx);
+                    }
                 });
             })
             .detach();
@@ -555,6 +818,14 @@ impl AppView {
             })
             .detach();
         }
+        // For screenshots: the mini player (NEEDLE_SHOW_MINI; see `mini::show_for_pictures`).
+        if std::env::var_os("NEEDLE_SHOW_MINI").is_some() {
+            cx.spawn_in(window, async move |view, cx| {
+                cx.background_executor().timer(Duration::from_secs(5)).await;
+                let _ = view.update_in(cx, |v, window, cx| v.open_mini(window, cx));
+            })
+            .detach();
+        }
         // For screenshots: the side panel's tab (NEEDLE_SHOW_PANEL: details, queue, lyrics).
         if let Ok(tab) = std::env::var("NEEDLE_SHOW_PANEL") {
             cx.spawn_in(window, async move |view, cx| {
@@ -596,7 +867,9 @@ impl AppView {
             cx.spawn_in(window, async move |view, cx| {
                 cx.background_executor().timer(Duration::from_secs(3)).await;
                 let _ = view.update_in(cx, |v, window, cx| {
-                    v.immersive_queue = how == "queue";
+                    if how == "queue" {
+                        v.big_side = super::now_playing::Side::Queue;
+                    }
                     v.set_immersive(true, window, cx);
                 });
             })
@@ -613,12 +886,96 @@ impl AppView {
                     }
                     // "visualizer": with the visualizer on.
                     v.visualizer = how == "visualizer";
-                    // "alone": with no pane beside it.
+                    // "alone": with no pane beside it; "lyrics": with the lyrics pane open.
                     if how == "alone" {
                         v.big_side = super::now_playing::Side::None;
                     }
+                    if how == "lyrics" {
+                        v.big_side = super::now_playing::Side::Lyrics;
+                    }
+                    // "queue": with the Up next pane open.
+                    if how == "queue" {
+                        v.big_side = super::now_playing::Side::Queue;
+                    }
                     cx.notify();
                 });
+            })
+            .detach();
+        }
+        // The test run of video quality (DESIGN part 19), test builds only (NEEDLE_SHOW_QUALITY):
+        // the big player's More at 7 s, its Video quality choices at 11 s, and the choice 480
+        // at 15 s (a change of picture while the video plays).
+        if std::env::var_os("NEEDLE_SHOW_QUALITY").is_some() {
+            cx.spawn_in(window, async move |view, cx| {
+                cx.background_executor().timer(Duration::from_secs(7)).await;
+                let _ = view.update(cx, |v, cx| {
+                    v.toggle_big_more(true);
+                    cx.notify();
+                });
+                cx.background_executor().timer(Duration::from_secs(4)).await;
+                let _ = view.update_in(cx, |v, window, cx| {
+                    v.close_big_more();
+                    if let Some(track) = v.playing_video().cloned() {
+                        let width = window.viewport_size().width;
+                        v.open_quality_menu(
+                            track,
+                            gpui::point(width - gpui::px(420.), gpui::px(300.)),
+                            cx,
+                        );
+                    }
+                });
+                cx.background_executor().timer(Duration::from_secs(4)).await;
+                let _ = view.update(cx, |v, cx| {
+                    v.menu = None;
+                    let _ = needle_core::video_quality::set_choice(&v.library, 480);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        // For pictures and numbers: the window this size ("760x1000"), right after the start
+        // (NEEDLE_SHOW_SIZE; the test window otherwise opens at the size the data folder kept).
+        if let Some((sw, sh)) = std::env::var("NEEDLE_SHOW_SIZE").ok().and_then(|s| {
+            let (w, h) = s.split_once('x')?;
+            Some((w.trim().parse::<f32>().ok()?, h.trim().parse::<f32>().ok()?))
+        }) {
+            cx.spawn_in(window, async move |view, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                let _ =
+                    view.update_in(cx, |_, window, _| window.resize(gpui::size(px(sw), px(sh))));
+            })
+            .detach();
+        }
+        // The glass trial's numbers (NEEDLE_GLASS_BENCH, with NEEDLE_FRAME_LOG): Songs, still
+        // for 3 s; 10 s of scrolling up and down under the bar; 5 s still; then the app ends.
+        if std::env::var_os("NEEDLE_GLASS_BENCH").is_some() {
+            cx.spawn_in(window, async move |view, cx| {
+                cx.background_executor().timer(Duration::from_secs(4)).await;
+                let _ = view.update_in(cx, |v, window, cx| open(v, Page::Songs, window, cx));
+                gpui::frame_log_phase("glass settle");
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                gpui::frame_log_phase("glass scroll");
+                let ticks = (10_000 / TICK.as_millis()) as u32;
+                for tick in 0..ticks {
+                    cx.background_executor().timer(TICK).await;
+                    // Up and down over 720 px, 24 px a tick.
+                    let at = (tick * 24) % 1440;
+                    let y = if at > 720 { 1440 - at } else { at };
+                    let _ = view.update(cx, |v, cx| {
+                        v.list_scroll
+                            .0
+                            .borrow()
+                            .base_handle
+                            .set_offset(point(px(0.), px(-(y as f32))));
+                        cx.notify();
+                    });
+                }
+                gpui::frame_log_phase("glass idle");
+                cx.background_executor().timer(Duration::from_secs(5)).await;
+                gpui::frame_log_phase("end");
+                let _ = cx.update(|_, cx| cx.quit());
             })
             .detach();
         }
@@ -700,4 +1057,92 @@ impl Drop for Slow {
             gpui::frame_log_note(|| format!("slow {}: {took:.1?}", self.0));
         }
     }
+}
+
+/// Test builds: how many times the page under was drawn afresh (`PageUnder::render`), for the
+/// loading wave's check (a frame the wave alone asks for reuses the page).
+#[cfg(debug_assertions)]
+pub(super) static PAGE_UNDER_RENDERS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Test builds: a made-up download for the seek bar's loading wave (`NEEDLE_SHOW_WAVE`: the
+/// seconds after the start when it begins, say "3"). The playing item's sound is "loading"
+/// (the core's `sound_loading`) and its shape comes in parts, as a stream's does: 30 %, then
+/// 14 % more every 0.85 s until whole; the download ends 0.4 s later. No request is made. The
+/// frame log (`NEEDLE_FRAME_LOG`) gets the steps "wave" and "after", each with how often the
+/// page under was drawn afresh. True when the shape changed (the window draws again).
+#[cfg(debug_assertions)]
+pub(super) fn fake_sound_loading(v: &mut AppView) -> bool {
+    use std::sync::atomic::Ordering;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Instant;
+    static START: OnceLock<Option<(Instant, f32)>> = OnceLock::new();
+    static LAST: Mutex<(f32, u8)> = Mutex::new((-1., 0));
+    let Some((start, delay)) = *START.get_or_init(|| {
+        std::env::var("NEEDLE_SHOW_WAVE")
+            .ok()
+            .and_then(|s| s.parse::<f32>().ok())
+            .map(|d| (Instant::now(), d))
+    }) else {
+        return false;
+    };
+    let Some(item) = v.playback.current.clone() else {
+        return false;
+    };
+    let t = start.elapsed().as_secs_f32() - delay;
+    if t < 0. {
+        return false;
+    }
+    let step = (t / 0.85).floor();
+    let until = (0.30 + 0.14 * step).min(1.);
+    let whole_at = ((1. - 0.30) / 0.14_f32 - 0.001).ceil() * 0.85;
+    let loading = t < whole_at + 0.4;
+    v.playback.sound_loading = loading;
+    // No real asks for this item's shape while it runs.
+    v.waveform_asked = Instant::now();
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    // The frame log's steps: the wave, then 3 s after it, then the rest.
+    let phase = if loading {
+        1
+    } else if t < whole_at + 3.4 {
+        2
+    } else if t < whole_at + 13.4 {
+        3
+    } else {
+        4
+    };
+    if phase != last.1 {
+        let renders = PAGE_UNDER_RENDERS.swap(0, Ordering::Relaxed);
+        gpui::frame_log_note(|| format!("page under drawn afresh {renders} times (step before)"));
+        gpui::frame_log_phase(match phase {
+            1 => "wave",
+            2 => "after the wave (3 s)",
+            3 => "still (10 s)",
+            _ => "done",
+        });
+        last.1 = phase;
+    }
+    if until == last.0 {
+        return false;
+    }
+    last.0 = until;
+    // A made-up shape (the demo's), nothing past what is known.
+    let heights = (0..120)
+        .map(|i| {
+            let i = i as f32;
+            if (i + 0.5) / 120. >= until {
+                return 0.;
+            }
+            let a = (i * 0.31).sin() * 0.18 + (i * 0.07 + 1.).sin() * 0.22 + (i * 1.9).sin() * 0.08;
+            (0.62 + a).clamp(0.28, 1.)
+        })
+        .collect();
+    // The item's real shape (whole, from its file) came at the start: this one starts anew.
+    if until <= 0.30 {
+        v.shape_motion = Default::default();
+        v.shape_motion.set_loading(loading);
+    }
+    v.shape_motion.shape(&item.track.id, until);
+    v.waveform = Some((item.track.id.clone(), heights));
+    true
 }

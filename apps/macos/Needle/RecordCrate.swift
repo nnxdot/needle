@@ -16,7 +16,9 @@ struct RecordCrate: View {
 
     var body: some View {
         GeometryReader { geo in
-            let side = min(geo.size.height * 0.5, geo.size.width - 120, 380)
+            // The stack fits the free height: its records (1.55 of a cover, and a little under
+            // it for the one flipping forward) and, under it, the name, the buttons and the count.
+            let side = max(120, min((geo.size.height - Self.infoHeight - 22 - 24) / 1.63, geo.size.width - 120, 380))
             VStack(spacing: 22) {
                 Spacer(minLength: 0)
                 if !albums.isEmpty {
@@ -53,6 +55,8 @@ struct RecordCrate: View {
             // No box front, as on Windows: it showed as a pale bar under the front cover.
         }
         .frame(width: side + 40, height: side * 1.55, alignment: .bottom)
+        // Room under the stack for the record flipping toward you, so it never lies on the name.
+        .padding(.bottom, side * 0.08)
         .contentShape(Rectangle())
         .gesture(
             DragGesture(minimumDistance: 4)
@@ -97,18 +101,24 @@ struct RecordCrate: View {
                 Text(album.year > 0 ? "\(album.artist) · \(album.year)" : album.artist)
                     .foregroundStyle(store.colors.ink2).lineLimit(1)
             }
+            // Play an accent pill, Open a flat pill, the arrows round glass buttons.
             HStack(spacing: 10) {
-                Button { play(album) } label: { Label("Play", systemImage: "play.fill") }
-                    .glassButton(prominent: true)
-                    .controlSize(.large)
-                Button { open() } label: { Label("Open", systemImage: "square.stack") }
-                    .glassButton(prominent: false)
-                    .controlSize(.large)
+                RoundPageButton(symbol: "chevron.left", label: "Previous album · ↑") { flip(by: -1) }
+                    .disabled(index == 0)
+                NeedlePill(title: "Play", systemImage: "play.fill", prominent: true) { play(album) }
+                NeedlePill(title: "Open", systemImage: "square.stack") { open() }
+                RoundPageButton(symbol: "chevron.right", label: "Next album · ↓") { flip(by: 1) }
+                    .disabled(index >= albums.count - 1)
             }
-            Text("Drag down or press ↓ to flip").font(.needle(.caption)).foregroundStyle(store.colors.ink3)
+            Text("\((index + 1).formatted()) of \(albums.count.formatted()) · drag down or press ↓ to flip")
+                .font(.needle(.caption)).foregroundStyle(store.colors.ink3)
         }
+        .frame(height: Self.infoHeight)
         .animation(nil, value: index)
     }
+
+    /// The name, the buttons and the count under the stack.
+    private static let infoHeight: CGFloat = 132
 
     /// The pull, followed 1:1 between the first and the last record, and past them pulled less
     /// and less (a rubber band), never stopped at a wall.

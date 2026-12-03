@@ -301,6 +301,12 @@ impl AppView {
         }
     }
 
+    /// The playing song's look when it is measured already (nothing is started).
+    pub(super) fn known_now_look(&self) -> Option<Look> {
+        let path = self.playback.current.as_ref()?.track.artwork.clone()?;
+        self.looks.map.get(&path).cloned().flatten()
+    }
+
     /// The playing song's look.
     pub(super) fn now_look(&mut self) -> Option<Look> {
         let path = self.shown_item()?.track.artwork?;
@@ -422,6 +428,11 @@ impl AppView {
             match self.page_art() {
                 Some(path) => self.look(&path).map(|l| l.vivid),
                 None => match self.shown_item().map(|c| c.track) {
+                    // A video of a song before its song's cover is known: the theme's own
+                    // colour (never the video's picture's, DESIGN part 13).
+                    Some(track) if track.artwork.is_none() && super::video_ui::has_song(&track) => {
+                        None
+                    }
                     // No cover at all: use the colour of the made-up one.
                     Some(track) if track.artwork.is_none() => Some(super::widgets::seed_color(
                         &super::widgets::track_seed(&track),
@@ -432,6 +443,8 @@ impl AppView {
         } else {
             theme::parse_hex(&self.settings.accent_color)
         };
+        #[cfg(all(debug_assertions, windows))]
+        self.dump_colour(tint);
         let mut target = theme::look(&self.settings.theme, tint, self.ambient_look(), cx);
         match self.material() {
             super::glass::Material::Solid => {}
@@ -488,39 +501,58 @@ impl AppView {
     ) -> AnyElement {
         let p = theme::pal(cx);
         let look = path.and_then(|path| self.look(path));
-        let fade_to = p.canvas;
         let fit = look.as_ref().map_or(1., |l| l.strength(p.dark));
         let base_alpha = (if p.dark { 0.42 } else { 0.34 } * strength).min(0.66) * fit;
-        let glow = div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .h(px(height))
-            .overflow_hidden();
-        let glow = match look.and_then(|l| l.blur) {
-            Some(blur) => glow.child(
-                img(blur)
-                    .absolute()
-                    .top(px(-height * 0.25))
-                    .left_0()
-                    .w_full()
-                    .h(px(height * 1.5))
-                    .object_fit(ObjectFit::Cover)
-                    .opacity(base_alpha),
-            ),
+        // The glow fades out by itself, to nothing at its lower edge: no layer of the page's
+        // colour over it (a see-through page colour, as glass has, never covered it whole, so
+        // its lower edge showed as a line across the page).
+        let glow = div().absolute().top_0().left_0().right_0().h(px(height));
+        match look.and_then(|l| l.blur) {
+            // GPUI cannot fade a picture: copies of it stacked, each cut at its own lower edge
+            // on a whole pixel, each a little see-through, give a fade in steps too small to
+            // see. Each copy's strength is worked out so the glow follows a smooth curve
+            // down to (almost exactly) nothing at the lower edge, with no step where it ends.
+            Some(blur) => {
+                const LAYERS: usize = 64;
+                let base = base_alpha.clamp(0., 0.95);
+                // How strong the glow is in band `j` (1 at the top to LAYERS at the foot).
+                let target = |j: usize| {
+                    let t = (j as f32 - 0.5) / LAYERS as f32;
+                    base * (1. - t).powi(2)
+                };
+                glow.children((1..=LAYERS).map(|j| {
+                    // Band j is under the copies j..LAYERS; copy j adds what band j needs
+                    // beyond band j + 1.
+                    let below = if j < LAYERS { target(j + 1) } else { 0. };
+                    let each = (1. - (1. - target(j)) / (1. - below)).clamp(0., 1.);
+                    let cut = (height * j as f32 / LAYERS as f32).round().max(1.);
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(cut))
+                        .overflow_hidden()
+                        .opacity(each)
+                        .child(
+                            img(blur.clone())
+                                .absolute()
+                                .top(px(-height * 0.25))
+                                .left_0()
+                                .w_full()
+                                .h(px(height * 1.5))
+                                .object_fit(ObjectFit::Cover),
+                        )
+                }))
+            }
+            // Straight down to nothing at its lower edge (a slanted one stopped short of
+            // nothing there).
             None => glow.bg(linear_gradient(
-                160.,
+                180.,
                 linear_color_stop(p.glow.opacity((0.28 * strength).min(0.4)), 0.),
-                linear_color_stop(p.glow.opacity(0.), 0.8),
+                linear_color_stop(p.glow.opacity(0.), 1.),
             )),
-        };
-        // Fade the glow into the page so text below it sits on the plain surface.
-        glow.child(div().absolute().inset_0().bg(linear_gradient(
-            180.,
-            linear_color_stop(fade_to.opacity(0.), 0.),
-            linear_color_stop(fade_to, 1.),
-        )))
+        }
         .into_any_element()
     }
 }
@@ -737,9 +769,40 @@ impl AppView {
             | Page::Radio
             | Page::Wrapped(_) => down(&self.page_scroll),
             Page::Artist(_) => down(&self.artist_scroll),
-            page if page.is_grid() => down(&self.grid_scroll.0.borrow().base_handle),
-            _ => down(&self.list_scroll.0.borrow().base_handle),
+            // The library's lists and grids scroll under their page's header, which stays:
+            // the fade at the window's top would lie on that header, not on what moves
+            // (2.1.0 item 6). A grid fades under its header instead (`grid_top_fade`); a
+            // song list scrolls inside its card, under the columns' header.
+            _ => false,
         }
+    }
+
+    /// A library grid scrolled down: a soft edge at its top, under the page's header that
+    /// stays, so the tiles fade out there rather than being cut by a straight line. Only where
+    /// the page has its other soft edges (Windows and Linux, the floating player, no glass).
+    pub(super) fn grid_top_fade(&self, cx: &App) -> Option<AnyElement> {
+        if cfg!(target_os = "macos")
+            || !self.floating()
+            || self.on_glass()
+            || f32::from(self.grid_scroll.0.borrow().base_handle.offset().y) >= -0.5
+        {
+            return None;
+        }
+        let c = theme::pal(cx).canvas;
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(px(14.))
+                .bg(linear_gradient(
+                    180.,
+                    linear_color_stop(c, 0.),
+                    linear_color_stop(c.opacity(0.), 1.),
+                ))
+                .into_any_element(),
+        )
     }
 
     /// Windows and Linux: soft edges on the page, so it fades out under the title bar and

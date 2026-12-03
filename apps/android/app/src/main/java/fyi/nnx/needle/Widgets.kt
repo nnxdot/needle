@@ -1,6 +1,8 @@
 package fyi.nnx.needle
 
 import android.content.Context
+import coil3.request.allowHardware
+import fyi.nnx.needle.ui.shownCover
 import kotlinx.coroutines.launch
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -70,6 +72,13 @@ private fun cover(path: String?, size: Int = 256): Bitmap? = path?.let {
     }.getOrNull()
 }
 
+/** A web cover (a source's song), through the app's image loader and its cache. */
+private suspend fun webCover(context: Context, link: String, size: Int): Bitmap? = runCatching {
+    val request = coil3.request.ImageRequest.Builder(context).data(link).size(size).allowHardware(false).build()
+    val image = coil3.SingletonImageLoader.get(context).execute(request).image
+    (image as? coil3.BitmapImage)?.bitmap?.let { fyi.nnx.needle.ui.trimBars(it) }
+}.getOrNull()
+
 /**
  * The widget's background: a deep shade of the cover's own colour, dark enough for white text;
  * Needle's charcoal without a cover.
@@ -130,7 +139,11 @@ class NowPlayingWidget : GlanceAppWidget() {
             .distinctUntilChanged { a, b -> a.first?.id == b.first?.id && a.second == b.second && a.third == b.third }
         provideContent {
             val (song, playing, step) = shown.collectAsState(Triple(null, false, 0)).value
-            val art = androidx.compose.runtime.remember(song?.artwork) { cover(song?.artwork, 320) }
+            // The one cover rule (a source's song has a web link): the link is fetched off the main thread.
+            val link = song?.shownCover
+            val art = androidx.compose.runtime.produceState<Bitmap?>(null, link) {
+                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { if (link != null && link.startsWith("http")) webCover(context, link, 320) else cover(link, 320) }
+            }.value
             val back = androidx.compose.runtime.remember(art) { deep(art) }
             val color = androidx.compose.runtime.remember(art) { accent(art) }
             val now = Now(song, playing, step / 50f, art, back, color)
@@ -490,7 +503,9 @@ class PlayPlaylist : ActionCallback {
         val id = parameters[PlaylistKey] ?: return
         val core = NeedleApp.instance.core
         // A library that cannot answer leaves the press undone; it does not close Needle.
-        runCatching { core.play(core.playlistSongs(id).map { it.id }, 0u) }.onSuccess { fyi.nnx.needle.ui.startedFrom.value = null }
+        // By the core, off the main thread: a waiting account playlist is read first.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { core.playPlaylist(id, 0u, false) } }
+            .onSuccess { fyi.nnx.needle.ui.startedFrom.value = null }
         startPlaybackService(context)
         NeedleApp.instance.wake()
         updateWidgets(context, recent = false)

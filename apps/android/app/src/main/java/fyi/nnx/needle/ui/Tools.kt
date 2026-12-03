@@ -106,6 +106,23 @@ import java.util.Date
 
 private fun refresh() {
     NeedleApp.instance.libraryChanged()
+    // The written files, shown again to every app (both builds): after Needle's copy replaces a
+    // song, Android keeps the song in its media list as "pending" (seen by Needle only, hidden
+    // from other players and Files) until it is scanned again.
+    val written = WrittenFiles.take()
+    if (written.isNotEmpty()) android.media.MediaScannerConnection.scanFile(NeedleApp.instance, written.toTypedArray(), null, null)
+}
+
+/**
+ * The song files a write is about to change (`rememberFileAccess`), or the music folders Tidy
+ * moves files in: scanned by `refresh` after it (a folder with all that is in it).
+ */
+private object WrittenFiles {
+    private var paths = emptyList<String>()
+
+    @Synchronized fun set(files: List<String>) { paths = files }
+
+    @Synchronized fun take(): List<String> = paths.also { paths = emptyList() }
 }
 
 /** Runs `work` off the main thread, then `done` with its result (or says what went wrong). */
@@ -120,8 +137,20 @@ private fun <T> work(work: suspend () -> T, finished: () -> Unit = {}, done: (T)
 
 // ---------- Changing music files needs "All files access"
 
+/**
+ * Whether this Needle can change music files at all. The Play build has no "All files access":
+ * on Android 12 and newer it asks Android about the songs to change before each write
+ * (`askAndroid`); Android 8 and 9 write as before; Android 10 and 11 offer no tag writing
+ * (PLAY.md: Android 11 refuses a write by path even after "Allow").
+ */
+val filesChangeable: Boolean get() = !fyi.nnx.needle.BuildConfig.PLAY || Build.VERSION.SDK_INT <= 28 || Build.VERSION.SDK_INT >= 31
+
+/** The Play build on Android 12 and newer: Android's own question before each write. */
+private val askAndroid: Boolean get() = fyi.nnx.needle.BuildConfig.PLAY && Build.VERSION.SDK_INT >= 31
+
 /** Whether Needle may change music files (tags, tidying), which Android asks about once. */
 fun canChangeFiles(context: Context = NeedleApp.instance): Boolean = when {
+    fyi.nnx.needle.BuildConfig.PLAY && Build.VERSION.SDK_INT >= 29 -> false
     Build.VERSION.SDK_INT >= 30 -> Environment.isExternalStorageManager()
     Build.VERSION.SDK_INT <= 28 -> androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED
     else -> false // API 29 uses scoped storage; a raw path does not carry a write grant.
@@ -140,6 +169,29 @@ fun rememberFileAccess(songIds: List<String> = emptyList()): (then: () -> Unit) 
         val action = pending
         pending = null
         if (granted) action?.invoke() else showMessage("File changes were not allowed. You can grant storage access in app settings and try again.")
+    }
+    var unchanged by remember { mutableStateOf<String?>(null) }
+    // The Play build: Android's own question for exactly these songs' files, one for the whole
+    // batch; "Allow" lets Needle write them until it closes. Anything else writes nothing.
+    val allowed = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        val action = pending
+        pending = null
+        if (result.resultCode == android.app.Activity.RESULT_OK) action?.invoke()
+        else {
+            WrittenFiles.set(emptyList())
+            unchanged = "Android did not allow it, so the files stay as they were."
+        }
+    }
+    val scope = rememberCoroutineScope()
+    // Why nothing was written, over the dialog that asked for the change (a line at the foot
+    // of the page would be hidden behind it).
+    unchanged?.let { why ->
+        GlassAlertDialog(
+            onDismissRequest = { unchanged = null },
+            title = { Text("Nothing was changed") },
+            text = { Text(why) },
+            confirmButton = { TextButton(onClick = { unchanged = null }) { Text("OK") } },
+        )
     }
     asking?.let { then ->
         GlassAlertDialog(
@@ -178,7 +230,34 @@ fun rememberFileAccess(songIds: List<String> = emptyList()): (then: () -> Unit) 
             dismissButton = { TextButton(onClick = { asking = null }) { Text("Not now") } },
         )
     }
-    return { then -> if (canChangeFiles(context) || (songIds.isNotEmpty() && runCatching { core.songsArePrivate(songIds) }.getOrDefault(false))) then() else asking = then }
+    if (askAndroid) return { then ->
+        scope.launch {
+            val ask = withContext(Dispatchers.IO) { runCatching { androidQuestion(context, songIds) }.getOrElse { Ask.Failed } }
+            when (ask) {
+                is Ask.None -> then()
+                is Ask.Question -> {
+                    WrittenFiles.set(ask.paths)
+                    pending = then
+                    allowed.launch(IntentSenderRequest.Builder(ask.request.intentSender).build())
+                }
+                is Ask.NotListed -> unchanged = "Android does not list these files yet. Try again in a moment."
+                is Ask.Failed -> unchanged = "Android could not ask about these files."
+            }
+        }
+    }
+    // The website's build: the songs' files are noted before the write, as the Play build's
+    // question notes them, so `refresh` scans them after it.
+    return { then ->
+        val write = {
+            scope.launch {
+                val files = withContext(Dispatchers.IO) { runCatching { core.songFiles(songIds).filter { it.isNotEmpty() } }.getOrDefault(emptyList()) }
+                WrittenFiles.set(files)
+                then()
+            }
+            Unit
+        }
+        if (canChangeFiles(context) || (songIds.isNotEmpty() && runCatching { core.songsArePrivate(songIds) }.getOrDefault(false))) write() else asking = write
+    }
 }
 
 // ---------- Tag editor
@@ -377,6 +456,36 @@ private fun IdentifyDialog(id: String, onDone: (changed: Boolean) -> Unit) {
  */
 private fun trashRequest(context: Context, paths: List<String>): android.app.PendingIntent? {
     if (Build.VERSION.SDK_INT < 30 || paths.isEmpty()) return null
+    val uris = mediaUris(context, paths)
+    return if (uris.isEmpty()) null else MediaStore.createTrashRequest(context.contentResolver, uris, true)
+}
+
+/** What the Play build asks Android before a tag write. */
+private sealed interface Ask {
+    /** No question: Needle's own copies, or only songs with no file (the core names those). */
+    data object None : Ask
+    data class Question(val request: android.app.PendingIntent, val paths: List<String>) : Ask
+    /** The files are not in Android's media list yet (a scan of Android's own is under way). */
+    data object NotListed : Ask
+    data object Failed : Ask
+}
+
+/**
+ * The Play build's question before a tag write: "Allow Needle to modify these audio files?" for
+ * the songs' files (the core's `songFiles`; a song with no file is left out). One question for
+ * the whole batch.
+ */
+private fun androidQuestion(context: Context, ids: List<String>): Ask {
+    if (ids.isEmpty() || core.songsArePrivate(ids)) return Ask.None
+    val paths = core.songFiles(ids).filter { it.isNotEmpty() }
+    if (paths.isEmpty()) return Ask.None
+    val uris = mediaUris(context, paths)
+    if (uris.isEmpty()) return Ask.NotListed
+    return Ask.Question(MediaStore.createWriteRequest(context.contentResolver, uris), paths)
+}
+
+/** The songs' entries in Android's media list, by their paths (some may not be in it yet). */
+private fun mediaUris(context: Context, paths: List<String>): List<Uri> {
     val uris = mutableListOf<Uri>()
     paths.chunked(50).forEach { chunk ->
         val where = "${MediaStore.MediaColumns.DATA} IN (${chunk.joinToString(",") { "?" }})"
@@ -384,13 +493,24 @@ private fun trashRequest(context: Context, paths: List<String>): android.app.Pen
             while (c.moveToNext()) uris += android.content.ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, c.getLong(0))
         }
     }
-    return if (uris.isEmpty()) null else MediaStore.createTrashRequest(context.contentResolver, uris, true)
+    return uris
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FixLibraryScreen() {
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    // The Play build has no Tidy (moving files needs "All files access"), and on Android 10 and
+    // 11 no Albums (writing tags needs it there).
+    val tabs = remember {
+        buildList {
+            add("Duplicates")
+            add("Covers")
+            if (filesChangeable) add("Albums")
+            if (!fyi.nnx.needle.BuildConfig.PLAY) add("Tidy")
+        }
+    }
+    var tabName by rememberSaveable { mutableStateOf(tabs.first()) }
+    val tab = tabs.indexOf(tabName).coerceAtLeast(0)
     // The overview: what is wrong, card by card; a card opens its tool, shows the songs, or
     // fixes them at once.
     // Read again as the library changes; a failure is told in the page's one message.
@@ -401,22 +521,22 @@ fun FixLibraryScreen() {
         health?.let { h ->
             val songs = h.optInt("songs")
             if (songs > 0) item {
-                HealthCards(h, onTab = { tab = it }, onForget = { confirmForget = true })
+                HealthCards(h, onTab = { tabName = it }, onForget = { confirmForget = true })
             }
         }
         item {
             PrimaryTabRow(selectedTabIndex = tab, containerColor = MaterialTheme.colorScheme.background) {
-                listOf("Duplicates", "Covers", "Albums", "Tidy").forEachIndexed { i, label ->
-                    Tab(selected = tab == i, onClick = { tab = i }, text = { Text(label) })
+                tabs.forEachIndexed { i, label ->
+                    Tab(selected = tab == i, onClick = { tabName = label }, text = { Text(label) })
                 }
             }
         }
         item {
             Box(Modifier.padding(top = 8.dp)) {
-                when (tab) {
-                    0 -> Duplicates()
-                    1 -> MissingCovers()
-                    2 -> AlbumProblems()
+                when (tabs[tab]) {
+                    "Duplicates" -> Duplicates()
+                    "Covers" -> MissingCovers()
+                    "Albums" -> AlbumProblems()
                     else -> Tidy()
                 }
             }
@@ -445,7 +565,7 @@ fun FixLibraryScreen() {
 
 /** Fix my library's overview: how much is fine, then a row for each thing wrong. */
 @Composable
-private fun HealthCards(h: org.json.JSONObject, onTab: (Int) -> Unit, onForget: () -> Unit) {
+private fun HealthCards(h: org.json.JSONObject, onTab: (String) -> Unit, onForget: () -> Unit) {
     val songs = h.optInt("songs")
     val fine = h.optInt("fine")
     val open: (Route) -> Unit = { Ui.openRoute.tryEmit(it) }
@@ -462,9 +582,9 @@ private fun HealthCards(h: org.json.JSONObject, onTab: (Int) -> Unit, onForget: 
     // What is wrong, one plain row each (DESIGN.md: nothing is filled), a soft line between.
     class Fix(val number: Int, val label: String, val action: String, val run: () -> Unit)
     val fixes = listOf(
-        Fix(h.optInt("duplicate_copies"), "extra copies of songs", "Show") { onTab(0) },
-        Fix(h.optInt("albums_without_cover"), "albums without a cover", "Find covers") { onTab(1) },
-        Fix(h.optInt("album_issues"), "albums missing a year, track numbers, or album artist", "Fix tags") { onTab(2) },
+        Fix(h.optInt("duplicate_copies"), "extra copies of songs", "Show") { onTab("Duplicates") },
+        Fix(h.optInt("albums_without_cover"), "albums without a cover", "Find covers") { onTab("Covers") },
+        Fix(if (filesChangeable) h.optInt("album_issues") else 0, "albums missing a year, track numbers, or album artist", "Fix tags") { onTab("Albums") },
         Fix(h.optInt("no_genre"), "songs with no genre", "Show them") { open(Route.Rule("No genre", "not exists(genre)")) },
         Fix(h.optInt("no_artist"), "songs with no artist", "Show them") { open(Route.Rule("No artist", "not exists(artist)")) },
         Fix(h.optInt("no_album"), "songs with no album", "Show them") { open(Route.Rule("No album", "not exists(album)")) },
@@ -553,7 +673,7 @@ private fun Duplicates() {
             Card {
                 set.songs.forEachIndexed { i, song ->
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { keep = i }.padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Cover(song.artwork, Modifier.size(40.dp), SmallCoverShape, seed = song.album + song.artist)
+                        Cover(song.shownCover, Modifier.size(40.dp), SmallCoverShape, seed = song.album + song.artist)
                         Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                             Text(song.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text("${song.format} · ${set.paths[i].substringAfterLast('/')}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -855,7 +975,9 @@ private fun Tidy() {
             if (p.moves > 0u) Button(enabled = !busy, onClick = {
                 access {
                     busy = true
-                    work({ core.tidy() }, finished = { busy = false; canUndo = core.canUndoTidy() }) { result ->
+                    // Moved files are new files to Android ("pending" until scanned): the music
+                    // folders are scanned after (`refresh`), as the moves' paths are the core's.
+                    work({ WrittenFiles.set(runCatching { core.folders() }.getOrDefault(emptyList())); core.tidy() }, finished = { busy = false; canUndo = core.canUndoTidy() }) { result ->
                         failures = result.failures
                         showMessage("Moved ${count(result.moved.toInt(), "file")}${if (result.failures.isEmpty()) "" else "; ${result.failures.size} files could not be moved"}")
                         canUndo = core.canUndoTidy()
@@ -869,7 +991,7 @@ private fun Tidy() {
             Card { Text(failure.path, style = MaterialTheme.typography.bodyMedium); Text(failure.reason, color = MaterialTheme.colorScheme.error) }
         }
         if (canUndo) TextButton(onClick = {
-            access { work({ core.undoTidy() }, finished = { canUndo = core.canUndoTidy(); refresh(); round++ }) { back -> showMessage("Put back ${count(back.toInt(), "file")}") } }
+            access { work({ WrittenFiles.set(runCatching { core.folders() }.getOrDefault(emptyList())); core.undoTidy() }, finished = { canUndo = core.canUndoTidy(); refresh(); round++ }) { back -> showMessage("Put back ${count(back.toInt(), "file")}") } }
         }, modifier = Modifier.padding(horizontal = 8.dp)) { Text("Undo the last tidy") }
     }
 }
@@ -1174,6 +1296,9 @@ fun SpeakersSheet(context: Context) {
         Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 16.dp)) {
             Text("Play on", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = Edge, vertical = 8.dp))
             Text("Choose one, or several to play on all at once.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = Edge))
+            // The song playing now cannot go to Needle's speakers (an Apple Music song): it says
+            // so once, here; the next song that can, can.
+            restNote(Tool.Speakers)?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = Edge, vertical = 6.dp)) }
             // Not before the speakers in use are known: Done would put them all back to the phone.
             SpeakerRow(Icons.Rounded.PhoneAndroid, "This phone", null, phone, enabled = all != null) { phone = it }
             val list = all
@@ -1183,7 +1308,8 @@ fun SpeakersSheet(context: Context) {
             }
             if (list != null && list.isEmpty()) Explain("No speakers found. Chromecast, DLNA, and AirPlay speakers on the same Wi-Fi show here.")
             val playing = chosen.filterValues { it }.keys.toList() + (if (phone) listOf("") else emptyList())
-            if (timing) {
+            // Each part opens under the speakers and the sheet grows with it (a Reveal), not in one frame.
+            Reveal(timing) {
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
                 Text("Speaker timing", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = Edge))
                 Explain("Move a late or early speaker's slider.")
@@ -1207,11 +1333,16 @@ fun SpeakersSheet(context: Context) {
                         )
                     }
                 }
-            } else if (playing.size > 1) {
+            }
+            // The speakers as they were while two or more played, so the part keeps its rows as it closes.
+            val lastLined = remember { arrayOf(playing) }
+            if (playing.size > 1) lastLined[0] = playing
+            val lined = if (playing.size > 1) playing else lastLined[0]
+            Reveal(!timing && playing.size > 1) {
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
                 Text("Line them up", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = Edge))
                 Explain("Hold back any that plays early, until they sound as one.")
-                playing.forEach { id ->
+                lined.forEach { id ->
                     val label = if (id.isEmpty()) "This phone" else list?.firstOrNull { it.id == id }?.name ?: "Speaker"
                     val ms = delays[id] ?: 0
                     Column(Modifier.padding(horizontal = Edge)) {

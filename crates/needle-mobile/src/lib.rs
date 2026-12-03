@@ -23,14 +23,24 @@ mod android;
 mod app;
 #[cfg(test)]
 mod audit_tests;
+mod catalogue;
 mod connect;
 mod core2;
 mod discord;
 mod ios;
 #[cfg(feature = "desktop")]
 mod mac;
+#[cfg(feature = "desktop")]
+mod mac_catalogue;
+#[cfg(feature = "desktop")]
+mod mac_outside;
+#[cfg(feature = "desktop")]
+mod mac_video;
 mod media;
 mod more;
+mod outside;
+#[cfg(test)]
+mod phone_bridge_tests;
 #[cfg(test)]
 mod platform_output_tests;
 mod plugins;
@@ -38,6 +48,7 @@ mod settings;
 mod shared;
 mod tools;
 mod usb_dac;
+mod video;
 
 /// Android's log (logcat), for crashes on the Rust side, which would otherwise go nowhere.
 #[cfg(target_os = "android")]
@@ -62,7 +73,10 @@ mod logcat {
     }
 }
 
+/// Android's log (or the terminal), with web links cut to their host as in Needle's own log:
+/// a Subsonic link's sign-in (`u=`, `t=`, `s=`) never reaches it.
 fn log(error: bool, text: &str) {
+    let text = &needle_core::logfile::hide_links(text);
     #[cfg(target_os = "android")]
     logcat::write(error, text);
     #[cfg(not(target_os = "android"))]
@@ -102,10 +116,104 @@ pub struct Song {
     /// the app itself (one on the computer).
     #[uniffi(default = "")]
     pub quality: String,
+    /// Where the song is from (a music server, a catalogue source): the apps draw its mark.
+    /// `None` for a file on the device.
+    #[uniffi(default = None)]
+    pub source: Option<catalogue::SongSource>,
+    /// What the song can do now (see `SongAbilities`): given with the playing song and the
+    /// songs up next; `None` in other lists (ask `song_abilities`).
+    #[uniffi(default = None)]
+    pub abilities: Option<outside::SongAbilities>,
+    /// A music video (its picture: `Playback.picture`), not a song.
+    #[uniffi(default = false)]
+    pub is_video: bool,
+    /// Its own page on its catalogue source's service (https; "" when there is none): show
+    /// "Open in <source name>" and open it in the system's browser.
+    #[uniffi(default = "")]
+    pub web_url: String,
+    /// The title to show and to give the system's media controls: for a music video of a song,
+    /// the SONG's title (`title` stays the video's own upload title); "" for anything else (show
+    /// `title`).
+    #[uniffi(default = "")]
+    pub shown_title: String,
+    /// Its own id on its source (with `source`; "" for a file on the device). A music video's
+    /// id starts with "video:": give it as it is to `catalogue_radio` ("song").
+    #[uniffi(default = "")]
+    pub source_item_id: String,
+    /// Its artist's id on its source: open the artist's page with `catalogue_artist(source.id,
+    /// this)` ("" when not known: an older library row; ask `catalogue_song` once).
+    #[uniffi(default = "")]
+    pub source_artist_id: String,
+    /// Its album's id on its source: `catalogue_album(source.id, this)` ("" when not known; a
+    /// music video has none).
+    #[uniffi(default = "")]
+    pub source_album_id: String,
+    /// The link of its small cover, for a song with no `artwork` file (a source's song not in the
+    /// library, a music video: its song's cover): show `artwork` when it is set, else load this
+    /// link as it is (it is the size to show), else the letter tile. "" when there is none. Kept
+    /// with the song, so the playing song and a queue restored after a restart have it too.
+    #[uniffi(default = "")]
+    pub cover_url: String,
+    /// The quality badge: "hi-res-lossless", "lossless", or "" for a lossy format (show
+    /// `quality` as today). The hover shows `quality`.
+    #[uniffi(default = "")]
+    pub quality_level: String,
+    /// The artists one by one, in credit order, when the song names more than one
+    /// ("LE SSERAFIM, ILLIT, KATSEYE" → three): show each as its own link where the app shows
+    /// an artist link today (`id` opens a source's artist page; "" opens the library's page by
+    /// `name`). Empty when the song names one artist: show `artist` as today.
+    #[uniffi(default = [])]
+    pub artists: Vec<SongArtist>,
+}
+
+/// One artist of a song (see `Song::artists`).
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct SongArtist {
+    /// Its id on the song's source ("" when not known: a file, a guessed split).
+    pub id: String,
+    pub name: String,
+}
+
+/// A song's artists one by one (`artists::names_of`), with their ids on its source when the
+/// source gave them; none when it names one artist.
+pub(crate) fn song_artists(track: &Track) -> Vec<SongArtist> {
+    let names = needle_core::artists::names_of(track);
+    if names.len() < 2 {
+        return vec![];
+    }
+    names
+        .into_iter()
+        .map(|name| SongArtist {
+            id: track
+                .artists
+                .iter()
+                .find(|a| a.name == name)
+                .map(|a| a.id.clone())
+                .unwrap_or_default(),
+            name,
+        })
+        .collect()
+}
+
+impl From<&needle_core::model::ArtistCredit> for SongArtist {
+    fn from(a: &needle_core::model::ArtistCredit) -> Self {
+        Self {
+            id: a.id.clone(),
+            name: a.name.clone(),
+        }
+    }
+}
+
+/// A track's ids on its source: its own, its artist's, its album's ("" when not known).
+pub(crate) fn source_ids(track: &Track) -> (String, String, String) {
+    let item = track.source().map(|(_, id)| id).unwrap_or_default();
+    let ids = track.catalogue.clone().unwrap_or_default();
+    (item, ids.artist_id, ids.album_id)
 }
 
 impl From<&Track> for Song {
     fn from(track: &Track) -> Self {
+        let (source_item_id, source_artist_id, source_album_id) = source_ids(track);
         Self {
             id: track.id.clone(),
             title: track.title.clone(),
@@ -117,6 +225,23 @@ impl From<&Track> for Song {
             artwork: track.artwork.clone(),
             rating: track.rating,
             quality: track.quality(),
+            source: needle_core::catalogue::source_of(track).map(Into::into),
+            abilities: None,
+            is_video: needle_core::video::is_video(track),
+            web_url: track
+                .catalogue
+                .as_ref()
+                .map(|c| c.web_url.clone())
+                .unwrap_or_default(),
+            shown_title: needle_core::video::song_id_of(track)
+                .map(|_| needle_core::video::shown_title(track))
+                .unwrap_or_default(),
+            source_item_id,
+            source_artist_id,
+            source_album_id,
+            cover_url: needle_core::video::small_cover_link(track).unwrap_or_default(),
+            quality_level: track.quality_level().into(),
+            artists: song_artists(track),
         }
     }
 }
@@ -188,6 +313,31 @@ pub struct Playlist {
     /// playlist of the person's own (see `PlaylistSaved`).
     #[uniffi(default = false)]
     pub read_only: bool,
+    /// Where it lives, for the mark (the same as a song's): `None` for Needle's own and for a
+    /// music server not described yet.
+    #[uniffi(default = None)]
+    pub source: Option<catalogue::SongSource>,
+    /// What can be done to it here. All true for Needle's own playlists. A read-only server
+    /// playlist: all false (an edit is saved as a copy). A playlist on Apple Music: only songs
+    /// can be added (`can_add_songs`); leave out rename, reorder, remove a song and delete (they
+    /// are refused with a line that ends "Do this in Apple Music.").
+    #[uniffi(default = true)]
+    pub can_rename: bool,
+    #[uniffi(default = true)]
+    pub can_reorder: bool,
+    #[uniffi(default = true)]
+    pub can_remove_songs: bool,
+    #[uniffi(default = true)]
+    pub can_delete: bool,
+    #[uniffi(default = true)]
+    pub can_add_songs: bool,
+    /// An account playlist whose songs are not read yet (its list said `listed_count`): show
+    /// "<count> songs" greyed, and on open call `read_server_playlist` ("Loading songs…"). It
+    /// cannot be changed until its songs are there (all `can_*` are false).
+    #[uniffi(default = false)]
+    pub songs_waiting: bool,
+    #[uniffi(default = 0)]
+    pub listed_count: u32,
 }
 
 /// Where a playlist save went. When `note` is set, tell the person: the save did not go just
@@ -236,6 +386,57 @@ impl PlaylistSaved {
 /// Whether a playlist lives on a music server that lets this person only read it.
 pub(crate) fn read_only(playlist: &needle_core::model::Playlist) -> bool {
     playlist.server.as_ref().is_some_and(|s| s.read_only)
+}
+
+/// What can be done to a playlist here (see `Playlist::can_rename`).
+#[derive(Clone, Copy)]
+pub(crate) struct PlaylistCan {
+    pub rename: bool,
+    pub reorder: bool,
+    pub remove_songs: bool,
+    pub delete: bool,
+    pub add_songs: bool,
+}
+
+pub(crate) fn playlist_can(playlist: &needle_core::model::Playlist) -> PlaylistCan {
+    // Its songs not read yet: nothing until they are.
+    if playlist.server.as_ref().is_some_and(|s| s.songs_waiting) {
+        return PlaylistCan {
+            rename: false,
+            reorder: false,
+            remove_songs: false,
+            delete: false,
+            add_songs: false,
+        };
+    }
+    // A service that says what it allows (a plugin source's account playlists).
+    if let Some(r) = playlist.server.as_ref().and_then(|s| s.rights) {
+        return PlaylistCan {
+            rename: r.rename,
+            reorder: r.reorder,
+            remove_songs: r.remove,
+            delete: r.delete,
+            add_songs: r.add,
+        };
+    }
+    let read_only = read_only(playlist);
+    let append_only = playlist.server.as_ref().is_some_and(|s| s.append_only);
+    let edit = !read_only && !append_only;
+    PlaylistCan {
+        rename: edit,
+        reorder: edit,
+        remove_songs: edit,
+        delete: edit,
+        add_songs: !read_only,
+    }
+}
+
+/// Where a playlist lives, for its mark.
+pub(crate) fn playlist_source(
+    playlist: &needle_core::model::Playlist,
+) -> Option<catalogue::SongSource> {
+    let plugin = playlist.server.as_ref()?.plugin.as_str();
+    needle_core::catalogue::known_source(plugin).map(Into::into)
 }
 
 /// A decade that has songs, for Search's Browse: `year` is its first year (2020), `label` what
@@ -297,6 +498,59 @@ pub struct Playback {
     /// (Android's Wi-Fi lock), as for a song from a server.
     #[uniffi(default = false)]
     pub network_output: bool,
+    /// The playing song is in an outside player (Apple Music): which, and what it does.
+    #[uniffi(default = None)]
+    pub outside: Option<outside::OutsideNow>,
+    /// What kind `error` is: "source" (a music source's own sentence: show it as it is),
+    /// "file" (a file here that cannot be read), or "playback" (anything else).
+    #[uniffi(default = "playback")]
+    pub error_kind: String,
+    /// The playing video's picture link, for the app to show (see `video.rs`).
+    #[uniffi(default = None)]
+    pub picture: Option<video::PictureLink>,
+    /// The other version of the playing item: offer the Song | Video switch.
+    #[uniffi(default = None)]
+    pub other_version: Option<video::OtherVersion>,
+    /// Where a switch between the song and its video is: "none", "getting_ready" (the other
+    /// version opens, or waits for its picture's first frame), "blending" (the two sounds
+    /// cross over). The control can show it.
+    #[uniffi(default = "none")]
+    pub switch_state: String,
+    /// The picture of the video a switch goes to, from the moment it gets ready: load its
+    /// first frame (and say `picture_state(true)`) before the blend.
+    #[uniffi(default = None)]
+    pub switch_picture: Option<video::PictureLink>,
+    /// The playing song or video waits for the network (DESIGN part 18): show it (a small
+    /// "Waiting for the network" by the time, not an error). The sound goes on by itself when
+    /// the network is back; `error` says "No connection. Needle tries again when it is back."
+    /// once it has stopped to wait. Say each network change with `set_metered` (it also tells
+    /// the core that the network changed, so it tries again at once).
+    #[uniffi(default = false)]
+    pub waiting_for_network: bool,
+    /// Seconds to ADD to `position` for the time on the lyrics' clock (DESIGN part 20): light
+    /// the lyric line (and word) at `position + lyrics_shift`. 0 for a song. On a music video it
+    /// changes from part to part of the video (and moment by moment in a scene the song does not
+    /// have, to hold the line): add it at each frame, never keep an old one.
+    #[uniffi(default = 0.0)]
+    pub lyrics_shift: f64,
+    /// False while the playing video's shift at this place is not known yet: show its lyrics
+    /// with no lit line (as plain lyrics). True in every other case.
+    #[uniffi(default = true)]
+    pub lyrics_timed: bool,
+    /// The playing item's sound is being downloaded now (DESIGN part 22): run the seek bar's
+    /// loading wave over the dots while it is true; it stops (ends its pass) when false. Ask
+    /// `waveform_shape` again then: the new bars of the shape rise.
+    #[uniffi(default = false)]
+    pub sound_loading: bool,
+    /// The playing video's best still (a large wide picture, once its source gave one), to show
+    /// before its live frame when it was started directly; it changes once a better one comes:
+    /// swap it in. `None` for a song, or while none is known.
+    #[uniffi(default = None)]
+    pub still: Option<String>,
+    /// The playing song's bitrate in kbps, to show beside its format ("OPUS · 160 kbps")
+    /// where the song's format shows. `None` when it is not known (Apple Music's songs).
+    #[uniffi(default = None)]
+    pub bitrate_kbps: Option<u32>,
 }
 
 #[derive(Clone, Default, uniffi::Record)]
@@ -336,9 +590,61 @@ pub struct Needle {
     plugin_state: Arc<plugins::PluginState>,
     /// Sends listens to Last.fm and ListenBrainz when they are on.
     _scrobbler: needle_core::integrations::ScrobbleWorker,
+    /// Tells Last.fm and ListenBrainz what plays now (each play once), on its own thread: no
+    /// call from the app, in the background too.
+    _now_playing: needle_core::integrations::NowPlayingWorker,
+    /// The playing item's stars, read from the library off the caller's thread (see
+    /// `playing_rating`): `playback` never waits on the library.
+    hearts: Arc<Mutex<Hearts>>,
+}
+
+/// The playing item's stars as the library has them (a video of a song: the song's).
+#[derive(Default)]
+pub(crate) struct Hearts {
+    /// The item they are for, the row the heart acts on, and its stars once read.
+    item: String,
+    heart: Option<String>,
+    rating: Option<i64>,
 }
 
 impl Needle {
+    /// The playing item's stars for `playback`, with no wait on the library: what was read for
+    /// it, else the queue's copy while the library is read on a helper thread (once an item).
+    fn playing_rating(&self, track: &Track) -> i64 {
+        let mut hearts = self.hearts.lock().unwrap_or_else(|e| e.into_inner());
+        if hearts.item == track.id {
+            return hearts.rating.unwrap_or(track.rating);
+        }
+        *hearts = Hearts {
+            item: track.id.clone(),
+            ..Default::default()
+        };
+        drop(hearts);
+        let now = track.rating;
+        let (cache, library, track) = (self.hearts.clone(), self.library.clone(), track.clone());
+        std::thread::spawn(move || {
+            let heart = needle_core::video::heart_id(&library, &track);
+            let rating = heart
+                .as_deref()
+                .and_then(|id| library.track(id).ok().flatten())
+                .map_or(track.rating, |row| row.rating);
+            let mut hearts = cache.lock().unwrap_or_else(|e| e.into_inner());
+            if hearts.item == track.id {
+                hearts.heart = heart;
+                hearts.rating = Some(rating);
+            }
+        });
+        now
+    }
+
+    /// A rating was set on `heart` (a row): the playing item that acts on it shows it at once.
+    pub(crate) fn rated(&self, heart: &str, stars: i64) {
+        let mut hearts = self.hearts.lock().unwrap_or_else(|e| e.into_inner());
+        if hearts.heart.as_deref() == Some(heart) || hearts.item == heart {
+            hearts.rating = Some(stars);
+        }
+    }
+
     fn open(data_dir: String, read_lyrics: bool) -> Result<Arc<Self>> {
         // Needle's log and crash reports, as on desktop; crashes also go to Android's log.
         needle_core::logfile::init(std::path::Path::new(&data_dir));
@@ -389,6 +695,11 @@ impl Needle {
             plugins: host,
             plugin_state,
             _scrobbler: needle_core::integrations::ScrobbleWorker::start(library.clone()),
+            _now_playing: needle_core::integrations::NowPlayingWorker::start(
+                player.clone(),
+                library.clone(),
+            ),
+            hearts: Arc::default(),
             library,
             player,
             scan: Arc::default(),
@@ -616,7 +927,19 @@ impl Needle {
                     }
                 }
             }
+            let can = playlist_can(&playlist);
             out.push(Playlist {
+                source: playlist_source(&playlist),
+                can_rename: can.rename,
+                can_reorder: can.reorder,
+                can_remove_songs: can.remove_songs,
+                can_delete: can.delete,
+                can_add_songs: can.add_songs,
+                songs_waiting: playlist.server.as_ref().is_some_and(|s| s.songs_waiting),
+                listed_count: playlist
+                    .server
+                    .as_ref()
+                    .map_or(0, |s| s.listed_count as u32),
                 server: playlist.server.is_some(),
                 read_only: read_only(&playlist),
                 mosaic,
@@ -845,7 +1168,16 @@ impl Needle {
                         .artwork
                         .clone()
                 });
+                let can = playlist_can(&p);
                 Ok(Playlist {
+                    source: playlist_source(&p),
+                    can_rename: can.rename,
+                    can_reorder: can.reorder,
+                    can_remove_songs: can.remove_songs,
+                    can_delete: can.delete,
+                    can_add_songs: can.add_songs,
+                    songs_waiting: p.server.as_ref().is_some_and(|s| s.songs_waiting),
+                    listed_count: p.server.as_ref().map_or(0, |s| s.listed_count as u32),
                     server: p.server.is_some(),
                     read_only: read_only(&p),
                     id: p.id,
@@ -880,6 +1212,50 @@ impl Needle {
         let start = (start as usize).min(items.len().saturating_sub(1));
         self.player.send(Command::PlayAt(items, start));
         Ok(())
+    }
+
+    /// Play a playlist from `start` (`shuffle`: in a random order). An account playlist whose
+    /// songs wait (`Playlist.songs_waiting`) is read first, as opening it does: so a Home tile,
+    /// the side bar, a menu's Play and Shuffle need nothing more. Returns how many songs play;
+    /// `Err` with a plain line when they cannot be read now. Waits up to a minute for a waiting
+    /// one: call it off the main thread.
+    pub fn play_playlist(&self, id: String, start: u32, shuffle: bool) -> Result<u32> {
+        let mut items = self.playlist_items(&id, "From a playlist")?;
+        if items.is_empty() {
+            return Ok(0);
+        }
+        if shuffle {
+            use rand::seq::SliceRandom;
+            items.shuffle(&mut rand::thread_rng());
+        }
+        let count = items.len() as u32;
+        let start = if shuffle {
+            0
+        } else {
+            (start as usize).min(items.len() - 1)
+        };
+        self.player.send(Command::PlayAt(items, start));
+        Ok(count)
+    }
+
+    /// "Play next" (`next` true) or "Add to queue" for a whole playlist: an account playlist
+    /// whose songs wait is read first. Returns how many were queued. Off the main thread.
+    pub fn queue_playlist(&self, id: String, next: bool) -> Result<u32> {
+        let reason = if next {
+            "Chosen to play next by you"
+        } else {
+            "Added to the queue by you"
+        };
+        let items = self.playlist_items(&id, reason)?;
+        let count = items.len() as u32;
+        if count > 0 {
+            self.player.send(if next {
+                Command::PlayNext(items)
+            } else {
+                Command::Enqueue(items)
+            });
+        }
+        Ok(count)
     }
 
     pub fn play_next(&self, ids: Vec<String>) -> Result<()> {
@@ -922,6 +1298,15 @@ impl Needle {
         }
     }
 
+    /// Go to this time of the lyrics' clock (a tap on a lyric line: give the line's own time).
+    /// On a music video it is the line's place in the video (DESIGN part 20); on a song, a
+    /// plain `seek`.
+    pub fn seek_lyrics(&self, seconds: f64) {
+        if seconds.is_finite() && seconds >= 0. {
+            self.player.send(Command::SeekLyrics(seconds));
+        }
+    }
+
     pub fn shuffle(&self) {
         self.player.send(Command::Shuffle);
     }
@@ -946,10 +1331,23 @@ impl Needle {
         self.player.send(Command::Jump(index as usize));
     }
 
+    /// Plays song `id`, shown at `index` of the songs up next: the same song also when Up next
+    /// changed after the list on screen was read (Previous pressed just before the tap). A song
+    /// no longer up next says so in the player's error.
+    pub fn jump_to(&self, id: String, index: u32) {
+        self.player.send(Command::JumpTo(id, index as usize));
+    }
+
     pub fn playback(&self) -> Playback {
         let state = self.player.state();
         Playback {
-            current: state.current.as_ref().map(|q| Song::from(&q.track)),
+            current: state.current.as_ref().map(|q| Song {
+                abilities: Some(state.abilities.into()),
+                // A video of a song shows the song's stars (one heart for both); read from the
+                // library off this thread, so this read never waits on it.
+                rating: self.playing_rating(&q.track),
+                ..Song::from(&q.track)
+            }),
             playing: state.playing,
             position: state.position,
             volume: state.volume,
@@ -966,6 +1364,32 @@ impl Needle {
             loop_start: state.loop_range.map(|r| r.0),
             loop_end: state.loop_range.map(|r| r.1),
             network_output: state.network_output,
+            outside: state.outside.clone().map(Into::into),
+            error_kind: state.error_kind.name().into(),
+            picture: state
+                .current
+                .as_ref()
+                .and_then(|c| needle_core::video::picture_for(&c.track))
+                .map(Into::into),
+            other_version: state
+                .current
+                .as_ref()
+                .and_then(|c| video::other_of(&c.track)),
+            switch_state: state.switch.name().into(),
+            switch_picture: state
+                .switch_other
+                .as_ref()
+                .and_then(needle_core::video::picture_for)
+                .map(Into::into),
+            waiting_for_network: state.waiting_for_network,
+            lyrics_shift: state.lyrics_shift,
+            lyrics_timed: state.lyrics_timed,
+            sound_loading: state.sound_loading,
+            still: state
+                .current
+                .as_ref()
+                .and_then(|c| needle_core::video::still_of(&c.track)),
+            bitrate_kbps: state.bitrate,
         }
     }
 
@@ -982,7 +1406,7 @@ impl Needle {
             .state()
             .queue
             .iter()
-            .map(|q| Song::from(&q.track))
+            .map(|q| with_abilities(&q.track))
             .collect()
     }
 
@@ -994,7 +1418,7 @@ impl Needle {
             .queue
             .iter()
             .take(count as usize)
-            .map(|q| Song::from(&q.track))
+            .map(|q| with_abilities(&q.track))
             .collect()
     }
 
@@ -1010,7 +1434,28 @@ impl Needle {
     }
 }
 
+/// A song up next, with what it can do.
+fn with_abilities(track: &Track) -> Song {
+    Song {
+        abilities: Some(needle_core::outside::abilities(track).into()),
+        ..Song::from(track)
+    }
+}
+
 impl Needle {
+    /// A playlist's songs as queue items (an account playlist whose songs wait: read first).
+    fn playlist_items(&self, id: &str, reason: &str) -> Result<Vec<QueueItem>> {
+        Ok(self
+            .plugins
+            .playlist_tracks_now(&self.library, id)?
+            .into_iter()
+            .map(|track| QueueItem {
+                track,
+                reason: reason.into(),
+            })
+            .collect())
+    }
+
     fn items(&self, ids: &[String]) -> Result<Vec<QueueItem>> {
         Ok(self
             .library

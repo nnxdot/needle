@@ -1,0 +1,217 @@
+{
+ "data": [
+  {
+   "id": "657515",
+   "type": "artists",
+   "href": "/v1/catalog/us/artists/657515",
+   "attributes": {
+    "artwork": {
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/AMCArtistImages211/v4/8a/49/84/8a498443-718e-40c0-404e-d1380c2352b7/ami-identity-531db02daa273271c643ba631a46b9d5-2026-09-07T07-12-12.872Z_cropped.png/{w}x{h}bb.jpg",
+     "width": 1050,
+     "height": 1050
+    },
+    "genreNames": [
+     "Alternative"
+    ],
+    "name": "Radiohead",
+    "url": "https://music.apple.com/us/artist/radiohead/657515"
+   },
+   "relationships": {
+    "albums": {
+     "href": "/v1/catalog/us/artists/657515/albums",
+     "next": "/v1/catalog/us/artists/657515/albums?offset=25",
+     "data": [
+      {
+       "id": "1097861387",
+       "type": "albums",
+       "href": "/v1/catalog/us/albums/1097861387",
+       "attributes": {
+        "artistName": "Radiohead",
+        "artwork": {
+         "url": "https://is1-ssl.mzstatic.com/image/thumb/Music116/v4/07/60/ba/0760ba0f-148c-b18f-d0ff-169ee96f3af5/634904078164.png/{w}x{h}bb.jpg",
+         "width": 4000,
+         "height": 4000
+        },
+        "genreNames": [
+         "Alternative",
+         "Music",
+         "Electronic",
+         "Pop",
+         "Britpop",
+         "Rock",
+         "Adult Alternative"
+        ],
+        "isCompilation": false,
+        "isSingle": false,
+        "name": "OK Computer",
+        "playParams": {
+         "id": "1097861387",
+         "kind": "album"
+        },
+        "releaseDate": "1997-05-21",
+        "trackCount": 12,
+        "url": "https://music.apple.com/us/album/ok-computer/1097861387"
+       }
+      },
+      {
+       "id": "1109714933",
+       "type": "albums",
+       "href": "/v1/catalog/us/albums/1109714933",
+       "attributes": {
+        "artistName": "Radiohead",
+        "artwork": {
+         "url": "https://is1-ssl.mzstatic.com/image/thumb/Music126/v4/dd/50/c7/dd50c790-99ac-d3d0-5ab8-e3891fb8fd52/634904032463.png/{w}x{h}bb.jpg",
+         "width": 4000,
+         "height": 4000
+        },
+        "genreNames": [
+         "Alternative",
+         "Music",
+         "Rock",
+         "Prog-Rock/Art Rock",
+         "Adult Alternative"
+        ],
+        "isCompilation": false,
+        "isSingle": false,
+        "name": "In Rainbows",
+        "playParams": {
+         "id": "1109714933",
+         "kind": "album"
+        },
+        "releaseDate": "2007-10-10",
+        "trackCount": 10,
+        "url": "https://music.apple.com/us/album/in-rainbows/1109714933"
+       }
+      },
+      {
+       "id": "1111577743",
+       "type": "albums",
+       "href": "/v1/catalog/us/albums/1111577743",
+       "attributes": {
+        "artistName": "Radiohead",
+        "artwork": {
+         "url": "https://is1-ssl.mzstatic.com/image/thumb/Music124/v4/b7/f2/5d/b7f25d91-4320-47c8-146a-6f84d5bc7e78/cover.jpg/{w}x{h}bb.jpg",
+         "width": 1400,
+         "height": 1400
+        },
+        "genreNames": [
+         "Alternative",
+         "Music",
+         "Rock",
+         "Prog-Rock/Art Rock",
+         "Adult Alternative"
+        ],
+        "isCompilation": false,
+        "isSingle": false,
+        "name": "A Moon Shaped Pool",
+        "playParams": {
+         "id": "1111577743",
+         "kind": "album"
+        },
+        "releaseDate": "2016-05-08",
+        "trackCount": 11,
+        "url": "https://music.apple.com/us/album/a-moon-shaped-pool/1111577743"
+       }
+      }
+     ]
+    }
+   },
+   "views": {
+    "top-songs": {
+     "href": "/v1/catalog/us/artists/657515/view/top-songs",
+     "next": "/v1/catalog/us/artists/657515/view/top-songs?offset=10",
+     "data": [
+      {
+       "id": "1097862231",
+       "type": "songs",
+       "href": "/v1/catalog/us/songs/1097862231",
+       "attributes": {
+        "albumName": "Pablo Honey",
+        "artistName": "Radiohead",
+        "artwork": {
+         "url": "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/78/a4/ec/78a4ec7b-c6d6-c9c8-441b-660486e56a89/634904077969.png/{w}x{h}bb.jpg",
+         "width": 4000,
+         "height": 4000
+        },
+        "contentRating": "explicit",
+        "discNumber": 1,
+        "durationInMillis": 238640,
+        "genreNames": [
+         "Alternative",
+         "Music"
+        ],
+        "isrc": "GBAYE9200070",
+        "name": "Creep",
+        "playParams": {
+         "id": "1097862231",
+         "kind": "song"
+        },
+        "releaseDate": "1992-09-21",
+        "trackNumber": 2,
+        "url": "https://music.apple.com/us/album/creep/1097862062?i=1097862231"
+       }
+      },
+      {
+       "id": "1097861834",
+       "type": "songs",
+       "href": "/v1/catalog/us/songs/1097861834",
+       "attributes": {
+        "albumName": "OK Computer",
+        "artistName": "Radiohead",
+        "artwork": {
+         "url": "https://is1-ssl.mzstatic.com/image/thumb/Music116/v4/07/60/ba/0760ba0f-148c-b18f-d0ff-169ee96f3af5/634904078164.png/{w}x{h}bb.jpg",
+         "width": 4000,
+         "height": 4000
+        },
+        "discNumber": 1,
+        "durationInMillis": 299560,
+        "genreNames": [
+         "Alternative",
+         "Music"
+        ],
+        "isrc": "GBAYE9701374",
+        "name": "Let Down",
+        "playParams": {
+         "id": "1097861834",
+         "kind": "song"
+        },
+        "releaseDate": "1997-05-21",
+        "trackNumber": 5,
+        "url": "https://music.apple.com/us/album/let-down/1097861387?i=1097861834"
+       }
+      },
+      {
+       "id": "1097861842",
+       "type": "songs",
+       "href": "/v1/catalog/us/songs/1097861842",
+       "attributes": {
+        "albumName": "OK Computer",
+        "artistName": "Radiohead",
+        "artwork": {
+         "url": "https://is1-ssl.mzstatic.com/image/thumb/Music116/v4/07/60/ba/0760ba0f-148c-b18f-d0ff-169ee96f3af5/634904078164.png/{w}x{h}bb.jpg",
+         "width": 4000,
+         "height": 4000
+        },
+        "discNumber": 1,
+        "durationInMillis": 229120,
+        "genreNames": [
+         "Alternative",
+         "Music"
+        ],
+        "isrc": "GBAYE9700386",
+        "name": "No Surprises",
+        "playParams": {
+         "id": "1097861842",
+         "kind": "song"
+        },
+        "releaseDate": "1997-05-21",
+        "trackNumber": 10,
+        "url": "https://music.apple.com/us/album/no-surprises/1097861387?i=1097861842"
+       }
+      }
+     ]
+    }
+   }
+  }
+ ]
+}

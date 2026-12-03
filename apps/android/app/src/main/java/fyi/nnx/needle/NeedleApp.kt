@@ -103,29 +103,48 @@ class NeedleApp : Application() {
     /** The app's own look and behaviour (Settings › Appearance). */
     val app: StateFlow<AppSettings> = _app
 
+    // A stand-in, shown only until the saved choices are read (onCreate). It is never saved:
+    // a LibraryChoices made from nothing has an empty pill (`player_tools`), so saving it would
+    // empty the pill on every app (see updateMore).
     private val _more = MutableStateFlow(
         fyi.nnx.needle.core.LibraryChoices(
             displayFont = "poster", textFont = "system",
             playerButtons = listOf("shuffle", "previous", "play", "next", "repeat", "favorite", "lyrics", "queue", "speakers"),
             artistOrder = "name", albumArtistsOnly = false, artistPictures = true, smartMix = true,
+            playerTools = listOf("lyrics", "queue", "speakers", "sleep"), playerHeart = true,
         ),
     )
+    /** The saved choices have been read into [more]: only then is it the base of a change saved. */
+    @Volatile private var moreRead = false
     /**
      * Needle 2.0's library choices, kept with the computer's settings (the same names on every
-     * system): the fonts, the player's buttons, the artists' order, Artist pictures, Smart mixes.
+     * system): the fonts, the player's buttons, the pill's tools and the heart, the artists'
+     * order, Artist pictures, Smart mixes.
      */
     val more: StateFlow<fyi.nnx.needle.core.LibraryChoices> = _more
 
     fun updateMore(change: (fyi.nnx.needle.core.LibraryChoices) -> fyi.nnx.needle.core.LibraryChoices) {
+        val overSaved = moreRead
         val before = _more.value
         val next = change(before)
         _more.value = next
         scope.launch(saves) {
-            runCatching { core.setLibraryChoices(next) }
+            // Always over the saved choices, never over the stand-in: a change made before they
+            // were read is made again over them once they are (and kept unsaved if they cannot be).
+            val (base, saving) = if (overSaved) before to next else {
+                if (!moreRead) {
+                    val saved = runCatching { core.libraryChoices() }.getOrNull() ?: return@launch
+                    _more.value = saved
+                    moreRead = true
+                }
+                val read = _more.value
+                read to change(read).also { _more.value = it }
+            }
+            runCatching { core.setLibraryChoices(saving) }
             // A new rule for albums moves songs between albums, and the artists the core leaves
             // out change: the lists are read again, once the choice is saved.
-            if (next.albumGrouping != before.albumGrouping || next.compilationsVarious != before.compilationsVarious ||
-                next.hideCompilationArtists != before.hideCompilationArtists
+            if (saving.albumGrouping != base.albumGrouping || saving.compilationsVarious != base.compilationsVarious ||
+                saving.hideCompilationArtists != base.hideCompilationArtists
             ) libraryChanged()
         }
     }
@@ -171,7 +190,7 @@ class NeedleApp : Application() {
         NativeBridge.initAndroid(this)
         core = Needle.newQuiet(File(filesDir, "needle").absolutePath)
         _app.value = core.appSettings()
-        runCatching { core.libraryChoices() }.getOrNull()?.let { _more.value = it }
+        runCatching { core.libraryChoices() }.getOrNull()?.let { _more.value = it; moreRead = true }
         // The title font chosen before 2.0 (the app's own setting) moves to the library's
         // choices once; the app's is left empty after.
         _app.value.titleFont.takeIf { it.isNotEmpty() }?.let { old ->
@@ -185,13 +204,35 @@ class NeedleApp : Application() {
         // The background search for artists' pictures follows the network and the settings.
         getSystemService(android.net.ConnectivityManager::class.java)?.registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
             override fun onCapabilitiesChanged(network: android.net.Network, capabilities: android.net.NetworkCapabilities) {
-                // The core's own background lookups wait on a metered network (Settings).
-                runCatching { core.setMetered(!capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) }
-                artistPicturesAllowed()
+                // The core's own background lookups wait on a metered network (Settings). On
+                // mobile data this is called at each change of signal or speed estimate: only a
+                // new metered value is told (DESIGN part 18, late: the core takes each telling as
+                // "the network changed"). The real changes are told by NetworkWatch.
+                if (fyi.nnx.needle.video.NetworkWatch.metered(!capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED))) artistPicturesAllowed()
             }
             override fun onLost(network: android.net.Network) = artistPicturesAllowed()
         })
         core.setDecoder(File(applicationInfo.nativeLibraryDir, "libneedle_ffmpeg.so").absolutePath)
+        // The phone's real memory, for the plugins' heavy work (refused under 3 GB).
+        runCatching {
+            val memory = android.app.ActivityManager.MemoryInfo()
+            getSystemService(android.app.ActivityManager::class.java).getMemoryInfo(memory)
+            core.setDeviceMemory(memory.totalMem.toULong())
+        }
+        // Debug builds only: made-up sources for pictures and tests, when asked for (src/debug).
+        if (BuildConfig.DEBUG) runCatching {
+            Class.forName("fyi.nnx.needle.debug.DemoSources").getMethod("install", android.app.Application::class.java).invoke(null, this)
+        }
+        startAppleMusic()
+        // Music videos: what this device can do with a picture, and the clock it follows (a TV
+        // has no video screens yet: its videos play as sound).
+        fyi.nnx.needle.video.VideoClock.start(core, packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK))
+        // Needle's USB driver taking the DAC or giving it back changes the route's delay.
+        if (fyi.nnx.needle.video.VideoClock.offered()) scope.launch {
+            UsbDriver.state.collect { kotlinx.coroutines.withContext(Dispatchers.Main) { fyi.nnx.needle.video.OutputDelay.again() } }
+        }
+        // Which sources are on, and the marks of library albums and artists, follow the library.
+        scope.launch { fyi.nnx.needle.ui.followSources() }
         // The Discord status, when this build can show it and Discord is on the phone: once
         // Needle is opened or plays.
         Discord.load(this)
@@ -208,9 +249,14 @@ class NeedleApp : Application() {
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: android.app.Activity) {
                 visible++
+                fyi.nnx.needle.video.VideoShow.foreground(true)
                 opened.complete(Unit)
             }
-            override fun onActivityStopped(activity: android.app.Activity) { visible-- }
+            override fun onActivityStopped(activity: android.app.Activity) {
+                visible--
+                // Out of sight (the background, the screen off): a video's picture stops.
+                if (visible <= 0) fyi.nnx.needle.video.VideoShow.foreground(false)
+            }
             override fun onActivityCreated(activity: android.app.Activity, state: android.os.Bundle?) {}
             override fun onActivityResumed(activity: android.app.Activity) {}
             override fun onActivityPaused(activity: android.app.Activity) {}
@@ -231,7 +277,10 @@ class NeedleApp : Application() {
                     (pc.playing || local.current == null || _remoteShown.value)
                 _remoteShown.value = showPc
                 val playback = if (showPc) fyi.nnx.needle.ui.Live.shape(pc!!).asPlayback() else local
+                // A source's song plays with the cover its source gave (a link).
                 _playback.value = playback
+                // A music video's picture follows the playing item (on the main thread).
+                launch(Dispatchers.Main) { fyi.nnx.needle.video.VideoShow.follow(local) }
                 if (local.error != error) {
                     error = local.error
                     error?.let { fyi.nnx.needle.ui.showMessage(it) }
@@ -268,8 +317,9 @@ class NeedleApp : Application() {
                 delay(if (_remoteShown.value) 700 else 1500)
             }
         }
-        // A newer Needle, asked about once a day when that is on (Settings › About).
-        scope.launch(Dispatchers.IO) {
+        // A newer Needle, asked about once a day when that is on (Settings › About). Never in
+        // the Play build: Google Play updates it, and Needle asks nobody.
+        if (!BuildConfig.PLAY) scope.launch(Dispatchers.IO) {
             val prefs = getSharedPreferences("needle", MODE_PRIVATE)
             val last = prefs.getLong("lastUpdateCheck", 0L)
             val now = System.currentTimeMillis()
@@ -295,8 +345,9 @@ class NeedleApp : Application() {
             runCatching { core.startReadingLyrics() }
             // The background search for artists' pictures may start now.
             artistPicturesAllowed()
-            // Crash reports from earlier runs, when that is on.
-            runCatching { core.sendCrashReports() }
+            // Crash reports from earlier runs, when that is on; never from an emulator (a test run
+            // on a PC: its reports stay in its own folder, so the bucket holds the listeners' only).
+            if (!CrashCatcher.emulator) runCatching { core.sendCrashReports() }
             // Read the music folders again, for songs added since.
             if (runCatching { core.folders() }.getOrDefault(emptyList()).isNotEmpty()) {
                 core.rescan()
@@ -306,6 +357,21 @@ class NeedleApp : Application() {
                 while (runCatching { core.scanStatus().running }.getOrDefault(false)) delay(500)
                 libraryChanged()
             }
+        }
+    }
+
+    /**
+     * Apple Music: its source in the core and the kept sign-in. Apple's pass is asked for only
+     * while the listener is signed in (or signing in): with no sign-in, Apple is sent nothing.
+     */
+    private fun startAppleMusic() {
+        if (fyi.nnx.needle.applemusic.AppleMusicHost.stand != null) return
+        fyi.nnx.needle.applemusic.AppleMusicToken.gate.signedIn = runCatching { core.appleMusicUserToken() != null }.getOrDefault(false)
+        fyi.nnx.needle.ui.Sources.appleSignedIn.value = fyi.nnx.needle.applemusic.AppleMusicToken.gate.signedIn
+        runCatching {
+            core.appleMusicStart(object : fyi.nnx.needle.core.AppleMusicTokens {
+                override fun developerToken(refused: Boolean): String? = fyi.nnx.needle.applemusic.AppleMusicToken.developerToken(refused)
+            })
         }
     }
 

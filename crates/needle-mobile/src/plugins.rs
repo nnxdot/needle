@@ -63,8 +63,10 @@ pub struct PluginItem {
     pub description: String,
     pub enabled: bool,
     pub error: Option<String>,
-    /// Comes with Needle, and its files are as Needle wrote them.
+    /// Comes with Needle (in its own folder, under its own id).
     pub official: bool,
+    /// Verified: it ships inside Needle and its files are as Needle has them, or it came from
+    /// Needle's own site. When false, show `plugin_warning().label` beside its name.
     pub verified: bool,
     /// Part of Needle, not a script (Navidrome / Subsonic): always on, with no folder. Show it
     /// with the music servers, not in the list of plugins.
@@ -297,12 +299,7 @@ impl Needle {
                 official: p.official,
                 verified: p.verified,
                 built_in: p.builtin,
-                permissions: p
-                    .manifest
-                    .permissions
-                    .iter()
-                    .map(|perm| perm.describe().to_string())
-                    .collect(),
+                permissions: p.manifest.permission_texts(),
                 finds_lyrics: p.lyrics,
                 effects: p.effects.clone(),
                 commands: p

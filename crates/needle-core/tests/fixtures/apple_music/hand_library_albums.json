@@ -1,0 +1,5 @@
+{"data": [
+  {"id": "l.gACheFi", "type": "library-albums", "href": "/v1/me/library/albums/l.gACheFi",
+   "attributes": {"artistName": "Radiohead", "genreNames": ["Alternative"], "name": "OK Computer", "releaseDate": "1997-05-21", "trackCount": 12, "artwork": {"width": 1200, "height": 1200, "url": "https://is1-ssl.mzstatic.com/image/thumb/Music/example.jpg/{w}x{h}bb.jpg"},
+    "dateAdded": "2024-01-02T10:00:00Z", "playParams": {"id": "l.gACheFi", "kind": "album", "isLibrary": true}}}
+ ]}

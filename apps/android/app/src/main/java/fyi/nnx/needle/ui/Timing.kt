@@ -96,7 +96,9 @@ fun TimingScreen(songId: String) {
             val canSave = remember(version, t) { t?.changed() == true }
             TextButton(enabled = canSave, onClick = {
                 val timed = t ?: return@TextButton
-                libraryWrite({ core.saveLyricTimer(songId, timed) }, { showMessage(it.message ?: "Could not save them") }) { saved ->
+                // An edit saves to whose lyrics show (a video showing its song's: the song's).
+                val owner = lyrics?.belongsTo?.ifEmpty { null } ?: songId
+                libraryWrite({ core.saveLyricTimer(owner, timed) }, { showMessage(it.message ?: "Could not save them") }) { saved ->
                     showMessage(if (saved) "Saved the timed lyrics" else "Nothing was tapped yet")
                 }
             }) { Text("Save") }
@@ -106,12 +108,12 @@ fun TimingScreen(songId: String) {
         val title = s?.title ?: tags?.title
         if (title != null) {
             Row(Modifier.fillMaxWidth().padding(horizontal = Edge, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Cover(s?.artwork, Modifier.size(44.dp), SmallCoverShape, seed = (s?.album ?: tags?.album.orEmpty()) + (s?.artist ?: tags?.artist.orEmpty()))
+                Cover(s?.shownCover, Modifier.size(44.dp), SmallCoverShape, seed = (s?.album ?: tags?.album.orEmpty()) + (s?.artist ?: tags?.artist.orEmpty()))
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                     Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(s?.artist ?: tags?.artist.orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                 }
-                if (s != null) Text("${time(position)} / ${time(s.duration)}", style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (s != null) Text(if (s.duration > 0) "${time(position)} / ${time(s.duration)}" else time(position), style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (s != null && s.duration > 0) Bar((position / s.duration).toFloat(), 3.dp, MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.15f), Modifier.padding(horizontal = Edge))
         }
@@ -187,10 +189,13 @@ fun TimingScreen(songId: String) {
                 FilledTonalButton(onClick = { step { later() } }, modifier = Modifier.weight(1f)) { Text("+ 0.2 s") }
                 IconButton(onClick = { step { undo() } }) { Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = "Undo") }
             }
+            // A video of a song times its song's lyrics (DESIGN part 20): on the lyrics' clock (the
+            // place moved by the core's shift), and only while that clock is known.
+            val clockKnown = playback?.lyricsTimed != false
             Button(
-                enabled = thisSong && !done,
-                // The position asked now, not the last redraw's (a fifth of a second old).
-                onClick = { step { tap(runCatching { core.playback().position }.getOrDefault(position)) } },
+                enabled = thisSong && !done && clockKnown,
+                // The place asked now, not the last redraw's (a fifth of a second old).
+                onClick = { step { tap(runCatching { core.playback().let { p -> if (p.lyricsTimed) p.position + p.lyricsShift else null } }.getOrNull() ?: return@step) } },
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
                 modifier = Modifier.fillMaxWidth().height(64.dp),

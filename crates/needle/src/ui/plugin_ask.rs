@@ -246,7 +246,16 @@ impl AppView {
             .w(px(440.))
             .max_w_full()
             .p_6()
-            .map(|el| super::glass::pane(el, 12., 20., cx.theme().popover, cx))
+            .map(|el| {
+                super::glass::pane_holding(
+                    el,
+                    12.,
+                    20.,
+                    cx.theme().popover,
+                    super::glass::Holds::Text,
+                    cx,
+                )
+            })
             .flex()
             .flex_col()
             .gap_3()

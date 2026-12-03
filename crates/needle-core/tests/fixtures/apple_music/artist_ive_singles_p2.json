@@ -1,0 +1,697 @@
+{
+ "data": [
+  {
+   "id": "1786710182",
+   "type": "albums",
+   "href": "/v1/catalog/us/albums/1786710182",
+   "attributes": {
+    "artistName": "IVE",
+    "artwork": {
+     "bgColor": "babe84",
+     "height": 3000,
+     "textColor1": "231f10",
+     "textColor2": "231f16",
+     "textColor3": "413f27",
+     "textColor4": "413f2c",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/26/c5/38/26c5381f-2dcb-cc8f-c161-60009a3c4d97/199066086087.jpg/{w}x{h}bb.jpg",
+     "width": 3000
+    },
+    "genreNames": [
+     "K-Pop",
+     "Music",
+     "Pop"
+    ],
+    "isCompilation": false,
+    "isComplete": true,
+    "isSingle": true,
+    "name": "REBEL HEART - Single",
+    "playParams": {
+     "id": "1786710182",
+     "kind": "album"
+    },
+    "releaseDate": "2025-01-13",
+    "trackCount": 1,
+    "url": "https://music.apple.com/us/album/rebel-heart-single/1786710182"
+   }
+  },
+  {
+   "id": "1776623956",
+   "type": "albums",
+   "href": "/v1/catalog/us/albums/1776623956",
+   "attributes": {
+    "artistName": "IVE & David Guetta",
+    "artwork": {
+     "bgColor": "001b2b",
+     "height": 3000,
+     "textColor1": "0fa3ed",
+     "textColor2": "ea67ac",
+     "textColor3": "0c88c6",
+     "textColor4": "bb5892",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/e9/f4/e6/e9f4e659-5321-9c7e-cd60-02067199d4d9/24UM1IM21583.rgb.jpg/{w}x{h}bb.jpg",
+     "width": 3000
+    },
+    "genreNames": [
+     "Dance",
+     "Music"
+    ],
+    "isCompilation": false,
+    "isComplete": true,
+    "isSingle": false,
+    "name": "Supernova Love - Single",
+    "playParams": {
+     "id": "1776623956",
+     "kind": "album"
+    },
+    "releaseDate": "2024-11-08",
+    "trackCount": 2,
+    "url": "https://music.apple.com/us/album/supernova-love-single/1776623956"
+   }
+  },
+  {
+   "id": "1771372465",
+   "type": "albums",
+   "href": "/v1/catalog/us/albums/1771372465",
+   "attributes": {
+    "artistName": "IVE",
+    "artwork": {
+     "bgColor": "b8e2f8",
+     "height": 3000,
+     "textColor1": "08090a",
+     "textColor2": "0b0d0f",
+     "textColor3": "2b3439",
+     "textColor4": "2e383d",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/0f/51/d8/0f51d890-2f09-6f79-a36b-b96ede997417/4547366712223.jpg/{w}x{h}bb.jpg",
+     "width": 3000
+    },
+    "genreNames": [
+     "K-Pop",
+     "Music",
+     "Pop"
+    ],
+    "isCompilation": false,
+    "isComplete": true,
+    "isSingle": true,
+    "name": "Will -Korean version- - Single",
+    "playParams": {
+     "id": "1771372465",
+     "kind": "album"
+    },
+    "releaseDate": "2024-10-15",
+    "trackCount": 1,
+    "url": "https://music.apple.com/us/album/will-korean-ver-single/1771372465"
+   }
+  },
+  {
+   "id": "1763022300",
+   "type": "albums",
+   "href": "/v1/catalog/us/albums/1763022300",
+   "attributes": {
+    "artistName": "IVE",
+    "artwork": {
+     "bgColor": "19d6ff",
+     "height": 3000,
+     "textColor1": "161516",
+     "textColor2": "161616",
+     "textColor3": "173c45",
+     "textColor4": "173d45",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/7b/9d/31/7b9d31da-dc48-5a97-f9a5-42445ee035b6/4547366700602.jpg/{w}x{h}bb.jpg",
+     "width": 3000
+    },
+    "genreNames": [
+     "K-Pop",
+     "Music",
+     "Pop"
+    ],
+    "isCompilation": false,
+    "isComplete": true,
+    "isSingle": false,
+    "name": "ALIVE - EP",
+    "playParams": {
+     "id": "1763022300",
+     "kind": "album"
+    },
+    "releaseDate": "2024-08-28",
+    "trackCount": 5,
+    "url": "https://music.apple.com/us/album/alive-ep/1763022300"
+   }
+  },
+  {
+   "id": "1759319680",
+   "type": "albums",
+   "href": "/v1/catalog/us/albums/1759319680",
+   "attributes": {
+    "artistName": "IVE",
+    "artwork": {
+     "bgColor": "a7d8f9",
+     "height": 3000,
+     "textColor1": "091116",
+     "textColor2": "131416",
+     "textColor3": "283943",
+     "textColor4": "313b43",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/f3/34/56/f3345659-3e88-436a-f224-f61c3f940968/4547366698190.jpg/{w}x{h}bb.jpg",
+     "width": 3000
+    },
+    "genreNames": [
+     "K-Pop",
+     "Music",
+     "Pop"
+    ],
+    "isCompilation": false,
+    "isComplete": true,
+    "isSingle": true,
+    "name": "CRUSH - Single",
+    "playParams": {
+     "id": "1759319680",
+     "kind": "album"
+    },
+    "releaseDate": "2024-08-07",
+    "trackCount": 1,
+    "url": "https://music.apple.com/us/album/crush-single/1759319680"
+   }
+  },
+  {
+   "id": "1753673713",
+   "type": "albums",
+   "href": "/v1/catalog/us/albums/1753673713",
+   "attributes": {
+    "artistName": "IVE",
+    "artwork": {
+     "bgColor": "6ac388",
+     "height": 3000,
+     "textColor1": "010b15",
+     "textColor2": "121604",
+     "textColor3": "16302c",
+     "textColor4": "24391f",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/04/55/de/0455de78-74cc-6a1d-6570-8761dc5a353e/cover_KM0020049_1.jpg/{w}x{h}bb.jpg",
+     "width": 3000
+    },
+    "genreNames": [
+     "K-Pop",
+     "Music",
+     "Pop"
+    ],
+    "isCompilation": false,
+    "isComplete": true,
+    "isSingle": true,
+    "name": "SUMMER FESTA - Single",
+    "playParams": {
+     "id": "1753673713",
+     "kind": "album"
+    },
+    "releaseDate": "2024-06-28",
+    "trackCount": 1,
+    "url": "https://music.apple.com/us/album/summer-festa-single/1753673713"
+   }
+  },
+  {
+   "id": "1741070979",
+   "type": "albums",
+   "href": "/v1/catalog/us/albums/1741070979",
+   "attributes": {
+    "artistName": "IVE",
+    "artwork": {
+     "bgColor": "37c3f7",
+     "height": 3000,
+     "textColor1": "161601",
+     "textColor2": "161616",
+     "textColor3": "1c3932",
+     "textColor4": "1d3943",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/33/6d/b4/336db418-00ea-9570-1aa5-2541c07e582e/198391557965.jpg/{w}x{h}bb.jpg",
+     "width": 3000
+    },
+    "genreNames": [
+     "K-Pop",
+     "Music",
+     "Pop"
+    ],
+    "isCompilation": false,
+    "isComplete": true,
+    "isSingle": false,
+    "name": "IVE SWITCH - EP",
+    "playParams": {
+     "id": "1741070979",
+     "kind": "album"
+    },
+    "releaseDate": "2024-04-29",
+    "trackCount": 6,
+    "url": "https://music.apple.com/us/album/ive-switch-ep/1741070979"
+   }
+  },
+  {
+   "id": "1738429597",
+   "type": "albums",
+   "href": "/v1/catalog/us/albums/1738429597",
+   "attributes": {
+    "artistName": "IVE",
+    "artwork": {
+     "bgColor": "b0abeb",
+     "height": 3000,
+     "textColor1": "08080a",
+     "textColor2": "161616",
+     "textColor3": "2a2837",
+     "textColor4": "343340",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/b4/bb/4f/b4bb4f9e-8c11-79ab-2f86-f620d91228e6/4547366677737.jpg/{w}x{h}bb.jpg",
+     "width": 3000
+    },
+    "genreNames": [
+     "K-Pop",
+     "Music",
+     "Pop"
+    ],
+    "isCompilation": false,
+    "isComplete": true,
+    "isSingle": true,
+    "name": "Will - Single",
+    "playParams": {
+     "id": "1738429597",
+     "kind": "album"
+    },
+    "releaseDate": "2024-04-12",
+    "trackCount": 1,
+    "url": "https://music.apple.com/us/album/will-single/1738429597"
+   }
+  },
+  {
+   "id": "1724240361",
+   "type": "albums",
+   "href": "/v1/catalog/us/albums/1724240361",
+   "attributes": {
+    "artistName": "IVE & Saweetie",
+    "artwork": {
+     "bgColor": "000000",
+     "height": 3000,
+     "textColor1": "ff5af3",
+     "textColor2": "e476b1",
+     "textColor3": "cb47c2",
+     "textColor4": "b65e8e",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music126/v4/3a/dd/68/3add687c-4d1f-fc9c-523b-436b6e0414df/196871737845.jpg/{w}x{h}bb.jpg",
+     "width": 3000
+    },
+    "contentRating": "explicit",
+    "editorialNotes": {
+     "short": "The K-pop girl group and the US rapper join forces on this club-ready track."
+    },
+    "genreNames": [
+     "K-Pop",
+     "Music",
+     "Pop"
+    ],
+    "isCompilation": false,
+    "isComplete": true,
+    "isSingle": true,
+    "name": "All Night - Single",
+    "playParams": {
+     "id": "1724240361",
+     "kind": "album"
+    },
+    "releaseDate": "2024-01-19",
+    "trackCount": 1,
+    "url": "https://music.apple.com/us/album/all-night-single/1724240361"
+   }
+  },
+  {
+   "id": "1709569466",
+   "type": "albums",
+   "href": "/v1/catalog/us/albums/1709569466",
+   "attributes": {
+    "artistName": "IVE",
+    "artwork": {
+     "bgColor": "f33382",
+     "height": 3000,
+     "textColor1": "030202",
+     "textColor2": "040202",
+     "textColor3": "330c1c",
+     "textColor4": "330c1c",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music126/v4/2e/a2/87/2ea2870f-9700-bb4e-df68-abd2acfb5fb9/197189809583.jpg/{w}x{h}bb.jpg",
+     "width": 3000
+    },
+    "editorialNotes": {
+     "short": "Six tracks that continue the K-pop girl group's message of self-acceptance.",
+     "standard": "K-pop girl group IVE follows up their studio album debut with <i>I’VE MINE</i>, a six-track EP that continues the group’s prioritization of self-acceptance as a theme beyond the singles-heavy strategy that made up a majority of their prior discography. In “Baddie,” the fourth-generation sextet communicates the message through a trap-infused swaggering K-pop song (“I’m a baddie, ba-ba-baddie, baddie, pretty little risky baddie/Catch me if you ca-an”), while “Either Way” uses a stripped-down synth ballad format to explore a more vulnerable side of the same subject. Though the latter track’s lyrics speak to the narrow tightrope K-pop idols must walk when it comes to public image (“The countless versions of me made from misunderstandings/All of them are ‘me’ in the end”), they are relatable to any listener who struggles to fit neatly into others’ expectations.\n\nElsewhere on the mini album, An Yujin, Gaeul, Rei, Jang Wonyoung, Liz, and Leeseo switch their focus to the infinitely generative topic of love. Groovy pre-release track “Off the Record” gamely broaches the often off-limits-for-idols subject of late-night, um, talking (“Reveal your darkest desires/There's no way you don't have any/Now we're in private mode”), while the dreamy midtempo pop song “OTT” encourages listeners to “like what they like” when it comes to attraction. Funky B-sider “Holy Moly” incorporates similar sonic elements to IVE’s 2021 smash-hit debut track “ELEVEN,” but it's album-ender “Payback” that brings the group's signature verve. The breakup bop (“Winter’s coming/You better get going”) pulls IVE to new vocal heights in the song’s simple yet stirringly melodic chorus.\n"
+    },
+    "genreNames": [
+     "K-Pop",
+     "Music",
+     "Pop"
+    ],
+    "isCompilation": false,
+    "isComplete": true,
+    "isSingle": false,
+    "name": "I'VE MINE - EP",
+    "playParams": {
+     "id": "1709569466",
+     "kind": "album"
+    },
+    "releaseDate": "2023-10-13",
+    "trackCount": 6,
+    "url": "https://music.apple.com/us/album/ive-mine-ep/1709569466"
+   }
+  },
+  {
+   "id": "1709570212",
+   "type": "albums",
+   "href": "/v1/catalog/us/albums/1709570212",
+   "attributes": {
+    "artistName": "IVE",
+    "artwork": {
+     "bgColor": "f676ba",
+     "height": 3000,
+     "textColor1": "150509",
+     "textColor2": "16080c",
+     "textColor3": "421c2c",
+     "textColor4": "421e2f",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music126/v4/6c/2e/be/6c2ebe9c-5107-e055-9e93-05a45d0a703b/197189827297.jpg/{w}x{h}bb.jpg",
+     "width": 3000
+    },
+    "genreNames": [
+     "K-Pop",
+     "Music",
+     "Pop"
+    ],
+    "isCompilation": false,
+    "isComplete": true,
+    "isSingle": true,
+    "name": "Off The Record - Single",
+    "playParams": {
+     "id": "1709570212",
+     "kind": "album"
+    },
+    "releaseDate": "2023-10-06",
+    "trackCount": 1,
+    "url": "https://music.apple.com/us/album/off-the-record-single/1709570212"
+   }
+  },
+  {
+   "id": "1708301471",
+   "type": "albums",
+   "href": "/v1/catalog/us/albums/1708301471",
+   "attributes": {
+    "artistName": "IVE",
+    "artwork": {
+     "bgColor": "f3f3f4",
+     "height": 3000,
+     "textColor1": "0f0f0a",
+     "textColor2": "120e10",
+     "textColor3": "3c3c39",
+     "textColor4": "3f3c3e",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music116/v4/62/a7/18/62a71807-d62d-9924-42d4-fe64ba8b1dca/197189802164.jpg/{w}x{h}bb.jpg",
+     "width": 3000
+    },
+    "editorialNotes": {
+     "short": "The group fight the confines of modern society with a tide of dreamy synths."
+    },
+    "genreNames": [
+     "K-Pop",
+     "Music",
+     "Pop"
+    ],
+    "isCompilation": false,
+    "isComplete": true,
+    "isSingle": true,
+    "name": "Either Way - Single",
+    "playParams": {
+     "id": "1708301471",
+     "kind": "album"
+    },
+    "releaseDate": "2023-09-25",
+    "trackCount": 1,
+    "url": "https://music.apple.com/us/album/either-way-single/1708301471"
+   }
+  },
+  {
+   "id": "1697073400",
+   "type": "albums",
+   "href": "/v1/catalog/us/albums/1697073400",
+   "attributes": {
+    "artistName": "IVE",
+    "artwork": {
+     "bgColor": "eeeeee",
+     "height": 3000,
+     "textColor1": "112344",
+     "textColor2": "23314c",
+     "textColor3": "3e4c66",
+     "textColor4": "4b576c",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music116/v4/e9/09/80/e90980f1-de81-6b00-4784-22a724cb6a27/cover_KM0017857_1.jpg/{w}x{h}bb.jpg",
+     "width": 3000
+    },
+    "genreNames": [
+     "K-Pop",
+     "Music",
+     "Pop"
+    ],
+    "isCompilation": false,
+    "isComplete": true,
+    "isSingle": true,
+    "name": "I WANT - Single",
+    "playParams": {
+     "id": "1697073400",
+     "kind": "album"
+    },
+    "releaseDate": "2023-07-13",
+    "trackCount": 1,
+    "url": "https://music.apple.com/us/album/i-want-single/1697073400"
+   }
+  },
+  {
+   "id": "1685789440",
+   "type": "albums",
+   "href": "/v1/catalog/us/albums/1685789440",
+   "attributes": {
+    "artistName": "IVE",
+    "artwork": {
+     "bgColor": "a00018",
+     "height": 3000,
+     "textColor1": "ffffff",
+     "textColor2": "f28b9a",
+     "textColor3": "eccbd0",
+     "textColor4": "e26f80",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music126/v4/49/4e/4c/494e4cc9-7a4b-e188-1f29-fcd4c0d1db29/4547366622553.jpg/{w}x{h}bb.jpg",
+     "width": 3000
+    },
+    "editorialNotes": {
+     "short": "The K-pop girl group release their debut Japanese EP."
+    },
+    "genreNames": [
+     "K-Pop",
+     "Music",
+     "Pop"
+    ],
+    "isCompilation": false,
+    "isComplete": true,
+    "isSingle": false,
+    "name": "WAVE - EP",
+    "playParams": {
+     "id": "1685789440",
+     "kind": "album"
+    },
+    "releaseDate": "2023-05-31",
+    "trackCount": 5,
+    "url": "https://music.apple.com/us/album/wave-ep/1685789440"
+   }
+  },
+  {
+   "id": "1677260537",
+   "type": "albums",
+   "href": "/v1/catalog/us/albums/1677260537",
+   "attributes": {
+    "artistName": "IVE",
+    "artwork": {
+     "bgColor": "292929",
+     "height": 3000,
+     "textColor1": "dcdcdc",
+     "textColor2": "c4c4c4",
+     "textColor3": "b8b8b8",
+     "textColor4": "a5a5a5",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music126/v4/64/76/fd/6476fd99-c90f-93a3-3c80-bc8dd3652920/197188357023.jpg/{w}x{h}bb.jpg",
+     "width": 3000
+    },
+    "genreNames": [
+     "K-Pop",
+     "Music",
+     "Pop"
+    ],
+    "isCompilation": false,
+    "isComplete": true,
+    "isSingle": true,
+    "name": "Kitsch - Single",
+    "playParams": {
+     "id": "1677260537",
+     "kind": "album"
+    },
+    "releaseDate": "2023-03-27",
+    "trackCount": 1,
+    "url": "https://music.apple.com/us/album/kitsch-single/1677260537"
+   }
+  },
+  {
+   "id": "1661336207",
+   "type": "albums",
+   "href": "/v1/catalog/us/albums/1661336207",
+   "attributes": {
+    "artistName": "IVE",
+    "artwork": {
+     "bgColor": "ffbde0",
+     "height": 3000,
+     "textColor1": "160d11",
+     "textColor2": "161314",
+     "textColor3": "45303a",
+     "textColor4": "45353d",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music113/v4/e1/9d/ab/e19dabd2-e416-933d-18ed-e17d6419ee28/4547366604245.jpg/{w}x{h}bb.jpg",
+     "width": 3000
+    },
+    "genreNames": [
+     "K-Pop",
+     "Music",
+     "Pop"
+    ],
+    "isCompilation": false,
+    "isComplete": true,
+    "isSingle": true,
+    "name": "LOVE DIVE -Japanese version- - Single",
+    "playParams": {
+     "id": "1661336207",
+     "kind": "album"
+    },
+    "releaseDate": "2023-01-16",
+    "trackCount": 1,
+    "url": "https://music.apple.com/us/album/love-dive-japanese-ver-single/1661336207"
+   }
+  },
+  {
+   "id": "1649467561",
+   "type": "albums",
+   "href": "/v1/catalog/us/albums/1649467561",
+   "attributes": {
+    "artistName": "IVE",
+    "artwork": {
+     "bgColor": "e4b2d2",
+     "height": 3000,
+     "textColor1": "161411",
+     "textColor2": "161412",
+     "textColor3": "3f3337",
+     "textColor4": "3f3339",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music122/v4/b7/d7/18/b7d7185f-7b15-65db-9919-5282462f9863/4547366589269.jpg/{w}x{h}bb.jpg",
+     "width": 3000
+    },
+    "genreNames": [
+     "K-Pop",
+     "Music",
+     "Pop"
+    ],
+    "isCompilation": false,
+    "isComplete": true,
+    "isSingle": false,
+    "name": "ELEVEN -Japanese version- - Single",
+    "playParams": {
+     "id": "1649467561",
+     "kind": "album"
+    },
+    "releaseDate": "2022-10-19",
+    "trackCount": 2,
+    "url": "https://music.apple.com/us/album/eleven-japanese-ver-single/1649467561"
+   }
+  },
+  {
+   "id": "1639416895",
+   "type": "albums",
+   "href": "/v1/catalog/us/albums/1639416895",
+   "attributes": {
+    "artistName": "IVE",
+    "artwork": {
+     "bgColor": "34ff11",
+     "height": 3000,
+     "textColor1": "041401",
+     "textColor2": "0a3103",
+     "textColor3": "0e4304",
+     "textColor4": "125a06",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music122/v4/01/f5/0a/01f50af1-89da-cb51-a809-c613600451e9/196925429900.jpg/{w}x{h}bb.jpg",
+     "width": 3000
+    },
+    "genreNames": [
+     "K-Pop",
+     "Music",
+     "Pop"
+    ],
+    "isCompilation": false,
+    "isComplete": true,
+    "isSingle": false,
+    "name": "After LIKE - Single",
+    "playParams": {
+     "id": "1639416895",
+     "kind": "album"
+    },
+    "releaseDate": "2022-08-22",
+    "trackCount": 2,
+    "url": "https://music.apple.com/us/album/after-like-single/1639416895"
+   }
+  },
+  {
+   "id": "1616804151",
+   "type": "albums",
+   "href": "/v1/catalog/us/albums/1616804151",
+   "attributes": {
+    "artistName": "IVE",
+    "artwork": {
+     "bgColor": "3689e7",
+     "height": 3000,
+     "textColor1": "050505",
+     "textColor2": "050607",
+     "textColor3": "0e1f32",
+     "textColor4": "0e2033",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music112/v4/67/f8/16/67f8164a-bfc2-f29b-e241-800426a968ef/cover_KM0015013_1.jpg/{w}x{h}bb.jpg",
+     "width": 3000
+    },
+    "genreNames": [
+     "K-Pop",
+     "Music",
+     "Pop"
+    ],
+    "isCompilation": false,
+    "isComplete": true,
+    "isSingle": false,
+    "name": "LOVE DIVE - Single",
+    "playParams": {
+     "id": "1616804151",
+     "kind": "album"
+    },
+    "releaseDate": "2022-04-05",
+    "trackCount": 2,
+    "url": "https://music.apple.com/us/album/love-dive-single/1616804151"
+   }
+  },
+  {
+   "id": "1597404250",
+   "type": "albums",
+   "href": "/v1/catalog/us/albums/1597404250",
+   "attributes": {
+    "artistName": "IVE",
+    "artwork": {
+     "bgColor": "a20038",
+     "height": 3000,
+     "textColor1": "fdb890",
+     "textColor2": "fe8274",
+     "textColor3": "eb937e",
+     "textColor4": "eb6868",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music116/v4/d3/63/4a/d3634a37-8dd2-8fc6-d138-895b3d237611/IVE_OnlineCover_fix.jpg/{w}x{h}bb.jpg",
+     "width": 3000
+    },
+    "genreNames": [
+     "K-Pop",
+     "Music",
+     "Pop"
+    ],
+    "isCompilation": false,
+    "isComplete": true,
+    "isSingle": false,
+    "name": "ELEVEN - Single",
+    "playParams": {
+     "id": "1597404250",
+     "kind": "album"
+    },
+    "releaseDate": "2021-12-01",
+    "trackCount": 2,
+    "url": "https://music.apple.com/us/album/eleven-single/1597404250"
+   }
+  }
+ ]
+}

@@ -1,6 +1,7 @@
 package fyi.nnx.needle.ui
 
-import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -97,8 +98,10 @@ fun PluginsScreen(open: (Route) -> Unit) {
                 modifier = Modifier.padding(horizontal = Edge, vertical = 4.dp),
             )
         }
+        // Needle's own plugins, a plugin from a link (look, say yes, install turned off), and
+        // Update now: one line of buttons, wrapping only where it must.
         item {
-            Row(Modifier.padding(horizontal = Edge, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            PluginLinks(onChanged = { Sources.refreshSoon() }) {
                 FilledTonalButton(onClick = {
                     NeedleApp.instance.scope.launch {
                         val added = runCatching { core.installBundledPlugins() }.getOrNull()
@@ -119,8 +122,16 @@ fun PluginsScreen(open: (Route) -> Unit) {
                 ) {
                     Column(Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(plugin.name, style = MaterialTheme.typography.bodyLarge)
-                            if (plugin.verified) Icon(Icons.Rounded.Verified, contentDescription = "Comes with Needle", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(0.dp))
+                            Text(plugin.name, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f, fill = false))
+                            if (plugin.verified) Icon(Icons.Rounded.Verified, contentDescription = "Verified", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(0.dp))
+                            // Not from the Needle team: a small quiet label (the core's word).
+                            else Text(
+                                PluginWords.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape).padding(horizontal = 6.dp, vertical = 1.dp),
+                            )
                         }
                         Text(
                             plugin.error ?: plugin.description,
@@ -129,7 +140,7 @@ fun PluginsScreen(open: (Route) -> Unit) {
                             maxLines = 2,
                         )
                     }
-                    SoonSwitch(plugin.enabled, plugin.name) { core.setPluginEnabled(plugin.id, it) }
+                    SoonSwitch(plugin.enabled, plugin.name) { core.setPluginEnabled(plugin.id, it); Sources.refreshSoon() }
                     Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(start = Edge))
@@ -160,7 +171,7 @@ fun PluginScreen(id: String) {
             Section(title = "Turned on") {
                 Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(if (plugin.enabled) "On" else "Off", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                    SoonSwitch(plugin.enabled, plugin.name) { core.setPluginEnabled(plugin.id, it) }
+                    SoonSwitch(plugin.enabled, plugin.name) { core.setPluginEnabled(plugin.id, it); Sources.refreshSoon() }
                 }
             }
         }
@@ -174,6 +185,8 @@ fun PluginScreen(id: String) {
             }
         }
         if (plugin.source != null) item { ServerSection(plugin) }
+        // A catalogue source that signs in on its service's own page (YouTube Music's Google).
+        item { SourceAccount(plugin.id) }
         val standalone = plugin.commands.filter { !it.forSongs }
         if (standalone.isNotEmpty() && plugin.enabled) {
             item {
@@ -224,7 +237,7 @@ fun PluginScreen(id: String) {
 @Composable
 private fun ServerSection(plugin: PluginItem) {
     val source = plugin.source ?: return
-    Column(Modifier.animateContentSize()) {
+    Column {
         ServerCard(plugin)
         if (source.signedIn) {
             ServerStats(plugin)
@@ -307,6 +320,20 @@ private fun ServerCard(plugin: PluginItem) {
         source.coversLeft > 0u -> MaterialTheme.colorScheme.primary to "Bringing in covers… ${count(source.coversLeft.toInt(), "cover")} to go"
         else -> androidx.compose.ui.graphics.Color(0xFF3DBA5C) to "Connected"
     }
+    SourceCard(
+        Icons.Rounded.Dns, source.name, dot, status,
+        busy = source.signedIn && (source.syncing || source.coversLeft > 0u),
+        error = error.takeIf { source.signedIn && !source.syncing },
+    )
+}
+
+/**
+ * The head of a source in Settings (a music server, Apple Music): its round icon and name, and
+ * how it is now with a coloured dot; a wavy line while it works; its problem in red.
+ */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun SourceCard(icon: androidx.compose.ui.graphics.vector.ImageVector, name: String, dot: androidx.compose.ui.graphics.Color?, status: String?, busy: Boolean = false, error: String? = null) {
     Column(
         // Plain on the page, a soft line under it (DESIGN.md: nothing is filled).
         Modifier.padding(horizontal = Edge, vertical = 8.dp).fillMaxWidth().softLine().padding(vertical = 12.dp),
@@ -316,9 +343,9 @@ private fun ServerCard(plugin: PluginItem) {
             androidx.compose.foundation.layout.Box(
                 Modifier.size(52.dp).clip(androidx.compose.foundation.shape.CircleShape).background(MaterialTheme.colorScheme.primaryContainer),
                 contentAlignment = Alignment.Center,
-            ) { Icon(Icons.Rounded.Dns, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(28.dp)) }
+            ) { Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(28.dp)) }
             Column(Modifier.weight(1f)) {
-                Text(source.name, style = MaterialTheme.typography.titleLarge)
+                Text(name, style = MaterialTheme.typography.titleLarge)
                 if (status != null && dot != null) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         androidx.compose.foundation.layout.Box(Modifier.size(8.dp).clip(androidx.compose.foundation.shape.CircleShape).background(dot))
@@ -327,12 +354,8 @@ private fun ServerCard(plugin: PluginItem) {
                 }
             }
         }
-        if (source.signedIn && (source.syncing || source.coversLeft > 0u)) {
-            androidx.compose.material3.LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
-        }
-        if (source.signedIn && error != null && !source.syncing) {
-            Text(error, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-        }
+        if (busy) androidx.compose.material3.LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
+        if (error != null) Text(error, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
     }
 }
 
@@ -349,10 +372,11 @@ private fun ServerStats(plugin: PluginItem) {
         else android.text.format.DateUtils.getRelativeTimeSpanString(it * 1000, now, android.text.format.DateUtils.MINUTE_IN_MILLIS, android.text.format.DateUtils.FORMAT_ABBREV_RELATIVE).toString()
     } ?: "Not yet"
     val number = java.text.NumberFormat.getIntegerInstance()
-    val tiles = listOf(
+    // A number not read yet is no tile: never a dash.
+    val tiles = listOfNotNull(
         Triple(Icons.Rounded.MusicNote, number.format(source.songs.toLong()), "Songs"),
-        Triple(Icons.Rounded.Album, stats?.getOrNull(0)?.let { number.format(it.toLong()) } ?: "–", "Albums"),
-        Triple(Icons.Rounded.Person, stats?.getOrNull(1)?.let { number.format(it.toLong()) } ?: "–", "Artists"),
+        stats?.getOrNull(0)?.let { Triple(Icons.Rounded.Album, number.format(it.toLong()), "Albums") },
+        stats?.getOrNull(1)?.let { Triple(Icons.Rounded.Person, number.format(it.toLong()), "Artists") },
         Triple(Icons.Rounded.Schedule, updated, "Updated"),
     )
     androidx.compose.foundation.layout.FlowRow(
@@ -386,7 +410,7 @@ private fun ServerSignIn(plugin: PluginItem) {
             if (open) TextButton(onClick = { open = false }) { Text("Cancel") }
             else FilledTonalButton(onClick = { open = true }) { Text("Sign in…") }
         }
-        androidx.compose.animation.AnimatedVisibility(open || source.error != null) {
+        Reveal(open || source.error != null) {
             Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (open) {
                     source.fields.forEach { field ->
@@ -430,6 +454,8 @@ private fun ServerSignIn(plugin: PluginItem) {
 fun MusicServers() {
     val servers = rememberPlugins()?.filter { it.builtIn && it.source != null } ?: return
     servers.forEach { ServerSection(it) }
+    // Apple Music: one row beside the servers', in the same shape.
+    AppleMusicRow()
 }
 
 /** What one server's songs take on this phone: its count of songs and their size, in words. */
@@ -538,7 +564,7 @@ fun PluginEffects() {
     val off = soundToolsOff()
     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
         Text("Effects from plugins", style = MaterialTheme.typography.titleSmall, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.padding(start = 8.dp, bottom = 8.dp, top = 8.dp))
-        Column(Modifier.fillMaxWidth().animateContentSize()) {
+        Column(Modifier.fillMaxWidth()) {
             if (list.isEmpty()) {
                 Text(
                     "Plugins can add effects, such as a compressor or reverb. None of your plugins do yet.",
@@ -562,7 +588,8 @@ fun PluginEffects() {
                         NeedleApp.instance.scope.launch { withContext(NeedleApp.instance.saves) { runCatching { core.setEffect(effect.plugin, effect.id, on) } }; delay(300); refresh++ }
                     })
                 }
-                if (shownOn && !off) {
+                // The sliders open under their switch (a Reveal), not in one frame.
+                Reveal(shownOn && !off) {
                     effect.params.forEach { param ->
                         var value by remember(effect.id, param.id, param.value) { mutableStateOf(param.value) }
                         Column(Modifier.padding(horizontal = 16.dp)) {

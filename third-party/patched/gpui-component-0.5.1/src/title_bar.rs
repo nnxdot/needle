@@ -25,6 +25,10 @@ pub struct TitleBar {
     style: StyleRefinement,
     children: SmallVec<[AnyElement; 1]>,
     on_close_window: Option<Rc<Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>>>,
+    /// Needle: the window's own buttons, drawn by the app in their place (its big player puts
+    /// them in a pill of glass). They stay beside the drag area, not in it, so the system's
+    /// caption buttons (the snap menu on maximise) keep working.
+    controls: Option<AnyElement>,
 }
 
 impl TitleBar {
@@ -34,7 +38,15 @@ impl TitleBar {
             style: StyleRefinement::default(),
             children: SmallVec::new(),
             on_close_window: None,
+            controls: None,
         }
+    }
+
+    /// Needle: draw `controls` in the place of the window's own buttons (minimise, maximise and
+    /// close). The app gives them their window control areas (Windows) or clicks (Linux).
+    pub fn controls(mut self, controls: impl IntoElement) -> Self {
+        self.controls = Some(controls.into_any_element());
+        self
     }
 
     /// Returns the default title bar options for compatible with the [`crate::TitleBar`].
@@ -322,8 +334,11 @@ impl RenderOnce for TitleBar {
                         })
                         .children(self.children),
                 )
-                .child(WindowControls {
-                    on_close_window: self.on_close_window,
+                .map(|this| match self.controls {
+                    Some(controls) => this.child(controls),
+                    None => this.child(WindowControls {
+                        on_close_window: self.on_close_window,
+                    }),
                 }),
         )
     }

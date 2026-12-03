@@ -3,6 +3,18 @@
 use super::AppView;
 use needle_core::discord::{Activity, Layout, Presence};
 
+/// The names Discord shows: the song's (a video of a song shows its song's title, artist and
+/// album, so a switch does not flicker to the upload's title and back).
+fn told_names(track: &needle_core::model::Track) -> (String, String, String) {
+    let (title, artist, album) = needle_core::video::told_names(track);
+    let artist = if artist.trim().is_empty() {
+        track.display_artist().to_string()
+    } else {
+        artist
+    };
+    (title, artist, album)
+}
+
 /// The Discord application Needle appears as (discord.com/developers/applications).
 pub const APP_ID: &str = "1552097597454295110";
 
@@ -15,26 +27,10 @@ impl AppView {
     /// Tells Last.fm and ListenBrainz what is playing when a song starts or plays again after
     /// a pause, so they show it live. Played songs are still scrobbled when they finish.
     pub(super) fn update_now_playing(&mut self) {
-        let enabled = self.settings.lastfm_enabled || self.settings.listenbrainz_enabled;
-        let song = self
-            .playback
-            .current
-            .as_ref()
-            .filter(|_| enabled && self.playback.playing)
-            .map(|item| &item.track);
-        let key = song.map(|t| t.id.clone());
-        if key == self.now_playing_sent {
+        // The core's one rule for every app: once per play, a song and its video being one
+        // play; nothing while a song still loads or after it failed.
+        let Some(song) = self.now_playing_turn.next(&self.playback, &self.settings) else {
             return;
-        }
-        self.now_playing_sent = key;
-        let Some(track) = song else {
-            return;
-        };
-        let song = needle_core::integrations::NowPlaying {
-            artist: track.display_artist().to_string(),
-            title: track.title.clone(),
-            album: track.album.clone(),
-            duration: track.duration,
         };
         let settings = self.settings.clone();
         std::thread::spawn(move || {
@@ -83,10 +79,11 @@ impl AppView {
             .map(|item| {
                 let track = &item.track;
                 let started = now - self.playback.position.round() as i64;
+                let (title, artist, album) = told_names(track);
                 Activity {
-                    title: track.title.clone(),
-                    artist: track.display_artist().to_string(),
-                    album: track.album.clone(),
+                    title,
+                    artist,
+                    album,
                     started,
                     ends: (track.duration > 0.).then(|| started + track.duration.round() as i64),
                     paused: !self.playback.playing,
@@ -113,5 +110,53 @@ impl AppView {
             presence.set(activity);
             self.discord_sent = key;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use needle_core::catalogue::{
+        CatalogueSong, CatalogueVideo, ItemSource, SourceKind, song_track, video_track,
+    };
+
+    /// A song and its music video are one play: "now playing" is sent once across a Song |
+    /// Video switch, and Discord shows the same names on both sides.
+    #[test]
+    fn a_switch_is_one_now_playing() {
+        let source = ItemSource {
+            id: "sample".into(),
+            name: "Sample".into(),
+            mark: None,
+            kind: SourceKind::Catalogue,
+        };
+        let song = CatalogueSong {
+            source: source.clone(),
+            id: "s1".into(),
+            title: "Made My Night".into(),
+            artist: "Le Sample".into(),
+            album: "Night".into(),
+            video_id: "v1".into(),
+            duration: 167.,
+            ..Default::default()
+        };
+        let video = CatalogueVideo {
+            source,
+            id: "v1".into(),
+            title: "Made My Night (Official Video)".into(),
+            artist: "Le Sample".into(),
+            song_id: "s1".into(),
+            duration: 167.,
+            ..Default::default()
+        };
+        let (song, video) = (song_track(&song), video_track(&video));
+        assert_ne!(song.id, video.id);
+        assert_eq!(
+            needle_core::video::listen_key(&song),
+            needle_core::video::listen_key(&video)
+        );
+        let (title, artist, _) = super::told_names(&video);
+        assert_eq!(title, "Made My Night");
+        assert_eq!(artist, "Le Sample");
+        assert_eq!(super::told_names(&song).0, title);
     }
 }

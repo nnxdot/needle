@@ -213,7 +213,10 @@ struct PlaylistRow: View {
             if !rail {
                 Text(playlist.name).lineLimit(1)
                 // A playlist on a music server, marked as its songs are.
-                if playlist.server && store.settings.serverMark {
+                if store.settings.serverMark, let source = playlist.source, SourceMark.isCatalogue(source) {
+                    // An Apple Music (or a plugin's) playlist: its source's mark.
+                    SourceMark(source: source, size: 10).foregroundStyle(.secondary).help("From \(source.name)")
+                } else if playlist.server && store.settings.serverMark {
                     let words = playlist.readOnly ? "Read-only on the server" : "On your music server"
                     Image(systemName: "server.rack").font(.needle(.caption2)).foregroundStyle(.secondary)
                         .help(words).accessibilityLabel(words)
@@ -232,13 +235,13 @@ struct PlaylistRow: View {
             Button("Shuffle") { playAll(shuffle: true) }
             Button("Add to Queue") { enqueue() }
             Divider()
-            if !playlist.readOnly {
+            if !playlist.readOnly && playlist.canRename {
                 Button(playlist.smart ? "Edit Playlist or Rules…" : "Edit Playlist…") {
                     store.editor = store.playlistModel(playlist.id)
                 }
             }
             Button("Export as M3U8…") { export() }
-            if !playlist.readOnly {
+            if !playlist.readOnly && playlist.canDelete {
                 Divider()
                 Button("Delete Playlist…", role: .destructive) { confirmDelete = true }
             }
@@ -256,13 +259,18 @@ struct PlaylistRow: View {
         guard let model = store.playlistModel(id) else { store.playlistGone(id); return }
         let rule = model.query ?? ""
         let reason = "From your playlist \(playlist.name)"
+        // Picked songs: the core's play of the playlist (a waiting account playlist is read first).
+        if rule.isEmpty { store.playPlaylist(id, shuffle: shuffle); return }
         Task {
-            _ = await store.ask { try $0.playView(query: rule, playlist: rule.isEmpty ? id : nil, filter: "", start: 0, shuffle: shuffle, reason: reason) }
+            _ = await store.ask { try $0.playView(query: rule, playlist: nil, filter: "", start: 0, shuffle: shuffle, reason: reason) }
         }
     }
 
     private func enqueue() {
         let id = playlist.id
+        guard let model = store.playlistModel(id) else { store.playlistGone(id); return }
+        // Picked songs: `queue_playlist` (a waiting account playlist is read first).
+        if model.query == nil { store.queuePlaylist(id, next: false); return }
         Task {
             if let songs = await store.ask({ try $0.playlistSongs(id: id) }) {
                 store.enqueue(songs.map(\.id))

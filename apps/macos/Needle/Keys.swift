@@ -44,23 +44,30 @@ enum Keys {
             let typing = (window.firstResponder as? NSText) != nil || (window.firstResponder is NSTextView)
                 || store.route == .timing || control
             let plain = event.modifierFlags.intersection([.command, .control, .option]).isEmpty
+            let covered = store.big || store.immersive
             guard plain else { return event }
             switch event.keyCode {
             case 49 where !typing: // Space
                 if store.playback?.hasSong == true { store.toggle() } else { return event }
                 return nil
-            case 123 where !typing && !inTable(event): // ←
+            // Over the big player the song list under it may still hold the focus: the arrows seek.
+            case 123 where !typing && (covered || !inTable(event)): // ←
                 store.seekBy(-10)
                 return nil
-            case 124 where !typing && !inTable(event): // →
+            case 124 where !typing && (covered || !inTable(event)): // →
                 store.seekBy(10)
                 return nil
             case 53: // Esc
                 if store.palette { store.palette = false; return nil }
-                // In the search field: leave it, its text kept (a second Esc clears the search).
-                if searchEditor(window) != nil { leave(window, store: store); return nil }
+                // The big player's More closes before the player does. Over the big player the
+                // search field under it may still hold the focus: Esc closes the player first
+                // (it only left that hidden field, each time).
+                if store.bigMore != nil, store.big || store.immersive { store.bigMore = nil; return nil }
+                if store.big || store.immersive, searchEditor(window) != nil { leave(window, store: store) }
                 if store.immersive { store.setImmersive(false); return nil }
                 if store.big { store.big = false; return nil }
+                // In the search field: leave it, its text kept (a second Esc clears the search).
+                if searchEditor(window) != nil { leave(window, store: store); return nil }
                 if !typing, !store.search.isEmpty { store.search = ""; return nil }
                 return event
             default:

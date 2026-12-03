@@ -13,7 +13,7 @@ import WidgetKit
 /// only what shows it (the seek bar, the clocks, the lyrics) reads it, so the rest of the
 /// screen is not drawn again each time.
 @MainActor @Observable
-final class PlaybackClock {
+final class SongClock {
     /// Seconds into the song, at `at`.
     private(set) var position: Double = 0
     /// When `position` was read.
@@ -48,10 +48,25 @@ final class Store {
     /// with the song, playing or paused, the queue, and the like, not with the time: its
     /// `position` is where the song was at the last such change. The time is `clock`.
     private(set) var playback: Playback?
-    /// Where the song is, now (see `PlaybackClock`).
-    let clock = PlaybackClock()
+    /// Where the song is, now (see `SongClock`; the core has a `PlaybackClock` of its own).
+    let clock = SongClock()
     /// Where the song is now, in seconds: what reads it is drawn again as the song goes on.
     var position: Double { clock.position }
+
+    /// The time on the lyrics' clock now (DESIGN part 20): the place plus the core's newest
+    /// `lyricsShift` (on a video it changes from state to state; never an old one). nil while the
+    /// lyrics show with no lit line (`lyricsTimed` false: a video's place not found yet). Every
+    /// place that lights a lyric line or word reads this.
+    var lyricsPosition: Double? {
+        guard playback?.lyricsTimed ?? true else { return nil }
+        return clock.position + (playback?.lyricsShift ?? 0)
+    }
+
+    /// The same between the core's reports, for word-by-word lyrics drawn each frame.
+    func lyricsEstimate(at date: Date) -> Double? {
+        guard playback?.lyricsTimed ?? true else { return nil }
+        return clock.estimate(at: date) + (playback?.lyricsShift ?? 0)
+    }
     /// What Needle on the computer plays, while connected to it.
     private(set) var pc: PcState?
     /// The player shows (and works) the computer's song: the phone plays nothing, and the
@@ -157,9 +172,19 @@ final class Store {
     @ObservationIgnored let windows = Windows()
     /// Plugin commands that act on chosen songs, for the songs' menus.
     private(set) var songCommands: [SongCommand] = []
+    /// Catalogue sources (Apple Music, plugins): their search, shelves, pages, and marks.
+    @ObservationIgnored private(set) lazy var streaming = Streaming(store: self)
+    /// MusicKit's player has the system's Now Playing (an Apple Music song plays): Needle's own
+    /// stands aside, and comes back when a file or a link stream plays again.
+    @ObservationIgnored private var musicKitOwns = false
+    /// The playing song was an outside one at the last look.
+    @ObservationIgnored private var wasOutside = false
 
     enum Sheet: Identifiable {
         case addToPlaylist([Song])
+        /// A whole folder (and its own folders) into a playlist, or a new playlist from it.
+        case folderToPlaylist(String)
+        case playlistFromFolder(String)
         case tags([String])
         case identify(String)
         case timing(Song)
@@ -171,6 +196,8 @@ final class Store {
         var id: String {
             switch self {
             case .addToPlaylist(let songs): "add" + songs.map(\.id).joined()
+            case .folderToPlaylist(let path): "folder-add" + path
+            case .playlistFromFolder(let path): "folder-new" + path
             case .tags(let ids): "tags" + ids.joined()
             case .identify(let id): "identify" + id
             case .timing(let song): "timing" + song.id
@@ -258,7 +285,7 @@ final class Store {
         app = core.appSettings()
         let chosen = (try? core.libraryChoices())
             ?? LibraryChoices(displayFont: "system", textFont: "system", playerButtons: PlayerButtons.all, artistOrder: "name",
-                              albumArtistsOnly: false, artistPictures: true, smartMix: true)
+                              albumArtistsOnly: false, artistPictures: true, smartMix: true, playerTools: PlayerButtons.defaultTools)
         choices = chosen
         NeedleFonts.apply(title: chosen.displayFont, text: chosen.textFont)
         themes = core.themes()
@@ -301,6 +328,10 @@ final class Store {
             #endif
         }
         network.pathUpdateHandler = { [weak self] path in
+            // DESIGN part 18: the picture reader hears a change here. `set_metered` below is said
+            // at every path change, also when a path comes back: it is the core's "the network
+            // changed" too, and the core tries the sound again at once.
+            NetworkWatch.shared.seen(path)
             let costly = path.isExpensive || path.usesInterfaceType(.cellular)
             // Low Data Mode counts too, for the core's own background lookups.
             let metered = costly || path.isConstrained
@@ -315,8 +346,25 @@ final class Store {
         network.start(queue: DispatchQueue(label: "needle.network"))
         startTicking(every: 0.25)
         followComputer()
+
+        core.logInfo(message: "Streaming: starting")
+        streaming.start()
+        core.logInfo(message: "Streaming: started")
+        // Music videos: the picture apart from the sound, in time with the core's clock.
+        VideoShow.shared.start(self)
         refreshPlugins()
         #if DEBUG
+        // Test builds: -demo-library makes the core's three short demo songs in Needle's folder
+        // (never played by the tests); -offline-test turns online lookups off (no lyrics,
+        // pictures or names asked of any service).
+        if CommandLine.arguments.contains("-offline-test"), var settings = try? core.playbackSettings(), settings.onlineMedia {
+            settings.onlineMedia = false
+            try? core.setPlaybackSettings(value: settings)
+        }
+        if CommandLine.arguments.contains("-demo-library") {
+            let folder = musicFolder.appendingPathComponent("Demo", isDirectory: true).path
+            Task.detached { try? core.addDemoLibrary(folder: folder) }
+        }
         // For testing from a shell: opens Discord's sign-in page.
         if CommandLine.arguments.contains("-discord-link") {
             Task {
@@ -333,6 +381,7 @@ final class Store {
         }
         #endif
         Task { await updateWidgets(library: true) }
+        core.logInfo(message: "The app is ready")
     }
 
     // MARK: - Following the core
@@ -361,19 +410,70 @@ final class Store {
         startTicking(every: seconds)
     }
 
+    /// Reads the core now (a change of the clock, a switch on its way), at most every 40 ms.
+    func tickSoon() {
+        guard CACurrentMediaTime() - lastTick > 0.04 else { return }
+        tick()
+    }
+
+    @ObservationIgnored private var lastTick: CFTimeInterval = 0
+
+    /// One read of the core is on its way (never two at once).
+    @ObservationIgnored private var reading = false
+
+    /// Reads the core away from the main thread (a read can wait on the core's own work: on a
+    /// busy device it took up to 0.7 s, which stopped the screen in the player's motion and in a
+    /// switch; DESIGN part 17), then shows what it found here.
     private func tick() {
-        let now = core.playback()
+        guard !reading else { return }
+        reading = true
+        lastTick = CACurrentMediaTime()
+        ticks += 1
+        // The rest changes slowly: twice a second is enough.
+        let slow = ticks % 2 == 0
+        let core = core
+        Task.detached(priority: .userInitiated) {
+            let began = CACurrentMediaTime()
+            let now = core.playback()
+            let rest = slow ? (core.speedAndPitch(), core.scanStatus(), core.takeNotices()) : nil
+            let took = CACurrentMediaTime() - began
+            await MainActor.run {
+                self.reading = false
+                self.apply(now, rest, read: took)
+            }
+        }
+    }
+
+    private func apply(_ now: Playback, _ rest: (SpeedPitch, ScanStatus, [Notice])?, read: CFTimeInterval) {
+        #if DEBUG
+        let began = CACurrentMediaTime()
+        defer {
+            let took = (CACurrentMediaTime() - began) * 1000
+            if took > 30 || read > 0.2, CommandLine.arguments.contains("-video-test") {
+                core.logInfo(message: String(format: "Video test: a read of the core took %.0f ms (away from the main thread), showing it %.0f ms on the main thread", read * 1000, took))
+            }
+        }
+        #endif
         local = now
         let shown = showComputer(now)
         if shown != onComputer { onComputer = shown }
         let next = shown ? pc.map(Self.playback(of:)) ?? now : now
         // Only a change other than the time redraws what reads `playback`; the time is the clock's.
         if !Self.same(next, playback) { playback = next }
+        // The picture follows what plays (only this phone's: the computer's has none here).
+        VideoShow.shared.follow(shown ? nil : now)
         clock.set(next.position, rate: next.playing ? (shown ? 1 : Double(tempo.speed)) : 0)
         WatchLink.shared.update(next, speed: shown ? 1 : Double(tempo.speed))
         if next.current?.id != playingID { playingID = next.current?.id }
-        if now.playing, !audioTaken { activateAudio() }
-        audioTaken = now.playing
+        // An outside song (Apple Music) plays in MusicKit's player, not Needle's engine: Needle's
+        // own audio is not taken for it; it is taken again when a file or a link stream plays.
+        let outside = now.outside != nil
+        if outside != wasOutside {
+            wasOutside = outside
+            audioTaken = false
+        }
+        if now.playing, !audioTaken, !outside { activateAudio() }
+        audioTaken = now.playing && !outside
         if next.playing != isPlaying { isPlaying = next.playing }
         if next.queueVersion != queueVersion {
             queueVersion = next.queueVersion
@@ -395,17 +495,13 @@ final class Store {
         }
         updateNowPlaying(now)
         followSleep()
-        if next.current?.artwork != colorFor { colorFor = next.current?.artwork; findCoverColor(next.current?.artwork) }
+        if next.current?.cover != colorFor { colorFor = next.current?.cover; findCoverColor(next.current?.cover) }
         if (now.current?.id, now.playing) != widgetSong {
             widgetSong = (now.current?.id, now.playing)
             Task { await updateWidgets(library: false) }
         }
-        ticks += 1
-        // The rest changes slowly: twice a second is enough.
-        guard ticks % 2 == 0 else { return }
-        let pace = core.speedAndPitch()
+        guard let (pace, status, notices) = rest else { return }
         if pace != tempo { tempo = pace }
-        let status = core.scanStatus()
         if status != scan {
             let changed = status.running != scan.running
             scan = status
@@ -415,7 +511,7 @@ final class Store {
             scansSeen = status.changes
             libraryChanged()
         }
-        for notice in core.takeNotices() {
+        for notice in notices {
             switch notice {
             case .message(let text): message = text
             case .question(let id, _, let title, let prompt, let value, let file, _):
@@ -438,7 +534,24 @@ final class Store {
     func libraryChanged() {
         libraryVersion += 1
         refreshPlugins()
+        streaming.refresh()
         Task { await updateWidgets(library: true) }
+    }
+
+    /// Takes the phone's audio for a source's song, unless it plays in an outside player
+    /// (Apple Music's MusicKit, which needs none of Needle's).
+    func activateAudioUnlessOutside(_ first: CatalogueSong) {
+        if !(first.source.kind == "built_in" && first.source.id == AppleMusicLink.player) { activateAudio() }
+    }
+
+    /// MusicKit's player took the system's Now Playing (true), or let it go (false): Needle's
+    /// own lock-screen info stands aside, then is written again at once.
+    func musicKitNowPlaying(_ on: Bool) {
+        musicKitOwns = on
+        if !on {
+            shownSong = nil
+            if let local { updateNowPlaying(local, force: true) }
+        }
     }
 
     func refreshPlugins() {
@@ -635,6 +748,15 @@ final class Store {
     }
 
     func playAlbum(key: String, shuffled: Bool = false) {
+        // A source's album: its songs from the source.
+        if key.hasPrefix(Streaming.albumPrefix), let album = streaming.albums(key) {
+            Task {
+                if case .success(let page) = await streaming.albumPage(album.source.id, album.id) {
+                    streaming.play(page.songs, from: 0, shuffled: shuffled)
+                }
+            }
+            return
+        }
         starting("album:" + key)
         playIDs({ try $0.albumSongs(key: key).map(\.id) }, shuffled: shuffled)
     }
@@ -774,6 +896,60 @@ final class Store {
         onComputer ? computer { try $0.pcSeek(seconds: seconds) } : core.seek(seconds: seconds)
     }
 
+    /// Goes to this time of the lyrics' clock (a tap on a lyric line, DESIGN part 20): on a video,
+    /// the line's place in the video.
+    func seekLyrics(_ seconds: Double) {
+        #if DEBUG
+        if Self.stubbed { stubPresses.append("seek"); return }
+        #endif
+        if onComputer {
+            // The computer's state has no lyrics' clock yet: its shift is 0.
+            let shift = playback?.lyricsShift ?? 0
+            computer { try $0.pcSeek(seconds: max(0, seconds - shift)) }
+        } else {
+            core.seekLyrics(seconds: seconds)
+        }
+    }
+
+    /// A Needle playlist from `start` (`play_playlist`): an account playlist whose songs wait is
+    /// read first (up to a minute, off the main thread); an error is the core's plain line.
+    /// `done` runs once it plays or failed (a button's busy sign).
+    func playPlaylist(_ id: String, from start: Int = 0, shuffled: Bool = false, done: (@MainActor () -> Void)? = nil) {
+        activateAudio()
+        Task {
+            if await ask({ try $0.playPlaylist(id: id, start: UInt32(max(0, start)), shuffle: shuffled) }) != nil { played() }
+            done?()
+        }
+    }
+
+    /// "Play next" or "Add to queue" for a whole Needle playlist (`queue_playlist`).
+    func queuePlaylist(_ id: String, next: Bool) {
+        Task {
+            if let n = await ask({ try $0.queuePlaylist(id: id, next: next) }) {
+                message = n == 0 ? "Nothing to add" : (next ? "Plays next" : "Added to the queue")
+            }
+        }
+    }
+
+    /// A source playlist's rows (songs and music videos) from the row at `start`, in their order:
+    /// a video plays as a video item (`play_catalogue_rows`).
+    func playRows(_ rows: [CataloguePlaylistRow], from start: Int) {
+        guard rows.indices.contains(start) else { return }
+        activateAudio()
+        let at = UInt32(start)
+        run { $0.playCatalogueRows(rows: rows, start: at) }
+        played()
+    }
+
+    /// "Play next" or "Add to queue" for a source playlist's rows (`queue_catalogue_rows`).
+    func queueRows(_ rows: [CataloguePlaylistRow], next: Bool) {
+        let core = core
+        Task {
+            let n = await Task.detached { core.queueCatalogueRows(rows: rows, next: next) }.value
+            message = n == 0 ? "Nothing to add" : (next ? "Plays next" : "Added to the queue")
+        }
+    }
+
     /// Goes back or on by `seconds` in the song.
     func jumpBy(_ seconds: Double) {
         guard let p = playback else { return }
@@ -785,6 +961,9 @@ final class Store {
             guard index < upNext.count else { return }
             let id = String(upNext[index].id.dropFirst(Self.pcPrefix.count))
             computer { try $0.pcJump(index: UInt32(index), id: id) }
+        } else if index < upNext.count {
+            // "That song is no longer up next." comes as the player's error (a message).
+            core.jumpTo(id: upNext[index].id, index: UInt32(index))
         } else {
             core.jump(index: UInt32(index))
         }
@@ -845,7 +1024,7 @@ final class Store {
         case .previous: previous()
         case .playAlbum(let key): playAlbum(key: key)
         case .playPlaylist(let id):
-            playIDs { try $0.playlistSongs(id: id).map(\.id) }
+            playPlaylist(id)
         case .favourites:
             run { core in
                 let ids = try core.favorites().map(\.id).shuffled()
@@ -875,6 +1054,12 @@ final class Store {
         // Test builds: needle://test-new-window asks for a second window, as File › New Window.
         if url.host == "test-new-window" {
             UIApplication.shared.requestSceneSessionActivation(nil, userActivity: nil, options: nil)
+            return
+        }
+        // Test builds: needle://test?<what>=<value> opens a page or a state in a running app, so a
+        // UI test takes many pictures with one start (a busy Mac takes minutes for each start).
+        if url.host == "test" {
+            testLink(url, in: window)
             return
         }
         #endif
@@ -909,7 +1094,9 @@ final class Store {
         let repeatMode: RepeatMode = switch pc.repeat { case "all": .all; case "one": .one; default: .off }
         return Playback(current: pc.current.map(song(of:)), playing: pc.playing, position: pc.position, volume: pc.volume,
                         repeat: repeatMode, shuffle: false, upNext: UInt32(pc.upNext.count),
-                        queueVersion: UInt64(bitPattern: Int64(hasher.finalize())), loading: false, error: nil)
+                        queueVersion: UInt64(bitPattern: Int64(hasher.finalize())), loading: false, error: nil,
+                        lyricsShift: pc.lyricsShift, lyricsTimed: pc.lyricsTimed,
+                        soundLoading: pc.soundLoading)
     }
 
     private func showComputer(_ local: Playback) -> Bool {
@@ -1197,11 +1384,11 @@ final class Store {
         guard let folder = Snapshot.folder else { return }
         var snapshot = Snapshot.load()
         let now = local
-        snapshot.title = now?.current?.title
+        snapshot.title = (now?.current).map { $0.shownTitle.isEmpty ? $0.title : $0.shownTitle }
         snapshot.artist = now?.current?.artist
         snapshot.album = now?.current?.album
         snapshot.playing = now?.playing ?? false
-        snapshot.cover = await Self.shareCover(now?.current?.artwork, in: folder)
+        snapshot.cover = await Self.shareCover(now?.current?.cover, in: folder)
         if library {
             let home = await load { try $0.home() }
             let playlists = await load { try $0.playlists() } ?? []
@@ -1224,11 +1411,11 @@ final class Store {
         }
         // The song as it is now: it may have changed while the library was read.
         if let current = local?.current?.id, current != now?.current?.id {
-            snapshot.title = local?.current?.title
+            snapshot.title = (local?.current).map { $0.shownTitle.isEmpty ? $0.title : $0.shownTitle }
             snapshot.artist = local?.current?.artist
             snapshot.album = local?.current?.album
             snapshot.playing = local?.playing ?? false
-            snapshot.cover = await Self.shareCover(local?.current?.artwork, in: folder)
+            snapshot.cover = await Self.shareCover(local?.current?.cover, in: folder)
         }
         snapshot.save()
         Self.pruneCovers(in: folder, keeping: snapshot)
@@ -1288,6 +1475,9 @@ final class Store {
             let options = (info[AVAudioSessionInterruptionOptionKey] as? UInt).map(AVAudioSession.InterruptionOptions.init)
             MainActor.assumeIsolated {
                 guard let self else { return }
+                // An Apple Music song: MusicKit's player pauses and goes on by itself, and tells
+                // the core so.
+                if self.local?.outside != nil { return }
                 switch kind {
                 case .began:
                     if self.local?.playing == true { self.resumeAfterInterruption = true; self.core.toggle() }
@@ -1307,7 +1497,8 @@ final class Store {
         center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
             let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).flatMap(AVAudioSession.RouteChangeReason.init)
             MainActor.assumeIsolated {
-                guard let self, reason == .oldDeviceUnavailable, self.local?.playing == true else { return }
+                // MusicKit pauses an Apple Music song itself when headphones go.
+                guard let self, reason == .oldDeviceUnavailable, self.local?.playing == true, self.local?.outside == nil else { return }
                 self.core.toggle()
             }
         }
@@ -1346,7 +1537,11 @@ final class Store {
 
     @ObservationIgnored private var nowPlayingSent = Date()
 
-    private func updateNowPlaying(_ now: Playback) {
+    private func updateNowPlaying(_ now: Playback, force: Bool = false) {
+        // MusicKit's player shows an Apple Music song on the lock screen, in Control Center and
+        // in the car itself, and takes the remote commands: Needle's own info stands aside
+        // until it lets go (`musicKitNowPlaying(false)`).
+        if musicKitOwns { return }
         let center = MPNowPlayingInfoCenter.default()
         let speed = Double(tempo.speed)
         guard let song = now.current else {
@@ -1356,12 +1551,20 @@ final class Store {
         if song.id != shownSong {
             shownSong = song.id
             shownArtwork = nil
-            if let path = song.artwork, let image = UIImage(contentsOfFile: path) {
+            if let path = song.cover, !path.hasPrefix("http"), let image = UIImage(contentsOfFile: path) {
                 shownArtwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            } else if let path = song.cover ?? streaming.catalogueSong(song.id)?.cover, path.hasPrefix("http") {
+                // A source's cover comes as a link: fetched, then shown.
+                let id = song.id
+                Task {
+                    guard let image = await Covers.load(path, size: 600), self.shownSong == id else { return }
+                    self.shownArtwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+                }
             }
         }
+        // A song whose length is not known shows no time.
         var info: [String: Any] = [
-            MPMediaItemPropertyTitle: song.title,
+            MPMediaItemPropertyTitle: song.shownTitle.isEmpty ? song.title : song.shownTitle,
             MPMediaItemPropertyArtist: song.artist,
             MPMediaItemPropertyAlbumTitle: song.album,
             MPMediaItemPropertyPlaybackDuration: song.duration,
@@ -1372,13 +1575,14 @@ final class Store {
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
         ]
         if let art = shownArtwork { info[MPMediaItemPropertyArtwork] = art }
+        if song.duration <= 0 { info.removeValue(forKey: MPMediaItemPropertyPlaybackDuration) }
         // Only when something the lock screen shows has changed, or the time has drifted from
         // where the lock screen's own clock has it.
         let old = center.nowPlayingInfo
         let rate = old?[MPNowPlayingInfoPropertyPlaybackRate] as? Double
         let expected = (old?[MPNowPlayingInfoPropertyElapsedPlaybackTime] as? Double).map { $0 + nowPlayingSent.distance(to: Date()) * (rate ?? 0) } ?? -10
         let drift = abs(expected - now.position)
-        if old?[MPMediaItemPropertyTitle] as? String != song.title || rate != (now.playing ? speed : 0.0) || drift > 1.5 || (old?[MPMediaItemPropertyArtwork] == nil && shownArtwork != nil) {
+        if force || old?[MPMediaItemPropertyTitle] as? String != info[MPMediaItemPropertyTitle] as? String || rate != (now.playing ? speed : 0.0) || drift > 1.5 || (old?[MPMediaItemPropertyArtwork] == nil && shownArtwork != nil) {
             nowPlayingSent = Date()
             center.nowPlayingInfo = info
             center.playbackState = now.playing ? .playing : .paused

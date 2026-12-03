@@ -350,6 +350,8 @@ struct MusicServersSection: View {
                 Text("Needle is getting ready to sign in to music servers.").foregroundStyle(.secondary)
             }
             ForEach(servers, id: \.id) { plugin in SourceCard(plugin: plugin) }
+            // Apple Music, beside the music servers (sign in, its library, sign out).
+            AppleMusicCard()
         } header: {
             GroupHeader(title: "Music servers")
         }
@@ -380,15 +382,14 @@ struct PluginsSettings: View {
                     Task {
                         if let n = await store.ask({ try $0.installBundledPlugins() }) {
                             store.notify(n == 0 ? "The example plugins are already installed." : "Added \(n) example plugins. Turn one on to try it.")
-                            try? await Task.sleep(for: .milliseconds(400))
-                            store.reloadPlugins()
+                            await store.reloadPluginsUntilChanged()
                         }
                     }
                 }
                 Button("Reload") {
                     store.core.reloadPlugins()
                     store.notify("Plugins reloaded.")
-                    Task { try? await Task.sleep(for: .milliseconds(400)); store.reloadPlugins() }
+                    Task { await store.reloadPluginsUntilChanged() }
                 }
                 Button("Open plugins folder") {
                     let folder = store.core.pluginsFolder()
@@ -396,6 +397,8 @@ struct PluginsSettings: View {
                     NSWorkspace.shared.open(URL(fileURLWithPath: folder))
                 }
             }
+            // A plugin from a link (look, then yes), and its updates.
+            PluginLinkRow()
         } header: {
             GroupHeader(title: "Plugins", detail: "Add features with small scripts. Each plugin lists what it may do. Music servers are in Settings › Library.")
         } footer: {
@@ -428,6 +431,15 @@ private struct PluginCard: View {
                             .background(plugin.official ? store.plainColors.accentSoft : store.plainColors.raised, in: Capsule())
                         if plugin.verified {
                             Image(systemName: "checkmark.seal.fill").foregroundStyle(store.plainColors.accent).help("Verified: comes with Needle and is unchanged")
+                        } else {
+                            // Not from Needle (the core's rule and words): a small quiet label.
+                            let warning = pluginWarning()
+                            Text(warning.label)
+                                .font(.needle(.caption2).weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6).padding(.vertical, 1)
+                                .overlay(Capsule().strokeBorder(.secondary.opacity(0.4), lineWidth: 1))
+                                .help(warning.text)
                         }
                     }
                     if !plugin.author.isEmpty { Text("By \(plugin.author)").font(.needle(.caption)).foregroundStyle(.secondary) }
@@ -436,7 +448,8 @@ private struct PluginCard: View {
                 Spacer()
                 RowToggle(label: plugin.name, isOn: Binding(get: { plugin.enabled }, set: { on in
                     store.core.setPluginEnabled(id: plugin.id, on: on)
-                    Task { try? await Task.sleep(for: .milliseconds(400)); store.reloadPlugins() }
+                    // Until the core has published the change (no fixed wait).
+                    Task { await store.reloadPluginsUntilChanged(); store.reloadLyrics() }
                 }))
                 .toggleStyle(.switch).labelsHidden()
                 .help("Turning it on allows everything listed below.")
@@ -457,12 +470,14 @@ private struct PluginCard: View {
                 }
                 .controlSize(.small)
             }
+            // A catalogue source that signs in on its service's own page (YouTube Music's Google).
+            if plugin.enabled { SourceAccountPart(pluginID: plugin.id) }
         }
         .padding(.vertical, 4)
     }
 
     private func refresh() {
-        Task { try? await Task.sleep(for: .milliseconds(400)); store.reloadPlugins(); changed() }
+        Task { await store.reloadPluginsUntilChanged(); changed() }
     }
 }
 

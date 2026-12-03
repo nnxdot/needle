@@ -92,6 +92,7 @@ impl Library {
             CREATE INDEX IF NOT EXISTS tracks_search_order ON tracks(artist COLLATE NOCASE,album COLLATE NOCASE,disc,track_number,id);
             CREATE TABLE IF NOT EXISTS roots(path TEXT PRIMARY KEY, last_scan INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS playlists(id TEXT PRIMARY KEY, name TEXT NOT NULL, data TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS playlist_videos(id TEXT PRIMARY KEY, path TEXT NOT NULL, data TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS server_playlist_own(plugin TEXT NOT NULL, id TEXT NOT NULL, description TEXT NOT NULL, cover TEXT, PRIMARY KEY(plugin,id));
             CREATE TABLE IF NOT EXISTS listens(
                 id TEXT PRIMARY KEY, track_id TEXT NOT NULL, started_at INTEGER NOT NULL,
@@ -547,6 +548,12 @@ impl Library {
             .map(|s| serde_json::from_str(&s).context("Invalid saved setting"))
             .transpose()
     }
+    /// Forget what is kept under `key`.
+    pub fn delete_json(&self, key: &str) -> Result<()> {
+        self.connection()?
+            .execute("DELETE FROM settings WHERE key=?", [key])?;
+        Ok(())
+    }
     pub fn set_json<T: serde::Serialize>(&self, key: &str, value: &T) -> Result<()> {
         Self::set_json_on(&self.connection()?, key, value)
     }
@@ -624,6 +631,17 @@ impl Library {
                     playlist.to_mut().server = link;
                 }
             }
+        }
+        // One whose server takes only new songs at its end refuses anything else, plainly.
+        if let Some(stored) = &stored
+            && let Some(line) = crate::server_playlists::refuse_append_only(
+                &tx,
+                stored,
+                &playlist.name,
+                &playlist.track_ids,
+            )?
+        {
+            bail!(line)
         }
         // One the server lets this person only read keeps the server's name and songs; the
         // person's version is saved as their own.
@@ -705,6 +723,14 @@ impl Library {
         if let Some(q) = &merged.query {
             query::compile(q, chrono::Utc::now().timestamp())?;
         }
+        if let Some(line) = crate::server_playlists::refuse_append_only(
+            &tx,
+            &stored,
+            &merged.name,
+            &merged.track_ids,
+        )? {
+            bail!(line)
+        }
         if let Some((mine, kept)) = crate::server_playlists::keep_read_only(&stored, &merged) {
             copy = copy.or(Some(mine));
             merged = kept;
@@ -749,6 +775,22 @@ impl Library {
                     playlist.name
                 )
             }
+            if link.songs_waiting {
+                bail!(crate::server_playlists::still_loading(&playlist.name))
+            }
+            if link.rights.is_some_and(|r| !r.delete) {
+                bail!(crate::server_playlists::rights_refusal(
+                    &link.plugin,
+                    &playlist.name,
+                    crate::catalogue::Change::DeletePlaylist
+                ))
+            }
+            if link.append_only && link.rights.is_none() {
+                bail!(crate::server_playlists::refusal(
+                    &link.plugin,
+                    crate::catalogue::Change::DeletePlaylist
+                ))
+            }
             crate::server_playlists::remember_deleted(&tx, &link)?;
             Self::drop_playlist_on(&tx, id)?;
             tx.commit()?;
@@ -771,20 +813,63 @@ impl Library {
             self.tracks_by_ids(&playlist.track_ids)
         }
     }
+    /// The library rows with these ids, in order; a playlist's music video (see
+    /// [`Library::keep_playlist_video`]) is there too. Ids of neither are left out.
     pub fn tracks_by_ids(&self, ids: &[String]) -> Result<Vec<Track>> {
         let db = self.connection()?;
         let mut statement = db.prepare_cached(
             "SELECT data,rating,play_count,last_played,missing FROM tracks WHERE id=?",
         )?;
-        ids.iter()
-            .filter_map(|id| {
-                statement
-                    .query_row([id], Self::row_track)
-                    .optional()
-                    .transpose()
-            })
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(Into::into)
+        let mut video = db.prepare_cached("SELECT data FROM playlist_videos WHERE id=?")?;
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(track) = statement.query_row([id], Self::row_track).optional()? {
+                out.push(track);
+            } else if let Some(data) = video
+                .query_row([id], |r| r.get::<_, String>(0))
+                .optional()?
+                && let Ok(track) = serde_json::from_str::<Track>(&data)
+            {
+                out.push(track);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Keep a music video for playlists: a playlist can hold it (a service's playlist holds
+    /// songs and videos), and it plays as a video item. Never a library row: Songs, Albums and
+    /// Artists do not show it.
+    pub fn keep_playlist_video(&self, track: &Track) -> Result<()> {
+        Self::keep_playlist_video_on(&self.connection()?, track)
+    }
+    pub(crate) fn keep_playlist_video_on(db: &Connection, track: &Track) -> Result<()> {
+        if !crate::video::is_video(track) {
+            bail!("Only a music video is kept for playlists");
+        }
+        let mut track = track.clone();
+        track.rating = 0;
+        track.play_count = 0;
+        db.execute(
+            "INSERT INTO playlist_videos VALUES (?,?,?) ON CONFLICT(id)
+             DO UPDATE SET path=excluded.path, data=excluded.data",
+            params![track.id, track.path, serde_json::to_string(&track)?],
+        )?;
+        Ok(())
+    }
+
+    /// The path of a library row or of a playlist's music video.
+    pub(crate) fn path_on(db: &Connection, id: &str) -> Result<Option<String>> {
+        let row: Option<String> = db
+            .prepare_cached("SELECT path FROM tracks WHERE id=?")?
+            .query_row([id], |r| r.get(0))
+            .optional()?;
+        if row.is_some() {
+            return Ok(row);
+        }
+        Ok(db
+            .prepare_cached("SELECT path FROM playlist_videos WHERE id=?")?
+            .query_row([id], |r| r.get(0))
+            .optional()?)
     }
     pub fn record_listen(&self, listen: &Listen) -> Result<()> {
         let mut db = self.connection()?;
@@ -974,6 +1059,8 @@ mod tests {
         assert_eq!(db.search("Alice").unwrap().len(), 1);
         assert!(db.search("title = 'x\" OR 1=1 --'").unwrap().is_empty());
         let listen = Listen {
+            album_artist: Default::default(),
+            cover: Default::default(),
             id: "event".into(),
             track_id: "one".into(),
             title: "First".into(),

@@ -33,6 +33,9 @@ struct SettingsView: View {
                 row("Sources", "This \(Device.name), your server, and your computer", "globe", .teal, .sources)
                 row("Library", "Music folders and online lookups", "music.note.house.fill", .orange, .settingsLibrary)
                 row("Music server", "Navidrome and other Subsonic servers", "server.rack", .cyan, .server("subsonic"))
+                // Apple Music, beside the music server: sign in, and how its library is doing.
+                row("Apple Music", store.streaming.apple.signedIn ? count(Int(store.streaming.apple.status.songs), "song") : "Not signed in",
+                    SourceMark.appleMusicPlaceholder, .cyan, .appleMusic)
                 row("Your computer", "Control Needle there, play its music here", "laptopcomputer", .indigo, .computer)
             }
             Section("Tools") {
@@ -383,9 +386,23 @@ struct LibrarySettingsView: View {
 struct PlaybackSettingsView: View {
     @Environment(Store.self) private var store
     @State private var settings: PlaybackSettings?
+    /// "Low data mode" (DESIGN part 19): the core's device setting, off at the start.
+    @State private var lowData = false
 
     var body: some View {
         Form {
+            // The page's first row, above the first group: a plain row with no heading and a
+            // group's space under it (the owner's choice; SETTINGS-STYLE.md: a row, not a group).
+            if VideoShow.shared.offered {
+                Section {
+                    Toggle(isOn: Binding(get: { lowData }, set: { on in
+                        lowData = on
+                        store.run { try $0.setLowDataMode(on: on) }
+                    })) {
+                        SettingLabel(title: "Low data mode", detail: "Smaller video pictures, to use less data.", icon: "arrow.down.circle", tint: .orange)
+                    }
+                }
+            }
             if let settings {
                 let save = saved($settings, store) { try $0.setPlaybackSettings(value: $1) }
                 Section("Playing") {
@@ -395,8 +412,15 @@ struct PlaybackSettingsView: View {
                             Spacer()
                             Text(settings.crossfade < 0.5 ? "Off" : "\(Int(settings.crossfade.rounded())) s").foregroundStyle(.secondary).monospacedDigit()
                         }
-                        Slider(value: Binding(get: { Double(settings.crossfade) }, set: { var s = settings; s.crossfade = Float($0.rounded()); save(s) }), in: 0...12, step: 1)
+                        Slider(value: Binding(get: { Double(settings.crossfade) }, set: {
+                            var s = settings
+                            s.crossfade = Float($0.rounded())
+                            // Smart mixes grows in and out as the slider leaves or reaches Off.
+                            let flips = (s.crossfade >= 0.5) != (settings.crossfade >= 0.5)
+                            withAnimation(flips ? Motion.of(.snappy(duration: 0.3)) : nil) { save(s) }
+                        }), in: 0...12, step: 1)
                             .accessibilityLabel("Crossfade")
+                        if let line = store.restLine(.crossfade) { Text(line).font(.needle(.footnote)).foregroundStyle(.secondary) }
                     }
                     // A dependent row (SETTINGS-STYLE.md): only while Crossfade is on.
                     if settings.crossfade >= 0.5 {
@@ -427,7 +451,10 @@ struct PlaybackSettingsView: View {
         }
         .navigationTitle("Playback")
         .themed()
-        .task { settings = await store.load { try $0.playbackSettings() } }
+        .task {
+            settings = await store.load { try $0.playbackSettings() }
+            lowData = store.core.videoQuality().lowData
+        }
     }
 }
 
@@ -473,6 +500,8 @@ struct SoundView: View {
                 let save = saved($sound, store) { try $0.setSoundSettings(value: $1) }
                 Section {
                     Toggle("Equalizer", isOn: Binding(get: { sound.eq }, set: { var s = sound; s.eq = $0; save(s) }))
+                    // The song playing now cannot have it: it rests for that song (the setting stays).
+                    if let line = store.restLine(.eq) { Text(line).font(.needle(.footnote)).foregroundStyle(.secondary) }
                     Picker("Kind", selection: Binding(get: { sound.mode }, set: { var s = sound; s.mode = $0; save(s) })) {
                         Text("Ten bands").tag("graphic")
                         Text("Parametric").tag("parametric")
@@ -671,7 +700,8 @@ struct EffectsSection: View {
             ForEach(Array(effects.enumerated()), id: \.element.id) { i, effect in
                 VStack(alignment: .leading, spacing: 6) {
                     Toggle(isOn: Binding(get: { effect.on }, set: { on in
-                        effects[i].on = on
+                        // Its sliders grow in and out, never in one frame (issue 7 of 2.1.0).
+                        withAnimation(Motion.of(.snappy(duration: 0.3))) { effects[i].on = on }
                         store.run { try $0.setEffect(plugin: effect.plugin, effect: effect.id, on: on) }
                     })) {
                         Text(effect.name)
@@ -939,8 +969,19 @@ struct DiscordView: View {
 // MARK: - Plugins
 
 struct PluginsView: View {
+    #if DEBUG
+    /// Test builds: the link sheet of -plugin-link opens once a run.
+    static var linkShown = false
+    #endif
     @Environment(Store.self) private var store
     @State private var plugins: [PluginItem]?
+    /// "Add from a link…" is open, or an update waiting for a yes.
+    @State private var adding = false
+    @State private var waiting: [PluginOffer] = []
+    @State private var shownUpdate: PluginOffer?
+    /// Some plugin came from a link: "Update now" shows.
+    @State private var linked = false
+    @State private var updating = false
 
     var body: some View {
         List {
@@ -952,6 +993,12 @@ struct PluginsView: View {
                         await reload()
                     }
                 }
+                Button("Add from a link…", systemImage: "link") { adding = true }
+                if linked {
+                    Button(updating ? "Updating…" : "Update now", systemImage: "arrow.down.circle") { updateNow() }
+                        .disabled(updating)
+                        .accessibilityHint("Looks for new versions of the plugins added from a link. Needle also looks once a day.")
+                }
                 Button("Load plugins again", systemImage: "arrow.clockwise") {
                     store.core.reloadPlugins()
                     Task { await reload() }
@@ -959,6 +1006,7 @@ struct PluginsView: View {
             } footer: {
                 Text("Plugins add lyrics from NetEase, sound effects, and commands. They run inside Needle, with only the permissions they list. Music servers are built into Needle: see Sources.")
             }
+            waitingPart
             Section {
                 ForEach(plugins ?? [], id: \.id) { plugin in
                     NavigationLink(value: Route.plugin(plugin.id)) {
@@ -966,6 +1014,15 @@ struct PluginsView: View {
                             HStack(spacing: 6) {
                                 Text(plugin.name)
                                 if plugin.official { Image(systemName: "checkmark.seal.fill").foregroundStyle(.tint).font(.needle(.caption)) }
+                                // Not from Needle's team: a small quiet label (the core's word).
+                                if !plugin.verified {
+                                    Text(pluginWarning().label)
+                                        .font(.system(size: 10, weight: .medium))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 5).padding(.vertical, 1)
+                                        .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).stroke(.secondary.opacity(0.5), lineWidth: 1))
+                                        .fixedSize()
+                                }
                             }
                             Text(plugin.enabled ? plugin.description : "Off").font(.needle(.caption)).foregroundStyle(.secondary).lineLimit(2)
                             if let error = plugin.error { Text(error).font(.needle(.caption)).foregroundStyle(.red) }
@@ -977,27 +1034,89 @@ struct PluginsView: View {
         .navigationTitle("Plugins")
         .themed()
         .task(id: store.libraryVersion) { await reload() }
+        .sheet(isPresented: $adding) {
+            NavigationStack { PluginLinkSheet { Task { await reload(); try? await Task.sleep(for: .seconds(1.5)); await reload() } } }
+        }
+        .sheet(item: $shownUpdate) { offer in
+            NavigationStack { PluginLinkSheet(waiting: offer) { Task { await reload() } } }
+        }
+        #if DEBUG
+        .task { if UserDefaults.standard.string(forKey: "plugin-link") != nil, !Self.linkShown { Self.linkShown = true; adding = true } }
+        .onReceive(NotificationCenter.default.publisher(for: .testClose)) { _ in adding = false; shownUpdate = nil }
+        #endif
+    }
+
+    /// Updates that wait for a yes (they may do more): one row each, which shows the offer.
+    @ViewBuilder
+    private var waitingPart: some View {
+        if !waiting.isEmpty {
+            Section("Updates") {
+                ForEach(waiting, id: \.token) { offer in
+                    Button { shownUpdate = offer } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(offer.name) \(offer.version)")
+                            Text("This version asks for more.").font(.needle(.caption)).foregroundStyle(.secondary)
+                        }
+                    }
+                    .foregroundStyle(.primary)
+                }
+            }
+        }
+    }
+
+    private func updateNow() {
+        updating = true
+        Task {
+            let found = await store.load { $0.updateLinkedPlugins() }
+            updating = false
+            guard let found else { return }
+            var said = found.applied.map { "Updated \($0)." } + found.failed.map { "Could not update \($0)" }
+            if said.isEmpty && found.waiting.isEmpty { said = ["Every plugin from a link is up to date."] }
+            if !said.isEmpty { store.message = said.joined(separator: " ") }
+            await reload()
+        }
     }
 
     private func reload() async {
         // Parts built into Needle (its music server) are not plugins here.
         plugins = await store.load { $0.plugins().filter { !$0.builtIn } }
+        let ids = (plugins ?? []).map(\.id)
+        linked = await store.load { core in ids.contains { core.pluginExtras(id: $0)?.link != nil } } ?? false
+        waiting = await store.load { $0.waitingPluginUpdates() } ?? []
     }
 }
+
+extension PluginOffer: Identifiable {}
 
 struct PluginView: View {
     @Environment(Store.self) private var store
     let id: String
     @State private var plugin: PluginItem?
+    /// Heavy work and where it came from (a link).
+    @State private var extras: PluginExtras?
+    @State private var askHeavy = false
 
     var body: some View {
         Form {
             if let plugin {
                 Section {
                     Toggle("On", isOn: Binding(get: { plugin.enabled }, set: { on in
+                        // A plugin that may use more memory for a short time says so first.
+                        if on, let extras, extras.heavy { askHeavy = true; return }
                         store.core.setPluginEnabled(id: id, on: on)
-                        Task { await reload() }
+                        Task { await reload(turned: on) }
                     }))
+                    .confirmationDialog("Turn on \(plugin.name)?", isPresented: $askHeavy, titleVisibility: .visible) {
+                        Button("Turn On") {
+                            store.core.setPluginEnabled(id: id, on: true)
+                            Task { await reload(turned: true) }
+                        }
+                    } message: {
+                        Text(extras?.heavyText ?? "")
+                    }
+                    if let link = extras?.link {
+                        LabeledContent("From", value: URL(string: link)?.host ?? link)
+                    }
                     if !plugin.description.isEmpty { Text(plugin.description).foregroundStyle(.secondary) }
                     if let error = plugin.error { Text(error).foregroundStyle(.red) }
                 } footer: {
@@ -1008,6 +1127,8 @@ struct PluginView: View {
                         NavigationLink("Music server") { ServerView(plugin: id) }
                     }
                 }
+                // A source that signs in on its service's own page (SIGNIN-APPS.md step 1).
+                SourceAccountSection(pluginID: id)
                 let commands = plugin.commands.filter { !$0.forSongs }
                 if !commands.isEmpty {
                     Section("Commands") {
@@ -1036,8 +1157,15 @@ struct PluginView: View {
         .task { await reload() }
     }
 
-    private func reload() async {
+    /// The plugin as the core has it; after a switch (`turned`), the sources Search and Home ask
+    /// are read until they agree with it (the core's plugin thread publishes a moment later,
+    /// however long that takes; at most 10 s), then the plugin again.
+    private func reload(turned: Bool? = nil) async {
         let id = id
+        plugin = await store.load { $0.plugins().first { $0.id == id } } ?? nil
+        extras = await store.load { $0.pluginExtras(id: id) } ?? nil
+        guard let turned else { await store.streaming.readSources(); return }
+        await store.streaming.settle(plugin: id, on: turned)
         plugin = await store.load { $0.plugins().first { $0.id == id } } ?? nil
     }
 }
@@ -1352,6 +1480,12 @@ struct AboutView: View {
             Section {
                 Link("needle.nnx.fyi", destination: URL(string: "https://needle.nnx.fyi")!)
             }
+            #if NEEDLE_AM_TEST
+            // Only in the one test build with NEEDLE_AM_TEST (AppleMusicTest.swift).
+            Section("Test") {
+                NavigationLink("Apple Music test") { AppleMusicTestView() }
+            }
+            #endif
         }
         .navigationTitle("About")
         .themed()

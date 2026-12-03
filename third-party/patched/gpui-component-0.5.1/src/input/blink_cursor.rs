@@ -16,6 +16,10 @@ pub(crate) struct BlinkCursor {
     visible: bool,
     paused: bool,
     epoch: usize,
+    /// Needle patch: started (the input has focus) and not stopped. A pause (a key, a cursor
+    /// moved by code) comes back to blinking only then; before, setting an input's text
+    /// started its cursor blinking without focus, and the window redrew 4 times a second.
+    running: bool,
 
     _task: Task<()>,
 }
@@ -26,16 +30,19 @@ impl BlinkCursor {
             visible: false,
             paused: false,
             epoch: 0,
+            running: false,
             _task: Task::ready(()),
         }
     }
 
     /// Start the blinking
     pub fn start(&mut self, cx: &mut Context<Self>) {
+        self.running = true;
         self.blink(self.epoch, cx);
     }
 
     pub fn stop(&mut self, cx: &mut Context<Self>) {
+        self.running = false;
         self.epoch = 0;
         cx.notify();
     }
@@ -83,7 +90,9 @@ impl BlinkCursor {
             if let Some(this) = this.upgrade() {
                 this.update(cx, |this, cx| {
                     this.paused = false;
-                    this.blink(epoch, cx);
+                    if this.running {
+                        this.blink(epoch, cx);
+                    }
                 })
                 .ok();
             }

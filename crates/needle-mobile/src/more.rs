@@ -29,6 +29,10 @@ pub struct HistoryItem {
     pub listened: f64,
     /// Played past half (or four minutes): it counts as a play.
     pub counted: bool,
+    /// The link of its small cover as it played (see `Song::cover_url`), for a row with no
+    /// `song` (a source's song not in the library): load it as it is; "" when there is none.
+    #[uniffi(default = "")]
+    pub cover_url: String,
 }
 
 #[derive(Clone, uniffi::Record)]
@@ -98,6 +102,24 @@ pub struct PlaylistDetail {
     /// cannot be deleted (see `Playlist::read_only`).
     #[uniffi(default = false)]
     pub read_only: bool,
+    /// Where it lives, for the mark (the same as a song's): `None` for Needle's own and for a
+    /// music server not described yet.
+    #[uniffi(default = None)]
+    pub source: Option<crate::catalogue::SongSource>,
+    /// What can be done to it here. All true for Needle's own playlists. A read-only server
+    /// playlist: all false (an edit is saved as a copy). A playlist on Apple Music: only songs
+    /// can be added (`can_add_songs`); leave out rename, reorder, remove a song and delete (they
+    /// are refused with a line that ends "Do this in Apple Music.").
+    #[uniffi(default = true)]
+    pub can_rename: bool,
+    #[uniffi(default = true)]
+    pub can_reorder: bool,
+    #[uniffi(default = true)]
+    pub can_remove_songs: bool,
+    #[uniffi(default = true)]
+    pub can_delete: bool,
+    #[uniffi(default = true)]
+    pub can_add_songs: bool,
 }
 
 fn stats(s: needle_core::history::HistoryStats, library: &needle_core::database::Library) -> Stats {
@@ -185,16 +207,33 @@ impl Needle {
     }
 }
 
+/// What adding a folder to a playlist did (`add_folder_to_playlist`).
+#[derive(Clone, uniffi::Record)]
+pub struct FolderAdded {
+    /// Songs put at the playlist's end.
+    pub added: u32,
+    /// Songs of the folder in the playlist already (left where they are).
+    pub already: u32,
+    /// Songs of the folder whose files are missing (left out).
+    pub missing: u32,
+    /// Where the playlist was saved, as the other playlist calls say it.
+    pub saved: PlaylistSaved,
+}
+
 #[uniffi::export]
 impl Needle {
     // ---------- Favorites and ratings
 
     /// Sets a song's stars, 0 to 5 (4 and 5 make a favorite).
+    /// A music video of a song: the heart and the stars act on the song's row (one heart for
+    /// both); a video with no song in the library has none.
     pub fn rate(&self, id: String, stars: u8) -> Result<()> {
+        let id = self.heart_id(&id);
         let stars = stars.min(5) as i64;
         self.library.rate(&id, stars)?;
         // The player's copies too, so the playing song shows its new stars at once.
         self.player.send(Command::Rated(id.clone(), stars));
+        self.rated(&id, stars);
         self.plugins.send(needle_core::plugins::PluginEvent::Rated {
             track_id: id,
             stars,
@@ -202,8 +241,23 @@ impl Needle {
         Ok(())
     }
 
-    /// Makes a song a favorite (five stars), or takes it out of them.
+    /// Makes a song a favorite (five stars), or takes it out of them. A song of a source that
+    /// takes likes now (its `can_like`): the heart likes it on the service (one request), and a
+    /// song in the library is a favorite too. `Err` with the plain line ("<source> did not take
+    /// the like."): put the heart back.
     pub fn toggle_favorite(&self, id: String) -> Result<bool> {
+        if let Some(track) = self.like_target(&id) {
+            let row = self.library.track(&track.id)?.filter(|t| !t.missing);
+            let now = needle_core::likes::liked(&track)
+                .unwrap_or_else(|| row.as_ref().is_some_and(|t| t.rating >= 4));
+            let liked = !now;
+            needle_core::likes::like(&self.plugins, &track, liked)?;
+            if let Some(row) = row {
+                self.rate(row.id, if liked { 5 } else { 0 })?;
+            }
+            return Ok(liked);
+        }
+        let id = self.heart_id(&id);
         let rating = self.library.track(&id)?.map_or(0, |t| t.rating);
         let favorite = rating < 4;
         self.rate(id, if favorite { 5 } else { 0 })?;
@@ -212,6 +266,7 @@ impl Needle {
 
     /// A song's stars now (0 to 5); the song a list or the player holds may be older.
     pub fn rating(&self, id: String) -> u8 {
+        let id = self.heart_id(&id);
         self.library
             .track(&id)
             .ok()
@@ -220,6 +275,12 @@ impl Needle {
     }
 
     pub fn is_favorite(&self, id: String) -> bool {
+        if let Some(track) = self.like_target(&id)
+            && let Some(liked) = needle_core::likes::liked(&track)
+        {
+            return liked;
+        }
+        let id = self.heart_id(&id);
         self.library
             .track(&id)
             .ok()
@@ -253,6 +314,59 @@ impl Needle {
             .collect())
     }
 
+    /// Adds every song of a folder and its own folders (`path`, as the Folders page gives it) to
+    /// a playlist's end, in ONE change: one save, one sync to a music server. The order: folder
+    /// by folder in path order; inside an album folder (every song numbered) by disc and track,
+    /// else by file name. Songs in the playlist already and songs whose files are missing are left
+    /// out and counted. Refused with a plain line: a smart playlist ("A smart playlist picks its
+    /// own songs"), and a playlist on a service or a music server (it holds only its own songs).
+    /// A big folder takes a moment: call it off the main thread.
+    pub fn add_folder_to_playlist(&self, id: String, path: String) -> Result<FolderAdded> {
+        let done = needle_core::folder_playlist::add_folder_to_playlist(&self.library, &id, &path)?;
+        Ok(FolderAdded {
+            added: done.added as u32,
+            already: done.already as u32,
+            missing: done.missing as u32,
+            saved: PlaylistSaved::new(done.saved, done.added as u32),
+        })
+    }
+
+    /// A new playlist from a folder and its own folders; `name` "" gives the folder's own name.
+    /// `follow` false: a playlist of its songs now (in the order of `add_folder_to_playlist`).
+    /// `follow` true: a smart playlist with the folder's rule (`path starts with "<path>/"`), so
+    /// songs that come into the folder later join by themselves. Its id. A big folder takes a
+    /// moment: call it off the main thread.
+    pub fn new_playlist_from_folder(
+        &self,
+        path: String,
+        name: String,
+        follow: bool,
+    ) -> Result<String> {
+        Ok(needle_core::folder_playlist::new_playlist_from_folder(
+            &self.library,
+            &path,
+            &name,
+            follow,
+        )?)
+    }
+
+    /// Read the songs of an account playlist whose songs wait (`Playlist.songs_waiting`) now,
+    /// when it is opened or played: it goes first, and one read already under way is not read
+    /// twice. Returns its id once its songs are there (then read the playlist again); `Err`
+    /// with a plain line when they cannot be read now (the source asked Needle to wait, no
+    /// network). A playlist that does not wait returns at once. Waits up to a minute: call it
+    /// off the main thread.
+    pub fn read_server_playlist(&self, id: String) -> Result<String> {
+        self.plugins.read_playlist_now(&self.library, &id)?;
+        Ok(id)
+    }
+
+    /// These songs show now (library ids): their covers are fetched before the others that
+    /// wait (an account's songs get their covers a few at a time).
+    pub fn want_covers(&self, ids: Vec<String>) {
+        needle_core::cover_line::want(&ids);
+    }
+
     /// Every song in a folder and its own folders, by path.
     pub fn folder_songs(&self, path: String) -> Result<Vec<Song>> {
         let prefix = format!("{}/", path.trim_end_matches('/'));
@@ -283,6 +397,7 @@ impl Needle {
                 started_at: l.started_at,
                 listened: l.listened_seconds,
                 counted: l.qualified,
+                cover_url: l.cover,
             })
             .collect())
     }
@@ -354,7 +469,14 @@ impl Needle {
                 })
                 .unzip()
         };
+        let can = crate::playlist_can(&playlist);
         Ok(PlaylistDetail {
+            source: crate::playlist_source(&playlist),
+            can_rename: can.rename,
+            can_reorder: can.reorder,
+            can_remove_songs: can.remove_songs,
+            can_delete: can.delete,
+            can_add_songs: can.add_songs,
             server: playlist.server.is_some(),
             read_only: crate::read_only(&playlist),
             artwork: playlist.cover.clone(),
@@ -427,6 +549,19 @@ impl Needle {
             ));
         }
         let count = songs.len() as u32;
+        // A music video playing or queued (no library row): kept for playlists first.
+        let state = self.player.state();
+        for id in &songs {
+            if self.library.track(id)?.is_none()
+                && let Some(item) = state
+                    .current
+                    .iter()
+                    .chain(state.queue.iter())
+                    .find(|i| i.track.id == *id && needle_core::video::is_video(&i.track))
+            {
+                self.library.keep_playlist_video(&item.track)?;
+            }
+        }
         playlist.track_ids.extend(songs);
         playlist.updated_at = chrono::Utc::now().timestamp();
         let saved = self.library.save_playlist_saved(&playlist)?;
@@ -622,4 +757,54 @@ fn changed_meanwhile(
         ));
     }
     Ok(())
+}
+
+impl Needle {
+    /// The song a heart on `id` likes on its source's account, when its source takes likes now
+    /// (see `needle_core::likes`): a library row, a queue item (a music video: its song), or a
+    /// catalogue key `<source id>:<service id>` of a song its source's answers gave.
+    pub(crate) fn like_target(&self, id: &str) -> Option<needle_core::model::Track> {
+        let track = self
+            .library
+            .track(id)
+            .ok()
+            .flatten()
+            .or_else(|| {
+                let state = self.player.state();
+                let item = state
+                    .current
+                    .iter()
+                    .chain(state.queue.iter())
+                    .find(|i| i.track.id == id)?
+                    .track
+                    .clone();
+                if needle_core::video::is_video(&item) {
+                    needle_core::video::other_version(&item)
+                } else {
+                    Some(item)
+                }
+            })
+            .or_else(|| {
+                let (source, service) = needle_core::catalogue::parse_catalogue_id(id)?;
+                needle_core::catalogue::seen_song(source, service)
+                    .map(|song| needle_core::catalogue::song_track(&song))
+            })?;
+        needle_core::likes::target(&track).map(|_| track)
+    }
+
+    /// The library id a heart or stars on `id` act on: its own row, else (a music video playing
+    /// or queued) its song's row; else `id` itself (nothing happens to it).
+    pub(crate) fn heart_id(&self, id: &str) -> String {
+        if self.library.track(id).ok().flatten().is_some() {
+            return id.to_string();
+        }
+        let state = self.player.state();
+        state
+            .current
+            .iter()
+            .chain(state.queue.iter())
+            .find(|i| i.track.id == id)
+            .and_then(|i| needle_core::video::heart_id(&self.library, &i.track))
+            .unwrap_or_else(|| id.to_string())
+    }
 }

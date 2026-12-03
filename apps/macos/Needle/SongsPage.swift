@@ -14,6 +14,15 @@ final class SongsModel {
     var rule = ""
     var playlistID: String?
     var playlist: PlaylistModel?
+    /// A source playlist's rows: how many are songs and videos, and how many items are not
+    /// available there.
+    var sourceSongs = 0
+    var sourceVideos = 0
+    var unavailable = 0
+    /// An account playlist that waits: its songs are being read now ("Loading songs…"), or the
+    /// read's plain line when it could not be done.
+    var readingSongs = false
+    var readProblem: String?
     @ObservationIgnored private var generation = 0
     /// Counts each new set of tracks, so the table can find its chosen songs again.
     var version = 0
@@ -23,6 +32,8 @@ final class SongsModel {
     func load(_ store: Store, _ route: Route) async {
         generation += 1
         let mine = generation
+        // A source's album or playlist: its songs from the source, in this same list.
+        if route.sourceRef != nil { await Streaming.shared.load(self, route); return }
         if case .playlist(let id) = route {
             playlist = store.playlistModel(id)
             playlistID = playlist?.smart == false ? id : nil
@@ -40,6 +51,22 @@ final class SongsModel {
                 return
             }
             self.rule = rule
+            // An account playlist listed but not read yet: its songs are read now, on open
+            // ("Loading songs…"), then it is listed again; a read that cannot be done says why.
+            if store.playlists.first(where: { $0.id == id })?.songsWaiting == true, !readingSongs {
+                readingSongs = true
+                readProblem = nil
+                let result = await store.read { try $0.readServerPlaylist(id: id) }
+                readingSongs = false
+                guard mine == generation else { return }
+                switch result {
+                case .success:
+                    await store.reloadPlaylistsNow()
+                    store.libraryChanged()
+                case .failure(let failure):
+                    readProblem = failure.message.isEmpty ? "Its songs could not be read now. Try again in a moment." : failure.message
+                }
+            }
         } else {
             playlist = nil
             playlistID = nil
@@ -58,13 +85,16 @@ final class SongsModel {
             Result { try core.viewPage(query: rule, playlist: playlist, filter: filter, offset: UInt32(offset), size: UInt32(Self.pageSize)) }
         }.value
         guard mine == generation else { return }
+        // A library album partly added from a source: its missing songs in place (DESIGN part 10).
+        let whole = await Streaming.shared.whole(result, route, rule: rule)
+        guard mine == generation else { return }
         loading = false
         switch result {
         case .success(let json):
             if let page = JSON.decode(TracksPage.self, json) {
-                tracks = page.tracks
+                tracks = whole ?? page.tracks
                 version += 1
-                total = page.total
+                total = max(page.total, tracks.count)
                 error = nil
             }
         case .failure(let failure):
@@ -79,6 +109,8 @@ struct SongsPage: View {
     @Environment(\.panelInset) private var panelInset
     let route: Route
     @State private var model = SongsModel()
+    /// The height of the table's rows and header, for its card.
+    @State private var tableHeight: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -93,17 +125,29 @@ struct SongsPage: View {
                 }
                 if !store.search.isEmpty { ServerSongs() }
                 content
+                // A source's album or playlist that has music videos: their row under the songs.
+                SourcePageVideos(route: route, model: model)
                 if model.total > SongsModel.pageSize { pager }
             }
             .padding(.trailing, panelInset)
         }
         .task(id: Key(route: route, search: store.search, sort: store.sortField, ascending: store.sortAscending,
-                      offset: model.offset, version: store.libraryVersion)) {
+                      offset: model.offset, version: store.libraryVersion,
+                      // A source's page reads again at once when its account changes.
+                      account: route.sourceRef.map { Streaming.shared.accountKey($0.source) } ?? "")) {
             try? await Task.sleep(for: .milliseconds(store.search.isEmpty ? 0 : 150))
             if Task.isCancelled { return }
             await model.load(store, route)
         }
         .onChange(of: store.search) { _, _ in model.offset = 0 }
+        // The songs this page shows now get their covers first (an account's songs get theirs
+        // a few at a time).
+        .onChange(of: model.version) { _, _ in
+            let ids = model.tracks.prefix(100).map(\.id)
+            guard !ids.isEmpty else { return }
+            let core = store.core
+            Task.detached { core.wantCovers(ids: Array(ids)) }
+        }
     }
 
     private struct Key: Hashable {
@@ -113,19 +157,41 @@ struct SongsPage: View {
         let ascending: Bool
         let offset: Int
         let version: Int
+        let account: String
     }
 
     @ViewBuilder
     private var content: some View {
-        if let error = model.error, model.tracks.isEmpty {
+        if route.sourceRef != nil, model.tracks.isEmpty, !model.loading {
+            // A source's page that gave no songs, or failed: its own words, never the library's.
+            SourcePageEmpty(route: route, model: model)
+        } else if let error = model.error, model.tracks.isEmpty {
             Problem(title: "That rule needs a fix", detail: error, steps: [.clearSearch])
         } else if model.loading && model.tracks.isEmpty {
             Skeleton()
         } else if model.tracks.isEmpty {
             empty
         } else {
-            SongTable(model: model, route: route)
+            // The songs as ONE card of glass that ends after its last row: a list that fits
+            // does not scroll, and no room is made up under it.
+            VStack(spacing: 18) {
+                SongTable(model: model, route: route) { height in
+                    if abs(height - tableHeight) > 0.5 { tableHeight = height }
+                }
+                .frame(maxHeight: tableHeight > 0 ? tableHeight : .infinity)
+                .clipShape(RoundedRectangle(cornerRadius: Radius.large, style: .continuous))
+                .pane(RoundedRectangle(cornerRadius: Radius.large, style: .continuous))
+                .padding(.horizontal, 16)
+                if short { ShortListShelf(route: route, tracks: model.tracks).padding(.horizontal, 24) }
+            }
+            .padding(.bottom, 12)
+            .frame(maxHeight: .infinity, alignment: .top)
         }
+    }
+
+    /// A short list (all of it here, a few rows): a shelf may follow it.
+    private var short: Bool {
+        model.total == model.tracks.count && model.tracks.count <= 12 && store.search.isEmpty
     }
 
     @ViewBuilder
@@ -173,7 +239,7 @@ struct SongsHeader: View {
     @State private var blendWith: [String]?
 
     var body: some View {
-        if case .album = route {
+        if route.isAlbumPage {
             // Its room kept while the songs load, so the page does not jump.
             if let album = albumTrack { albumHeader(album) } else if model.loading { Color.clear.frame(height: 284) } else { plainHeader }
         } else {
@@ -200,12 +266,15 @@ struct SongsHeader: View {
                     Text("Album").font(.needle(.callout).weight(.semibold)).foregroundStyle(colors.ink2)
                 }
                 Text(title).font(store.display(store.headerFolded ? 22 : 44)).tracking(store.displayTracking(store.headerFolded ? 22 : 44)).lineLimit(store.headerFolded ? 1 : 2).foregroundStyle(colors.ink)
-                Button(album.displayAlbumArtist) { store.navigate(.artist(album.displayAlbumArtist)) }
+                Button(album.displayAlbumArtist) { store.navigate(Streaming.shared.albumArtistRoute(album)) }
                     .buttonStyle(.plain)
                     .font(.needle(.title2).weight(.medium))
                     .foregroundStyle(colors.ink2)
                 if !store.headerFolded {
-                    Text(summary(album)).font(.needle(.callout)).foregroundStyle(colors.ink3)
+                    HStack(spacing: 8) {
+                        Text(summary(album, quality: false)).font(.needle(.callout)).foregroundStyle(colors.ink3)
+                        QualityBadge(level: album.qualityLevel, format: album.formatName, detail: album.quality)
+                    }
                     buttons.padding(.top, 12)
                 }
             }
@@ -237,6 +306,9 @@ struct SongsHeader: View {
             } else if let album {
                 Cover(path: album.artwork, seed: album.album + album.displayAlbumArtist, side: 180, corner: 10)
                     .shadow(color: colors.glow.opacity(0.35), radius: 26, y: 10)
+            } else if collection, !model.tracks.isEmpty {
+                // Songs, Favorites, Recently added: a small square of four of its covers.
+                CoverSquare(tracks: model.tracks, side: 64)
             }
             VStack(alignment: .leading, spacing: 4) {
                 if case .folder(let path) = route { Breadcrumbs(path: path) }
@@ -246,11 +318,19 @@ struct SongsHeader: View {
                     .lineLimit(2)
                     .foregroundStyle(colors.ink)
                 if let album {
-                    Button(album.displayAlbumArtist) { store.navigate(.artist(album.displayAlbumArtist)) }
+                    Button(album.displayAlbumArtist) { store.navigate(Streaming.shared.albumArtistRoute(album)) }
                         .buttonStyle(.link)
                         .font(.needle(.title3).weight(.medium))
                 }
-                Text(summary(album)).font(.needle(.callout)).foregroundStyle(colors.ink2)
+                Text(summary(album)).font(.needle(.callout)).foregroundStyle(waitingPlaylist != nil ? colors.ink3 : colors.ink2)
+                if model.unavailable > 0 {
+                    // Items the service lists but cannot play here.
+                    Text(model.unavailable == 1 ? "1 item is not available" : "\(model.unavailable) items are not available")
+                        .font(.needle(.callout)).foregroundStyle(colors.ink3)
+                }
+                if let problem = model.readProblem {
+                    Text(problem).font(.needle(.callout)).foregroundStyle(colors.danger).lineLimit(2)
+                }
                 if model.playlist?.readOnly == true {
                     // The server mark, and why nothing here can change.
                     Label("Read-only on the server", systemImage: "server.rack")
@@ -284,6 +364,18 @@ struct SongsHeader: View {
         }
     }
 
+    /// Songs, Favorites, or Recently added (not search results): the header's cover square and
+    /// its artists count.
+    private var collection: Bool {
+        (route == .songs || route == .favorites || route == .recent) && store.search.isEmpty
+    }
+
+    /// The page's account playlist while its songs are not read yet.
+    private var waitingPlaylist: Playlist? {
+        guard case .playlist(let id) = route, !model.readingSongs else { return nil }
+        return store.playlists.first { $0.id == id && $0.songsWaiting }
+    }
+
     private var title: String {
         if case .playlist = route { return store.pagePlaylist?.name ?? "Playlist" }
         if route == .songs && !store.search.isEmpty { return "Results" }
@@ -298,18 +390,36 @@ struct SongsHeader: View {
 
     /// An album page shows its first song's cover and details.
     private var albumTrack: Track? {
-        if case .album = route { return model.tracks.first }
+        if route.isAlbumPage { return model.tracks.first }
         return nil
     }
 
-    private func summary(_ album: Track?) -> String {
+    private func summary(_ album: Track?, quality: Bool = true) -> String {
+        // An account playlist that waits: "Loading songs…" while they are read; else the count
+        // its list gave (the header shows it greyed), nothing when it gave none.
+        if model.readingSongs { return "Loading songs…" }
+        if let waiting = waitingPlaylist {
+            return waiting.listedCount > 0 ? count(Int(waiting.listedCount), "song") : ""
+        }
         if model.loading && model.tracks.isEmpty { return "Loading…" }
+        // A source playlist with music videos among its rows: both counted.
+        if model.sourceVideos > 0 {
+            let parts = [model.sourceSongs > 0 ? count(model.sourceSongs, "song") : nil, count(model.sourceVideos, "video")]
+            var text = parts.compactMap { $0 }.joined(separator: " · ")
+            let length = model.tracks.reduce(0) { $0 + $1.duration }
+            if length > 0 { text += " · " + longTime(length) }
+            return text
+        }
         var text = model.total == 1 ? "1 track" : "\(model.total.formatted()) tracks"
         if model.total > 0 && model.total <= model.tracks.count {
             text += " · " + longTime(model.tracks.reduce(0) { $0 + $1.duration })
+            if collection {
+                let artists = Set(model.tracks.map(\.displayArtist)).count
+                text += " · " + (artists == 1 ? "1 artist" : "\(artists.formatted()) artists")
+            }
         }
         guard let album else { return text }
-        return [album.year > 0 ? String(album.year) : nil, text, album.quality].compactMap { $0 }.joined(separator: " · ")
+        return [album.year > 0 ? String(album.year) : nil, text, quality ? album.quality : nil].compactMap { $0 }.joined(separator: " · ")
     }
 
     private var ruleLine: String? {
@@ -328,7 +438,8 @@ struct SongsHeader: View {
             Button { store.playPage(rule: model.rule, playlist: model.playlistID, shuffle: true) } label: { Label("Shuffle", systemImage: "shuffle") }
                 .glassButton()
                 .disabled(!canPlay)
-            if case .album = route, !model.tracks.isEmpty, model.tracks.allSatisfy(\.streamed) {
+            SourcePageButtons(route: route, model: model)
+            if case .album = route, !model.tracks.isEmpty, model.tracks.allSatisfy(\.streamed), model.tracks.allSatisfy(Streaming.shared.mayKeep) {
                 let ids = model.tracks.map(\.id)
                 let kept = model.tracks.allSatisfy { store.core.keptState(id: $0.id).first == true }
                 Button { keep(ids, !kept) } label: { Image(systemName: kept ? "pin.fill" : "pin") }
@@ -338,15 +449,16 @@ struct SongsHeader: View {
             }
             if let playlist = model.playlist {
                 // A read-only server playlist: no adding, renaming, or deleting here.
-                if !playlist.smart && !playlist.readOnly {
+                // An account's playlist: what its rights allow, nothing more.
+                if playlist.mayAdd {
                     Button { store.addingTo = playlist } label: { Label("Add songs", systemImage: "plus") }.glassButton()
                 }
-                if !playlist.readOnly {
+                if playlist.mayRename {
                     Button { store.editor = playlist } label: { Label("Edit", systemImage: "pencil") }.glassButton()
                 }
                 Menu {
                     Button("Export as M3U8…") { exportPlaylist(playlist) }
-                    if !playlist.readOnly {
+                    if playlist.mayDelete {
                         Divider()
                         Button("Delete Playlist…", role: .destructive) { confirmDelete = true }
                     }
@@ -354,11 +466,21 @@ struct SongsHeader: View {
                     .menuIndicator(.hidden)
                     .fixedSize()
                     .glassButton()
-            } else {
+            } else if route.sourceRef == nil {
                 Button { saveAsPlaylist() } label: { Image(systemName: "text.badge.plus") }
                     .glassButton()
                     .help("Save as a playlist")
                     .accessibilityLabel("Save as a playlist")
+                // A folder's page: the whole folder (and its folders) into a playlist.
+                if case .folder(let path) = route {
+                    Menu { FolderPlaylistItems(path: path) } label: { Image(systemName: "ellipsis") }
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .glassButton()
+                        .help("This folder")
+                        .accessibilityLabel("More for this folder")
+                    FolderBusySign(path: path)
+                }
             }
         }
         // On a page in its cover's colours, glass in the page's ink: the glass then picks words
@@ -456,11 +578,13 @@ struct FolderStrip: View {
                                     Text(folder.name).lineLimit(1)
                                     Text(count(Int(folder.songs), "song")).font(.needle(.caption)).foregroundStyle(.secondary)
                                 }
+                                FolderBusySign(path: folder.path)
                             }
                             .padding(.vertical, 6).padding(.horizontal, 10)
                             .background(store.colors.raised, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
                         }
                         .buttonStyle(.plain)
+                        .contextMenu { FolderPlaylistItems(path: folder.path) }
                     }
                 }
                 .padding(.horizontal, 24)
@@ -617,6 +741,44 @@ struct Skeleton: View {
         .onAppear {
             guard store.motion else { return }
             withAnimation(.easeInOut(duration: 0.7).repeatForever()) { on = true }
+        }
+    }
+}
+
+/// The shelf under a SHORT list only: "Recently played" on Songs, Favorites and Recently
+/// added; "More by <artist>" on an album's page; none elsewhere (a playlist has none).
+struct ShortListShelf: View {
+    private var store: Store { .shared }
+    let route: Route
+    let tracks: [Track]
+    @State private var albums: [AlbumSummary] = []
+
+    var body: some View {
+        Group {
+            if !albums.isEmpty {
+                Shelf(title: title, detail: "", albums: albums)
+            }
+        }
+        .task(id: "\(route)|\(tracks.first?.id ?? "")|\(store.libraryVersion)") { albums = await load() }
+    }
+
+    private var title: String {
+        if case .album = route, let first = tracks.first { return "More by \(first.displayAlbumArtist)" }
+        return "Recently played"
+    }
+
+    private func load() async -> [AlbumSummary] {
+        switch route {
+        case .songs, .favorites, .recent:
+            let home = JSON.decode(HomeData.self, await store.load { try $0.homeJson() })
+            return Array((home?.recent ?? []).prefix(12))
+        case .album:
+            guard let first = tracks.first else { return [] }
+            let artist = first.displayAlbumArtist, album = first.album
+            let all = JSON.decode([AlbumSummary].self, await store.load { try $0.albumsJson(query: "") }) ?? []
+            return Array(all.filter { $0.artist == artist && $0.album != album }.prefix(12))
+        default:
+            return []
         }
     }
 }

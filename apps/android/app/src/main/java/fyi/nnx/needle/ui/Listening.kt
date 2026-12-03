@@ -2,6 +2,7 @@ package fyi.nnx.needle.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -114,14 +116,15 @@ fun FoldersScreen(path: String?, open: (Route) -> Unit) {
     // Every song in this folder and the folders in it, so a whole folder can be played.
     val here = songs.orEmpty()
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp + LocalBottomInset.current)) {
-        item { LargeTitle(title) }
+        // A folder's own ⋯: the whole folder into a playlist.
+        item { LargeTitle(title) { if (path != null) FolderMenuButton(path) } }
         if (path == null) {
             folderRoots(roots, open)
         } else {
             val list = subfolders.orEmpty()
             items(list.size, key = { list[it].path }) { i ->
                 val folder = list[i]
-                FolderRow(folder.name, count(folder.songs.toInt(), "song"), folder.artwork, Place(i, list.size)) { open(Route.Folder(folder.path)) }
+                FolderRow(folder.path, folder.name, count(folder.songs.toInt(), "song"), folder.artwork, Place(i, list.size)) { open(Route.Folder(folder.path)) }
             }
             if (here.isNotEmpty()) {
                 item { SectionHeader("Every song in here") }
@@ -145,7 +148,7 @@ fun androidx.compose.foundation.lazy.LazyListScope.folderRoots(roots: List<Strin
     val list = roots.orEmpty()
     items(list.size) { i ->
         val root = list[i]
-        FolderRow(root.substringAfterLast('/').ifBlank { root }, root, null, Place(i, list.size)) { open(Route.Folder(root)) }
+        FolderRow(root, root.substringAfterLast('/').ifBlank { root }, root, null, Place(i, list.size)) { open(Route.Folder(root)) }
     }
     if (roots?.isEmpty() == true) item {
         Text(
@@ -157,8 +160,18 @@ fun androidx.compose.foundation.lazy.LazyListScope.folderRoots(roots: List<Strin
 }
 
 @Composable
-private fun FolderRow(name: String, detail: String, artwork: String?, place: Place, onClick: () -> Unit) {
-    Column(Modifier.fillMaxWidth().segment(place, groupColor(), lineStart = 76.dp).clickable(onClick = onClick)) {
+private fun FolderRow(path: String, name: String, detail: String, artwork: String?, place: Place, onClick: () -> Unit) {
+    // A long press: the whole folder into a playlist (FolderMenu); while that works, a small
+    // progress sign at the row's end.
+    var menu by remember { mutableStateOf(false) }
+    val haptics = rememberHaptics()
+    val busy = folderBusy(path)
+    Box {
+    FolderMenu(path, menu) { menu = false }
+    Column(
+        Modifier.fillMaxWidth().segment(place, groupColor(), lineStart = 76.dp)
+            .combinedClickable(onClick = onClick, onLongClickLabel = "More for this folder", onLongClick = { haptics(true); menu = true }),
+    ) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = LocalRows.current.height + 4.dp).padding(horizontal = 14.dp, vertical = LocalRows.current.pad / 1.5f),
             verticalAlignment = Alignment.CenterVertically,
@@ -175,7 +188,9 @@ private fun FolderRow(name: String, detail: String, artwork: String?, place: Pla
                 Text(name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            if (busy) FolderBusySign()
         }
+    }
     }
 }
 

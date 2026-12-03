@@ -20,6 +20,11 @@ struct NeedleApp: App {
                     // Slide Over), which the simulator cannot make from a shell.
                     .modifier(CompactTest())
                     #endif
+                    #if NEEDLE_AM_TEST && DEBUG
+                    // The Apple Music test build in the simulator: -am-test opens the test
+                    // screen at start (a shell cannot tap); -am-test-play also taps Play.
+                    .modifier(AppleMusicTestLaunch())
+                    #endif
                     // The text font chosen (Settings › Appearance › Text). Every `Font.needle`
                     // follows a change by itself, so the pages and their places stay.
                     .font(.needle(.body))
@@ -45,6 +50,9 @@ struct NeedleApp: App {
             if now == .active { store.cameToFront() }
             // Ticks slowly while no one looks (the lock screen and the watch still follow).
             store.onScreen(now == .active)
+            // A video's picture stops in the background and with the screen locked (the sound
+            // goes on), and comes back at the clock's place.
+            VideoShow.shared.foreground(now != .background)
             // The phone may end the app while it is away: the queue, the place, and what was
             // heard of a paused song are kept now.
             if now == .background {
@@ -158,7 +166,7 @@ struct RootView: View {
                     ForEach(playlists) { playlist in
                         // Songs and albums dragged onto a playlist go into it; never onto a
                         // smart one, nor one read-only on the server.
-                        if playlist.smart || playlist.readOnly {
+                        if playlist.smart || playlist.readOnly || !playlist.canAddSongs {
                             playlistTab(playlist)
                         } else {
                             playlistTab(playlist)
@@ -260,6 +268,33 @@ struct RootView: View {
                     .accessibilityIdentifier("test-presses")
             }
         }
+        // Test builds with -streaming-checks: the checks' lines, for a UI test.
+        .overlay(alignment: .bottomTrailing) {
+            if CommandLine.arguments.contains("-streaming-checks") {
+                Text(StreamingChecks.shared.text)
+                    .font(.system(size: 2)).opacity(0.05).allowsHitTesting(false)
+                    .accessibilityIdentifier("streaming-checks")
+            }
+        }
+        .task { await StreamingChecks.shared.run(store) }
+        // Test builds: needle://test?root=1: every tab back to its first page.
+        .onReceive(NotificationCenter.default.publisher(for: .testRoot)) { _ in paths = [:]; opened = [:] }
+        // Test builds with -frame-watch: frame times while the full player opens and closes.
+        .onChange(of: window.showPlayer) { _, on in FrameWatch.shared.core = store.core; FrameWatch.shared.begin(on ? "open" : "close") }
+        // Test builds with -video-script: the music video run (VideoTest.swift).
+        .overlay(alignment: .topLeading) { VideoTestLabels() }
+        .task { await VideoTest.shared.run(store, window) }
+        // Test builds with -signin-test: a source's sign-in with no real account (SignInTest.swift).
+        .task { await SignInTest.shared.run(store, window) }
+        .overlay(alignment: .topTrailing) {
+            if CommandLine.arguments.contains("-frame-watch") {
+                Text(FrameWatch.shared.text).font(.system(size: 2)).opacity(0.05).allowsHitTesting(false)
+                    .accessibilityIdentifier("frame-watch")
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .testTab)) { note in
+            if let name = note.object as? String, let next = ["home": Place.home, "search": .search, "library": .library][name] { place = next }
+        }
         #endif
         .tint(colors.accent)
         .preferredColorScheme(colors.dark ? .dark : .light)
@@ -272,7 +307,9 @@ struct RootView: View {
 
     /// A playlist in the sidebar: its name, and the server's mark (always on a read-only one).
     private func playlistTab(_ playlist: Playlist) -> some TabContent<Place> {
-        let symbol = playlist.smart ? "gearshape.2" : playlist.server && (store.app.serverMark || playlist.readOnly) ? "server.rack" : "music.note.list"
+        let apple = playlist.source?.id == AppleMusicLink.player && playlist.source?.kind == "built_in"
+        let symbol = playlist.smart ? "gearshape.2" : playlist.server && (store.app.serverMark || playlist.readOnly)
+            ? (apple ? SourceMark.appleMusicPlaceholder : "server.rack") : "music.note.list"
         return Tab(value: Place.playlist(playlist.id)) {
             stack(.playlist(playlist.id)) { PlaylistView(playlist: playlist) }
         } label: {
@@ -306,7 +343,13 @@ struct RootView: View {
         let id = playlist.id
         Task {
             let ids = await SongDrag.songs(in: items, store: store)
-            guard !ids.isEmpty, let saved = await store.ask({ try $0.addToPlaylist(id: id, songs: ids) }) else { return }
+            guard !ids.isEmpty else { return }
+            // A playlist that lives on a service holds only that service's songs (the core's line).
+            if let line = await store.load({ $0.playlistRefuses(playlistId: id, songIds: ids) }) ?? nil {
+                store.message = line
+                return
+            }
+            guard let saved = await store.ask({ try $0.addToPlaylist(id: id, songs: ids) }) else { return }
             store.told(saved, done: ids.count == 1 ? "Added to “\(playlist.name)”" : "Added \(count(ids.count, "song")) to “\(playlist.name)”")
             store.libraryChanged()
         }
@@ -427,7 +470,8 @@ struct RootView: View {
                          "whatsnew": [.settings, .whatsNew], "crate": [.albums, .crate], "numbers": [.numbers], "genremap": [.genreMap], "artists": [.artists], "year": [.wrapped],
                          "playerbuttons": [.settings, .settingsAppearance, .playerButtons],
                          "about": [.settings, .about], "sound": [.settings, .settingsSound], "fixlibrary": [.settings, .fixLibrary],
-                         "missingtags": [.settings, .fixLibrary, .albumProblems], "playlists": [.playlists]][args[i + 1]] {
+                         "missingtags": [.settings, .fixLibrary, .albumProblems], "playlists": [.playlists],
+                         "plugins": [.settings, .plugins], "applemusic": [.settings, .appleMusic], "songs": [.songs], "albums": [.albums]][args[i + 1]] {
             // After the test turn (-fake-landscape), so the page opens at its size.
             let wait = args.contains("-fake-landscape") ? 2.5 : 0
             Task {
@@ -515,6 +559,31 @@ struct RootView: View {
         if let theme = value("-theme") { store.updateApp { $0.theme = theme } }
         // -artist <name>, -album <title>: open that page.
         if let name = value("-artist") { window.opening = .artist(name) }
+        // Streaming (with -fake-apple): -open-source-artist "<source>|<id>|<name>",
+        // -open-source-album <id>, -open-source-playlist: that source page; -enable-plugin <id>
+        // turns a plugin on (as its switch does).
+        if let ref = value("-open-source-artist") {
+            let parts = ref.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            if parts.count == 3 { Task { try? await Task.sleep(for: .seconds(2)); window.opening = .sourceArtist(parts[0], parts[1], parts[2]) } }
+        }
+        if let id = value("-open-source-album") {
+            Task {
+                try? await Task.sleep(for: .seconds(2))
+                let made = store.streaming.fake?.albumRecord(id)
+                    ?? CatalogueAlbum(key: "apple-music:" + id, source: SongSource(id: "apple-music", name: "Apple Music", mark: nil, kind: "built_in"),
+                                      id: id, title: id == "l.broken" ? "Tide Tables" : "Quiet Rooms", artist: "Ostra Wilde", artistId: "r.ow",
+                                      cover: StreamingFake.cover(id), year: 2021, count: 0)
+                window.opening = .album(store.streaming.album(made))
+            }
+        }
+        if args.contains("-open-source-playlist"), let fake = store.streaming.fake {
+            Task { try? await Task.sleep(for: .seconds(2)); window.opening = .playlist(store.streaming.playlist(fake.playlistRecord())) }
+        }
+        if let id = value("-disable-plugin") { store.core.setPluginEnabled(id: id, on: false) }
+        if let id = value("-enable-plugin") {
+            store.core.setPluginEnabled(id: id, on: true)
+            store.streaming.settleLater(plugin: id, on: true)
+        }
         // -sleep <minutes> starts the sleep timer, -speed <times> plays at that speed, and
         // -sheet sleep|speed|timing opens that sheet (timing: the song playing), a few seconds in.
         Task {
@@ -687,6 +756,8 @@ struct SheetView: View {
         NavigationStack {
             switch sheet {
             case .addToPlaylist(let songs): AddToPlaylistView(songs: songs)
+            case .folderToPlaylist(let path): AddToPlaylistView(songs: [], folder: path)
+            case .playlistFromFolder(let path): PlaylistEditor(folder: path) {}
             case .tags(let ids): TagEditorView(ids: ids)
             case .identify(let id): IdentifyView(id: id)
             case .timing(let song): TimingView(song: song)

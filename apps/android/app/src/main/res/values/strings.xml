@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Needle</string>
+    <!-- Apple Music's sign-in window (applemusic/AppleMusicSignInActivity). -->
+    <string name="apple_music_sign_in">Sign in to Apple Music</string>
+    <string name="apple_music_sign_in_close">Close</string>
 </resources>

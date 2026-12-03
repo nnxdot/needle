@@ -1,19 +1,17 @@
 //! The playlist window: make a playlist or change one. A name, a few words about it, and a
 //! cover (a picture, or its songs' covers); then the songs: picked one by one, or a smart
 //! playlist built from rules chosen in menus, with the songs that match counted as it changes.
+use super::lists::{menu_field, quiet_pill, text_field};
 use super::{
     AppView, Page, pal,
-    widgets::{
-        artwork, cover, display, faint, glyph, icon_button, meta, segmented, small_button,
-        track_seed,
-    },
+    widgets::{artwork, cover, display, faint, glyph, icon_button, meta, track_seed},
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme, IndexPath, Sizable,
+    ActiveTheme, IndexPath,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
-    select::{Select, SelectEvent, SelectState},
+    select::{SelectEvent, SelectState},
 };
 use needle_core::{
     model::{Playlist, Rule, RuleSet, Track},
@@ -53,7 +51,40 @@ pub struct PlaylistEditor {
     count: Option<Result<usize, String>>,
     preview: Vec<Track>,
     generation: u64,
+    /// A new playlist of picked songs: where it is made, 0 in Needle, else on the source
+    /// `homes[place - 1]` (a signed-in source that keeps the account's playlists).
+    place: usize,
+    /// A new playlist from a folder: the folder, and "Keep it up to date".
+    folder: Option<String>,
+    follow: bool,
     _subscriptions: Vec<Subscription>,
+}
+
+/// A label kept for the app's whole run (a capsule's labels are `&'static str`): each text
+/// once, so drawing it again keeps nothing more.
+fn intern(text: &str) -> &'static str {
+    static KEPT: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(found) = kept.iter().find(|k| **k == text) {
+        return found;
+    }
+    let leaked: &'static str = Box::leak(text.to_string().into_boxed_str());
+    kept.push(leaked);
+    leaked
+}
+
+/// The signed-in sources a new playlist can be made on: (id, name).
+pub(super) fn playlist_homes(host: &needle_core::plugins::PluginHost) -> Vec<(String, String)> {
+    host.plugins()
+        .into_iter()
+        .filter(|p| p.enabled && p.catalogue.is_some())
+        .filter(|p| {
+            needle_core::web_sign_in::account(&p.manifest.id)
+                .can()
+                .playlists
+        })
+        .map(|p| (p.manifest.id, p.manifest.name))
+        .collect()
 }
 
 impl PlaylistEditor {
@@ -114,6 +145,23 @@ fn placeholder(field: &str) -> &'static str {
 impl AppView {
     /// Open the playlist window: for `editing`, or for a new playlist of `tracks` (smart, with
     /// `typed_rule`, when that is given).
+    /// "New playlist from this folder": the new-playlist window with the folder's name in it
+    /// and the switch "Keep it up to date".
+    pub(super) fn open_folder_playlist_editor(
+        &mut self,
+        folder: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_playlist_editor(None, vec![], None, window, cx);
+        let name = needle_core::folder_playlist::folder_name(folder);
+        if let Some(editor) = self.editor.as_mut() {
+            editor.folder = Some(folder.to_string());
+            editor.set_name(name, window, cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn open_playlist_editor(
         &mut self,
         editing: Option<Playlist>,
@@ -217,6 +265,9 @@ impl AppView {
             count: None,
             preview: vec![],
             generation: 0,
+            place: 0,
+            folder: None,
+            follow: false,
             _subscriptions: subscriptions,
         });
         self.editor_changed(cx);
@@ -434,6 +485,65 @@ impl AppView {
             }
         }
         let new = editor.editing.is_none();
+        // From a folder: the core makes it (its songs now, or its rule), off this thread.
+        if let Some(folder) = editor.folder.clone() {
+            let (name, follow) = (playlist.name.clone(), editor.follow);
+            self.editor = None;
+            self.make_folder_playlist(&folder, &name, follow);
+            cx.notify();
+            return;
+        }
+        // On a source's account: made there (one request), then the sync brings it in.
+        let homes = playlist_homes(&self.plugins);
+        if new
+            && !editor.smart
+            && let Some((source, source_name)) = editor
+                .place
+                .checked_sub(1)
+                .and_then(|i| homes.get(i))
+                .cloned()
+        {
+            let mut ids = vec![];
+            for song in &editor.track_ids {
+                let own = self
+                    .library
+                    .track(song)
+                    .ok()
+                    .flatten()
+                    .and_then(|t| t.source().map(|(from, id)| (from.to_string(), id)))
+                    .or_else(|| {
+                        needle_core::catalogue::parse_catalogue_id(song)
+                            .map(|(from, id)| (from.to_string(), id.to_string()))
+                    })
+                    .filter(|(from, _)| *from == source)
+                    .map(|(_, id)| id);
+                match own {
+                    Some(id) => ids.push(id),
+                    None => {
+                        return self.fail(needle_core::catalogue::only_its_own(
+                            &playlist.name,
+                            &source,
+                        ));
+                    }
+                }
+            }
+            let (host, sender, name) = (
+                self.plugins.clone(),
+                self.sender.clone(),
+                playlist.name.clone(),
+            );
+            self.editor = None;
+            std::thread::spawn(move || {
+                let _ = sender.send(super::Event::Notice(
+                    match needle_core::plugin_playlists::create(&host, &source, &name, &ids) {
+                        Ok(_) => format!("Made “{name}” on {source_name}."),
+                        Err(e) => format!("{e:#}."),
+                    },
+                ));
+            });
+            cx.notify();
+            return;
+        }
         // A server playlist saved after it left Needle comes back under an id of its own.
         // Only what the editor changed is saved onto the playlist as it is now: a sync may have
         // changed it while the editor was open.
@@ -480,8 +590,20 @@ impl AppView {
         size: f32,
         cx: &App,
     ) -> AnyElement {
+        self.playlist_cover_rounded(picture, tracks, size, (size * 0.06).clamp(3., 8.), cx)
+    }
+
+    /// The same cover with corners of `radius` (the list pages' header).
+    pub(super) fn playlist_cover_rounded(
+        &self,
+        picture: Option<&str>,
+        tracks: &[Track],
+        size: f32,
+        radius: f32,
+        cx: &App,
+    ) -> AnyElement {
         if let Some(picture) = picture {
-            return cover(Some(picture), "", size, cx);
+            return super::widgets::cover_rounded(Some(picture), "", size, radius, cx);
         }
         // Different albums first, so the four squares differ.
         let mut seen = std::collections::HashSet::new();
@@ -491,12 +613,17 @@ impl AppView {
             .take(4)
             .collect();
         if covers.len() < 4 {
-            return artwork(covers.first().copied().or(tracks.first()), size, cx);
+            return super::widgets::artwork_rounded(
+                covers.first().copied().or(tracks.first()),
+                size,
+                radius,
+                cx,
+            );
         }
         let half = size / 2.;
         div()
             .size(px(size))
-            .rounded(px((size * 0.06).clamp(3., 8.)))
+            .rounded(px(radius))
             .overflow_hidden()
             .flex()
             .flex_col()
@@ -554,23 +681,23 @@ impl AppView {
                             )),
                     )
                     .child(
-                        small_button("editor-picture", "Choose picture…")
-                            .ghost()
-                            .on_click(cx.listener(|this, _, window, cx| {
+                        quiet_pill("editor-picture", "", "Choose picture…", cx).on_click(
+                            cx.listener(|this, _, window, cx| {
                                 this.pick_playlist_picture(window, cx)
-                            })),
+                            }),
+                        ),
                     )
                     .when(shown_cover.is_some(), |el| {
                         el.child(
-                            small_button("editor-song-covers", "Use song covers")
-                                .ghost()
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            quiet_pill("editor-song-covers", "", "Use song covers", cx).on_click(
+                                cx.listener(|this, _, _, cx| {
                                     if let Some(editor) = this.editor.as_mut() {
                                         editor.picked_cover = None;
                                         editor.cover = None;
                                     }
                                     cx.notify();
-                                })),
+                                }),
+                            ),
                         )
                     }),
             )
@@ -584,11 +711,55 @@ impl AppView {
                         if new { "New playlist" } else { "Edit playlist" },
                         26.,
                     ))
-                    .child(Input::new(&editor.name))
-                    .child(Input::new(&editor.description))
-                    .when(new, |el| {
+                    .child(text_field(&editor.name, 38., window, cx))
+                    .child(text_field(&editor.description, 34., window, cx))
+                    // Where a new playlist of picked songs lives: in Needle, or on a signed-in
+                    // source's account.
+                    // From a folder: one switch, "Keep it up to date".
+                    .when_some(editor.folder.clone(), |el, _| {
+                        let follow = editor.follow;
+                        el.child(super::widgets::setting_row(
+                            "Keep it up to date",
+                            "New songs in this folder join by themselves",
+                            gpui_component::switch::Switch::new("folder-follow")
+                                .checked(follow)
+                                .on_click(cx.listener(|this, on: &bool, _, cx| {
+                                    if let Some(editor) = this.editor.as_mut() {
+                                        editor.follow = *on;
+                                    }
+                                    cx.notify();
+                                })),
+                            cx,
+                        ))
+                    })
+                    .when(new && !editor.smart && editor.folder.is_none(), |el| {
+                        let homes = playlist_homes(&self.plugins);
+                        if homes.is_empty() {
+                            return el;
+                        }
+                        let labels: Vec<String> = std::iter::once("In Needle".to_string())
+                            .chain(homes.iter().map(|(_, name)| format!("On {name}")))
+                            .collect();
+                        let labels: Vec<&'static str> = labels.iter().map(|l| intern(l)).collect();
                         let weak = cx.entity().downgrade();
-                        el.child(div().flex().child(segmented(
+                        el.child(div().flex().child(self.choice_capsule(
+                            "editor-place",
+                            &labels,
+                            editor.place.min(homes.len()),
+                            cx,
+                            move |index, _, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    if let Some(editor) = this.editor.as_mut() {
+                                        editor.place = index;
+                                    }
+                                    cx.notify();
+                                });
+                            },
+                        )))
+                    })
+                    .when(new && editor.folder.is_none(), |el| {
+                        let weak = cx.entity().downgrade();
+                        el.child(div().flex().child(self.choice_capsule(
                             "editor-kind",
                             &["Songs I pick", "Smart playlist"],
                             usize::from(editor.smart),
@@ -641,7 +812,7 @@ impl AppView {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Rule"),
                 )
-                .child(Input::new(typed))
+                .child(text_field(typed, 36., window, cx))
                 .child(
                     div()
                         .flex()
@@ -653,8 +824,7 @@ impl AppView {
                         ))
                         .child(div().flex_1())
                         .child(
-                            small_button("editor-builder", "Build it with menus instead")
-                                .ghost()
+                            quiet_pill("editor-builder", "", "Build it with menus instead", cx)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     let row = this.rule_row(
                                         &Rule {
@@ -693,7 +863,7 @@ impl AppView {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child("Songs that match"),
                         )
-                        .child(segmented(
+                        .child(self.choice_capsule(
                             "editor-any",
                             &["all rules", "any rule"],
                             usize::from(editor.any),
@@ -710,22 +880,88 @@ impl AppView {
                 )
                 .children(editor.rows.iter().enumerate().map(|(i, row)| {
                     let field = selected(&row.field, cx);
+                    let op = selected(&row.op, cx);
                     let takes_value =
                         rules::kind(&field).is_some_and(|k| k.value != rules::Value::None);
+                    // The field's and the way's choices, in Needle's own menu.
+                    let fields: Vec<&'static str> = KINDS.iter().map(|k| k.label).collect();
+                    let ways: Vec<&'static str> = rules::kind(&field)
+                        .map(|k| k.ops.iter().map(|(l, _)| *l).collect())
+                        .unwrap_or_default();
+                    let field_at = fields.iter().position(|f| *f == field).unwrap_or(0);
+                    let way_at = ways.iter().position(|w| *w == op).unwrap_or(0);
+                    let (field_state, op_state) = (row.field.clone(), row.op.clone());
                     div()
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(div().w(px(150.)).child(Select::new(&row.field).small()))
-                        .child(div().w(px(180.)).child(Select::new(&row.op).small()))
+                        .child(div().w(px(150.)).child(
+                            menu_field(("editor-field", i), field.clone(), 32., cx).on_click(
+                                cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    let state = field_state.clone();
+                                    let at = window.mouse_position() + point(px(-12.), px(18.));
+                                    this.open_pick(
+                                        at,
+                                        fields.clone(),
+                                        field_at,
+                                        move |this, index, window, cx| {
+                                            state.update(cx, |s, cx| {
+                                                s.set_selected_index(
+                                                    Some(IndexPath::new(index)),
+                                                    window,
+                                                    cx,
+                                                )
+                                            });
+                                            this.field_changed(&state, window, cx);
+                                        },
+                                        cx,
+                                    );
+                                }),
+                            ),
+                        ))
+                        .child(div().w(px(180.)).child(
+                            menu_field(("editor-op", i), op.clone(), 32., cx).on_click(
+                                cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    let state = op_state.clone();
+                                    let at = window.mouse_position() + point(px(-12.), px(18.));
+                                    this.open_pick(
+                                        at,
+                                        ways.clone(),
+                                        way_at,
+                                        move |this, index, window, cx| {
+                                            state.update(cx, |s, cx| {
+                                                s.set_selected_index(
+                                                    Some(IndexPath::new(index)),
+                                                    window,
+                                                    cx,
+                                                )
+                                            });
+                                            this.editor_changed(cx);
+                                        },
+                                        cx,
+                                    );
+                                }),
+                            ),
+                        ))
+                        .child(div().w(px(value_w)).when(takes_value, |el| {
+                            el.child(text_field(&row.value, 32., window, cx))
+                        }))
                         .child(
                             div()
-                                .w(px(value_w))
-                                .when(takes_value, |el| el.child(Input::new(&row.value).small())),
-                        )
-                        .child(
-                            icon_button(("editor-remove-rule", i), "close", "Remove this rule")
-                                .small()
+                                .id(("editor-remove-rule", i))
+                                .size(px(28.))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(super::glass::hover_fill(&p)))
+                                .child(glyph("close").size(px(13.)).text_color(p.ink_2))
+                                .tooltip(|window, cx| {
+                                    gpui_component::tooltip::Tooltip::new("Remove this rule")
+                                        .build(window, cx)
+                                })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(editor) = this.editor.as_mut()
                                         && editor.rows.len() > 1
@@ -736,28 +972,25 @@ impl AppView {
                                 })),
                         )
                 }))
-                .child(
-                    div().flex().child(
-                        small_button("editor-add-rule", "Add a rule")
-                            .ghost()
-                            .icon(super::widgets::icon("plus"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let row = this.rule_row(
-                                    &Rule {
-                                        field: "Genre".into(),
-                                        op: "is".into(),
-                                        value: String::new(),
-                                    },
-                                    window,
-                                    cx,
-                                );
-                                if let Some(editor) = this.editor.as_mut() {
-                                    editor.rows.push(row);
-                                }
-                                this.editor_changed(cx);
-                            })),
-                    ),
-                )
+                .child(div().flex().child(
+                    quiet_pill("editor-add-rule", "plus", "Add a rule", cx).on_click(cx.listener(
+                        |this, _, window, cx| {
+                            let row = this.rule_row(
+                                &Rule {
+                                    field: "Genre".into(),
+                                    op: "is".into(),
+                                    value: String::new(),
+                                },
+                                window,
+                                cx,
+                            );
+                            if let Some(editor) = this.editor.as_mut() {
+                                editor.rows.push(row);
+                            }
+                            this.editor_changed(cx);
+                        },
+                    )),
+                ))
                 .child(
                     div()
                         .pt_2()
@@ -765,10 +998,42 @@ impl AppView {
                         .items_center()
                         .gap_2()
                         .child(meta("Order", cx))
-                        .child(div().w(px(200.)).child(Select::new(&editor.order).small()))
+                        .child(div().w(px(200.)).child({
+                            let orders: Vec<&'static str> =
+                                ORDERS.iter().map(|(label, _)| *label).collect();
+                            let now = selected(&editor.order, cx);
+                            let at_now = orders.iter().position(|o| *o == now).unwrap_or(0);
+                            let state = editor.order.clone();
+                            menu_field("editor-order", now, 32., cx).on_click(cx.listener(
+                                move |this, _: &ClickEvent, window, cx| {
+                                    let state = state.clone();
+                                    let at = window.mouse_position() + point(px(-12.), px(18.));
+                                    this.open_pick(
+                                        at,
+                                        orders.clone(),
+                                        at_now,
+                                        move |this, index, window, cx| {
+                                            state.update(cx, |s, cx| {
+                                                s.set_selected_index(
+                                                    Some(IndexPath::new(index)),
+                                                    window,
+                                                    cx,
+                                                )
+                                            });
+                                            this.editor_changed(cx);
+                                        },
+                                        cx,
+                                    );
+                                },
+                            ))
+                        }))
                         .child(div().w_4())
                         .child(meta("At most", cx))
-                        .child(div().w(px(90.)).child(Input::new(&editor.limit).small()))
+                        .child(
+                            div()
+                                .w(px(112.))
+                                .child(text_field(&editor.limit, 32., window, cx)),
+                        )
                         .child(meta("songs", cx)),
                 )
                 .into_any_element()
@@ -777,78 +1042,77 @@ impl AppView {
         // How many songs match, as the rules change.
         let status = match &editor.count {
             None => faint("Counting…", cx).into_any_element(),
-            Some(Ok(n)) => div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(glyph("check").size(px(15.)).text_color(p.accent))
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .text_color(p.ink_2)
-                        .child(if *n == 1 {
-                            "1 song".to_string()
-                        } else {
-                            format!("{n} songs")
-                        }),
-                )
-                .into_any_element(),
+            Some(Ok(n)) => meta(
+                if *n == 1 {
+                    "1 song".to_string()
+                } else {
+                    format!("{n} songs")
+                },
+                cx,
+            )
+            .into_any_element(),
             Some(Err(problem)) => meta(problem.clone(), cx)
                 .w(px(inner - 200.))
                 .text_color(p.danger)
                 .into_any_element(),
         };
 
-        let card =
-            div()
-                .id("playlist-editor")
-                .occlude()
-                .w(px(card_w))
-                .max_h(px(card_h))
-                .map(|el| super::glass::pane(el, 16., 24., cx.theme().popover, cx))
-                .overflow_hidden()
-                .flex()
-                .flex_col()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    div()
-                        .id("playlist-editor-body")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .p(px(PAD))
-                        .flex()
-                        .flex_col()
-                        .gap(px(26.))
-                        .child(top)
-                        .child(songs),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .px(px(PAD))
-                        .py_4()
-                        .border_t_1()
-                        .border_color(p.line_soft)
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(status)
-                        .child(div().flex_1())
-                        .child(small_button("editor-cancel", "Cancel").ghost().on_click(
-                            cx.listener(|this, _, _, cx| {
+        let card = div()
+            .id("playlist-editor")
+            .occlude()
+            .w(px(card_w))
+            .max_h(px(card_h))
+            .map(|el| super::big_card::big_glass(el, 24., cx))
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .id("playlist-editor-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p(px(PAD))
+                    .flex()
+                    .flex_col()
+                    .gap(px(26.))
+                    .child(top)
+                    .child(songs),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px(px(PAD))
+                    .pt_2()
+                    .pb(px(PAD - 8.))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(status)
+                    .child(div().flex_1())
+                    // On the glass sheet, Cancel is a flat pill (no glass on glass).
+                    .child(
+                        quiet_pill("editor-cancel", "", "Cancel", cx)
+                            .h(px(34.))
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.editor = None;
                                 cx.notify();
-                            }),
-                        ))
-                        .child(
-                            Button::new("editor-save")
-                                .primary()
-                                .label(if new { "Make playlist" } else { "Save" })
-                                .px_5()
-                                .on_click(cx.listener(|this, _, _, cx| this.save_editor(cx))),
-                        ),
-                );
+                            })),
+                    )
+                    .child(
+                        self.pill(
+                            "editor-save",
+                            "",
+                            if new { "Make playlist" } else { "Save" },
+                            true,
+                            true,
+                            cx,
+                        )
+                        .px(px(20.))
+                        .on_click(cx.listener(|this, _, _, cx| this.save_editor(cx))),
+                    ),
+            );
         Some(
             deferred(
                 div()
@@ -1005,7 +1269,16 @@ impl AppView {
             .occlude()
             .w(px(card_w))
             .h(px(card_h))
-            .map(|el| super::glass::pane(el, 16., 24., cx.theme().popover, cx))
+            .map(|el| {
+                super::glass::pane_holding(
+                    el,
+                    16.,
+                    24.,
+                    cx.theme().popover,
+                    super::glass::Holds::Text,
+                    cx,
+                )
+            })
             .overflow_hidden()
             .flex()
             .flex_col()

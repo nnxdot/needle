@@ -1,17 +1,16 @@
 use super::{
     AppView, Page, Sort, motion, pal,
-    widgets::{
-        artwork, count as thousands, cover, faint, glyph, icon, icon_button, meta, page_title,
-        quality,
-    },
+    widgets::{SidewaysOnly as _, count as thousands, cover, faint, glyph, icon, meta},
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    Disableable, Sizable,
+    Sizable,
     button::{Button, ButtonVariants},
 };
 use needle_core::browse::{AlbumSummary, ArtistSummary};
 
+/// The room a shelf under a short list needs (its name, a row of tiles and their names).
+const LIST_SHELF: f32 = 290.;
 /// How far a list scrolls for the header above it to fold all the way.
 const FOLD_SCROLL: f32 = 200.;
 /// The most height the header gives up when it folds (the cover, and the room around it).
@@ -155,7 +154,26 @@ impl AppView {
             Page::MoodMap => self.mood_view(width, cx),
             Page::Radio => self.radio_view(width, cx),
             Page::Search => self.search_view(width, cx),
-            _ if self.total == 0 && self.scan.is_none() && !self.loading => {
+            // A source's pages show also with no music of one's own.
+            // A source's artist: Needle's own artist page, filled from the source.
+            Page::Catalogue {
+                kind: super::catalogue_ui::CatKind::Artist,
+                ..
+            } => match self.artist_page_source() {
+                Some(_) => {
+                    let name = self.artist_view.name.clone();
+                    self.artist_page(&name, width, window, cx)
+                }
+                None => self.catalogue_artist_page(width, cx),
+            },
+            Page::Catalogue { .. } => self.collection(width, window, cx).into_any_element(),
+            // Home stays Home while a catalogue source is on (its shelves, its lines), even
+            // with no songs of one's own.
+            _ if self.total == 0
+                && self.scan.is_none()
+                && !self.loading
+                && !(self.page == Page::Home && self.web_sign_ins.catalogue_on) =>
+            {
                 self.onboarding(cx).into_any_element()
             }
             Page::Home => self.home_view(width, cx).into_any_element(),
@@ -230,10 +248,29 @@ impl AppView {
         let count = self.matched_total;
         let duration: f64 = self.tracks.iter().map(|t| t.duration).sum();
         let search = self.search_text(cx);
+        // A source's album or playlist: its own cover, artist (or owner), year, and source.
+        let source_page = self.catalogue_header();
+        // A source's playlist shows as the library's playlists do: its cover, the "Playlist"
+        // crumb, its songs' count, and its owner in the place of a description.
+        let source_list =
+            source_page
+                .as_ref()
+                .filter(|s| s.playlist)
+                .map(|s| needle_core::model::Playlist {
+                    name: s.cover.album.clone(),
+                    cover: s.cover.artwork.clone(),
+                    description: if s.cover.artist.is_empty() {
+                        String::new()
+                    } else {
+                        format!("By {}", s.cover.artist)
+                    },
+                    ..Default::default()
+                });
+        let from_source = source_page.is_some();
         let playlist = if let Page::Playlist(id) = &self.page {
             self.playlists.iter().find(|p| &p.id == id).cloned()
         } else {
-            None
+            source_list
         };
         let title = match (&self.page, &playlist) {
             (_, Some(list)) => list.name.clone(),
@@ -250,19 +287,77 @@ impl AppView {
         } else {
             count
         };
+        // A source page whose source gave no songs (or failed): no "0 tracks".
+        let source_empty = self.source_page_state().is_some();
         let mut summary = if self.loading && self.tracks.is_empty() {
             "Loading…".to_string()
+        } else if source_empty {
+            String::new()
         } else if shown == 1 {
             format!("1 {}", noun.trim_end_matches('s'))
         } else {
             format!("{} {noun}", thousands(shown))
         };
-        if noun == "tracks" && count > 0 && count <= self.tracks.len() {
+        // An account playlist whose songs wait: their count (greyed) and "Loading songs…".
+        if let Some(line) = playlist
+            .as_ref()
+            .and_then(|l| self.waiting_playlist_line(l))
+        {
+            summary = line;
+        }
+        // A source playlist with music videos: both counted ("3 songs · 9 videos"), and what
+        // the service says cannot play here.
+        if source_page.as_ref().is_some_and(|s| s.playlist) && !source_empty && !self.loading {
+            let videos = self
+                .tracks
+                .iter()
+                .filter(|t| needle_core::video::is_video(t))
+                .count();
+            let songs = self.tracks.len() - videos;
+            let plural = |n: usize, one: &str, many: &str| {
+                format!("{} {}", thousands(n), if n == 1 { one } else { many })
+            };
+            if videos > 0 {
+                summary = if songs > 0 {
+                    format!(
+                        "{} · {}",
+                        plural(songs, "song", "songs"),
+                        plural(videos, "video", "videos")
+                    )
+                } else {
+                    plural(videos, "video", "videos")
+                };
+            }
+            let unavailable = self.open_playlist_unavailable();
+            if unavailable > 0 {
+                summary.push_str(&format!(
+                    " · {} not available",
+                    plural(unavailable as usize, "item is", "items are")
+                ));
+            }
+        }
+        // No "0 min" when the source gave no lengths.
+        if noun == "tracks" && count > 0 && count <= self.tracks.len() && duration >= 0.5 {
             summary.push_str(&format!(" · {}", human_duration(duration)));
         }
         if matches!(self.page, Page::Artist(_)) {
             let tracks: usize = self.groups.iter().map(|g| g.tracks).sum();
             summary.push_str(&format!(" · {} tracks", thousands(tracks)));
+        }
+        // Songs, Favorites, Recently added: a small square of four of the page's covers at
+        // the title's left, and the number of artists on the count line.
+        let mosaic = matches!(self.page, Page::Songs | Page::Favorites | Page::Recent)
+            && !self.tracks.is_empty();
+        if mosaic && count > 0 && count <= self.tracks.len() {
+            let artists: std::collections::HashSet<String> = self
+                .tracks
+                .iter()
+                .map(|t| t.display_artist().trim().to_lowercase())
+                .collect();
+            summary.push_str(&match artists.len() {
+                1 => " · 1 artist".to_string(),
+                n => format!(" · {} artists", thousands(n)),
+            });
         }
         let rule = playlist
             .as_ref()
@@ -280,7 +375,10 @@ impl AppView {
         let album_art = if let Page::Album { .. } = &self.page {
             self.tracks.first().cloned()
         } else {
-            None
+            source_page
+                .as_ref()
+                .filter(|s| !s.playlist)
+                .map(|s| s.cover.clone())
         };
         let artist = if let Page::Artist(name) = &self.page {
             Some(name.clone())
@@ -311,135 +409,213 @@ impl AppView {
         self.header_fold.set(fold);
         let full = if narrow { 132. } else { 196. };
         let cover_size = full + (72. - full) * fold;
-        // Play and the rest: under the title beside a cover, else beside the title.
-        let buttons = (!matches!(self.page, Page::Albums | Page::Artists)).then(|| {
-            div()
-                .flex()
-                .flex_shrink_0()
-                .gap_2()
-                .child(
-                    Button::new("play-view")
-                        .primary()
-                        .icon(icon("play"))
-                        .label("Play")
-                        .disabled(!can_play)
-                        .on_click(cx.listener(|this, _, _, cx| this.play_view(0, false, cx))),
-                )
-                .child(
-                    Button::new("shuffle-view")
-                        .icon(icon("shuffle"))
-                        .when(!tight, |b| b.label("Shuffle"))
-                        .disabled(!can_play)
-                        .on_click(cx.listener(|this, _, _, cx| this.play_view(0, true, cx))),
-                )
-                .when(
-                    matches!(self.page, Page::Album { .. })
-                        && !self.tracks.is_empty()
-                        && self.tracks.iter().all(|t| t.is_streamed()),
-                    |el| {
-                        let kept = self.tracks.iter().all(needle_core::sources::is_kept);
-                        let ids: Vec<String> = self.tracks.iter().map(|t| t.id.clone()).collect();
-                        el.child(
-                            icon_button(
-                                "album-keep",
-                                if kept { "pin-fill" } else { "pin" },
-                                if kept {
-                                    "Stop keeping this album on this computer"
-                                } else {
-                                    "Keep this album on this computer, to play without the network"
-                                },
+        // Play and the rest, as Needle's pills: Play in the accent, the rest glass; under
+        // the title beside a cover, else under the title and its count.
+        let mut acts: Vec<AnyElement> = vec![];
+        if !matches!(self.page, Page::Albums | Page::Artists) {
+            // A source page whose source gave no songs: no Play or Shuffle (greyed only
+            // while it loads).
+            if !source_empty {
+                acts.push(
+                    self.pill("play-view", "play", "Play", true, can_play, cx)
+                        .when(can_play, |el| {
+                            el.on_click(cx.listener(|this, _, _, cx| this.play_view(0, false, cx)))
+                        })
+                        .into_any_element(),
+                );
+                let shuffle = if tight {
+                    self.round_pill("shuffle-view", "shuffle", "Shuffle", false, cx)
+                        .when(!can_play, |el| el.opacity(0.45))
+                } else {
+                    self.pill("shuffle-view", "shuffle", "Shuffle", false, can_play, cx)
+                };
+                acts.push(
+                    shuffle
+                        .when(can_play, |el| {
+                            el.on_click(cx.listener(|this, _, _, cx| this.play_view(0, true, cx)))
+                        })
+                        .into_any_element(),
+                );
+            }
+            if matches!(self.page, Page::Album { .. })
+                && !self.tracks.is_empty()
+                && self
+                    .tracks
+                    .iter()
+                    .all(|t| t.is_streamed() && !needle_core::sources::is_stream_only(t))
+            {
+                let kept = self.tracks.iter().all(needle_core::sources::is_kept);
+                let ids: Vec<String> = self.tracks.iter().map(|t| t.id.clone()).collect();
+                acts.push(
+                    self.round_pill(
+                        "album-keep",
+                        if kept { "pin-fill" } else { "pin" },
+                        if kept {
+                            "Stop keeping this album on this computer"
+                        } else {
+                            "Keep this album on this computer, to play without the network"
+                        },
+                        kept,
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.keep_streamed(&ids, !kept);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                );
+            }
+            // A folder: its menu (into a playlist, a new playlist from it), and its small sign
+            // while it goes into one.
+            if let Page::Folder(path) = &self.page {
+                let page = self.page.clone();
+                acts.extend(self.folder_busy_sign(path, cx));
+                acts.push(
+                    self.round_pill("folder-more", "more", "More", false, cx)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            let position = window.mouse_position() + point(px(0.), px(22.));
+                            this.open_group_menu(page.clone(), position, cx)
+                        }))
+                        .into_any_element(),
+                );
+            }
+            if let Page::Artist(name) = &self.page {
+                let (artist, blend) = (name.clone(), name.clone());
+                acts.push(
+                    self.round_pill("artist-radio", "radio", "Radio", false, cx)
+                        .on_click(
+                            cx.listener(move |this, _, _, _| {
+                                this.start_artist_radio(artist.clone())
+                            }),
+                        )
+                        .into_any_element(),
+                );
+                acts.push(
+                    self.round_pill(
+                        "artist-blend",
+                        "blend",
+                        "Blend with another artist",
+                        false,
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        // Below the button, clear of its tooltip.
+                        let position = window.mouse_position() + point(px(0.), px(22.));
+                        this.open_blend_menu(blend.clone(), position, cx)
+                    }))
+                    .into_any_element(),
+                );
+            }
+            if let Some(list) = playlist
+                .clone()
+                .filter(|l| !from_source && super::playlist_saves::takes_songs(l))
+            {
+                acts.push(
+                    self.round_pill("add-songs", "plus", "Add songs", false, cx)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_add_songs(&list, window, cx)
+                        }))
+                        .into_any_element(),
+                );
+            }
+            // Read-only on its server: no Edit (its name and songs are the server's).
+            if let Some(list) = playlist.clone().filter(|l| {
+                !from_source
+                    && !super::playlist_saves::read_only(l)
+                    && !super::playlist_saves::locked(l)
+            }) {
+                acts.push(
+                    self.round_pill("edit-playlist", "edit", "Edit", false, cx)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_playlist_editor(Some(list.clone()), vec![], None, window, cx)
+                        }))
+                        .into_any_element(),
+                );
+            }
+            if let Some(rest) = Some(self.album_rest()).filter(|r| !r.is_empty()) {
+                let tip = "Add the songs of this album that are not in your library yet";
+                let button = if tight {
+                    self.round_pill("album-rest", "plus", tip, false, cx)
+                } else {
+                    self.pill(
+                        "album-rest",
+                        "plus",
+                        "Add the rest to library",
+                        false,
+                        true,
+                        cx,
+                    )
+                    .tooltip(move |window, cx| {
+                        gpui_component::tooltip::Tooltip::new(tip).build(window, cx)
+                    })
+                };
+                acts.push(
+                    button
+                        .on_click(
+                            cx.listener(move |this, _, _, _| this.add_catalogue(rest.clone())),
+                        )
+                        .into_any_element(),
+                );
+            }
+            // "Open in <source>": the album or playlist on its service's own page.
+            if let Some((label, url)) = source_page.as_ref().and_then(|s| s.page.clone()) {
+                let button = if tight {
+                    self.round_pill("source-open", "external", label, false, cx)
+                } else {
+                    self.pill("source-open", "external", label, false, true, cx)
+                };
+                acts.push(
+                    button
+                        .on_click(move |_, _, cx| cx.open_url(&url))
+                        .into_any_element(),
+                );
+            }
+            if let Some(songs) = source_page
+                .as_ref()
+                .filter(|s| s.loading || !s.songs.is_empty())
+                .map(|s| s.songs.clone())
+            {
+                let ready = !songs.is_empty();
+                let tip = "Add these songs to your library. They still play from where they are.";
+                let button = if tight {
+                    self.round_pill("source-add", "plus", tip, false, cx)
+                        .when(!ready, |el| el.opacity(0.45))
+                } else {
+                    self.pill("source-add", "plus", "Add to library", false, ready, cx)
+                        .tooltip(move |window, cx| {
+                            gpui_component::tooltip::Tooltip::new(tip).build(window, cx)
+                        })
+                };
+                acts.push(
+                    button
+                        .when(ready, |el| {
+                            el.on_click(
+                                cx.listener(move |this, _, _, _| this.add_catalogue(songs.clone())),
                             )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.keep_streamed(&ids, !kept);
-                                    cx.notify();
-                                },
-                            )),
-                        )
-                    },
-                )
-                .when_some(
-                    match &self.page {
-                        Page::Artist(name) => Some(name.clone()),
-                        _ => None,
-                    },
-                    |el, artist| {
-                        let blend = artist.clone();
-                        el.child(
-                            Button::new("artist-radio")
-                                .icon(icon("radio"))
-                                .when(!tight, |b| b.label("Radio"))
-                                .on_click(cx.listener(move |this, _, _, _| {
-                                    this.start_artist_radio(artist.clone())
-                                })),
-                        )
-                        .child(
-                            icon_button("artist-blend", "blend", "Blend with another artist")
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    // Below the button, clear of its tooltip.
-                                    let position = window.mouse_position() + point(px(0.), px(22.));
-                                    this.open_blend_menu(blend.clone(), position, cx)
-                                })),
-                        )
-                    },
-                )
-                .when_some(
-                    playlist.clone().filter(super::playlist_saves::takes_songs),
-                    |el, list| {
-                        el.child(
-                            Button::new("add-songs")
-                                .icon(icon("plus"))
-                                .when(!tight, |b| b.label("Add songs"))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.open_add_songs(&list, window, cx)
-                                })),
-                        )
-                    },
-                )
-                // Read-only on its server: no Edit (its name and songs are the server's).
-                .when_some(
-                    playlist
-                        .clone()
-                        .filter(|l| !super::playlist_saves::read_only(l)),
-                    |el, list| {
-                        el.child(
-                            Button::new("edit-playlist")
-                                .icon(icon("edit"))
-                                .when(!tight, |b| b.label("Edit"))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.open_playlist_editor(
-                                        Some(list.clone()),
-                                        vec![],
-                                        None,
-                                        window,
-                                        cx,
-                                    )
-                                })),
-                        )
-                    },
-                )
-                .when(playlist.is_none(), |el| {
-                    el.child(
-                        icon_button("save-view", "plus", "Save as a playlist").on_click(
+                        })
+                        .into_any_element(),
+                );
+            }
+            if playlist.is_none() && source_page.is_none() {
+                acts.push(
+                    self.round_pill("save-view", "plus", "Save as a playlist", false, cx)
+                        .on_click(
                             cx.listener(|this, _, window, cx| {
                                 this.save_view_as_playlist(window, cx)
                             }),
-                        ),
-                    )
-                })
-        });
-        let (beside, under) = if big {
-            (None, buttons)
-        } else {
-            (buttons, None)
-        };
-        let beside = beside
-            .or_else(|| (self.page == Page::Artists).then(|| self.artist_sort_controls(tight, cx)));
-        // Albums: a grid, or a record crate to flip through.
-        let beside = beside.or_else(|| {
-            (self.page == Page::Albums).then(|| {
-                let weak = cx.entity().downgrade();
-                div().flex_shrink_0().child(super::widgets::segmented(
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
+        // The grids' own choices.
+        let controls = if self.page == Page::Artists {
+            Some(self.artist_sort_controls(tight, cx).into_any_element())
+        } else if self.page == Page::Albums {
+            // Albums: a grid, or a record crate to flip through.
+            let weak = cx.entity().downgrade();
+            Some(
+                self.choice_capsule(
                     "albums-view",
                     &["Grid", "Crate"],
                     self.albums_crate as usize,
@@ -450,131 +626,290 @@ impl AppView {
                             cx.notify();
                         });
                     },
-                ))
-            })
+                )
+                .into_any_element(),
+            )
+        } else {
+            None
+        };
+        // One row that never cuts: when the page is too narrow for it, it scrolls sideways
+        // (with room around it, so the glass's soft shadows are not cut).
+        let columns = !self.page.is_grid();
+        let actions = (!acts.is_empty() || controls.is_some()).then(|| {
+            div()
+                .id("page-actions")
+                .flex()
+                .overflow_x_scroll()
+                .sideways_only()
+                .mx(px(-24.))
+                .my(px(-10.))
+                .child(
+                    div()
+                        .flex_none()
+                        .min_w_full()
+                        .px(px(24.))
+                        .py(px(10.))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .children(acts)
+                        .children(controls)
+                        .child(div().flex_1().min_w(px(8.)))
+                        .when(columns, |el| el.child(self.columns_button(cx))),
+                )
         });
+        let (beside_cover, under_title) = if big || mosaic {
+            (actions, None)
+        } else {
+            (None, actions)
+        };
+        // A soft wash of the cover's own colour behind an album's, a playlist's or an
+        // artist's header (the cover's colour once Needle knows it; none before).
+        let wash_art = album_art
+            .as_ref()
+            .and_then(|t| t.artwork.clone())
+            .or_else(|| playlist.as_ref().and_then(|l| l.cover.clone()))
+            .or_else(|| {
+                playlist
+                    .as_ref()
+                    .and_then(|_| self.tracks.iter().find_map(|t| t.artwork.clone()))
+            })
+            .or_else(|| artist.as_ref().and_then(|_| self.page_art()));
+        let wash = wash_art
+            .and_then(|path| self.cached_look(&path))
+            .map(|look| look.vivid.opacity(if p.dark { 0.3 } else { 0.22 }));
+        let shadow = vec![BoxShadow {
+            color: gpui::black().opacity(if p.dark { 0.45 } else { 0.22 }),
+            offset: point(px(0.), px(12.)),
+            blur_radius: px(28.),
+            spread_radius: px(-8.),
+        }];
+        let radius = (cover_size * 0.08).clamp(8., 16.);
+        let badge = album_art
+            .as_ref()
+            .and_then(|t| super::lists::quality_badge("page-badge", t, false, cx));
         div()
             .flex_shrink_0()
             .px_6()
             .pt_6()
             .pb_4()
             .flex()
-            .items_end()
-            .gap_5()
-            .when(
-                album_art.is_some() || artist.is_some() || playlist.is_some(),
-                |el| el.pt(px(34. - 22. * fold)).pb(px(24. - 10. * fold)),
-            )
-            .when_some(playlist.clone(), |el, list| {
-                el.child(div().rounded(px(8.)).shadow_lg().child(self.playlist_cover(
-                    list.cover.as_deref(),
-                    &self.tracks,
-                    cover_size,
-                    cx,
-                )))
+            .flex_col()
+            .when(big, |el| {
+                el.pt(px(30. - 18. * fold)).pb(px(22. - 10. * fold))
             })
-            .when_some(album_art.clone(), |el, track| {
-                // The album's moving cover when it has one (Settings › Appearance › Moving
-                // covers), else its still one.
-                let moving = self
-                    .album_moving
-                    .as_ref()
-                    .filter(|(id, _)| *id == track.id)
-                    .and_then(|(_, path)| path.as_deref())
-                    .and_then(|path| super::widgets::moving_cover("album-cover", path, cover_size));
-                el.child(
-                    div()
-                        .rounded(px(8.))
-                        .shadow_lg()
-                        .child(moving.unwrap_or_else(|| artwork(Some(&track), cover_size, cx))),
-                )
-            })
-            .when_some(artist.clone(), |el, name| {
-                el.child(div().rounded_full().shadow_lg().child(self.artist_photo(
-                    &name,
-                    cover_size * 0.9,
-                    cx,
-                )))
+            .when_some(wash, |el, color| {
+                el.bg(linear_gradient(
+                    180.,
+                    linear_color_stop(color, 0.),
+                    linear_color_stop(color.opacity(0.), 1.),
+                ))
             })
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
                     .flex()
-                    .flex_col()
-                    .gap_1()
-                    // Folded, only the name, its artist, and the buttons stay.
-                    .when(fold < 0.5, |el| el.children(self.breadcrumbs(cx)))
-                    .child(
-                        if album_art.is_some() || artist.is_some() || playlist.is_some() {
-                            super::widgets::display(title, {
-                                let full = if narrow { 34. } else { 46. };
-                                full + (26. - full) * fold
-                            })
-                            .truncate()
-                        } else {
-                            page_title(title)
-                        },
-                    )
-                    .when_some(album_art.clone(), |el, track| {
-                        let artist_name = if track.album_artist.is_empty() {
-                            track.artist.clone()
-                        } else {
-                            track.album_artist.clone()
-                        };
-                        let page = Page::Artist(artist_name.clone());
+                    .when(mosaic, |el| el.items_center().gap_4())
+                    .when(!mosaic, |el| el.items_end().gap_5())
+                    .when(mosaic, |el| {
                         el.child(
                             div()
-                                .id("album-artist")
-                                .text_size(px(14.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .cursor_pointer()
-                                .hover(|s| s.underline())
-                                .child(if artist_name.is_empty() {
-                                    "Unknown artist".into()
-                                } else {
-                                    artist_name
-                                })
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.navigate(page.clone(), window, cx)
+                                .flex_shrink_0()
+                                .rounded(px(14.))
+                                .shadow(vec![BoxShadow {
+                                    color: gpui::black().opacity(if p.dark { 0.42 } else { 0.18 }),
+                                    offset: point(px(0.), px(10.)),
+                                    blur_radius: px(24.),
+                                    spread_radius: px(-8.),
+                                }])
+                                .child(self.playlist_cover_rounded(
+                                    None,
+                                    &self.tracks,
+                                    96.,
+                                    14.,
+                                    cx,
+                                )),
+                        )
+                    })
+                    .when_some(playlist.clone(), |el, list| {
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .rounded(px(radius))
+                                .shadow(shadow.clone())
+                                .child(self.playlist_cover_rounded(
+                                    list.cover.as_deref(),
+                                    &self.tracks,
+                                    cover_size,
+                                    radius,
+                                    cx,
+                                )),
+                        )
+                    })
+                    .when_some(album_art.clone(), |el, track| {
+                        // The album's moving cover when it has one (Settings › Appearance ›
+                        // Moving covers), else its still one.
+                        let moving = self
+                            .album_moving
+                            .as_ref()
+                            .filter(|(id, _)| *id == track.id)
+                            .and_then(|(_, path)| path.as_deref())
+                            .and_then(|path| {
+                                super::widgets::moving_cover("album-cover", path, cover_size)
+                            });
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .rounded(px(if moving.is_some() { 8. } else { radius }))
+                                .shadow(shadow.clone())
+                                .child(moving.unwrap_or_else(|| {
+                                    super::widgets::artwork_rounded(
+                                        Some(&track),
+                                        cover_size,
+                                        radius,
+                                        cx,
+                                    )
                                 })),
                         )
                     })
-                    .when(fold < 0.5, |el| {
+                    .when_some(artist.clone(), |el, name| {
                         el.child(
-                            meta(
-                                match &album_art {
+                            div()
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .shadow(shadow.clone())
+                                .child(self.artist_photo(&name, cover_size * 0.9, cx)),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            // Folded, only the name, its artist, and the buttons stay.
+                            .when(fold < 0.5, |el| el.children(self.breadcrumbs(cx)))
+                            // A long name ends in "…": the pointer on it then shows it whole.
+                            .child({
+                                let size = if big {
+                                    let full = if narrow { 34. } else { 44. };
+                                    full + (26. - full) * fold
+                                } else if narrow {
+                                    28.
+                                } else {
+                                    32.
+                                };
+                                let text = SharedString::from(title);
+                                super::widgets::whole_on_hover(
+                                    "page-title",
+                                    super::widgets::display(text.clone(), size)
+                                        .font_weight(FontWeight::EXTRA_BOLD)
+                                        .truncate(),
+                                    text,
+                                    size,
+                                    1,
+                                    self.title_cut.clone(),
+                                )
+                            })
+                            .when_some(album_art.clone(), |el, track| {
+                                let artist_name = if track.album_artist.is_empty() {
+                                    track.artist.clone()
+                                } else {
+                                    track.album_artist.clone()
+                                };
+                                let page = source_page
+                                    .as_ref()
+                                    .map(|s| s.artist_page.clone())
+                                    .unwrap_or_else(|| Some(Page::Artist(artist_name.clone())));
+                                // A credit of several artists: each name its own link.
+                                let mut credit = track.clone();
+                                if !track.album_artist.is_empty() {
+                                    credit.artist = track.album_artist.clone();
+                                    credit.artists.clear();
+                                }
+                                if needle_core::artists::names_of(&credit).len() > 1 {
+                                    return el.child(
+                                        self.artist_links(
+                                            "album-artist-names",
+                                            &credit,
+                                            artist_name,
+                                            p.accent,
+                                            cx,
+                                        )
+                                        .text_size(px(14.))
+                                        .font_weight(FontWeight::SEMIBOLD),
+                                    );
+                                }
+                                el.child(
+                                    div()
+                                        .id("album-artist")
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(14.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(if page.is_some() { p.accent } else { p.ink })
+                                        .when(page.is_some(), |el| {
+                                            el.cursor_pointer().hover(|s| s.underline())
+                                        })
+                                        .child(if artist_name.is_empty() {
+                                            "Unknown artist".into()
+                                        } else {
+                                            artist_name
+                                        })
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            if let Some(page) = &page {
+                                                this.navigate(page.clone(), window, cx)
+                                            }
+                                        })),
+                                )
+                            })
+                            .when_some(
+                                source_page.as_ref().map(|s| s.source.clone()),
+                                |el, source| el.child(self.source_line(&source, cx).mt_1()),
+                            )
+                            // The count (on one line, cut short before it ever wraps) and,
+                            // for an album, its quality badge.
+                            .when(fold < 0.5, |el| {
+                                let line = match &album_art {
                                     Some(track) => [
                                         (track.year > 0).then(|| track.year.to_string()),
-                                        Some(summary.clone()),
-                                        Some(quality(track)),
+                                        Some(summary.clone()).filter(|s| !s.is_empty()),
                                     ]
                                     .into_iter()
                                     .flatten()
                                     .collect::<Vec<_>>()
                                     .join(" · "),
                                     None => summary,
+                                };
+                                el.child(
+                                    div()
+                                        .mt_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            meta(line, cx).text_size(px(12.5)).min_w_0().truncate(),
+                                        )
+                                        .children(badge),
+                                )
+                            })
+                            .when_some(
+                                playlist
+                                    .as_ref()
+                                    .map(|l| l.description.clone())
+                                    .filter(|d| !d.is_empty()),
+                                |el, description| {
+                                    el.child(meta(description, cx).text_color(p.ink_2).truncate())
                                 },
-                                cx,
                             )
-                            .mt_1(),
-                        )
-                    })
-                    .when_some(
-                        playlist
-                            .as_ref()
-                            .map(|l| l.description.clone())
-                            .filter(|d| !d.is_empty()),
-                        |el, description| {
-                            el.child(meta(description, cx).text_color(p.ink_2).truncate())
-                        },
-                    )
-                    .when_some(rule, |el, rule| {
-                        el.child(meta(rule, cx).text_color(p.accent).truncate())
-                    })
-                    .when_some(under, |el, buttons| el.child(buttons.mt_4())),
+                            .when_some(rule, |el, rule| {
+                                el.child(meta(rule, cx).text_color(p.accent).truncate())
+                            })
+                            .when_some(beside_cover, |el, actions| el.child(actions.mt_4())),
+                    ),
             )
-            .children(beside)
+            .when_some(under_title, |el, actions| el.child(actions.mt_4()))
     }
 
     fn playlist_tools(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -587,6 +922,13 @@ impl AppView {
         // server lets this person only read it (then it cannot be deleted either).
         let on_server = playlist.server.is_some();
         let read_only = super::playlist_saves::read_only(&playlist);
+        // On a service that lets only songs be added (Apple Music): no Delete, and its line.
+        let locked = super::playlist_saves::locked(&playlist);
+        let source = super::marks::playlist_source(&playlist);
+        let source_name = source.as_ref().map(|s| s.name.clone()).unwrap_or_default();
+        let mark = source
+            .as_ref()
+            .and_then(|s| super::marks::mark(Some(s), 12., cx));
         Some(
             div()
                 .px_6()
@@ -606,16 +948,13 @@ impl AppView {
                             .gap_1()
                             .text_size(px(12.))
                             .text_color(p.ink_2)
-                            .child(
-                                glyph("server")
-                                    .flex_shrink_0()
-                                    .size(px(12.))
-                                    .text_color(p.ink_3),
-                            )
-                            .child(div().min_w_0().truncate().child(if read_only {
-                                "Read-only on the server"
+                            .children(mark)
+                            .child(div().min_w_0().truncate().child(if locked {
+                                format!("On {source_name}: songs you add go there too. Change the rest in {source_name}.")
+                            } else if read_only {
+                                "Read-only on the server".to_string()
                             } else {
-                                "On your music server: changes here are saved there too"
+                                "On your music server: changes here are saved there too".to_string()
                             })),
                     )
                 })
@@ -644,7 +983,7 @@ impl AppView {
                         })),
                 )
                 .child(div().flex_1())
-                .when(!read_only, |el| {
+                .when(!read_only && !locked, |el| {
                     el.child(
                         Button::new("delete-playlist")
                             .flex_shrink_0()
@@ -742,6 +1081,15 @@ impl AppView {
             // The playlist left the library: the page is about to go (`leave_gone_playlist`).
             // It is not empty, so it does not say so.
             div().into_any_element()
+        } else if let Some(state) = self.source_page_state() {
+            self.source_page_line(state, cx)
+        } else if self.album_held() {
+            // A library album waiting for its other songs: drawn once, whole.
+            if self.loading_since_hold() >= super::SKELETON_AFTER {
+                self.skeleton(cx).into_any_element()
+            } else {
+                div().into_any_element()
+            }
         } else if self.tracks.is_empty() {
             let search = self.search_text(cx);
             let (title, detail, steps): (String, String, &[Step]) = match &self.page {
@@ -784,7 +1132,40 @@ impl AppView {
             };
             self.problem(title, detail, steps, cx).into_any_element()
         } else {
-            self.table(width, window, cx).into_any_element()
+            let table = self.table(width, window, cx).into_any_element();
+            // A source's answer (or an album's other songs) just came: the rows fade in once,
+            // together (a plain short fade with Reduce motion).
+            match self.cat.arrived.as_ref().filter(|(p, at)| {
+                *p == self.page && at.elapsed() < std::time::Duration::from_millis(600)
+            }) {
+                Some(_) => motion::fade(
+                    div().flex_1().min_h_0().flex().flex_col().child(table),
+                    ("rows-arrive", self.generation as usize),
+                    180,
+                    cx,
+                    |el, t, _| el.opacity(t),
+                ),
+                None => table,
+            }
+        };
+        // A library album that still waits for its other songs after 1.5 s: its rows show, with
+        // a quiet line until the rest comes (or does not).
+        let body = if self.album_waiting_line() {
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .px_6()
+                        .pb_2()
+                        .child(super::widgets::faint("Getting the rest of this album…", cx)),
+                )
+                .child(body)
+                .into_any_element()
+        } else {
+            body
         };
         div()
             .flex_1()
@@ -893,7 +1274,7 @@ impl AppView {
             )
     }
 
-    fn skeleton(&self, cx: &App) -> AnyElement {
+    pub(super) fn skeleton(&self, cx: &App) -> AnyElement {
         let p = pal(cx);
         let rows = div()
             .flex_1()
@@ -955,11 +1336,11 @@ impl AppView {
             .items_center()
             .gap_1()
             .cursor_pointer()
-            .text_color(if state.is_some() { p.ink } else { p.ink_3 })
-            .hover(|s| s.text_color(p.ink))
+            .text_color(if state.is_some() { p.accent } else { p.ink_3 })
+            .hover(|s| s.text_color(if state.is_some() { p.accent } else { p.ink }))
             .child(label)
             .when_some(state, |el, g| {
-                el.child(glyph(g).size(px(12.)).text_color(p.ink))
+                el.child(glyph(g).size(px(12.)).text_color(p.accent))
             })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.sort = match this.sort {
@@ -972,15 +1353,199 @@ impl AppView {
     }
 
     fn table(&self, width: f32, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use super::lists::{CARD_PAD, ROW_COVER, ROW_PAD, list_card};
         let p = pal(cx);
-        let album_view = matches!(self.page, Page::Album { .. });
+        // A source's album shows as Needle's own album page does.
+        let album_view = matches!(
+            self.page,
+            Page::Album { .. }
+                | Page::Catalogue {
+                    kind: super::catalogue_ui::CatKind::Album,
+                    ..
+                }
+        );
+        // The page's width from the list as last drawn (the card's inner width plus its
+        // padding, outline and insets), so the columns fit what is really there.
+        let m = &self.list_measure;
+        let (drawn_w, drawn_h) = m.list.get();
+        let width = if drawn_w > 0. {
+            drawn_w + CARD_PAD * 2. + 2. + super::lists::CARD_INSET * 2.
+        } else {
+            width
+        };
         let columns = self.visible_columns(width, album_view);
         let spare = super::columns::spare(width, &columns);
+        // Columns that do not fit: the rows keep the width they need (the title at its
+        // least) and scroll sideways in the card, the header with them. The list measures
+        // that width itself (its rows' least width), so nothing is cut at the card's edge.
+        let (scroll_x, laid) = {
+            let state = self.list_scroll.0.borrow();
+            (
+                f32::from(state.base_handle.offset().x),
+                state
+                    .last_item_size
+                    .map_or(0., |s| f32::from(s.contents.width)),
+            )
+        };
+        // Truly wider than the card (not a pixel of rounding): only then the bar.
+        let wide = (drawn_w > 0. && laid > drawn_w + 2.).then_some(laid);
+        if m.wide.get() != wide {
+            m.wide.set(wide);
+            _window.request_animation_frame();
+        }
         // The favorite heart sits just before Time.
         let (time, before_heart): (Vec<_>, Vec<_>) =
             columns.iter().cloned().partition(|c| c.key == "time");
         let show_album = columns.iter().any(|c| c.key == "album");
         let row_columns = (before_heart.clone(), time.clone());
+        // Every row of the list, also those still coming in.
+        let rows = if self.matched_total == usize::MAX {
+            self.tracks.len()
+        } else {
+            self.matched_total.max(self.tracks.len())
+        };
+        // The room under the last row, so it can rise just above the floating player: how
+        // far the player reaches over the list's lower part (the card ends 12 px above the
+        // page's foot, inside its padding and outline), and a small gap. Only when the rows
+        // do not all fit above the player: a list that fits does not scroll.
+        let foot = f32::from(self.foot_room());
+        // The card ends after its last row: its height, and where its foot lies above the
+        // area's (the floating player lies over the area's lower `foot`).
+        let area = m.area.get();
+        let card_full = rows as f32 * self.list_row_height()
+            + 32.
+            + CARD_PAD * 2.
+            + 2.
+            + if wide.is_some() { 10. } else { 0. };
+        let card_high = if area > 0. {
+            card_full.min(area - 12.)
+        } else {
+            card_full
+        };
+        let over = if foot > 0. && area > 0. {
+            (foot + 6. - (area - card_high)).max(0.)
+        } else {
+            0.
+        };
+        // A short list: a shelf in the room under it, when a whole one fits above the player.
+        let shelf = (area > 0. && area - card_full - 12. - foot >= LIST_SHELF)
+            .then(|| self.list_shelf(album_view, cx))
+            .flatten();
+        let rows_high = rows as f32 * self.list_row_height();
+        // GPUI's list takes its bottom padding off what it shows AND adds it to what it
+        // holds, so it counts twice: half of the room goes in.
+        let room_under = if drawn_h > 0. && rows_high > drawn_h - over {
+            over / 2.
+        } else {
+            0.
+        };
+        // The quiet header row inside the card: no lines; a column's grip shows while the
+        // pointer is on the header (to resize it; its name drags it to a new place).
+        let head = div()
+            .id("list-head")
+            .group("list-head")
+            .h(px(32.))
+            .px(px(ROW_PAD))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap_3()
+            .text_size(px(11.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(p.ink_3)
+            .when_some(wide, |el, w| el.w(px(w)).ml(px(scroll_x)))
+            .child(
+                div().w(px(28.)).flex_shrink_0().flex().justify_end().child(
+                    div()
+                        .id("sort-reset")
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(p.ink))
+                        .child("#")
+                        .tooltip(|window, cx| {
+                            gpui_component::tooltip::Tooltip::new("The list's own order")
+                                .build(window, cx)
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.sort = Sort::Default;
+                            this.refresh(cx);
+                        })),
+                ),
+            )
+            .when(!album_view, |el| {
+                el.child(div().w(px(ROW_COVER)).flex_shrink_0())
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(self
+                        .list_measure
+                        .title_min
+                        .get()
+                        .max(super::columns::TITLE_LEAST)))
+                    .flex()
+                    .gap_1()
+                    .child(self.sort_label("sort-title", "Title", "title", cx))
+                    .when(!album_view, |el| {
+                        el.child("·")
+                            .child(self.sort_label("sort-artist", "Artist", "artist", cx))
+                    }),
+            )
+            .children(
+                before_heart
+                    .iter()
+                    .map(|c| self.column_header(c, spare, cx))
+                    .collect::<Vec<_>>(),
+            )
+            .child(div().w(px(28.)).flex_shrink_0())
+            .children(
+                time.iter()
+                    .map(|c| self.column_header(c, spare, cx))
+                    .collect::<Vec<_>>(),
+            )
+            .child(div().w(px(28.)).flex_shrink_0())
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.open_header_menu(event.position, cx)
+                }),
+            )
+            .on_drag_move(cx.listener(
+                |this, event: &DragMoveEvent<super::columns::ResizingColumn>, _, cx| {
+                    let drag = event.drag(cx).clone();
+                    this.resize_column(&drag, f32::from(event.event.position.x));
+                    cx.notify();
+                },
+            ))
+            .on_drop(
+                cx.listener(|this, _: &super::columns::ResizingColumn, _, cx| {
+                    this.finish_column_resize();
+                    cx.notify();
+                }),
+            );
+        let list = with_scrollbar(
+            uniform_list(
+                "track-list",
+                rows,
+                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                    range
+                        .map(|index| {
+                            if index < this.tracks.len() {
+                                this.track_row(index, album_view, show_album, &row_columns, cx)
+                            } else {
+                                this.coming_row(cx)
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                }),
+            )
+            .track_scroll(self.list_scroll.clone())
+            .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+            .flex_1()
+            .pb(px(room_under)),
+            &self.list_scroll,
+        );
+        // Draw again once the list's size on screen is known or changed.
+        let list_size = self.list_measure_probe();
         div()
             .on_drop(
                 cx.listener(|this, _: &super::columns::ResizingColumn, _, cx| {
@@ -993,123 +1558,180 @@ impl AppView {
             .flex()
             .flex_col()
             .children(self.server_songs_block(cx))
+            // The card is the page's surface: from under the header to the foot of the
+            // page's area, whatever the number of rows (the floating player lies over its
+            // lower edge, as over the page).
             .child(
-                div()
-                    .h(px(32.))
-                    .mx_4()
-                    .px_2()
-                    .flex_shrink_0()
+                list_card(cx)
+                    .flex_1()
+                    .min_h_0()
+                    .max_h(px(card_full))
+                    .min_w_0()
+                    .overflow_hidden()
+                    .mx(px(super::lists::CARD_INSET))
+                    .mb(px(12.))
                     .flex()
-                    .items_center()
-                    .gap_3()
-                    .border_b_1()
-                    .border_color(p.line_soft)
-                    .text_size(px(12.))
-                    .text_color(p.ink_3)
-                    .child(
-                        div().w(px(28.)).text_right().child(
-                            div()
-                                .id("sort-reset")
-                                .cursor_pointer()
-                                .hover(|s| s.text_color(p.ink))
-                                .child("#")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.sort = Sort::Default;
-                                    this.refresh(cx);
-                                })),
-                        ),
-                    )
-                    .when(!album_view, |el| el.child(div().w(px(38.))))
+                    .flex_col()
+                    .child(div().w_full().flex_shrink_0().overflow_hidden().child(head))
+                    // Sideways: a bar under the header shows there is more and drags it
+                    // (the card's foot lies under the floating player).
+                    .when(wide.is_some(), |el| {
+                        el.child(
+                            div().relative().h(px(10.)).flex_shrink_0().child(
+                                gpui_component::scroll::Scrollbar::horizontal(&self.list_scroll)
+                                    .scrollbar_show(gpui_component::scroll::ScrollbarShow::Always),
+                            ),
+                        )
+                    })
                     .child(
                         div()
+                            .relative()
                             .flex_1()
-                            .min_w_0()
+                            .min_h_0()
                             .flex()
-                            .gap_1()
-                            .child(self.sort_label("sort-title", "Title", "title", cx))
-                            .when(!album_view, |el| {
-                                el.child("·").child(self.sort_label(
-                                    "sort-artist",
-                                    "Artist",
-                                    "artist",
-                                    cx,
-                                ))
-                            }),
-                    )
-                    .children(
-                        before_heart
-                            .iter()
-                            .map(|c| self.column_header(c, spare, cx))
-                            .collect::<Vec<_>>(),
-                    )
-                    .child(div().w(px(28.)))
-                    .children(
-                        time.iter()
-                            .map(|c| self.column_header(c, spare, cx))
-                            .collect::<Vec<_>>(),
-                    )
-                    .child(div().w(px(28.)))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                            this.open_header_menu(event.position, cx)
-                        }),
-                    )
-                    .on_drag_move(cx.listener(
-                        |this, event: &DragMoveEvent<super::columns::ResizingColumn>, _, cx| {
-                            let drag = event.drag(cx).clone();
-                            this.resize_column(&drag, f32::from(event.event.position.x));
-                            cx.notify();
-                        },
-                    ))
-                    .on_drop(
-                        cx.listener(|this, _: &super::columns::ResizingColumn, _, cx| {
-                            this.finish_column_resize();
-                            cx.notify();
-                        }),
+                            .flex_col()
+                            .child(list)
+                            .child(list_size),
                     ),
             )
-            .child(with_scrollbar(
-                uniform_list(
-                    "track-list",
-                    // Every row of the list, also those still coming in.
-                    if self.matched_total == usize::MAX {
-                        self.tracks.len()
-                    } else {
-                        self.matched_total.max(self.tracks.len())
+            .children(shelf)
+            // The area's height (card and shelf), drawn again when it changed.
+            .relative()
+            .child({
+                let cell = self.list_measure.area.clone();
+                canvas(
+                    move |bounds, window, _| {
+                        let high = f32::from(bounds.size.height);
+                        if (cell.get() - high).abs() > 0.5 {
+                            cell.set(high);
+                            window.request_animation_frame();
+                        }
                     },
-                    cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                        range
-                            .map(|index| {
-                                if index < this.tracks.len() {
-                                    this.track_row(index, album_view, show_album, &row_columns, cx)
-                                } else {
-                                    this.coming_row(cx)
-                                }
-                            })
-                            .collect::<Vec<_>>()
-                    }),
+                    |_, _, _, _| {},
                 )
-                .track_scroll(self.list_scroll.clone())
-                .flex_1()
-                .pb(px(16.) + self.foot_room()),
-                &self.list_scroll,
-            ))
+                .absolute()
+                .size_full()
+            })
+    }
+
+    /// The shelf under a short list: Recently played on Songs, Favorites and Recently added;
+    /// "More by <artist>" (their other albums in the library) on an album page; none
+    /// elsewhere, or when there is nothing to show.
+    fn list_shelf(&self, album_view: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (title, groups) = match &self.page {
+            Page::Songs | Page::Favorites | Page::Recent => (
+                "Recently played".to_string(),
+                album_groups(self.home.as_ref()?.recent.clone()),
+            ),
+            Page::Album { album, .. } if album_view => {
+                let track = self.tracks.first()?;
+                let artist = if track.album_artist.is_empty() {
+                    track.artist.clone()
+                } else {
+                    track.album_artist.clone()
+                };
+                let known = self
+                    .list_measure
+                    .more_by
+                    .borrow()
+                    .as_ref()
+                    .filter(|(a, _)| *a == artist)
+                    .map(|(_, albums)| albums.clone());
+                let albums = match known {
+                    Some(albums) => albums,
+                    None => {
+                        let albums = self.library.artist_albums(&artist).unwrap_or_default();
+                        *self.list_measure.more_by.borrow_mut() =
+                            Some((artist.clone(), albums.clone()));
+                        albums
+                    }
+                };
+                let others: Vec<_> = albums.into_iter().filter(|a| a.album != *album).collect();
+                (format!("More by {artist}"), album_groups(others))
+            }
+            _ => return None,
+        };
+        if groups.is_empty() {
+            return None;
+        }
+        let tiles: Vec<AnyElement> = groups
+            .iter()
+            .enumerate()
+            .map(|(i, group)| {
+                self.shelf_tile(70_000 + i, group, false, cx)
+                    .into_any_element()
+            })
+            .collect();
+        Some(
+            div()
+                .flex_shrink_0()
+                .pt_2()
+                .child(
+                    div()
+                        .px(px(super::lists::CARD_INSET + 8.))
+                        .pb_3()
+                        .child(super::widgets::display(title, 20.)),
+                )
+                .child(self.shelf("list-shelf", super::home::TILE, tiles, cx))
+                .into_any_element(),
+        )
+    }
+
+    /// Records the track list's size on screen, and asks for a new frame when it changed.
+    fn list_measure_probe(&self) -> impl IntoElement {
+        let cell = self.list_measure.list.clone();
+        canvas(
+            move |bounds, window, _| {
+                let now = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+                let was = cell.get();
+                if (now.0 - was.0).abs() > 0.5 || (now.1 - was.1).abs() > 0.5 {
+                    cell.set(now);
+                    window.request_animation_frame();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+    }
+
+    /// The room under the grid's last row for the floating player, only when the rows do not
+    /// all fit above it (the grid's height as last drawn, its rows' height as last measured).
+    fn grid_room_under(&self, rows: usize) -> f32 {
+        let foot = f32::from(self.foot_room());
+        let shown = self.letter_room.get();
+        let row = self
+            .grid_scroll
+            .0
+            .borrow()
+            .last_item_size
+            .map_or(0., |s| f32::from(s.item.height));
+        // Half: GPUI's list counts its bottom padding twice (see the track list).
+        if shown > 0. && row > 0. && rows as f32 * row > shown - foot {
+            foot / 2.
+        } else {
+            0.
+        }
+    }
+
+    /// A row's height in the list: the listener's row height.
+    pub(super) fn list_row_height(&self) -> f32 {
+        self.settings.layout.row_height.clamp(32., 76.)
     }
 
     /// A row of the list whose song is still coming in: a plain bar where its title goes.
     fn coming_row(&self, cx: &App) -> Div {
         let p = pal(cx);
-        let height = self.settings.layout.row_height.clamp(32., 76.);
+        let height = self.list_row_height();
         div()
             .h(px(height))
             .w_full()
-            .px_2()
+            .px(px(super::lists::ROW_PAD))
             .flex()
             .items_center()
             .child(
                 div()
-                    .ml(px(44.))
+                    .ml(px(40. + super::lists::ROW_COVER))
                     .w(px(180.))
                     .h(px(10.))
                     .rounded(px(5.))
@@ -1139,14 +1761,15 @@ impl AppView {
             .current
             .as_ref()
             .is_some_and(|i| i.track.id == track.id);
-        let favorite = track.rating >= 4;
+        let favorite = self.hearted(track, track.rating);
         let id = track.id.clone();
+        let hearted_track = track.clone();
         // A song from a music server, marked with a small server icon (Settings › Appearance).
         let streamed = track.is_streamed() && self.settings.server_mark;
         // The artist line, where a server song's icon goes; an album's own songs may not have it.
         let artist_line =
             !album_view || track.artist != track.album_artist && !track.album_artist.is_empty();
-        let height = self.settings.layout.row_height.clamp(32., 76.);
+        let height = self.list_row_height();
         // Compact rows hold one line: a small cover, then the title and artist side by side.
         let compact = height < 50.;
         // An album in its own order shows track numbers; sorted by anything else, the numbers
@@ -1156,21 +1779,28 @@ impl AppView {
         } else {
             thousands(index + 1)
         };
+        // The row's own fill: selected (a clear accent tint), playing (a faint one); under the
+        // pointer a soft rounded highlight fades in (Needle's hover capsule).
+        let fill = super::lists::row_fill(&p, selected, playing);
         let row = div()
             .id(("row", index))
             .group("row")
             .h(px(height))
             .w_full()
-            .px_2()
-            .rounded(px(6.))
+            .px(px(super::lists::ROW_PAD))
+            .rounded(px(super::lists::ROW_RADIUS))
             .flex()
             .items_center()
             .gap_3()
             .cursor_default()
-            .when(selected, |el| el.bg(p.selection))
-            .when(!selected, |el| el.hover(|s| s.bg(p.raised.opacity(0.55))))
+            // A source's song not out yet: greyed (a press does not start it).
+            .when(super::catalogue_ui::not_out(&track.id), |el| {
+                el.opacity(0.45)
+            })
+            .when_some(fill, |el, fill| el.bg(fill))
+            .map(|el| super::glass::hover_row(el, super::lists::ROW_RADIUS, cx))
             .when(cursor && selected, |el| {
-                el.border_1().border_color(p.accent.opacity(0.28))
+                el.border_1().border_color(p.accent.opacity(0.45))
             })
             .child(
                 div()
@@ -1179,8 +1809,9 @@ impl AppView {
                     .relative()
                     .flex()
                     .justify_end()
-                    .text_size(px(12.))
+                    .text_size(px(12.5))
                     .text_color(p.ink_3)
+                    .map(super::lists::even_digits)
                     .child(if playing {
                         motion::equalizer(p.accent, self.playback.playing, cx).into_any_element()
                     } else {
@@ -1210,12 +1841,31 @@ impl AppView {
                     }),
             )
             .when(!album_view, |el| {
-                el.child(artwork(Some(track), if compact { 24. } else { 38. }, cx))
+                el.child(if needle_core::video::is_video(track) {
+                    // A music video in a playlist: its wide picture.
+                    super::catalogue_ui::video_row_cover(
+                        track,
+                        if compact {
+                            26.
+                        } else {
+                            super::lists::ROW_COVER
+                        },
+                        cx,
+                    )
+                } else if compact {
+                    super::widgets::artwork_rounded(Some(track), 26., 6., cx)
+                } else {
+                    super::widgets::artwork_rounded(Some(track), super::lists::ROW_COVER, 8., cx)
+                })
             })
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(self
+                        .list_measure
+                        .title_min
+                        .get()
+                        .max(super::columns::TITLE_LEAST)))
                     .overflow_hidden()
                     .flex()
                     .flex_col()
@@ -1233,7 +1883,7 @@ impl AppView {
                                 div()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(13.5))
+                                    .text_size(px(14.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(if playing {
                                         p.accent
@@ -1245,12 +1895,7 @@ impl AppView {
                                     .child(track.title.clone()),
                             )
                             .when(streamed && !artist_line, |el| {
-                                el.child(
-                                    glyph("server")
-                                        .flex_shrink_0()
-                                        .size(px(11.))
-                                        .text_color(p.ink_3),
-                                )
+                                el.children(super::marks::track_mark(track, 11., cx))
                             })
                             .when(track.missing, |el| {
                                 el.child(
@@ -1276,12 +1921,7 @@ impl AppView {
                                 .text_size(px(12.))
                                 .text_color(p.ink_2)
                                 .when(streamed, |el| {
-                                    el.child(
-                                        glyph("server")
-                                            .flex_shrink_0()
-                                            .size(px(11.))
-                                            .text_color(p.ink_3),
-                                    )
+                                    el.children(super::marks::track_mark(track, 11., cx))
                                 })
                                 .child(div().min_w_0().truncate().child(
                                     if show_album || album_view {
@@ -1326,7 +1966,7 @@ impl AppView {
                     ))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.set_rating(std::slice::from_ref(&id), if favorite { 0 } else { 5 });
+                        this.press_heart(&hearted_track, hearted_track.rating);
                         cx.notify();
                     })),
             )
@@ -1343,7 +1983,7 @@ impl AppView {
                     .w(px(28.))
                     .h(px(28.))
                     .flex_shrink_0()
-                    .rounded(px(5.))
+                    .rounded_full()
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1351,7 +1991,10 @@ impl AppView {
                     .opacity(0.)
                     .group_hover("row", |s| s.opacity(1.))
                     .text_color(p.ink_2)
-                    .hover(|s| s.bg(p.raised_hover).text_color(p.ink))
+                    .hover(|s| s.bg(super::glass::hover_fill(&p)).text_color(p.ink))
+                    .tooltip(|window, cx| {
+                        gpui_component::tooltip::Tooltip::new("More").build(window, cx)
+                    })
                     .child(glyph("more").size(px(16.)).text_color(p.ink_2))
                     .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                         cx.stop_propagation();
@@ -1396,7 +2039,7 @@ impl AppView {
                     this.open_menu(index, event.position, cx)
                 }),
             );
-        div().w_full().px_4().child(row)
+        div().w_full().child(row)
     }
 
     fn grid(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -1413,6 +2056,26 @@ impl AppView {
             "group-grid",
             rows,
             cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                if artists {
+                    // The photos of the rows drawn (those on screen) first.
+                    let names: Vec<String> = (range.start * columns
+                        ..(range.end * columns).min(this.groups.len()))
+                        .map(|i| this.groups[i].title.clone())
+                        .collect();
+                    this.photos_now(names);
+                    // An artist with no photo shows a soft blur of one of their covers: measure
+                    // the covers of those drawn.
+                    let covers: Vec<String> = (range.start * columns
+                        ..(range.end * columns).min(this.groups.len()))
+                        .filter(|&i| {
+                            !matches!(this.artist_images.get(&this.groups[i].title), Some(Some(_)))
+                        })
+                        .filter_map(|i| this.groups[i].artwork.clone())
+                        .collect();
+                    for cover in covers {
+                        this.look(&cover);
+                    }
+                }
                 range
                     .map(|row| {
                         div().px_6().pb(px(26.)).flex().gap(px(gap)).children(
@@ -1425,7 +2088,7 @@ impl AppView {
         )
         .track_scroll(self.grid_scroll.clone())
         .flex_1()
-        .pb(self.foot_room());
+        .pb(px(self.grid_room_under(rows)));
         div()
             .flex_1()
             .min_h_0()
@@ -1433,6 +2096,7 @@ impl AppView {
             .flex()
             .flex_col()
             .child(with_scrollbar(list, &self.grid_scroll))
+            .children(self.grid_top_fade(cx))
             .children(self.letter_bar(columns, cx))
             // Measure the grid on the sheet, so the A–Z bar's letters fit what is really
             // there; draw again when it changed.
@@ -1461,7 +2125,18 @@ impl AppView {
         round: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let group = &self.groups[index];
+        self.tile_of(&self.groups[index], index, size, round, cx)
+    }
+
+    /// The library's tile for `group` (also a source's album, as "More from" shows them).
+    pub(super) fn tile_of(
+        &self,
+        group: &Group,
+        index: usize,
+        size: f32,
+        round: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let page = group.page.clone();
         div()
             .id(("tile", index))
@@ -1482,10 +2157,10 @@ impl AppView {
                     .group_active("tile", |s| s.opacity(0.85))
                     .when(super::motion::enabled(cx), |el| {
                         let glow = self.cover_glow(group.artwork.as_deref(), cx);
-                        el.group_hover("tile", move |s| s.top(px(-2.)).shadow(glow.clone()))
+                        el.group_hover("tile", move |s| s.top(px(-3.)).shadow(glow.clone()))
                     })
                     .child(if round {
-                        self.artist_photo(&group.title, size, cx)
+                        self.artist_photo_or(&group.title, group.artwork.as_deref(), size, cx)
                     } else {
                         div()
                             .rounded(px(8.))
@@ -1493,7 +2168,13 @@ impl AppView {
                             .child(cover(group.artwork.as_deref(), &group.seed, size, cx))
                             .into_any_element()
                     })
-                    .child(self.cover_play(index, page.clone(), size, cx)),
+                    .child(self.cover_play_at(
+                        index,
+                        page.clone(),
+                        size,
+                        if round { size * 0.1 } else { 10. },
+                        cx,
+                    )),
             )
             .child(
                 div()
@@ -1503,11 +2184,7 @@ impl AppView {
                     .when(round, |el| el.text_center())
                     .child(group.title.clone()),
             )
-            .child(
-                meta(group.subtitle.clone(), cx)
-                    .truncate()
-                    .when(round, |el| el.text_center()),
-            )
+            .child(self.group_line(group, round, cx))
             .on_mouse_down(MouseButton::Right, {
                 let page = page.clone();
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -1521,13 +2198,67 @@ impl AppView {
 }
 
 impl AppView {
+    /// A round artist photo; with none, a soft blur of one of their covers (`cover`) under
+    /// their initials, once Needle has blurred it; else the made-up circle.
+    pub(super) fn artist_photo_or(
+        &self,
+        name: &str,
+        cover: Option<&str>,
+        size: f32,
+        cx: &App,
+    ) -> AnyElement {
+        let blur = (!matches!(self.artist_images.get(name), Some(Some(_))))
+            .then(|| cover.and_then(|c| self.cached_look(c)).and_then(|l| l.blur))
+            .flatten();
+        let Some(blur) = blur else {
+            return self.artist_photo(name, size, cx);
+        };
+        let p = pal(cx);
+        div()
+            .size(px(size))
+            .flex_shrink_0()
+            .rounded_full()
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                img(blur)
+                    .absolute()
+                    .size_full()
+                    .rounded_full()
+                    .object_fit(ObjectFit::Cover),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .size_full()
+                    .rounded_full()
+                    .bg(gpui::black().opacity(if p.dark { 0.3 } else { 0.22 })),
+            )
+            .when(size >= 28., |el| {
+                el.child(
+                    div()
+                        .relative()
+                        .font_family(super::theme::display_font())
+                        .font_weight(FontWeight::BOLD)
+                        .text_size(px(size * 0.24))
+                        .text_color(gpui::white().opacity(0.92))
+                        .child(initials(name)),
+                )
+            })
+            .into_any_element()
+    }
+
     /// A round artist photo, or the artist's initials when no photo is known.
     pub(super) fn artist_photo(&self, name: &str, size: f32, cx: &App) -> AnyElement {
         let p = pal(cx);
         if let Some(Some(path)) = self.artist_images.get(name) {
-            // The picture is cut to its circle, whatever its shape; a small copy of a large
-            // one, and a plain circle for the moment it is being made.
-            let Some(file) = super::thumbs::for_size(path, size) else {
+            // The picture is cut to its circle, whatever its shape: a square copy of its middle
+            // at the circle's real pixel size (a copy fitted by its long side left a wide
+            // photo too short for the circle, then scaled up: soft), and a plain circle for
+            // the moment it is being made.
+            let Some(file) = super::thumbs::for_square(path, size) else {
                 return div()
                     .size(px(size))
                     .flex_shrink_0()
@@ -1575,18 +2306,16 @@ fn with_scrollbar(list: impl IntoElement, handle: &UniformListScrollHandle) -> D
 }
 
 impl AppView {
-    /// Under the pointer, a cover lifts a little, with a soft light in its own colour behind
-    /// it (its colour once Needle knows it; the page's until then). Still with Reduce motion.
-    pub(super) fn cover_glow(&self, artwork: Option<&str>, cx: &App) -> Vec<BoxShadow> {
+    /// Under the pointer, a cover lifts a little with a soft shadow under it: no coloured
+    /// glow (a row or a shelf cut it, point 12), only a shadow that stays inside the room a
+    /// tile has around it. Still with Reduce motion.
+    pub(super) fn cover_glow(&self, _artwork: Option<&str>, cx: &App) -> Vec<BoxShadow> {
         let p = pal(cx);
-        let color = artwork
-            .and_then(|path| self.cached_look(path))
-            .map_or(p.accent, |look| look.vivid);
         vec![BoxShadow {
-            color: color.opacity(if p.dark { 0.45 } else { 0.35 }),
-            offset: point(px(0.), px(10.)),
-            blur_radius: px(34.),
-            spread_radius: px(-4.),
+            color: gpui::black().opacity(if p.dark { 0.42 } else { 0.2 }),
+            offset: point(px(0.), px(8.)),
+            blur_radius: px(16.),
+            spread_radius: px(-6.),
         }]
     }
 }

@@ -407,6 +407,9 @@ pub fn state(player: &Player) -> Value {
         "repeat": match state.repeat { Repeat::Off => "off", Repeat::All => "all", Repeat::One => "one" },
         "current": current,
         "queue": queue,
+        "lyrics_shift": state.lyrics_shift,
+        "lyrics_timed": state.lyrics_timed,
+        "sound_loading": state.sound_loading,
     })
 }
 

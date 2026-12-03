@@ -137,6 +137,10 @@ impl AppView {
         )
         .with_size(px(super::chrome::BAR_ICON))
         .when(changed, |b| b.text_color(p.accent))
+        // Resting for this song (it cannot change speed): greyed; it still opens, to say why.
+        .when(self.resting(super::resting::Tool::Speed), |b| {
+            b.opacity(0.45)
+        })
         .on_click(cx.listener(|this, _, window, cx| {
             let position = window.mouse_position() - point(px(0.), px(16.));
             this.open_tool(Tool::Speed, position, cx);
@@ -387,7 +391,8 @@ impl AppView {
         let p = pal(cx);
         let tempo = self.playback.tempo;
         let song_only = self.playback.tempo_song_only;
-        let available = self.playback.tempo_available;
+        let resting = self.resting(super::resting::Tool::Speed);
+        let available = self.playback.tempo_available && !resting;
         let chips = SPEED_PRESETS
             .iter()
             .enumerate()
@@ -454,7 +459,11 @@ impl AppView {
                         .text_size(px(12.))
                         .text_color(p.ink_3)
                         .mb(px(6.))
-                        .child("Off while exclusive output is on, so the sound stays untouched."),
+                        .child(if resting {
+                            super::resting::rest_line(&self.playing_from())
+                        } else {
+                            "Off while exclusive output is on, so the sound stays untouched.".into()
+                        }),
                 )
             })
             .child(self.pane_row(
@@ -528,17 +537,24 @@ impl AppView {
                     cx,
                 ),
             )
-            .when(available && !tempo.is_neutral(), |el| {
-                el.child(
-                    div().pt(px(4.)).child(
-                        super::widgets::small_button("tempo-reset", "As recorded")
-                            .ghost()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let only = this.playback.tempo_song_only;
-                                this.set_tempo(Tempo::default(), only, cx);
-                            })),
-                    ),
-                )
+            // "As recorded" keeps its room at 1.0× too, only faded out and still, so the pane
+            // never changes height while the speed is dragged across 1.0× (2.1.0 item 7).
+            .child({
+                let shown = available && !tempo.is_neutral();
+                let button = div().pt(px(4.)).child(
+                    super::widgets::small_button("tempo-reset", "As recorded")
+                        .ghost()
+                        .disabled(!shown)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let only = this.playback.tempo_song_only;
+                            this.set_tempo(Tempo::default(), only, cx);
+                        })),
+                );
+                if shown {
+                    motion::fade(button, "tempo-reset-in", 160, cx, |el, f, _| el.opacity(f))
+                } else {
+                    button.opacity(0.).into_any_element()
+                }
             })
     }
 

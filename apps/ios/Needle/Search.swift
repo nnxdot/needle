@@ -38,6 +38,8 @@ struct SearchView: View {
     @Namespace private var chipGlass
     /// The page's width: Top Result and the songs beside it share it.
     @State private var pageWidth: CGFloat = 0
+    /// The catalogue sources' groups (Apple Music while signed in, plugins that are on).
+    @State private var sources = SourceSearch()
 
     enum Kind: String, CaseIterable { case all = "All", songs = "Songs", albums = "Albums", artists = "Artists", lyrics = "Lyrics" }
 
@@ -86,6 +88,8 @@ struct SearchView: View {
         // The keyboard's Search key: the words are kept in Recent (never on each letter).
         .onSubmit(of: .search) { if !words.isEmpty { remember("words", words) } }
         #if DEBUG
+        // Test builds: needle://test?search=<words> fills the field.
+        .onReceive(NotificationCenter.default.publisher(for: .testSearch)) { note in if let words = note.object as? String { query = words; kind = .all } }
         // Test builds: -search <words> searches for them.
         .onAppear {
             if query.isEmpty, let words = UserDefaults.standard.string(forKey: "search") { query = words }
@@ -95,11 +99,16 @@ struct SearchView: View {
             if CommandLine.arguments.contains("-seed-recent") { seedRecent() }
         }
         #endif
+        // The sources as the core has them now, each time Search shows.
+        .task { await store.streaming.readSources() }
         .task(id: store.libraryVersion) {
             genres = await store.load { try $0.genres() } ?? []
             decades = await store.load { try $0.decades() } ?? []
             if examples.isEmpty { examples = await store.load { $0.ruleExamples() } ?? [] }
         }
+        // The catalogue sources, each on its own, after typing pauses; an answer for older
+        // words is never shown.
+        .task(id: "\(words)|\(store.streaming.searching.map(\.id))|\(store.streaming.accountsKey)") { await sources.run(words, streaming: store.streaming) }
         .task(id: "\(recentStamp)|\(words.isEmpty)|\(store.libraryVersion)") {
             let next = await store.load { try $0.recentSearches(limit: 8) } ?? recent
             withFade(.easeOut(duration: 0.18)) { recent = next }
@@ -154,7 +163,7 @@ struct SearchView: View {
 
     private func nothing(_ found: SearchFound) -> Bool {
         switch kind {
-        case .all: found.best == nil && found.songs.isEmpty && found.albums.isEmpty && found.artists.isEmpty && found.lyrics.isEmpty && server.isEmpty
+        case .all: found.best == nil && found.songs.isEmpty && found.albums.isEmpty && found.artists.isEmpty && found.lyrics.isEmpty && server.isEmpty && !sources.arrivals.hasAny
         case .songs: songs.isEmpty && found.songs.isEmpty
         case .albums: found.albums.isEmpty
         case .artists: found.artists.isEmpty
@@ -521,6 +530,8 @@ struct SearchView: View {
             }
             .padding(.horizontal, Tiles.margin(wide)).padding(.top, 8)
         }
+        // Each catalogue source that answers: one group under the library's own results.
+        SourceResults(search: sources, match: match)
     }
 
     private func artistBubbles(_ artists: [Artist]) -> some View {

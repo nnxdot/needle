@@ -540,6 +540,248 @@ pub mod plugin {
         format!("plugin:{plugin}:{key}")
     }
 
+    /// Windows Credential Manager, one entry for each name (`parts` splits a long value).
+    #[cfg(all(windows, not(test)))]
+    struct Credentials;
+
+    #[cfg(all(windows, not(test)))]
+    impl parts::Store for Credentials {
+        fn get(&self, account: &str) -> Result<Option<String>> {
+            let entry = keyring::Entry::new(super::SERVICE_NAME, account)
+                .map_err(|e| anyhow::anyhow!("{}: {e}", super::STORE_NAME))?;
+            match entry.get_password() {
+                Ok(value) => Ok(Some(value).filter(|v| !v.is_empty())),
+                Err(keyring::Error::NoEntry) => Ok(None),
+                Err(e) => {
+                    anyhow::bail!("{} could not read a plugin secret: {e}", super::STORE_NAME)
+                }
+            }
+        }
+
+        fn set(&self, account: &str, value: &str) -> Result<()> {
+            keyring::Entry::new(super::SERVICE_NAME, account)
+                .and_then(|e| e.set_password(value))
+                .map_err(|e| {
+                    anyhow::anyhow!("{} could not save a plugin secret: {e}", super::STORE_NAME)
+                })
+        }
+
+        fn delete(&self, account: &str) -> Result<()> {
+            let entry = keyring::Entry::new(super::SERVICE_NAME, account)
+                .map_err(|e| anyhow::anyhow!("{}: {e}", super::STORE_NAME))?;
+            match entry.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                Err(e) => anyhow::bail!(
+                    "{} could not remove a plugin secret: {e}",
+                    super::STORE_NAME
+                ),
+            }
+        }
+    }
+
+    /// A long secret in several entries, for Windows Credential Manager, which keeps at most
+    /// 2560 bytes (1280 UTF-16 letters, as `keyring` writes them) for one. A value that fits
+    /// is one entry, as before. A longer one, or one that starts with [`parts::MARK`] itself,
+    /// is kept as parts `<name>#1` to `<name>#n` of at most [`parts::PART`] letters, and the
+    /// entry `<name>` holds the head `needle-parts:v1:<n>:<length>` (the value's length in
+    /// bytes): written last, so a write cut short never gives a broken value. A head whose
+    /// parts are missing or of another length gives none (the plugin is then signed out, as
+    /// when its session ends). No value is ever in an error.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(super) mod parts {
+        use anyhow::Result;
+
+        /// The start of a head.
+        pub const MARK: &str = "needle-parts:";
+        /// The most UTF-16 letters one entry keeps.
+        pub const MOST_IN_ONE: usize = 1280;
+        /// The most UTF-16 letters in one part.
+        pub const PART: usize = 1200;
+
+        pub trait Store {
+            fn get(&self, account: &str) -> Result<Option<String>>;
+            fn set(&self, account: &str, value: &str) -> Result<()>;
+            fn delete(&self, account: &str) -> Result<()>;
+        }
+
+        fn part(account: &str, i: usize) -> String {
+            format!("{account}#{i}")
+        }
+
+        /// The value cut into parts of at most [`PART`] UTF-16 letters, at letter boundaries.
+        fn cut(value: &str) -> Vec<&str> {
+            let mut parts = vec![];
+            let (mut start, mut units) = (0, 0);
+            for (at, c) in value.char_indices() {
+                if units + c.len_utf16() > PART {
+                    parts.push(&value[start..at]);
+                    (start, units) = (at, 0);
+                }
+                units += c.len_utf16();
+            }
+            if start < value.len() || parts.is_empty() {
+                parts.push(&value[start..]);
+            }
+            parts
+        }
+
+        /// The parts a head names: (n, length). None for a head that is not one of ours.
+        fn read_head(head: &str) -> Option<(usize, usize)> {
+            let rest = head.strip_prefix(MARK)?.strip_prefix("v1:")?;
+            let (n, length) = rest.split_once(':')?;
+            Some((n.parse().ok().filter(|&n| n > 0)?, length.parse().ok()?))
+        }
+
+        pub fn get(store: &impl Store, account: &str) -> Result<Option<String>> {
+            let Some(head) = store.get(account)? else {
+                return Ok(None);
+            };
+            if !head.starts_with(MARK) {
+                return Ok(Some(head));
+            }
+            let Some((n, length)) = read_head(&head) else {
+                return Ok(None);
+            };
+            let mut value = String::with_capacity(length);
+            for i in 1..=n {
+                match store.get(&part(account, i))? {
+                    Some(piece) => value.push_str(&piece),
+                    None => return Ok(None),
+                }
+            }
+            Ok(Some(value).filter(|v| v.len() == length))
+        }
+
+        pub fn set(store: &impl Store, account: &str, value: &str) -> Result<()> {
+            let fits = value.encode_utf16().count() <= MOST_IN_ONE && !value.starts_with(MARK);
+            let n = if fits {
+                store.set(account, value)?;
+                0
+            } else {
+                let pieces = cut(value);
+                for (i, piece) in pieces.iter().enumerate() {
+                    store.set(&part(account, i + 1), piece)?;
+                }
+                store.set(
+                    account,
+                    &format!("{MARK}v1:{}:{}", pieces.len(), value.len()),
+                )?;
+                pieces.len()
+            };
+            // Parts of an older, longer value (or of a write cut short) go.
+            remove_parts_after(store, account, n)
+        }
+
+        pub fn delete(store: &impl Store, account: &str) -> Result<()> {
+            store.delete(account)?;
+            remove_parts_after(store, account, 0)
+        }
+
+        /// Delete `<name>#k` for k past `n`, until one is not there.
+        fn remove_parts_after(store: &impl Store, account: &str, n: usize) -> Result<()> {
+            let mut i = n + 1;
+            while store.get(&part(account, i))?.is_some() {
+                store.delete(&part(account, i))?;
+                i += 1;
+            }
+            Ok(())
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+            use std::{cell::RefCell, collections::HashMap};
+
+            #[derive(Default)]
+            struct Map(RefCell<HashMap<String, String>>);
+
+            impl Store for Map {
+                fn get(&self, account: &str) -> Result<Option<String>> {
+                    Ok(self.0.borrow().get(account).cloned())
+                }
+                fn set(&self, account: &str, value: &str) -> Result<()> {
+                    // As Credential Manager: no entry over 2560 bytes.
+                    anyhow::ensure!(value.encode_utf16().count() <= MOST_IN_ONE, "too long");
+                    self.0.borrow_mut().insert(account.into(), value.into());
+                    Ok(())
+                }
+                fn delete(&self, account: &str) -> Result<()> {
+                    self.0.borrow_mut().remove(account);
+                    Ok(())
+                }
+            }
+
+            const NAME: &str = "plugin:ytm:account";
+
+            /// About 4 KB, with letters of each UTF-16 size.
+            fn long() -> String {
+                (0..700)
+                    .map(|i| format!("{i}\u{e9}\u{1F600}"))
+                    .collect::<String>()
+            }
+
+            #[test]
+            fn a_long_value_round_trips() {
+                let store = Map::default();
+                let value = long();
+                assert!(value.len() > 4000);
+                set(&store, NAME, &value).unwrap();
+                assert!(store.0.borrow().len() > 2);
+                assert_eq!(get(&store, NAME).unwrap(), Some(value));
+            }
+
+            #[test]
+            fn a_short_value_is_one_entry_and_replaces_parts() {
+                let store = Map::default();
+                set(&store, NAME, &long()).unwrap();
+                set(&store, NAME, "short").unwrap();
+                assert_eq!(store.0.borrow().len(), 1, "no part left");
+                assert_eq!(store.0.borrow()[NAME], "short", "as before");
+                assert_eq!(get(&store, NAME).unwrap().as_deref(), Some("short"));
+            }
+
+            #[test]
+            fn delete_takes_the_parts() {
+                let store = Map::default();
+                set(&store, NAME, &long()).unwrap();
+                delete(&store, NAME).unwrap();
+                assert!(store.0.borrow().is_empty());
+                assert_eq!(get(&store, NAME).unwrap(), None);
+            }
+
+            #[test]
+            fn a_missing_or_short_part_gives_none() {
+                let store = Map::default();
+                set(&store, NAME, &long()).unwrap();
+                store.0.borrow_mut().remove(&part(NAME, 2));
+                assert_eq!(get(&store, NAME).unwrap(), None);
+                set(&store, NAME, &long()).unwrap();
+                store.0.borrow_mut().insert(part(NAME, 1), "x".into());
+                assert_eq!(get(&store, NAME).unwrap(), None, "another length");
+            }
+
+            #[test]
+            fn a_value_that_starts_like_a_head_is_kept_whole() {
+                let store = Map::default();
+                for value in [
+                    "needle-parts:v1:2:10",
+                    "needle-parts:",
+                    "needle-parts:anything",
+                ] {
+                    set(&store, NAME, value).unwrap();
+                    assert_eq!(get(&store, NAME).unwrap().as_deref(), Some(value));
+                }
+                // A head of ours with nothing behind it is none, never its own text.
+                let store = Map::default();
+                store
+                    .0
+                    .borrow_mut()
+                    .insert(NAME.into(), "needle-parts:v1:2:10".into());
+                assert_eq!(get(&store, NAME).unwrap(), None);
+            }
+        }
+    }
+
     pub fn get(plugin: &str, key: &str) -> Result<Option<String>> {
         #[cfg(not(any(test, target_os = "android")))]
         if super::file_store::active() {
@@ -547,8 +789,12 @@ pub mod plugin {
         }
         #[cfg(all(target_os = "macos", not(test)))]
         return super::keychain::get(&account(plugin, key));
+        // Windows: Credential Manager keeps at most 2560 bytes for one secret (a web sign-in's
+        // cookies are longer): a long value is kept in parts (`parts`).
+        #[cfg(all(windows, not(test)))]
+        return parts::get(&Credentials, &account(plugin, key));
         #[cfg(all(
-            any(windows, target_os = "linux", target_vendor = "apple"),
+            any(target_os = "linux", target_vendor = "apple"),
             not(target_os = "macos"),
             not(test)
         ))]
@@ -584,8 +830,12 @@ pub mod plugin {
         }
         #[cfg(all(target_os = "macos", not(test)))]
         return super::keychain::set(&account(plugin, key), value);
+        // Windows: Credential Manager keeps at most 2560 bytes for one secret (a web sign-in's
+        // cookies are longer): a long value is kept in parts (`parts`).
+        #[cfg(all(windows, not(test)))]
+        return parts::set(&Credentials, &account(plugin, key), value);
         #[cfg(all(
-            any(windows, target_os = "linux", target_vendor = "apple"),
+            any(target_os = "linux", target_vendor = "apple"),
             not(target_os = "macos"),
             not(test)
         ))]
@@ -623,8 +873,12 @@ pub mod plugin {
         }
         #[cfg(all(target_os = "macos", not(test)))]
         return super::keychain::delete(&account(plugin, key));
+        // Windows: Credential Manager keeps at most 2560 bytes for one secret (a web sign-in's
+        // cookies are longer): a long value is kept in parts (`parts`).
+        #[cfg(all(windows, not(test)))]
+        return parts::delete(&Credentials, &account(plugin, key));
         #[cfg(all(
-            any(windows, target_os = "linux", target_vendor = "apple"),
+            any(target_os = "linux", target_vendor = "apple"),
             not(target_os = "macos"),
             not(test)
         ))]

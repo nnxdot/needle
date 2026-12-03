@@ -14,7 +14,17 @@ use std::{
 static MB_LAST: Mutex<Option<Instant>> = Mutex::new(None);
 static ACOUSTID_LAST: Mutex<Option<Instant>> = Mutex::new(None);
 static SCROBBLE_LOCK: Mutex<()> = Mutex::new(());
+/// The web client most of Needle's requests use: ONE for the whole run, kept alive, so its
+/// connections (and their TLS) are used again and HTTP/2 is used where a server offers it.
+/// Building a client and opening a connection cost time on every request when each made its
+/// own (a phone's most of all). A request that needs another time limit sets its own.
 pub(crate) fn client() -> Result<Client> {
+    static CLIENT: std::sync::LazyLock<Result<Client, String>> =
+        std::sync::LazyLock::new(|| new_client().map_err(|e| format!("{e:#}")));
+    CLIENT.clone().map_err(anyhow::Error::msg)
+}
+
+fn new_client() -> Result<Client> {
     Ok(Client::builder()
         .timeout(Duration::from_secs(20))
         .user_agent(std::env::var("NEEDLE_HTTP_USER_AGENT").unwrap_or_else(|_| {
@@ -609,7 +619,7 @@ fn lastfm_post(fields: BTreeMap<String, String>, secret: &str) -> Result<(u16, O
         anyhow::anyhow!("{}", redact(&format!("{e:#}"), &secrets))
     };
     let response = client()?
-        .post("https://ws.audioscrobbler.com/2.0/")
+        .post(lastfm_url())
         .form(&signed(fields, secret))
         .send()
         .map_err(transport)
@@ -903,6 +913,34 @@ fn listenbrainz_outcome(status: u16, body: Option<&Value>) -> Outcome {
     }
 }
 
+/// Where Last.fm's and ListenBrainz's APIs are (a fake server in tests: never the real ones).
+#[cfg(not(test))]
+fn lastfm_url() -> String {
+    "https://ws.audioscrobbler.com/2.0/".into()
+}
+#[cfg(not(test))]
+fn listenbrainz_url() -> String {
+    "https://api.listenbrainz.org/1/submit-listens".into()
+}
+#[cfg(test)]
+pub(crate) static TEST_SERVICES: Mutex<Option<String>> = Mutex::new(None);
+#[cfg(test)]
+fn lastfm_url() -> String {
+    format!("{}/lastfm/", fake_services())
+}
+#[cfg(test)]
+fn listenbrainz_url() -> String {
+    format!("{}/listenbrainz/submit-listens", fake_services())
+}
+#[cfg(test)]
+fn fake_services() -> String {
+    TEST_SERVICES
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap_or_else(|| "http://127.0.0.1:9".into())
+}
+
 pub fn flush_scrobbles(library: &Library, credentials: &Credentials) -> Result<usize> {
     let _guard = SCROBBLE_LOCK.lock().unwrap();
     let settings = library.settings()?;
@@ -952,10 +990,10 @@ pub fn flush_scrobbles(library: &Library, credentials: &Credentials) -> Result<u
             Outcome::Failed("Artist and title tags are required".into())
         } else {
             let response = if service == "listenbrainz" {
-                client()?.post("https://api.listenbrainz.org/1/submit-listens").header("Authorization",format!("Token {}",credentials.listenbrainz_token))
-                    .json(&json!({"listen_type":"single","payload":[{"listened_at":listen.started_at,"track_metadata":{"artist_name":listen.artist,"track_name":listen.title,"release_name":listen.album,"additional_info":{"submission_client":"Needle","submission_client_version":"0.1.0","duration":listen.duration as i64}}}]})).send()
+                client()?.post(listenbrainz_url()).header("Authorization",format!("Token {}",credentials.listenbrainz_token))
+                    .json(&json!({"listen_type":"single","payload":[{"listened_at":listen.started_at,"track_metadata":{"artist_name":listen.artist,"track_name":listen.title,"release_name":listen.album,"additional_info":{"submission_client":"Needle","submission_client_version":"0.1.0","duration":listen.duration as i64,"release_artist_name":listen.album_artist}}}]})).send()
             } else {
-                let fields = BTreeMap::from([
+                let mut fields = BTreeMap::from([
                     ("method".into(), "track.scrobble".into()),
                     ("api_key".into(), credentials.lastfm_api_key.clone()),
                     ("sk".into(), credentials.lastfm_session.clone()),
@@ -965,8 +1003,11 @@ pub fn flush_scrobbles(library: &Library, credentials: &Credentials) -> Result<u
                     ("timestamp".into(), listen.started_at.to_string()),
                     ("duration".into(), (listen.duration as i64).to_string()),
                 ]);
+                if !listen.album_artist.trim().is_empty() {
+                    fields.insert("albumArtist".into(), listen.album_artist.clone());
+                }
                 client()?
-                    .post("https://ws.audioscrobbler.com/2.0/")
+                    .post(lastfm_url())
                     .form(&signed(fields, &credentials.lastfm_secret))
                     .send()
             };
@@ -1040,6 +1081,118 @@ pub struct NowPlaying {
     pub duration: f64,
 }
 
+impl NowPlaying {
+    /// What to send for a track: a video of a song goes out as the song.
+    pub fn of(track: &crate::model::Track) -> Self {
+        let (title, artist, album) = crate::video::told_names(track);
+        Self {
+            artist: if artist.trim().is_empty() {
+                track.display_artist().to_string()
+            } else {
+                artist
+            },
+            title,
+            album,
+            duration: track.duration,
+        }
+    }
+}
+
+/// When "now playing" goes out, for every app (the phones, the Mac; the Windows app has the same
+/// rule in `ui/discord.rs`): once per play, a song and its music video being one play
+/// (`video::listen_key`), so a Song | Video switch sends nothing again; again when it plays
+/// after a pause; never while the item is still loading or has failed (a song that never starts
+/// sends nothing); only while Last.fm or ListenBrainz is on.
+#[derive(Debug, Default)]
+pub struct NowPlayingTurn {
+    sent: Option<String>,
+}
+
+impl NowPlayingTurn {
+    /// What to send now for this playback state, if anything.
+    pub fn next(
+        &mut self,
+        state: &crate::audio::PlaybackState,
+        settings: &crate::model::Settings,
+    ) -> Option<NowPlaying> {
+        // Still opening (a song, a switch getting ready), or it failed: wait; what was sent stays.
+        if state.loading || state.error.is_some() {
+            return None;
+        }
+        let on = settings.lastfm_enabled || settings.listenbrainz_enabled;
+        let track = state
+            .current
+            .as_ref()
+            .filter(|_| on && state.playing)
+            .map(|c| &c.track);
+        let key = track.map(crate::video::listen_key);
+        if key == self.sent {
+            return None;
+        }
+        self.sent = key;
+        // A video of a song goes out as the song.
+        track.map(NowPlaying::of)
+    }
+}
+
+/// Follows playback and tells Last.fm and ListenBrainz what plays (see [`NowPlayingTurn`]), on a
+/// thread of its own: it never holds up playback, and a failure goes to the log only (nothing is
+/// shown, nothing is retried). Stops when dropped.
+pub struct NowPlayingWorker {
+    stop: crossbeam_channel::Sender<()>,
+}
+
+impl NowPlayingWorker {
+    pub fn start(player: crate::audio::Player, library: Library) -> Self {
+        Self::start_with(
+            move || player.state(),
+            library,
+            Duration::from_secs(1),
+            |settings, song| {
+                std::thread::spawn(move || {
+                    let credentials = Credentials::load();
+                    if let Err(error) = send_now_playing(&settings, &credentials, &song) {
+                        crate::logfile::error(format!("Now playing: {error:#}"));
+                    }
+                });
+            },
+        )
+    }
+
+    /// `start` with its parts given (tests).
+    pub(crate) fn start_with(
+        state: impl Fn() -> crate::audio::PlaybackState + Send + 'static,
+        library: Library,
+        every: Duration,
+        send: impl Fn(crate::model::Settings, NowPlaying) + Send + 'static,
+    ) -> Self {
+        let (stop, receiver) = crossbeam_channel::bounded(1);
+        std::thread::spawn(move || {
+            let mut turn = NowPlayingTurn::default();
+            loop {
+                // The listener's settings as they are now (a service turned off sends nothing).
+                let settings = library.settings().unwrap_or_default();
+                if let Some(song) = turn.next(&state(), &settings) {
+                    send(settings, song);
+                }
+                if !matches!(
+                    receiver.recv_timeout(every),
+                    Err(crossbeam_channel::RecvTimeoutError::Timeout)
+                ) {
+                    break;
+                }
+            }
+        });
+        Self { stop }
+    }
+}
+
+impl Drop for NowPlayingWorker {
+    fn drop(&mut self) {
+        let _ = self.stop.try_send(());
+    }
+}
+
 /// Tell each turned-on service what is playing. Errors are only returned, not queued.
 pub fn send_now_playing(
     settings: &crate::model::Settings,
@@ -1075,7 +1228,7 @@ pub fn send_now_playing(
             fields.insert("duration".into(), (song.duration as i64).to_string());
         }
         let result = client()?
-            .post("https://ws.audioscrobbler.com/2.0/")
+            .post(lastfm_url())
             .form(&signed(fields, &credentials.lastfm_secret))
             .send()
             .map_err(transport)
@@ -1098,7 +1251,7 @@ pub fn send_now_playing(
         && rejected("listenbrainz", credentials).is_none()
     {
         let result = client()?
-            .post("https://api.listenbrainz.org/1/submit-listens")
+            .post(listenbrainz_url())
             .header("Authorization", format!("Token {}", credentials.listenbrainz_token))
             .json(&json!({"listen_type":"playing_now","payload":[{"track_metadata":{"artist_name":song.artist,"track_name":song.title,"release_name":song.album,"additional_info":{"submission_client":"Needle","duration":song.duration as i64}}}]}))
             .send()
@@ -1673,5 +1826,419 @@ mod tests {
         let summary = scrobble_summary_with(&library, &Credentials::default()).unwrap();
         assert_eq!((summary.lastfm.pending, summary.lastfm.failed), (1, 0));
         assert_eq!(summary.listenbrainz.failed, 1);
+    }
+
+    /// A fake Last.fm and ListenBrainz on this computer (never the real ones): what each was
+    /// sent, and whether they answer (503 while "away").
+    struct FakeServices {
+        seen: std::sync::Arc<Mutex<Vec<(String, String)>>>,
+        away: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    fn fake_services() -> FakeServices {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen: std::sync::Arc<Mutex<Vec<(String, String)>>> = Default::default();
+        let away: std::sync::Arc<std::sync::atomic::AtomicBool> = Default::default();
+        let (log, down) = (seen.clone(), away.clone());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_err() {
+                    continue;
+                }
+                let path = line
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_string();
+                let mut length = 0;
+                loop {
+                    let mut header = String::new();
+                    reader.read_line(&mut header).unwrap();
+                    if header.trim().is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = header.split_once(':')
+                        && name.eq_ignore_ascii_case("content-length")
+                    {
+                        length = value.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let body = String::from_utf8_lossy(&body).to_string();
+                log.lock().unwrap().push((path.clone(), body));
+                let (status, answer) = if down.load(std::sync::atomic::Ordering::SeqCst) {
+                    (503, "{}".to_string())
+                } else if path.starts_with("/lastfm") {
+                    (
+                        200,
+                        r#"{"scrobbles":{"@attr":{"accepted":1}},"nowplaying":{}}"#.into(),
+                    )
+                } else {
+                    (200, r#"{"status":"ok"}"#.into())
+                };
+                let mut stream = stream;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                    answer.len()
+                );
+            }
+        });
+        *TEST_SERVICES.lock().unwrap() = Some(base);
+        FakeServices { seen, away }
+    }
+
+    /// Tests that point the services at a fake take turns (one address for the process).
+    fn services_turn() -> std::sync::MutexGuard<'static, ()> {
+        static TURN: Mutex<()> = Mutex::new(());
+        TURN.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn fake_credentials() -> Credentials {
+        Credentials {
+            lastfm_api_key: "test-key".into(),
+            lastfm_secret: "test-secret".into(),
+            lastfm_session: "test-session".into(),
+            listenbrainz_token: "test-token".into(),
+            ..Default::default()
+        }
+    }
+
+    /// A field of a form body sent to the fake Last.fm.
+    fn field(body: &str, name: &str) -> Option<String> {
+        reqwest::Url::parse(&format!("http://form/?{body}"))
+            .ok()?
+            .query_pairs()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.into_owned())
+    }
+
+    /// A source song's play (a catalogue song with no library row) goes to Last.fm and
+    /// ListenBrainz once, with its names, album artist, real length and start; kept while the
+    /// services are away and sent when they are back; two items with no row and no path never
+    /// collide; "playing now" goes out with the song's names (a video of a song as the song).
+    #[test]
+    fn source_songs_reach_lastfm_and_listenbrainz() {
+        let _turn = services_turn();
+        let services = fake_services();
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path().join("library")).unwrap();
+        library
+            .update_settings(|s| {
+                s.lastfm_enabled = true;
+                s.listenbrainz_enabled = true;
+                // Never ask Apple for spellings in a test.
+                s.scrobble_corrections = false;
+            })
+            .unwrap();
+        let credentials = fake_credentials();
+        let play = |id: &str, track: &str, title: &str| crate::model::Listen {
+            id: id.into(),
+            track_id: track.into(),
+            title: title.into(),
+            artist: "IVE".into(),
+            album: "REVIVE+".into(),
+            album_artist: "IVE".into(),
+            cover: String::new(),
+            started_at: 1_700_000_000,
+            listened_seconds: 120.,
+            duration: 179.,
+            qualified: true,
+        };
+        // The services are away: kept.
+        services
+            .away
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        library
+            .record_listen(&play("p1", "src-bang", "BANG BANG"))
+            .unwrap();
+        assert_eq!(flush_scrobbles(&library, &credentials).unwrap(), 0);
+        assert_eq!(
+            scrobble_status(&library)
+                .unwrap()
+                .iter()
+                .filter(|s| s.1 == "pending")
+                .count(),
+            2
+        );
+        // The next try's time has come (30 s later).
+        library
+            .connection()
+            .unwrap()
+            .execute("UPDATE scrobbles SET next_attempt=0", [])
+            .unwrap();
+        // Back: sent once each, with everything needed (from the kept play alone).
+        services
+            .away
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        services.seen.lock().unwrap().clear();
+        assert_eq!(flush_scrobbles(&library, &credentials).unwrap(), 2);
+        let seen = services.seen.lock().unwrap().clone();
+        let lastfm = seen.iter().find(|(p, _)| p.starts_with("/lastfm")).unwrap();
+        for (name, value) in [
+            ("method", "track.scrobble"),
+            ("artist", "IVE"),
+            ("track", "BANG BANG"),
+            ("album", "REVIVE+"),
+            ("albumArtist", "IVE"),
+            ("duration", "179"),
+            ("timestamp", "1700000000"),
+        ] {
+            assert_eq!(field(&lastfm.1, name).as_deref(), Some(value), "{name}");
+        }
+        let brainz = seen
+            .iter()
+            .find(|(p, _)| p.starts_with("/listenbrainz"))
+            .unwrap();
+        let sent: Value = serde_json::from_str(&brainz.1).unwrap();
+        let meta = &sent["payload"][0]["track_metadata"];
+        assert_eq!(sent["listen_type"], "single");
+        assert_eq!(sent["payload"][0]["listened_at"], 1_700_000_000);
+        assert_eq!(
+            (meta["artist_name"].as_str(), meta["track_name"].as_str()),
+            (Some("IVE"), Some("BANG BANG"))
+        );
+        assert_eq!(meta["release_name"], "REVIVE+");
+        assert_eq!(meta["additional_info"]["release_artist_name"], "IVE");
+        assert_eq!(meta["additional_info"]["duration"], 179);
+        // Not again.
+        services.seen.lock().unwrap().clear();
+        assert_eq!(flush_scrobbles(&library, &credentials).unwrap(), 0);
+        assert!(services.seen.lock().unwrap().is_empty(), "once");
+        // Two plays of items with no row id and no path: two scrobbles, no collision.
+        library.record_listen(&play("p2", "", "One")).unwrap();
+        library.record_listen(&play("p3", "", "Two")).unwrap();
+        assert_eq!(flush_scrobbles(&library, &credentials).unwrap(), 4);
+        // A play of 30 s or less: not for Last.fm (its rule), still for ListenBrainz.
+        let short = crate::model::Listen {
+            duration: 30.,
+            ..play("p4", "src-short", "Short")
+        };
+        library.record_listen(&short).unwrap();
+        services.seen.lock().unwrap().clear();
+        assert_eq!(flush_scrobbles(&library, &credentials).unwrap(), 1);
+        assert!(
+            services
+                .seen
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(p, _)| p.starts_with("/listenbrainz"))
+        );
+        // "Playing now": the song's names; a video of a song as the song.
+        services.seen.lock().unwrap().clear();
+        let song = crate::catalogue::song_track(&crate::catalogue::CatalogueSong {
+            source: crate::catalogue::ItemSource::plain("lastfm-test"),
+            id: "s1".into(),
+            title: "BANG BANG".into(),
+            artist: "IVE".into(),
+            album: "REVIVE+".into(),
+            duration: 179.,
+            video_id: "v1".into(),
+            ..Default::default()
+        });
+        let settings = library.settings().unwrap();
+        send_now_playing(&settings, &credentials, &NowPlaying::of(&song)).unwrap();
+        let mut video = crate::video::other_version(&song).unwrap();
+        video.title = "IVE 'BANG BANG' MV".into();
+        crate::video::fill_from_song(&mut video, &song);
+        send_now_playing(&settings, &credentials, &NowPlaying::of(&video)).unwrap();
+        let seen = services.seen.lock().unwrap().clone();
+        let titles: Vec<String> = seen
+            .iter()
+            .filter(|(p, _)| p.starts_with("/lastfm"))
+            .map(|(_, b)| field(b, "track").unwrap_or_default())
+            .collect();
+        assert_eq!(
+            titles,
+            ["BANG BANG", "BANG BANG"],
+            "never the video's upload title"
+        );
+        assert!(
+            seen.iter()
+                .any(|(p, b)| p.starts_with("/listenbrainz") && b.contains("playing_now"))
+        );
+        // One play, one key: a song and its video say "playing now" once (the apps key by it).
+        assert_eq!(
+            crate::video::listen_key(&song),
+            crate::video::listen_key(&video)
+        );
+        *TEST_SERVICES.lock().unwrap() = None;
+    }
+
+    /// The phones' and the Mac's "now playing": the worker follows playback and sends once per
+    /// play to the fake Last.fm and ListenBrainz, with the song's names (a video of a song as
+    /// the song); a switch to the video sends nothing; a pause and play again sends again; a
+    /// song still loading or failed sends nothing; each service by its own setting; all off,
+    /// nothing.
+    #[test]
+    fn the_worker_says_now_playing_once_per_play() {
+        use crate::audio::{PlaybackState, QueueItem};
+        let _turn = services_turn();
+        let services = fake_services();
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path().join("library")).unwrap();
+        let only = |lastfm: bool, brainz: bool| {
+            library
+                .update_settings(|s| {
+                    s.lastfm_enabled = lastfm;
+                    s.listenbrainz_enabled = brainz;
+                    s.scrobble_corrections = false;
+                })
+                .unwrap()
+        };
+        only(true, true);
+        let song = crate::catalogue::song_track(&crate::catalogue::CatalogueSong {
+            source: crate::catalogue::ItemSource::plain("now-playing-test"),
+            id: "s1".into(),
+            title: "BANG BANG".into(),
+            artist: "IVE".into(),
+            album: "REVIVE+".into(),
+            duration: 179.,
+            video_id: "v1".into(),
+            ..Default::default()
+        });
+        let mut video = crate::video::other_version(&song).unwrap();
+        video.title = "IVE 'BANG BANG' MV".into();
+        crate::video::fill_from_song(&mut video, &song);
+        let state: std::sync::Arc<Mutex<PlaybackState>> = Default::default();
+        let set = |track: Option<&crate::model::Track>, playing: bool, loading: bool| {
+            let mut s = state.lock().unwrap();
+            s.current = track.map(|t| QueueItem {
+                track: t.clone(),
+                reason: String::new(),
+            });
+            s.playing = playing;
+            s.loading = loading;
+            s.error = None;
+        };
+        // How many times the worker has read the state: a wait is two whole turns after a change
+        // (its sends are done by then; they are made on its own thread here).
+        let reads: std::sync::Arc<std::sync::atomic::AtomicUsize> = Default::default();
+        let (read, count) = (state.clone(), reads.clone());
+        let worker = NowPlayingWorker::start_with(
+            move || {
+                let now = read.lock().unwrap().clone();
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                now
+            },
+            library.clone(),
+            Duration::from_millis(5),
+            |settings, song| {
+                let _ = send_now_playing(&settings, &fake_credentials(), &song);
+            },
+        );
+        let wait = || {
+            let from = reads.load(std::sync::atomic::Ordering::SeqCst);
+            let start = Instant::now();
+            while reads.load(std::sync::atomic::Ordering::SeqCst) < from + 3 {
+                assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "the worker turns"
+                );
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let sent = || {
+            let seen = services.seen.lock().unwrap().clone();
+            services.seen.lock().unwrap().clear();
+            seen
+        };
+        let titles = |seen: &[(String, String)]| -> Vec<String> {
+            seen.iter()
+                .filter(|(p, _)| p.starts_with("/lastfm"))
+                .map(|(_, b)| field(b, "track").unwrap_or_default())
+                .collect()
+        };
+        // Loading: nothing yet. Playing: once, to both, with the song's names.
+        set(Some(&song), true, true);
+        wait();
+        assert!(sent().is_empty(), "not while it loads");
+        set(Some(&song), true, false);
+        wait();
+        let seen = sent();
+        assert_eq!(titles(&seen), ["BANG BANG"]);
+        let lastfm = seen.iter().find(|(p, _)| p.starts_with("/lastfm")).unwrap();
+        assert_eq!(
+            field(&lastfm.1, "method").as_deref(),
+            Some("track.updateNowPlaying")
+        );
+        assert_eq!(field(&lastfm.1, "artist").as_deref(), Some("IVE"));
+        assert_eq!(field(&lastfm.1, "album").as_deref(), Some("REVIVE+"));
+        assert!(
+            seen.iter()
+                .any(|(p, b)| p.starts_with("/listenbrainz") && b.contains("playing_now"))
+        );
+        // A switch to the video (it gets ready, then plays): nothing again.
+        set(Some(&song), true, true);
+        wait();
+        set(Some(&video), true, false);
+        wait();
+        set(Some(&song), true, false);
+        wait();
+        assert!(sent().is_empty(), "a switch sends nothing");
+        // Paused, then playing again: said again (as the Windows app does).
+        set(Some(&song), false, false);
+        wait();
+        set(Some(&song), true, false);
+        wait();
+        assert_eq!(titles(&sent()), ["BANG BANG"]);
+        // A video of a song played on its own: the song's names, never the upload's title.
+        set(None, false, false);
+        wait();
+        set(Some(&video), true, false);
+        wait();
+        assert_eq!(titles(&sent()), ["BANG BANG"]);
+        // A song that fails to start: nothing.
+        let failed = crate::model::Track {
+            id: "failed".into(),
+            title: "Never Played".into(),
+            artist: "Nobody".into(),
+            ..Default::default()
+        };
+        set(Some(&failed), true, true);
+        wait();
+        {
+            let mut s = state.lock().unwrap();
+            s.loading = false;
+            s.error = Some("That song is not available".into());
+        }
+        wait();
+        assert!(sent().is_empty(), "a failed song sends nothing");
+        // Each service by its own setting; both off: nothing.
+        only(false, true);
+        set(None, false, false);
+        wait();
+        set(Some(&song), true, false);
+        wait();
+        let seen = sent();
+        assert!(!seen.is_empty() && seen.iter().all(|(p, _)| p.starts_with("/listenbrainz")));
+        only(false, false);
+        set(None, false, false);
+        wait();
+        set(Some(&song), true, false);
+        wait();
+        assert!(sent().is_empty(), "off: nothing");
+        // Dropped: it stops.
+        drop(worker);
+        std::thread::sleep(Duration::from_millis(50));
+        let stopped_at = reads.load(std::sync::atomic::Ordering::SeqCst);
+        only(true, true);
+        set(None, false, false);
+        std::thread::sleep(Duration::from_millis(50));
+        set(Some(&song), true, false);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            reads.load(std::sync::atomic::Ordering::SeqCst),
+            stopped_at,
+            "stopped"
+        );
+        assert!(sent().is_empty(), "stopped");
+        *TEST_SERVICES.lock().unwrap() = None;
     }
 }

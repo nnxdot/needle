@@ -83,6 +83,78 @@ pub fn display(text: impl Into<SharedString>, size: f32) -> Div {
         .child(text.into())
 }
 
+/// A big title in the display face that may be cut short with "…" (`lines` lines at most):
+/// while it is cut, and only then, the pointer on it shows the whole text in a tooltip (the
+/// app's own, which shows at once after another one). `cut` keeps the last measure: the title
+/// is measured as it is drawn, and drawn again when that changes.
+pub fn whole_on_hover(
+    id: impl Into<ElementId>,
+    title: Div,
+    text: SharedString,
+    size: f32,
+    lines: usize,
+    cut: std::rc::Rc<std::cell::Cell<bool>>,
+) -> Stateful<Div> {
+    let shown = cut.get();
+    let whole = text.clone();
+    title
+        .id(id)
+        .relative()
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let is_cut = title_is_cut(&text, size, lines, bounds.size.width, window);
+                    if cut.replace(is_cut) != is_cut {
+                        window.refresh();
+                    }
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
+        .when(shown, |el| {
+            el.tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(whole.clone()).build(window, cx)
+            })
+        })
+}
+
+/// Whether `text` in the display face at `size` takes more than `lines` lines `width` wide.
+fn title_is_cut(
+    text: &SharedString,
+    size: f32,
+    lines: usize,
+    width: Pixels,
+    window: &Window,
+) -> bool {
+    if text.is_empty() || width <= px(1.) {
+        return false;
+    }
+    let run = TextRun {
+        len: text.len(),
+        font: Font {
+            family: display_font().into(),
+            weight: super::theme::display_weight(),
+            ..font(display_font())
+        },
+        color: black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_text(text.clone(), px(size), &[run], Some(width), None)
+        .is_ok_and(|shaped| {
+            shaped
+                .iter()
+                .map(|line| line.wrap_boundaries().len() + 1)
+                .sum::<usize>()
+                > lines.max(1)
+        })
+}
+
 fn seed_hash(seed: &str) -> u32 {
     seed.to_lowercase()
         .bytes()
@@ -192,11 +264,64 @@ pub fn moving_cover(id: &'static str, path: &str, size: f32) -> Option<AnyElemen
 }
 
 pub fn cover(path: Option<&str>, seed: &str, size: f32, cx: &App) -> AnyElement {
+    cover_with(path, seed, size, false, None, cx)
+}
+
+/// A cover with corners of `radius` (the list pages' rounder covers).
+pub fn cover_rounded(
+    path: Option<&str>,
+    seed: &str,
+    size: f32,
+    radius: f32,
+    cx: &App,
+) -> AnyElement {
+    cover_with(path, seed, size, false, Some(radius), cx)
+}
+
+/// A track's cover with corners of `radius`.
+pub fn artwork_rounded(track: Option<&Track>, size: f32, radius: f32, cx: &App) -> AnyElement {
+    let seed = track.map(track_seed).unwrap_or_default();
+    cover_rounded(
+        track.and_then(|t| t.artwork.as_deref()),
+        &seed,
+        size,
+        radius,
+        cx,
+    )
+}
+
+/// A cover that fades in on its own plain tile once its picture is there (Search's arrivals),
+/// never through a made-up cover or a grey flash. `coming`: a link's picture still on its
+/// way (the plain tile until then, not the made-up cover).
+pub fn cover_in(path: Option<&str>, coming: bool, seed: &str, size: f32, cx: &App) -> AnyElement {
+    if path.is_none() && coming {
+        return div()
+            .size(px(size))
+            .flex_shrink_0()
+            .rounded(px((size * 0.06).clamp(3., 8.)))
+            .bg(pal(cx).raised)
+            .into_any_element();
+    }
+    cover_with(path, seed, size, true, None, cx)
+}
+
+fn cover_with(
+    path: Option<&str>,
+    seed: &str,
+    size: f32,
+    fade: bool,
+    radius: Option<f32>,
+    cx: &App,
+) -> AnyElement {
+    #[cfg(debug_assertions)]
+    let _part = super::e2e::Part::new("a cover");
     let p = pal(cx);
-    let radius = px((size * 0.06).clamp(3., 8.));
+    let rounded = radius;
+    let radius = px(radius.unwrap_or((size * 0.06).clamp(3., 8.)));
     if let Some(path) = path {
-        // A small copy of a large cover; a plain tile for the moment it is being made.
-        let Some(file) = super::thumbs::for_size(path, size) else {
+        // A small copy of a large cover (a wide picture cut to its centred square); a plain
+        // tile for the moment it is being made.
+        let Some(file) = super::thumbs::for_square(path, size) else {
             return div()
                 .size(px(size))
                 .flex_shrink_0()
@@ -205,22 +330,36 @@ pub fn cover(path: Option<&str>, seed: &str, size: f32, cx: &App) -> AnyElement 
                 .into_any_element();
         };
         // A plain tile under the picture, so a cover still being read is not a hole.
+        let picture = img(file.clone())
+            .size_full()
+            .rounded(radius)
+            .object_fit(ObjectFit::Cover);
+        let picture = if fade {
+            super::motion::fade(
+                picture,
+                ElementId::Name(format!("cover-in-{}", file.display()).into()),
+                180,
+                cx,
+                |el, f, _| el.opacity(f),
+            )
+        } else {
+            picture.into_any_element()
+        };
         return div()
             .size(px(size))
             .flex_shrink_0()
             .rounded(radius)
             .overflow_hidden()
             .bg(p.raised)
-            .child(
-                img(file)
-                    .size_full()
-                    .rounded(radius)
-                    .object_fit(ObjectFit::Cover),
-            )
+            .child(picture)
             .into_any_element();
     }
-    let _ = radius;
-    generated_cover(seed, size, false, &p).into_any_element()
+    match rounded {
+        Some(r) => generated_cover(seed, size, false, &p)
+            .rounded(px(r))
+            .into_any_element(),
+        None => generated_cover(seed, size, false, &p).into_any_element(),
+    }
 }
 pub fn artwork(track: Option<&Track>, size: f32, cx: &App) -> AnyElement {
     let seed = track.map(track_seed).unwrap_or_default();
@@ -308,6 +447,7 @@ pub fn row_icon(title: &str) -> Option<&'static str> {
         "Output device" => "speaker",
         "ReplayGain" => "wave",
         "Crossfade" => "blend",
+        "Low data mode" => "signal",
         "When the queue runs out" => "smart",
         "Hide to tray" | "Keep in the menu bar" => "mini",
         "Phone remote" => "cast",
@@ -336,8 +476,10 @@ pub fn row_icon(title: &str) -> Option<&'static str> {
         "Window glass" | "See-through" | "Glass behind the page" | "Liquid Glass" => "panel",
         "Immersive cover" => "fullscreen",
         "Moving covers" => "play",
+        "Video glow" => "video",
+        "Song format" => "tag",
         "Lyrics under the player" => "lyrics",
-        "Mark server songs" => "server",
+        "Mark where songs are from" => "server",
         "Reduce motion" => "pause",
         "Titles" => "tag",
         "Text" => "tag",
@@ -347,18 +489,22 @@ pub fn row_icon(title: &str) -> Option<&'static str> {
         "Show while paused" => "pause",
         "Clear when nothing plays" => "recent",
         "Navidrome / Subsonic" => "server",
+        "Apple Music" => super::marks::APPLE_MUSIC_MARK,
         _ => return None,
     })
 }
 
 /// The start of a settings card: its icon (if it has one), its name, and one line about it.
+/// The icon sits on the name's line, not in the middle of the lines, so it never moves when
+/// the line about it wraps to more or fewer lines (2.1.0 item 3).
 pub fn row_label(title: &str, description: &str, cx: &App) -> Div {
     let p = pal(cx);
     div()
         .flex_1()
         .min_w_0()
         .flex()
-        .items_center()
+        .when(description.is_empty(), |el| el.items_center())
+        .when(!description.is_empty(), |el| el.items_start())
         .gap(px(14.))
         .children(row_icon(title).map(|name| glyph(name).size(px(18.)).text_color(p.ink_2)))
         .child(
@@ -394,8 +540,33 @@ pub fn setting_row(title: &str, description: &str, control: impl IntoElement, cx
         .child(div().flex_shrink_0().child(control))
 }
 
+/// A card's text and its button(s): on one line where both fit, the text wrapping in its
+/// room; where they do not, the button goes under the text, at the right. Neither runs past
+/// the card's edge at any width.
+pub fn text_and_button(text: impl IntoElement, button: impl IntoElement) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_end()
+        .gap_x_4()
+        .gap_y_2()
+        .child(div().flex_grow().flex_basis(px(240.)).min_w_0().child(text))
+        .child(div().flex_none().child(button))
+}
+
 pub fn small_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     Button::new(id).small().label(label)
+}
+
+/// A song's length as rows show it; nothing when it is not known (a source may give none).
+pub fn length(seconds: f64) -> String {
+    if seconds < 0.5 {
+        String::new()
+    } else {
+        needle_core::model::format_duration(seconds)
+    }
 }
 
 /// 500000 → "500,000".
@@ -433,3 +604,61 @@ pub trait SidewaysOnly: Styled + Sized {
 }
 
 impl<T: Styled> SidewaysOnly for T {}
+
+/// Needle's volume line: a rounded track, the part up to `value` (0 to 1) in the accent, a
+/// small knob; `slider` (the stock one) lies over it unseen and takes the pointer.
+pub fn volume_line(value: f32, slider: impl IntoElement, disabled: bool, cx: &App) -> Div {
+    let p = pal(cx);
+    let value = value.clamp(0., 1.);
+    let (fill, rest, knob) = if disabled {
+        (p.ink.opacity(0.3), p.ink.opacity(0.12), p.ink.opacity(0.4))
+    } else {
+        (p.accent, p.ink.opacity(0.22), p.ink)
+    };
+    div()
+        .relative()
+        .h(px(18.))
+        .flex()
+        .items_center()
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |b, _, window, _| {
+                    let thick = px(4.);
+                    let middle = b.top() + b.size.height / 2.;
+                    let track = Bounds::new(
+                        point(b.left(), middle - thick / 2.),
+                        size(b.size.width, thick),
+                    );
+                    window.paint_quad(gpui::fill(track, rest).corner_radii(thick / 2.));
+                    let split = b.left() + b.size.width * value;
+                    if split > b.left() {
+                        window.paint_quad(
+                            gpui::fill(
+                                Bounds::new(track.origin, size(split - b.left(), thick)),
+                                fill,
+                            )
+                            .corner_radii(thick / 2.),
+                        );
+                    }
+                    let k = px(10.);
+                    let x = (split - k / 2.).max(b.left()).min(b.right() - k);
+                    window.paint_quad(
+                        gpui::fill(Bounds::new(point(x, middle - k / 2.), size(k, k)), knob)
+                            .corner_radii(k / 2.),
+                    );
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .opacity(0.)
+                .child(slider),
+        )
+}

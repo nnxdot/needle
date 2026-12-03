@@ -392,3 +392,78 @@ pub fn equalizer(color: Hsla, moving: bool, cx: &App) -> impl IntoElement {
         }),
     )
 }
+
+/// How long a part takes to open or close under the choice that shows it ([`reveal`]).
+pub const REVEAL_MS: u64 = 220;
+
+/// What [`reveal`] keeps of a part between frames.
+struct Reveal {
+    shown: bool,
+    /// When it last opened or closed; `None` while it has stayed as it was first drawn.
+    at: Option<Instant>,
+    serial: usize,
+    /// Its height when last drawn whole (the height it grows to or shrinks from).
+    height: std::rc::Rc<Cell<f32>>,
+}
+
+thread_local! {
+    static REVEALS: RefCell<HashMap<&'static str, Reveal>> = RefCell::new(HashMap::new());
+}
+
+/// A part that shows or hides under a choice (Smart mixes under Crossfade, ...): it opens
+/// downward with a fade and closes back up the same way, so what is under it slides instead of
+/// jumping. `part` is drawn only while shown or closing; `None` once it is closed. The first
+/// time an `id` is drawn it is drawn as it is, with no motion (a page opening). With motion
+/// reduced it opens and closes at once.
+pub fn reveal<V: 'static>(
+    id: &'static str,
+    shown: bool,
+    cx: &mut Context<V>,
+    part: impl FnOnce(&mut Context<V>) -> AnyElement,
+) -> Option<AnyElement> {
+    let (at, serial, height) = REVEALS.with(|r| {
+        let mut r = r.borrow_mut();
+        let entry = r.entry(id).or_insert_with(|| Reveal {
+            shown,
+            at: None,
+            serial: 0,
+            height: std::rc::Rc::new(Cell::new(0.)),
+        });
+        if entry.shown != shown {
+            entry.shown = shown;
+            entry.at = Some(Instant::now());
+            entry.serial += 1;
+        }
+        (entry.at, entry.serial, entry.height.clone())
+    });
+    let running = at.is_some_and(|at| at.elapsed() < Duration::from_millis(REVEAL_MS + 40));
+    if !shown && (!running || !enabled(cx)) {
+        return None;
+    }
+    let probe = height.clone();
+    let whole = div().flex().flex_col().overflow_hidden().child(
+        div().relative().flex_shrink_0().child(part(cx)).child(
+            canvas(
+                move |bounds, _, _| probe.set(f32::from(bounds.size.height)),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        ),
+    );
+    if !running {
+        return Some(whole.into_any_element());
+    }
+    Some(animate(whole, (id, serial), REVEAL_MS, cx, move |el, m| {
+        if shown && m >= 1. {
+            return el;
+        }
+        let open = if shown { m } else { 1. - m };
+        // Not measured yet (its first frame): a usual row's height.
+        let h = match height.get() {
+            h if h > 0. => h,
+            _ => 64.,
+        };
+        el.max_h(px(h * open)).opacity(open)
+    }))
+}

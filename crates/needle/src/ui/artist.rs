@@ -12,10 +12,7 @@ use gpui_component::{
     button::{Button, ButtonVariants},
 };
 use needle_core::media::pictures::{self, ArtistPicture};
-use needle_core::{
-    media,
-    model::{Track, format_duration},
-};
+use needle_core::{media, model::Track};
 use std::path::{Path, PathBuf};
 
 /// What the artist page shows besides their albums, looked up when it opens.
@@ -30,6 +27,8 @@ pub(super) struct ArtistView {
     pub editing: bool,
     /// fanart.tv's pictures of one kind, to choose from: (picture, small copy).
     pub choices: Option<(ArtistPicture, Vec<(String, String)>)>,
+    /// A source's artist: the albums of others they appear on.
+    pub appears_on: Vec<super::library::Group>,
 }
 
 /// An artist's logo from fanart.tv, its clear edges cut off: as it comes (mostly white), and in
@@ -58,6 +57,7 @@ fn placeholder(name: &str) -> bool {
 /// is read again.
 pub(super) fn forget_pictures(paths: Vec<String>, cx: &mut App) {
     for path in paths {
+        super::thumbs::forget_found(&path);
         cx.remove_asset::<gpui::ImgResourceLoader>(&gpui::Resource::Path(Path::new(&path).into()));
     }
 }
@@ -162,6 +162,7 @@ impl AppView {
         if placeholder(name) {
             return;
         }
+        self.load_more_from_sources(name);
         let online = self.settings.online_media;
         let (library, sender, who) = (self.library.clone(), self.sender.clone(), name.to_string());
         std::thread::spawn(move || {
@@ -229,7 +230,34 @@ impl AppView {
                     .when(!self.groups.is_empty(), |el| {
                         el.child(heading("Albums"))
                             .child(self.artist_albums(width, cx))
-                    }),
+                    })
+                    // A source's artist: the albums of others they are on, as a shelf.
+                    .children(view.filter(|v| !v.appears_on.is_empty()).map(|v| {
+                        let tiles = v
+                            .appears_on
+                            .iter()
+                            .enumerate()
+                            .map(|(i, g)| {
+                                self.tile_of(g, 30_000 + i, 172., false, cx)
+                                    .into_any_element()
+                            })
+                            .collect();
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .child(heading("Appears on"))
+                            .child(div().mx(px(-24.)).child(self.shelf(
+                                "artist-appears-on",
+                                172.,
+                                tiles,
+                                cx,
+                            )))
+                    }))
+                    // Their music videos, from the sources.
+                    .children(self.artist_videos(name, cx))
+                    // Part 10: the rest of this artist from each source, not in the library.
+                    .children(self.more_from_sources(name, width, cx)),
             )
             .into_any_element()
     }
@@ -253,17 +281,48 @@ impl AppView {
         let logo = view.and_then(|v| v.logo.clone());
         let albums = self.groups.len();
         let tracks: usize = self.groups.iter().map(|g| g.tracks).sum();
-        let can_play = !self.groups.is_empty();
-        let summary = [
-            (albums > 0).then(|| plural(albums, "album", "albums")),
-            (tracks > 0).then(|| plural(tracks, "track", "tracks")),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ");
+        // A source's artist: what its source gave (its albums, its singles and EPs); Play and
+        // Shuffle play its top songs (the songs the page has; a library artist's play all of
+        // theirs).
+        let given = match &self.cat.opened {
+            Some((page, super::catalogue_ui::Opened::Artist(a))) if *page == self.page => {
+                Some((a.albums.len(), a.singles.len()))
+            }
+            _ => None,
+        };
+        let can_play = !self.groups.is_empty() || (given.is_some() && !self.tracks.is_empty());
+        let summary = match given {
+            Some((albums, singles)) => [
+                (albums > 0).then(|| plural(albums, "album", "albums")),
+                (singles > 0).then(|| plural(singles, "single", "singles")),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · "),
+            None => [
+                (albums > 0).then(|| plural(albums, "album", "albums")),
+                (tracks > 0).then(|| plural(tracks, "track", "tracks")),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · "),
+        };
         let (radio, blend) = (name.to_string(), name.to_string());
         let editing = view.is_some_and(|v| v.editing);
+        // A source's artist (Apple Music, a plugin): its source under the name; Radio only
+        // where the source has one; no Blend and no Pictures (both are the library's).
+        let source = self.artist_page_source();
+        let source_radio = source
+            .as_ref()
+            .is_some_and(|s| self.source_has_radio(&s.id));
+        let top_songs: Vec<needle_core::catalogue::CatalogueSong> = match &self.cat.opened {
+            Some((_, super::catalogue_ui::Opened::Artist(a))) if source.is_some() => {
+                a.songs.clone()
+            }
+            _ => vec![],
+        };
         div()
             .relative()
             .w_full()
@@ -316,18 +375,27 @@ impl AppView {
                                 .flex_shrink_0()
                                 .into_any_element()
                         }
-                        None => display(
-                            if name.is_empty() {
-                                "Unknown artist"
+                        // Two lines at most; cut, the pointer on it shows it whole.
+                        None => {
+                            let text = SharedString::from(if name.is_empty() {
+                                "Unknown artist".to_string()
                             } else {
-                                name
-                            }
-                            .to_string(),
-                            if width < 760. { 44. } else { 60. },
-                        )
-                        .text_center()
-                        .line_clamp(2)
-                        .into_any_element(),
+                                name.to_string()
+                            });
+                            let size = if width < 760. { 44. } else { 60. };
+                            super::widgets::whole_on_hover(
+                                "artist-title",
+                                display(text.clone(), size).text_center().line_clamp(2),
+                                text,
+                                size,
+                                2,
+                                self.title_cut.clone(),
+                            )
+                            .into_any_element()
+                        }
+                    })
+                    .when_some(source.clone(), |el, source| {
+                        el.child(self.source_line(&source, cx))
                     })
                     .when(!summary.is_empty(), |el| el.child(meta(summary, cx)))
                     .child(
@@ -340,9 +408,13 @@ impl AppView {
                                     .icon(icon("shuffle"))
                                     .label("Shuffle")
                                     .disabled(!can_play)
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.play_view(0, true, cx)),
-                                    ),
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if this.artist_page_source().is_some() {
+                                            this.play_source_artist(true)
+                                        } else {
+                                            this.play_view(0, true, cx)
+                                        }
+                                    })),
                             )
                             .child(
                                 div()
@@ -359,7 +431,11 @@ impl AppView {
                                             .hover(|s| s.bg(p.accent.opacity(0.88)))
                                             .active(|s| s.bg(p.accent.opacity(0.7)))
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.play_view(0, false, cx)
+                                                if this.artist_page_source().is_some() {
+                                                    this.play_source_artist(false)
+                                                } else {
+                                                    this.play_view(0, false, cx)
+                                                }
                                             }))
                                     })
                                     .when(!can_play, |el| el.opacity(0.5))
@@ -374,16 +450,48 @@ impl AppView {
                                             .text_color(p.accent_ink),
                                     ),
                             )
-                            .child(
-                                Button::new("artist-radio")
-                                    .icon(icon("radio"))
-                                    .label("Radio")
-                                    .on_click(cx.listener(move |this, _, _, _| {
-                                        this.start_artist_radio(radio.clone())
-                                    })),
-                            )
-                            .child(
-                                icon_button("artist-blend", "blend", "Blend with another artist")
+                            .when(source.is_none() || source_radio, |el| {
+                                el.child(
+                                    Button::new("artist-radio")
+                                        .icon(icon("radio"))
+                                        .label("Radio")
+                                        .on_click(cx.listener(move |this, _, _, _| {
+                                            if this.artist_page_source().is_some() {
+                                                this.source_artist_radio()
+                                            } else {
+                                                this.start_artist_radio(radio.clone())
+                                            }
+                                        })),
+                                )
+                            })
+                            // "Open in <source>": a source's artist on its service's own page.
+                            .when_some(self.artist_web_page(), |el, (label, url)| {
+                                el.child(
+                                    icon_button("artist-open", "external", label)
+                                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                                )
+                            })
+                            .when(!top_songs.is_empty(), |el| {
+                                el.child(
+                                    icon_button(
+                                        "artist-add",
+                                        "plus",
+                                        "Add their top songs to your library",
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, _, _| {
+                                            this.add_catalogue(top_songs.clone())
+                                        },
+                                    )),
+                                )
+                            })
+                            .when(source.is_none(), |el| {
+                                el.child(
+                                    icon_button(
+                                        "artist-blend",
+                                        "blend",
+                                        "Blend with another artist",
+                                    )
                                     .on_click(cx.listener(
                                         move |this, _: &ClickEvent, window, cx| {
                                             // Below the button, clear of its tooltip.
@@ -392,10 +500,11 @@ impl AppView {
                                             this.open_blend_menu(blend.clone(), position, cx)
                                         },
                                     )),
-                            )
+                                )
+                            })
                             // Their photo, wide picture, and logo: the user's own, or another
                             // of fanart.tv's.
-                            .when(!placeholder(name), |el| {
+                            .when(!placeholder(name) && source.is_none(), |el| {
                                 el.child(
                                     Button::new("artist-pictures")
                                         .icon(icon("edit"))
@@ -456,7 +565,10 @@ impl AppView {
                                         .text_color(p.ink_2),
                                 )
                                 .child(display(album.title.clone(), 20.).line_clamp(3))
-                                .child(meta(plural(album.tracks, "song", "songs"), cx))
+                                // A source may not say how many songs an album has.
+                                .when(album.tracks > 0, |el| {
+                                    el.child(meta(plural(album.tracks, "song", "songs"), cx))
+                                })
                                 .child(
                                     div().pt_2().flex().child(
                                         Button::new("latest-play")
@@ -466,10 +578,14 @@ impl AppView {
                                             .label("Play")
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 cx.stop_propagation();
-                                                this.play_rule(
-                                                    play.base(),
-                                                    format!("From the album {title}"),
-                                                );
+                                                if matches!(play, super::Page::Catalogue { .. }) {
+                                                    this.play_source_page(play.clone());
+                                                } else {
+                                                    this.play_rule(
+                                                        play.base(),
+                                                        format!("From the album {title}"),
+                                                    );
+                                                }
                                             })),
                                     ),
                                 ),
@@ -511,8 +627,11 @@ impl AppView {
         let reason = format!("From {name}");
         let row = |index: usize, track: &Track, cx: &mut Context<Self>| {
             let (all, reason, menu) = (top.to_vec(), reason.clone(), track.clone());
+            let out = !super::catalogue_ui::not_out(&track.id);
             div()
                 .id(("top-song", index))
+                // Not out yet: greyed, and a press does not start it.
+                .when(!out, |el| el.opacity(0.45))
                 .flex()
                 .items_center()
                 .gap_3()
@@ -542,18 +661,30 @@ impl AppView {
                         .child(meta(track.album.clone(), cx).truncate()),
                 )
                 .child(
-                    meta(format_duration(track.duration), cx)
+                    meta(super::widgets::length(track.duration), cx)
                         .text_color(p.ink_3)
                         .flex_shrink_0(),
                 )
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                        this.open_playing_menu(menu.clone(), event.position, cx)
-                    }),
+                .when(
+                    !menu.is_streamed() || self.artist_page_source().is_none(),
+                    |el| {
+                        el.on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                this.open_playing_menu(menu.clone(), event.position, cx)
+                            }),
+                        )
+                    },
                 )
                 .on_click(cx.listener(move |this, event: &ClickEvent, _, _| {
-                    if event.click_count() == 2 {
+                    if event.click_count() == 2 && out {
+                        let playing = &all[index];
+                        let all: Vec<Track> = all
+                            .iter()
+                            .filter(|t| !super::catalogue_ui::not_out(&t.id))
+                            .cloned()
+                            .collect();
+                        let index = all.iter().position(|t| t.id == playing.id).unwrap_or(0);
                         let items = all
                             .iter()
                             .cloned()
@@ -589,19 +720,28 @@ impl AppView {
 
     /// Their albums as tiles, in rows that fill the page's width.
     fn artist_albums(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        self.albums_grid(&self.groups, 0, width, cx)
+    }
+
+    /// The artist page's albums as tiles, in rows that fill the page's width: its own, and
+    /// those of "More from <source>". `base` keeps the tiles' ids apart.
+    pub(super) fn albums_grid(
+        &self,
+        groups: &[super::library::Group],
+        base: usize,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let gap = 22.;
         let inner = (width - 48.).max(200.);
         let columns = ((inner + gap) / (172. + gap)).floor().max(1.) as usize;
         let tile = (inner - gap * (columns as f32 - 1.)) / columns as f32;
         let mut grid = div().flex().flex_col().gap(px(26.));
-        for start in (0..self.groups.len()).step_by(columns) {
-            let end = (start + columns).min(self.groups.len());
-            grid = grid.child(
-                div()
-                    .flex()
-                    .gap(px(gap))
-                    .children((start..end).map(|i| self.tile(i, tile, false, cx))),
-            );
+        for start in (0..groups.len()).step_by(columns) {
+            let end = (start + columns).min(groups.len());
+            grid = grid.child(div().flex().gap(px(gap)).children(
+                (start..end).map(|i| self.tile_of(&groups[i], base + i, tile, false, cx)),
+            ));
         }
         grid
     }

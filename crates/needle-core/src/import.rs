@@ -277,6 +277,8 @@ fn store_listens(
             .to_hex()[..24]
         );
         let listen = Listen {
+            album_artist: Default::default(),
+            cover: Default::default(),
             id: id.clone(),
             track_id: track_id.clone().unwrap_or_default(),
             title: l.title,

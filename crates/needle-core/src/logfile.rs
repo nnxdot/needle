@@ -11,7 +11,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{Mutex, OnceLock, RwLock},
     time::{Duration, SystemTime},
 };
 
@@ -62,6 +62,8 @@ pub fn init(data: &Path) {
 }
 
 fn write(level: &str, message: &str) {
+    #[cfg(test)]
+    tap(&log_line(level, message));
     let Some(log) = LOG.get() else { return };
     let Ok(mut log) = log.lock() else { return };
     if log.file.is_none() || log.written > LOG_LIMIT {
@@ -83,16 +85,152 @@ fn write(level: &str, message: &str) {
             .ok();
         log.written = fs::metadata(&path).map_or(0, |m| m.len());
     }
-    let line = format!(
-        "{} {level} {}\n",
-        chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f"),
-        message.replace('\n', "\n    ")
-    );
+    let line = log_line(level, message);
     if let Some(file) = log.file.as_mut()
         && file.write_all(line.as_bytes()).is_ok()
     {
         log.written += line.len() as u64;
     }
+}
+
+/// One line of the log as it is written: the time, the level, and the message with its secret
+/// words hidden (see [`hide_secrets`]) and its web links cut (see [`hide_links`]).
+fn log_line(level: &str, message: &str) -> String {
+    format!(
+        "{} {level} {}\n",
+        chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f"),
+        hide_links(&hide_secrets(message)).replace('\n', "\n    ")
+    )
+}
+
+/// Every log line written in this test run (the last few thousand), for tests that prove a
+/// line never holds something.
+#[cfg(test)]
+static TAPPED: Mutex<std::collections::VecDeque<String>> =
+    Mutex::new(std::collections::VecDeque::new());
+
+#[cfg(test)]
+fn tap(line: &str) {
+    let mut all = TAPPED.lock().unwrap_or_else(|e| e.into_inner());
+    if all.len() >= 5000 {
+        all.pop_front();
+    }
+    all.push_back(line.to_string());
+}
+
+/// The log lines of this test run so far (see [`TAPPED`]).
+#[cfg(test)]
+pub(crate) fn tapped() -> Vec<String> {
+    TAPPED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .cloned()
+        .collect()
+}
+
+// ---- Secret words ---------------------------------------------------------------------------
+
+/// What stands in for a secret word.
+pub const HIDDEN: &str = "<hidden>";
+/// The most secret words kept; past it, the oldest go (a signed request's own header is a new
+/// word each second).
+const MOST_SECRET_WORDS: usize = 512;
+/// A secret's whole value is hidden from this length on.
+const SHORTEST_SECRET: usize = 6;
+/// A part of a secret (a cookie's value, a word of a header) is hidden from this length on,
+/// when it is not only letters (so a cookie's name or a word such as "Bearer" stays).
+const SHORTEST_PART: usize = 8;
+
+/// Secret words of this run: what plugins keep with `set_secret` or read with `secret`, what
+/// an app gave a sign-in, and the values of the `Cookie` and `Authorization` headers plugins
+/// send. Newest last.
+static SECRET_WORDS: RwLock<Vec<String>> = RwLock::new(Vec::new());
+
+/// Keep a secret, and its parts, out of every log line, crash report, error message and call
+/// fact from now on (see [`hide_secrets`]). The parts: each `name=value`'s value (a cookie
+/// text, a form), and each word (a header such as `<scheme> <time>_<hash>`).
+pub fn hide_secret(value: &str) {
+    let value = value.trim();
+    let mut words: Vec<&str> = vec![];
+    if value.chars().count() >= SHORTEST_SECRET {
+        words.push(value);
+    }
+    for part in value.split([';', ',', '&', ' ', '\t', '\n', '\r']) {
+        let part = part.trim();
+        let tail = part.split_once('=').map_or(part, |(_, v)| v.trim());
+        for word in [part, tail] {
+            let word = word.trim_matches('"');
+            if word.chars().count() >= SHORTEST_PART && !word.chars().all(char::is_alphabetic) {
+                words.push(word);
+            }
+        }
+    }
+    if words.is_empty() {
+        return;
+    }
+    let mut all = SECRET_WORDS.write().unwrap_or_else(|e| e.into_inner());
+    for word in words {
+        if let Some(at) = all.iter().position(|known| known == word) {
+            let known = all.remove(at);
+            all.push(known);
+        } else {
+            all.push(word.to_string());
+        }
+    }
+    let over = all.len().saturating_sub(MOST_SECRET_WORDS);
+    all.drain(..over);
+}
+
+/// The text with every secret word (see [`hide_secret`]) as [`HIDDEN`]; and, kept or not, what
+/// follows a `Cookie:` or `Authorization:` header name (to the line's end) and the word after a
+/// signature's name (`…HASH <time>_<hash>`).
+pub fn hide_secrets(text: &str) -> String {
+    let mut out = text.to_string();
+    {
+        let all = SECRET_WORDS.read().unwrap_or_else(|e| e.into_inner());
+        // Longest first, so a whole value goes before its parts.
+        let mut words: Vec<&String> = all.iter().filter(|w| out.contains(w.as_str())).collect();
+        words.sort_by_key(|w| std::cmp::Reverse(w.len()));
+        for word in words {
+            out = out.replace(word.as_str(), HIDDEN);
+        }
+    }
+    hide_headers(&out)
+}
+
+/// A header's value after its name (`Cookie:` and `Authorization:`, any case), to the line's
+/// end; and the word after a word that ends in `HASH` (a signature's name).
+fn hide_headers(text: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    if !lower.contains("cookie:") && !lower.contains("authorization:") && !text.contains("HASH ") {
+        return text.to_string();
+    }
+    let mut lines = vec![];
+    for line in text.split('\n') {
+        let lower = line.to_ascii_lowercase();
+        let header = ["cookie:", "authorization:"]
+            .iter()
+            .filter_map(|name| lower.find(name).map(|at| at + name.len()))
+            .min();
+        let line = match header {
+            Some(end) => format!("{} {HIDDEN}", &line[..end]),
+            None => line.to_string(),
+        };
+        let mut words: Vec<String> = vec![];
+        let mut after_hash = false;
+        for word in line.split(' ') {
+            if after_hash && !word.is_empty() {
+                words.push(HIDDEN.to_string());
+                after_hash = false;
+                continue;
+            }
+            after_hash = word.len() > 4 && word.ends_with("HASH");
+            words.push(word.to_string());
+        }
+        lines.push(words.join(" "));
+    }
+    lines.join("\n")
 }
 
 pub fn info(message: impl AsRef<str>) {
@@ -118,6 +256,7 @@ fn install_panic_hook() {
             .map(|s| s.to_string())
             .or_else(|| info.payload().downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "(no message)".into());
+        let message = hide_links(&hide_secrets(&message));
         let place = info
             .location()
             .map(|l| format!("{}:{}", l.file(), l.line()))
@@ -155,12 +294,115 @@ fn install_panic_hook() {
     }));
 }
 
-/// Take out anything that could say who the user is or what their files are called:
-/// paths (with drive letters, UNC, or long-path prefixes), the user's name, and the
-/// computer's name.
-pub fn scrub(text: &str) -> String {
+/// Hosts whose name may stay in a log: public services everyone uses, so the log can say
+/// which one failed. A host matches its name or any name under it (`webservice.fanart.tv`).
+/// Any other host (a home Navidrome or Jellyfin server, say) is private and becomes
+/// `<server>`.
+const PUBLIC_HOSTS: &[&str] = &[
+    "fanart.tv",
+    "musicbrainz.org",
+    "coverartarchive.org",
+    "listenbrainz.org",
+    "acoustid.org",
+    "lrclib.net",
+    "deezer.com",
+    "apple.com",
+    "mzstatic.com",
+    "last.fm",
+    "audioscrobbler.com",
+    "wikidata.org",
+    "wikimedia.org",
+    "kpopping.com",
+    "discord.com",
+    "huggingface.co",
+    "github.com",
+    "githubusercontent.com",
+    "nnx.fyi",
+];
+
+/// The web link that starts `rest`, as a log may show it: the scheme and the host for a
+/// public service, `<server>` for any other, and never the path, the query (a Subsonic
+/// link's `u=`, `t=`, `s=`, `p=`), the fragment, the port, or a name and password before an
+/// `@`. Returns the text to write and how many bytes of `rest` it stands for. A link starts
+/// a word: in `xhttps://` there is none.
+fn link_at(rest: &str, previous: char) -> Option<(String, usize)> {
+    if previous.is_alphanumeric() {
+        return None;
+    }
+    let b = rest.as_bytes();
+    let starts = |p: &[u8]| b.len() >= p.len() && b[..p.len()].eq_ignore_ascii_case(p);
+    let scheme = if starts(b"https://") {
+        "https"
+    } else if starts(b"http://") {
+        "http"
+    } else {
+        return None;
+    };
+    let start = scheme.len() + 3;
+    let end = rest[start..]
+        .find(|c: char| {
+            c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '|' | '(' | ')' | '`')
+        })
+        .map_or(rest.len(), |i| start + i);
+    let link = &rest[start..end];
+    let authority_end = link.find(['/', '?', '#']).unwrap_or(link.len());
+    let authority = &link[..authority_end];
+    let mut out = format!("{scheme}://");
+    if authority.is_empty() {
+        return Some((out, start));
+    }
+    // A name and password before the host (`user:pass@host`) never stay.
+    let host_port = authority.rsplit('@').next().unwrap_or_default();
+    let host = match host_port.strip_prefix('[') {
+        Some(bracketed) => bracketed.split(']').next().unwrap_or_default(),
+        None => host_port.split(':').next().unwrap_or_default(),
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let public = !host.is_empty()
+        && PUBLIC_HOSTS.iter().any(|known| {
+            host == *known
+                || host
+                    .strip_suffix(known)
+                    .is_some_and(|under| under.ends_with('.'))
+        });
+    out.push_str(if public { &host } else { "<server>" });
+    let after = &link[authority_end..];
+    if after.is_empty() || after == "/" {
+        out.push_str(after);
+    } else {
+        out.push_str("/\u{2026}");
+    }
+    Some((out, end))
+}
+
+/// Web links as [`link_at`] writes them, the rest of the text as it is. Every line of the
+/// log goes through this, and so does a crash report as it is written, so a link's sign-in
+/// (a Subsonic link's `u=`, `t=`, `s=`) never reaches a file, even before [`scrub`].
+pub fn hide_links(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
+    let mut previous = ' ';
+    while let Some(c) = rest.chars().next() {
+        if let Some((link, used)) = link_at(rest, previous) {
+            out.push_str(&link);
+            rest = &rest[used..];
+            previous = '/';
+            continue;
+        }
+        out.push(c);
+        previous = c;
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
+/// Take out anything that could say who the user is or what their files are called:
+/// paths (with drive letters, UNC, or long-path prefixes), web links (see [`link_at`]), the
+/// user's name, and the computer's name.
+pub fn scrub(text: &str) -> String {
+    let text = &hide_secrets(text);
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.as_str();
     let mut previous = ' ';
     let starts_path = |s: &str, previous: char| -> Option<usize> {
         let b = s.as_bytes();
@@ -175,7 +417,10 @@ pub fn scrub(text: &str) -> String {
         {
             return Some(1);
         }
+        // A drive such as C:\ or D:/: one letter, at the start of a word (`abc:/x` and the
+        // `s:/` in `https://` are not drives).
         if b.len() >= 3
+            && !previous.is_alphanumeric()
             && b[0].is_ascii_alphabetic()
             && b[1] == b':'
             && (b[2] == b'\\' || b[2] == b'/')
@@ -185,7 +430,11 @@ pub fn scrub(text: &str) -> String {
         None
     };
     while !rest.is_empty() {
-        if starts_path(rest, previous).is_some() {
+        if let Some((link, used)) = link_at(rest, previous) {
+            out.push_str(&link);
+            rest = &rest[used..];
+            previous = '/';
+        } else if starts_path(rest, previous).is_some() {
             // A path runs to the end of the line, or to a quote or bracket.
             let end = rest
                 .find(['\n', '"', '\'', '<', '>', '|', ')', '('])
@@ -564,6 +813,102 @@ mod tests {
         assert!(out.contains("<path>"));
         assert!(out.contains("audio.rs:120"));
         assert!(out.contains("sink.rs:40"));
+    }
+
+    #[test]
+    fn web_links_keep_a_public_host_only_and_never_a_path_or_query() {
+        // The tester's line: the host stays, the path goes, and it is not `http<path>`.
+        let fanart = "artist pictures for Stubbie: HTTP status server error (503 Service Unavailable) for url (https://webservice.fanart.tv/v3/music/abc?api_key=k)";
+        assert_eq!(
+            scrub(fanart),
+            "artist pictures for Stubbie: HTTP status server error (503 Service Unavailable) for url (https://webservice.fanart.tv/\u{2026})"
+        );
+        // A host that is not a known public service is private.
+        assert_eq!(scrub("https://host/a?b"), "https://<server>/\u{2026}");
+        assert_eq!(
+            scrub("see http://192.168.1.5:4533/x."),
+            "see http://<server>/\u{2026}"
+        );
+        assert_eq!(scrub("https://music.apple.com"), "https://music.apple.com");
+        assert_eq!(scrub("(https://lrclib.net/)"), "(https://lrclib.net/)");
+        // A name like a public one is not one.
+        assert_eq!(scrub("https://notfanart.tv/x"), "https://<server>/\u{2026}");
+        assert_eq!(
+            scrub("https://fanart.tv.evil.example/x"),
+            "https://<server>/\u{2026}"
+        );
+        // A scheme alone, a name and password before the host, upper case.
+        assert_eq!(scrub("http://"), "http://");
+        assert_eq!(scrub("http:// then"), "http:// then");
+        assert_eq!(
+            scrub("HTTPS://ann:secret@MUSICBRAINZ.ORG/ws/2"),
+            "https://musicbrainz.org/\u{2026}"
+        );
+        // A Subsonic link: the user name, the token and the salt never stay, in the log either.
+        let subsonic = "error sending request for url (https://music.home.example:4533/rest/stream.view?u=ann&t=0123abcd&s=salt99&v=1.16.1&c=Needle&f=json&id=7&p=enc:70617373)";
+        for text in [scrub(subsonic), hide_links(subsonic)] {
+            for private in [
+                "ann",
+                "0123abcd",
+                "salt99",
+                "70617373",
+                "music.home",
+                "4533",
+            ] {
+                assert!(!text.contains(private), "{private} in {text}");
+            }
+            assert!(text.contains("(https://<server>/\u{2026})"), "{text}");
+        }
+        // Inside a word, it is not a link.
+        assert_eq!(hide_links("xhttps://a/b"), "xhttps://a/b");
+        // The log keeps paths for the computer's own reading; only links change.
+        assert_eq!(
+            hide_links("C:\\Users\\x\\Music and https://host/a?b"),
+            "C:\\Users\\x\\Music and https://<server>/\u{2026}"
+        );
+    }
+
+    #[test]
+    fn a_drive_is_one_letter_at_the_start_of_a_word() {
+        assert_eq!(scrub("open C:\\Users\\x\\Music"), "open <path>");
+        assert_eq!(scrub("D:/x"), "<path>");
+        assert_eq!(scrub("(d:\\a b) next"), "(<path>) next");
+        // Not a drive: the word stays (what follows may still read as a Unix path).
+        assert!(scrub("abc:/x").starts_with("abc:"), "{}", scrub("abc:/x"));
+        assert_eq!(scrub("key:\\value"), "key:\\value");
+    }
+
+    #[test]
+    fn a_secret_word_and_a_sign_in_header_never_stay_in_a_line() {
+        hide_secret("A=FAKEunitvalue123; B=x");
+        let line = log_line(
+            "INFO ",
+            "sent A=FAKEunitvalue123
+Cookie: Z=FAKEnotkept456
+Authorization: Bearer FAKEtoken.789
+X SAPISIDHASH 1_FAKEab next",
+        );
+        for secret in [
+            "FAKEunitvalue123",
+            "FAKEnotkept456",
+            "FAKEtoken.789",
+            "1_FAKEab",
+        ] {
+            assert!(!line.contains(secret), "{secret} in {line}");
+        }
+        assert!(line.contains("Cookie:") && line.contains(" next"), "{line}");
+        // A short or letters-only part stays: "B=x", a name such as "Bearer".
+        assert_eq!(hide_secrets("B=x Bearer"), "B=x Bearer");
+    }
+
+    #[test]
+    fn the_log_file_never_holds_a_link_s_sign_in() {
+        let log = log_line(
+            "WARN ",
+            "A song from Navidrome could not play: for url (https://nas.local/rest/stream.view?u=ann&t=tok123&s=salt456)",
+        );
+        assert!(!log.contains("tok123") && !log.contains("salt456"), "{log}");
+        assert!(log.contains("(https://<server>/\u{2026})"), "{log}");
     }
 
     #[test]

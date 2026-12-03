@@ -1,15 +1,26 @@
+#[cfg(debug_assertions)]
+mod am_demo;
+mod am_token;
 mod ambient;
 mod appearance;
+mod apple_music;
+mod apple_music_ui;
 mod artist;
+mod artist_photos;
 mod artists_ui;
 mod assets;
+mod badge;
 mod bench;
+mod big_card;
 mod big_looks;
+mod catalogue_ui;
 mod chrome;
 mod columns;
 mod crate_view;
 mod discord;
 mod doctor;
+#[cfg(debug_assertions)]
+mod e2e;
 mod files;
 mod float;
 mod flow;
@@ -22,8 +33,10 @@ mod immersive;
 mod importer;
 mod insights;
 mod library;
+mod lists;
 mod lyric_card;
 mod lyrics;
+mod marks;
 mod media_keys;
 mod menus;
 mod mini;
@@ -41,12 +54,16 @@ mod playlist_art;
 mod playlist_editor;
 mod playlist_saves;
 mod plugin_ask;
+mod plugin_link_ui;
 mod plugin_ui;
+mod queue_drag;
 mod radio;
 mod radio_page;
 mod remote_ui;
+mod resting;
 mod search_page;
 mod server_search;
+mod shape_wave;
 mod shortcuts_ui;
 mod sound;
 mod sources_ui;
@@ -63,7 +80,11 @@ mod thumbs;
 mod timing;
 mod tray;
 mod updates;
+#[cfg(windows)]
+mod video_engine;
+mod video_ui;
 mod visualizer;
+mod web_sign_in;
 mod welcome;
 mod whats_new;
 mod widgets;
@@ -161,6 +182,9 @@ pub const APP_ID: &str = "fyi.nnx.Needle";
 
 /// The main window's smallest size.
 const MIN_WINDOW: (f32, f32) = (900., 620.);
+/// The room Settings needs beside the side panel: its tab list (189) and a column of 480,
+/// where every card's rows fit.
+const SETTINGS_LEAST: f32 = 189. + 480.;
 
 /// The most tracks one play action queues. Larger libraries play their first 50,000 matches.
 const PLAY_LIMIT: usize = 50_000;
@@ -259,6 +283,14 @@ pub enum Page {
         plugin: String,
         name: String,
     },
+    /// An album, playlist, or artist of a catalogue source (Apple Music, or a plugin), in
+    /// Needle's own pages, filled from the source.
+    Catalogue {
+        source: String,
+        kind: catalogue_ui::CatKind,
+        id: String,
+        title: String,
+    },
 }
 impl Page {
     fn title(&self) -> String {
@@ -293,6 +325,7 @@ impl Page {
             Self::Radio => "Radio".into(),
             Self::Search => "Search".into(),
             Self::Source { name, .. } => name.clone(),
+            Self::Catalogue { title, .. } => title.clone(),
         }
     }
     /// The rule behind the page, before any search text is applied.
@@ -301,12 +334,13 @@ impl Page {
             Self::Favorites => "rating >= 4".into(),
             Self::Collection(key) => more_collection(key).map_or("", |c| c.3).into(),
             Self::Recent => "recent(30d) order by added_at desc".into(),
-            Self::Album { query, .. } => query.clone(),
+            // An album's own order (as `browse::album_tracks`): disc, track number, title.
+            Self::Album { query, .. } => with_album_order(query),
             Self::Artist(name) => format!("artist = {0} or album_artist = {0}", quote(name)),
             // Everything in the folder and its subfolders, so a whole folder can be played.
             Self::Folder(path) => format!(
                 "path starts with {} order by path",
-                quote(&folders::with_separator(path))
+                quote(&needle_core::folder_playlist::with_separator(path))
             ),
             Self::Source { plugin, .. } => needle_core::sources::rule(plugin),
             _ => String::new(),
@@ -328,6 +362,10 @@ impl Page {
                 | Self::MoodMap
                 | Self::Radio
                 | Self::Search
+                | Self::Catalogue {
+                    kind: catalogue_ui::CatKind::Artist,
+                    ..
+                }
         )
     }
     pub fn is_grid(&self) -> bool {
@@ -360,6 +398,54 @@ pub fn album_page(track: &Track) -> Page {
         album: track.album.clone(),
         artist,
         query,
+    }
+}
+
+/// An album's own order, as everywhere an album lists or plays (the phones' and the Mac's
+/// `browse::album_tracks`): not the track artist first, as a rule with no order has it.
+const ALBUM_ORDER: &str = "disc, track_number, title";
+
+/// An album page's rule with the album's own order, unless it says one.
+fn with_album_order(query: &str) -> String {
+    if query.contains(" order by ") || query.starts_with("order by ") {
+        query.to_string()
+    } else {
+        format!("{query} order by {ALBUM_ORDER}")
+    }
+}
+
+/// What a rule with no order of its own lists by (the core's default: artist, album, disc,
+/// track), for the ties of a column sort.
+const DEFAULT_ORDER: &str = "artist, album, disc, track_number";
+
+/// A rule and its order (`None`: the rule has none).
+fn split_order(expression: &str) -> (String, Option<String>) {
+    match expression.split_once(" order by ") {
+        Some((rule, order)) => (rule.to_string(), Some(order.to_string())),
+        None => match expression.strip_prefix("order by ") {
+            Some(order) => (String::new(), Some(order.to_string())),
+            None => (expression.to_string(), None),
+        },
+    }
+}
+
+/// `expression` sorted by the column `field` (`descending` or not): the column first, then
+/// the page's own order for the ties (an album's disc and track; a folder's path), so equal
+/// values never come in a random order.
+fn column_sorted(expression: &str, field: &str, descending: bool) -> String {
+    let (rule, own) = split_order(expression);
+    let ties = own.unwrap_or_else(|| DEFAULT_ORDER.to_string());
+    let direction = if descending { "desc" } else { "asc" };
+    let order = format!("order by {field} {direction}, {ties}");
+    if rule.trim().is_empty() {
+        order
+    } else if query::compile(&rule, 0).is_ok_and(|q| q.explanation.starts_with("Title, artist")) {
+        let text = quote(&rule);
+        format!(
+            "(title contains {text} or artist contains {text} or album contains {text} or genre contains {text}) {order}"
+        )
+    } else {
+        format!("{rule} {order}")
     }
 }
 
@@ -407,16 +493,35 @@ pub struct Selection {
     cursor: Option<usize>,
 }
 
+/// The item Details shows: the one picked in a list while it is still picked there (or its tags
+/// are open), else the playing item. A pick left on a page that is gone, or cleared, gives way:
+/// a press that plays (Search, a shelf, a source's songs) picks nothing, and Details follows it.
+fn details_item<'a>(
+    focused: Option<&'a Track>,
+    picked: &HashSet<String>,
+    editing: bool,
+    playing: Option<&'a Track>,
+) -> Option<&'a Track> {
+    focused
+        .filter(|f| editing || picked.contains(&f.id))
+        .or(playing)
+}
+
 enum Event {
     Imported(ScanProgress),
     /// A music folder was stopped (`music_folders`): its path, and how many songs left.
     FolderRemoved(String, Result<usize, String>),
     Error(String),
+    /// A whole folder went into a playlist (or a new one): the folder, and the line to show
+    /// (`Ok`), or the core's sentence (`Err`). With the new playlist's id, it opens.
+    FolderPlaylist(String, Result<(String, Option<String>), String>),
     Loaded(u64, Vec<Track>, usize),
     /// More of the same list: its generation, where the block starts, and the songs.
     LoadedMore(u64, usize, Vec<Track>),
     Groups(u64, Vec<library::Group>),
     History(Box<needle_core::history::HistoryStats>, Vec<Listen>, usize),
+    /// The numbers of another range (the listens stay as they are): the range it is for.
+    HistoryStats(Box<needle_core::history::HistoryStats>, usize),
     MoreHistory(usize, Vec<Listen>),
     Look(String, Option<ambient::Look>),
     Home(Box<needle_core::browse::Home>),
@@ -441,7 +546,9 @@ enum Event {
     ),
     /// Covers for the sidebar's playlists (`playlist_art`).
     PlaylistArt(std::collections::HashMap<String, Vec<String>>),
-    Lyrics(String, Option<needle_core::media::Lyrics>),
+    /// The playing item's lyrics: its id, the lyrics, and whose they are (`belongs_to`: the
+    /// item's own id, or for a video showing its song's lyrics, the song's).
+    Lyrics(String, Option<needle_core::media::Lyrics>, String),
     ArtistImage(String, Option<String>),
     ArtistImages(Vec<(String, Option<String>)>),
     /// An artist page's top songs, wide picture, and logo (white, and in dark ink).
@@ -472,8 +579,14 @@ enum Event {
         Vec<needle_core::find::Recent>,
         Option<search_page::BrowseTiles>,
     ),
-    /// A song's shape for the waveform seek bar: its id and 120 heights, 0 to 1.
-    Waveform(String, Vec<f32>),
+    /// A song's shape for the waveform seek bar: its id, 120 heights (0 to 1), and how much of
+    /// the song it covers (0 to 1; less while a stream downloads).
+    Waveform(String, Vec<f32>, f32),
+    /// A like sent to a source's account came back: the song, and the plain line when it was
+    /// not taken (the heart goes back).
+    Liked(String, Option<String>),
+    /// An account playlist's songs that waited were read now (its id), or why not.
+    PlaylistRead(String, Result<(), String>),
     /// A song's lyrics translated, one line for each line: its id and the lines.
     Translated(String, Vec<String>),
     Numbers(Box<needle_core::numbers::LibraryNumbers>),
@@ -521,6 +634,10 @@ enum Event {
     ServicesChanged,
     LastfmPending(integrations::LastfmPending),
     LastfmSignedIn(String),
+    /// Catalogue sources: search, pages, covers, home, Add to library.
+    Catalogue(catalogue_ui::Msg),
+    /// Settings › Plugins: a plugin from a link.
+    PluginLink(plugin_link_ui::LinkMsg),
 }
 
 pub struct AppView {
@@ -547,6 +664,10 @@ pub struct AppView {
     /// (`None` until read).
     search_recent: Vec<needle_core::find::Recent>,
     search_browse: Option<std::rc::Rc<search_page::BrowseTiles>>,
+    /// Catalogue sources: what Search found in each, the open source page, home shelves.
+    cat: catalogue_ui::CatState,
+    /// Settings › Plugins › Add a plugin from a link.
+    links: plugin_link_ui::LinkState,
     /// An arrow key moved to another song found: its row scrolls into view at the next draw.
     search_reveal: std::rc::Rc<std::cell::Cell<bool>>,
     /// Browse shows decades in place of genres (kept in the library, see
@@ -555,6 +676,16 @@ pub struct AppView {
     browse_switched: (usize, Option<Instant>),
     /// The playing song's shape, for the waveform seek bar: its id and heights.
     waveform: Option<(String, Vec<f32>)>,
+    /// The web sign-ins of catalogue plugins (`web_sign_in`).
+    web_sign_ins: web_sign_in::WebSignIns,
+    /// The seek bar's loading wave and rising bars (DESIGN part 22), and this frame's of them
+    /// (the bar at the foot and the wave over it draw the same).
+    shape_motion: shape_wave::ShapeMotion,
+    shape_frame: std::cell::Cell<shape_wave::ShapeFrame>,
+    /// Where the bar at the foot was last drawn, and the entity the wave over it notifies for
+    /// its frames: a frame asked by it alone reuses the page under it (`page_under_view`).
+    foot_bar: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    wave_tick: Option<Entity<WaveTick>>,
     /// Lyrics translated by a plugin, shown under each line while Translate is on.
     translate_lyrics: bool,
     translation: Option<(String, Vec<String>)>,
@@ -608,13 +739,23 @@ pub struct AppView {
     panel_closing: Option<u64>,
     /// The last song moved up in the queue, for its rows' slide.
     queue_move: Option<panel::QueueMove>,
+    /// A song of Up next being dragged, and a drop the player has not answered yet.
+    queue_drag: Option<panel::QueueDrag>,
+    queue_drop: Option<panel::QueueDrop>,
+    queue_scroll: UniformListScrollHandle,
+    /// The width of Up next's rows, for the row lifted while it is dragged.
+    queue_width: std::rc::Rc<std::cell::Cell<f32>>,
     menu: Option<menus::TrackMenu>,
     playlist_menu: Option<menus::PlaylistMenu>,
     group_menu: Option<menus::GroupMenu>,
+    /// Folders going into a playlist now (their rows show a small sign meanwhile).
+    folders_busy: std::collections::HashSet<String>,
     collections_menu: Option<(Point<Pixels>, usize)>,
     /// The player's ••• menu: where, its serial, and whether the bar was narrow.
     player_menu: Option<(Point<Pixels>, usize, bool)>,
     header_menu: Option<columns::HeaderMenu>,
+    /// A menu field's choices (Needle's own menu), over dialogs.
+    pick_menu: Option<lists::PickMenu>,
     blend_menu: Option<radio::BlendMenu>,
     speaker_menu: Option<speakers::SpeakerMenu>,
     /// The sleep timer's or speed and pitch's pane, while open.
@@ -638,6 +779,12 @@ pub struct AppView {
     menu_serial: usize,
     /// The song whose heart was just filled, and a counter that replays the pop.
     heart_pop: Option<(String, usize)>,
+    /// Likes on their way to a source's account: the song and what the heart shows meanwhile.
+    likes_waiting: std::collections::HashMap<String, bool>,
+    /// Account playlists whose waiting songs are being read now, and the last one that could
+    /// not be (its id and the plain line).
+    playlists_reading: std::collections::HashSet<String>,
+    playlist_read_failed: Option<(String, String)>,
     settings_tab: usize,
     /// Settings cards opened with their arrow (by id).
     settings_open: std::collections::HashSet<&'static str>,
@@ -669,6 +816,12 @@ pub struct AppView {
     /// The height of the grid beside the A–Z bar, as last drawn (0 before), so the bar holds
     /// as many letters as fit on the sheet.
     letter_room: std::rc::Rc<std::cell::Cell<f32>>,
+    /// The big title of the page is cut short ("…"): it then has a tooltip.
+    title_cut: std::rc::Rc<std::cell::Cell<bool>>,
+    /// The list pages' choice capsules: their slides and where their parts were drawn.
+    capsules: lists::Capsules,
+    /// What the list pages measured when last drawn.
+    list_measure: lists::Measure,
     /// The sidebar's folds (Ctrl+B) so far, and the width the last one moves from, since when.
     sidebar_fold: (u64, f32, Instant),
     /// The sidebar's width as last drawn.
@@ -738,6 +891,16 @@ pub struct AppView {
     muted_volume: Option<f32>,
     big: bool,
     big_side: now_playing::Side,
+    /// The big player's own choices (Buttons, Song format) and its More pane.
+    big_opts: big_card::Options,
+    /// Test builds: draw every frame until then (the frame log's steady run).
+    #[cfg(debug_assertions)]
+    frames_until: Option<Instant>,
+    /// The page under the big player, as its own view (made at the first frame).
+    page_under: Option<Entity<PageUnder>>,
+    /// This frame's sidebar width, side panel width, whether the side panel shows, and the
+    /// page's width (for `page_under`).
+    page_layout: (f32, f32, bool, f32),
     /// What the last frame showed, to notice the big player opening or closing.
     big_was: bool,
     /// The big player is growing or shrinking; both layers are drawn meanwhile.
@@ -761,10 +924,6 @@ pub struct AppView {
     /// The controls' fade: their strength when it started, when, and how long it takes (ms).
     /// A change mid-way goes on from where they are.
     immersive_fade: (f32, Instant, f32),
-    /// Whether it shows the lyrics beside the cover, when the song has them.
-    immersive_lyrics: bool,
-    /// Full screen shows what plays next beside the cover (the queue button there).
-    immersive_queue: bool,
     /// A wait for the controls to rest is running.
     immersive_waiting: bool,
     /// Immersive mode took the window to full screen, so leaving it takes it back.
@@ -803,6 +962,8 @@ pub struct AppView {
     home: Option<Box<needle_core::browse::Home>>,
     subfolders: Option<(String, Vec<needle_core::browse::Subfolder>)>,
     lyrics: Option<(String, Option<needle_core::media::Lyrics>)>,
+    /// Whose the shown lyrics are (an edit saves there).
+    lyrics_owner: String,
     lyric_line: Option<usize>,
     lyrics_scroll: ScrollHandle,
     /// The lyrics in the side panel, which scroll on their own.
@@ -817,9 +978,15 @@ pub struct AppView {
     lyric_glide_waits: u8,
     /// When the lyrics were last scrolled by hand: they then stay put for 3 seconds.
     lyrics_hand: Option<Instant>,
+    /// The sung line before the last change, and when it changed (the lines' strength fades).
+    lyric_fade: Option<(Option<usize>, Instant)>,
     /// Whether the big (or full screen) lyrics and the side panel's were on screen.
     lyrics_shown: (bool, bool),
     artist_images: std::collections::HashMap<String, Option<String>>,
+    /// The Artists page's photos, read from the disk in the background (artist_photos.rs).
+    photo_loader: artist_photos::PhotoLoader,
+    /// Artists asked of `photo_loader` and not answered yet: `true` when asked as on screen.
+    photo_asked: std::collections::HashMap<String, bool>,
     artist_view: artist::ArtistView,
     artist_scroll: ScrollHandle,
     /// The scroll of the pages that keep no handle of their own (Home, Search, Sound, and
@@ -832,7 +999,8 @@ pub struct AppView {
     /// goes, its page is left (`leave_gone_playlist`).
     playlist_seen: Option<bool>,
     /// Where each Home row is scrolled to, for its arrows.
-    shelf_scrolls: Vec<ScrollHandle>,
+    /// Each shelf's sideways scroll, by the shelf's name (Home's, Search's, a source's).
+    shelf_handles: std::cell::RefCell<std::collections::HashMap<String, ScrollHandle>>,
     recent: Vec<Listen>,
     /// The tracks behind `recent`, for covers.
     recent_tracks: std::collections::HashMap<String, Track>,
@@ -864,6 +1032,8 @@ pub struct AppView {
     last_listen: Option<String>,
     /// Artwork found online after a track was queued, by track id.
     art_override: std::collections::HashMap<String, String>,
+    /// The playing music video's picture and look.
+    video: video_ui::VideoState,
     tag_session: TagSession,
     suggestions: Vec<query::Suggestion>,
     suggestion_active: Option<usize>,
@@ -888,8 +1058,8 @@ pub struct AppView {
     /// A Discord setting changed: tell Discord again even if nothing else did (including
     /// clearing the status).
     discord_refresh: bool,
-    /// The song Last.fm and ListenBrainz were last told is playing now.
-    now_playing_sent: Option<String>,
+    /// When Last.fm and ListenBrainz are told what plays now (the core's rule).
+    now_playing_turn: needle_core::integrations::NowPlayingTurn,
     /// When the theme files were last looked at.
     themes_checked: Instant,
     /// Counts readings of the theme files Needle made itself, so an older background look
@@ -1009,6 +1179,7 @@ pub fn run(library: Library, files: Vec<std::path::PathBuf>) -> Result<()> {
             theme::set_display_font(&settings.display_font);
             theme::set_text_font(&settings.text_font, cx);
             motion::refresh_system();
+            glass::refresh_transparency();
             motion::set_reduce(settings.reduce_motion);
             timing::bind_keys(cx);
             // macOS: an app menu with Quit (Cmd+Q), and Control-Command-F for full screen.
@@ -1068,7 +1239,25 @@ pub fn run(library: Library, files: Vec<std::path::PathBuf>) -> Result<()> {
                 KeyBinding::new("secondary-,", GoTo(7), Some("Needle")),
             ]);
             let bounds = Bounds::centered(None, size(px(1380.), px(880.)), cx);
+            // Debug builds, for test copies: NEEDLE_TEST_QUIET puts the window off the screens
+            // and never takes the focus, so a test run stays out of the person's way.
+            #[cfg(debug_assertions)]
+            let quiet = std::env::var_os("NEEDLE_TEST_QUIET").is_some();
+            #[cfg(not(debug_assertions))]
+            let quiet = false;
+            let bounds = if quiet {
+                Bounds::new(point(px(-6000.), px(-6000.)), size(px(1380.), px(880.)))
+            } else {
+                bounds
+            };
             let options = WindowOptions {
+                focus: !quiet,
+                // Quiet: no taskbar button either, so nobody opens the test copy by chance.
+                kind: if quiet {
+                    WindowKind::PopUp
+                } else {
+                    WindowKind::Normal
+                },
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
                 titlebar: Some(TitlebarOptions {
@@ -1090,6 +1279,7 @@ pub fn run(library: Library, files: Vec<std::path::PathBuf>) -> Result<()> {
                 }
                 cx.new(|cx| Root::new(view, window, cx))
             }) {
+                Ok(_) if quiet => {}
                 Ok(_) => cx.activate(true),
                 Err(e) => eprintln!("Unable to open Needle: {e:#}"),
             }
@@ -1128,6 +1318,8 @@ impl AppView {
             settings.ambient = true;
         }
         let player = Player::new(library.clone());
+        // Music videos: what this app can do with a picture, and the clock it follows.
+        video_ui::start(&player);
         // The player's state holds the saved volume, which saving settings keeps.
         let playback = player.state();
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
@@ -1189,6 +1381,23 @@ impl AppView {
         let focus = cx.focus_handle();
         window.focus(&focus);
         let (sender, events) = crossbeam_channel::unbounded();
+        // The Artists page's photos (artist_photos.rs).
+        let photo_loader = {
+            let (fast, slow) = (library.clone(), library.clone());
+            let sender = sender.clone();
+            artist_photos::PhotoLoader::start(
+                move |name| artist_photos::tile_photo(&fast, name),
+                move |name| {
+                    needle_core::media::artist_image(&slow, name, false)
+                        .ok()
+                        .flatten()
+                        .map(|p| p.to_string_lossy().into())
+                },
+                move |answers| {
+                    let _ = sender.send(Event::ArtistImages(answers));
+                },
+            )
+        };
         let media_keys = media_keys::MediaKeys::new(window, sender.clone(), &library.directory);
         let hotkeys = {
             let sender = sender.clone();
@@ -1326,8 +1535,11 @@ impl AppView {
             history_range: 1,
             history_loading: false,
             picture_sweep: {
-                // Whether the network is metered, asked of the system now and then.
+                // Whether the network is metered, asked of the system now and then; each change
+                // of network is told to the core at once (DESIGN part 18).
                 needle_core::network::watch();
+                #[cfg(windows)]
+                video_engine::watch_network();
                 needle_core::media::pictures::PictureSweep::start(library.clone())
             },
             on_this_day: vec![],
@@ -1340,10 +1552,17 @@ impl AppView {
             find_generation: 0,
             search_recent: vec![],
             search_browse: None,
+            cat: Default::default(),
+            links: Default::default(),
             search_reveal: Default::default(),
             browse_decades: search_page::saved_browse_decades(&library),
             browse_switched: (0, None),
             waveform: None,
+            web_sign_ins: Default::default(),
+            shape_motion: Default::default(),
+            shape_frame: Default::default(),
+            foot_bar: Default::default(),
+            wave_tick: None,
             translate_lyrics: false,
             translation: None,
             visualizer: false,
@@ -1373,12 +1592,18 @@ impl AppView {
             panel_opened: (0, Instant::now()),
             panel_closing: None,
             queue_move: None,
+            queue_drag: None,
+            queue_drop: None,
+            queue_scroll: UniformListScrollHandle::new(),
+            queue_width: std::rc::Rc::new(std::cell::Cell::new(260.)),
             menu: None,
             playlist_menu: None,
+            folders_busy: Default::default(),
             group_menu: None,
             collections_menu: None,
             player_menu: None,
             header_menu: None,
+            pick_menu: None,
             blend_menu: None,
             speaker_menu: None,
             tool_pane: None,
@@ -1397,6 +1622,9 @@ impl AppView {
             column_serial: 0,
             menu_serial: 0,
             heart_pop: None,
+            likes_waiting: Default::default(),
+            playlists_reading: Default::default(),
+            playlist_read_failed: None,
             settings_tab: 0,
             settings_open: Default::default(),
             speaker_timing: Default::default(),
@@ -1427,6 +1655,9 @@ impl AppView {
             list_scroll: UniformListScrollHandle::new(),
             header_fold: std::cell::Cell::new(0.),
             letter_room: Default::default(),
+            title_cut: Default::default(),
+            capsules: Default::default(),
+            list_measure: Default::default(),
             sidebar_fold: (0, 0., Instant::now()),
             sidebar_drawn: std::cell::Cell::new(0.),
             window_height: 800.,
@@ -1474,6 +1705,11 @@ impl AppView {
             muted_volume: None,
             big: false,
             big_side: now_playing::Side::Lyrics,
+            big_opts: Default::default(),
+            #[cfg(debug_assertions)]
+            frames_until: None,
+            page_under: None,
+            page_layout: (0., 0., false, 0.),
             big_was: false,
             big_moving: false,
             immersive: false,
@@ -1484,8 +1720,6 @@ impl AppView {
             album_moving: None,
             moving_cover_asked: Default::default(),
             immersive_fade: (1., Instant::now(), 0.),
-            immersive_lyrics: true,
-            immersive_queue: false,
             immersive_waiting: false,
             immersive_restore: None,
             immersive_toggled: false,
@@ -1509,6 +1743,7 @@ impl AppView {
             home: None,
             subfolders: None,
             lyrics: None,
+            lyrics_owner: String::new(),
             lyric_line: None,
             lyrics_scroll: ScrollHandle::new(),
             panel_lyrics_scroll: ScrollHandle::new(),
@@ -1517,15 +1752,18 @@ impl AppView {
             lyric_glide: false,
             lyric_glide_waits: 0,
             lyrics_hand: None,
+            lyric_fade: None,
             lyrics_shown: (false, false),
             artist_images: Default::default(),
+            photo_loader,
+            photo_asked: Default::default(),
             artist_view: Default::default(),
             artist_scroll: ScrollHandle::new(),
             page_scroll: ScrollHandle::new(),
             radio: None,
             playlist_seen: None,
             // One for each of Home's rows (it has five at most).
-            shelf_scrolls: (0..5).map(|_| ScrollHandle::new()).collect(),
+            shelf_handles: Default::default(),
             recent: vec![],
             recent_tracks: Default::default(),
             last_item: None,
@@ -1537,6 +1775,7 @@ impl AppView {
             stems: stems_ui::StemsState::new(cx),
             last_listen: None,
             art_override: Default::default(),
+            video: Default::default(),
             tag_session: TagSession::default(),
             suggestions: vec![],
             suggestion_active: None,
@@ -1556,7 +1795,7 @@ impl AppView {
             discord: None,
             discord_sent: None,
             discord_refresh: false,
-            now_playing_sent: None,
+            now_playing_turn: Default::default(),
             themes_checked: Instant::now(),
             themes_checking: Default::default(),
             themes_generation: 0,
@@ -1569,6 +1808,13 @@ impl AppView {
             kept_checked: Instant::now(),
             kept_checking: Default::default(),
         };
+        catalogue_ui::start_covers(&view.library.directory, view.sender.clone());
+        apple_music::start(&view.library);
+        cx.on_app_quit(|_, _| {
+            apple_music::shutdown();
+            async {}
+        })
+        .detach();
         view.refresh(cx);
         view.start_theme_extras(window, cx);
         view.load_home();
@@ -1601,6 +1847,7 @@ impl AppView {
         cx.observe_window_activation(window, |_, window, cx| {
             if window.is_window_active() {
                 motion::refresh_system();
+                glass::refresh_transparency();
                 cx.notify();
             }
         })
@@ -1640,6 +1887,8 @@ impl AppView {
         .detach();
         view.list_output_devices();
         view.maybe_bench(window, cx);
+        #[cfg(debug_assertions)]
+        view.maybe_e2e(window, cx);
         view
     }
 
@@ -1702,6 +1951,20 @@ impl AppView {
 
     /// Show `panel` in the side panel, or hide the side panel if it already shows it.
     fn toggle_panel(&mut self, panel: Panel) {
+        // In the big player (and full screen): its own pane, Lyrics or Up next.
+        if (self.big || self.immersive) && matches!(panel, Panel::Lyrics | Panel::Queue) {
+            let side = if panel == Panel::Lyrics {
+                now_playing::Side::Lyrics
+            } else {
+                now_playing::Side::Queue
+            };
+            self.big_side = if self.big_side == side {
+                now_playing::Side::None
+            } else {
+                side
+            };
+            return;
+        }
         if self.settings.show_inspector && self.panel == panel {
             self.settings.show_inspector = false;
         } else {
@@ -1740,6 +2003,8 @@ impl AppView {
 
     fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let _slow = bench::Slow::new("poll");
+        #[cfg(debug_assertions)]
+        let _part = e2e::Part::new("poll (between frames)");
         // A redraw costs the whole window, so poll asks for one only when something shown
         // changed (and once a second, for anything that follows the clock).
         let shown_before = shown_playback(&self.playback);
@@ -1748,7 +2013,11 @@ impl AppView {
         let playback = self.player.state();
         if playback.error != self.playback.error
             && let Some(error) = &playback.error
+            // Waiting for the network is one quiet line in the player, not an error.
+            && !playback.waiting_for_network
+            && error.as_str() != video_ui::NO_NETWORK
         {
+            // A source's error is its own sentence alone (`error_kind`), shown as it comes.
             self.fail(error.clone());
         }
         if playback.output_notice != self.playback.output_notice
@@ -1760,9 +2029,30 @@ impl AppView {
             || playback.current.as_ref().map(|i| &i.track.id)
                 != self.playback.current.as_ref().map(|i| &i.track.id);
         self.playback = playback;
+        self.poll_web_sign_in(cx);
+        #[cfg(debug_assertions)]
+        if bench::fake_sound_loading(self) {
+            events = true;
+        }
+        self.shape_motion.set_loading(self.playback.sound_loading);
+        // While the sound downloads, its shape is asked for twice a second (cheap: the core
+        // measures again only when more has come), so the new bars rise as they come.
+        if self.playback.sound_loading
+            && self.waveform_asked.elapsed() >= Duration::from_millis(500)
+            && let Some(item) = self.playback.current.clone()
+        {
+            self.waveform_asked = Instant::now();
+            self.load_waveform(&item.track);
+        }
+        self.settle_queue_drag(cx);
         self.watch_sleep_timer();
         #[cfg(windows)]
         self.update_taskbar();
+        {
+            #[cfg(debug_assertions)]
+            let _part = e2e::Part::new("follow video (poll)");
+            self.follow_video();
+        }
         if let Some(item) = self.playback.current.as_mut()
             && item.track.artwork.is_none()
             && let Some(path) = self.art_override.get(&item.track.id)
@@ -1802,6 +2092,7 @@ impl AppView {
         self.update_now_playing();
         self.check_themes(cx);
         self.ensure_source_inputs(window, cx);
+        self.ensure_link_input(window, cx);
         self.refresh_kept_usage();
         self.update_media_keys();
         self.follow_output();
@@ -1888,6 +2179,12 @@ impl AppView {
                 Event::Loaded(generation, tracks, total) => {
                     if generation == self.generation {
                         self.tracks = tracks;
+                        // The covers of what shows first come before the others that wait.
+                        if matches!(self.page, Page::Playlist(_)) {
+                            let ids: Vec<String> =
+                                self.tracks.iter().take(60).map(|t| t.id.clone()).collect();
+                            needle_core::cover_line::want(&ids);
+                        }
                         self.matched_total = total;
                         self.loading = false;
                         // A selection further down waits for the rest of the list.
@@ -1897,6 +2194,8 @@ impl AppView {
                         if std::mem::take(&mut self.scroll_on_load) {
                             self.restore_scroll();
                         }
+                        // Part 10: a source's album only partly in the library is whole.
+                        self.complete_album();
                     }
                 }
                 Event::LoadedMore(generation, from, tracks) => {
@@ -1907,6 +2206,11 @@ impl AppView {
                         }
                     }
                 }
+                // Only the range it was asked for (a quicker press may have chosen another).
+                Event::HistoryStats(stats, range) if range == self.history_range => {
+                    self.history_stats = Some(*stats);
+                }
+                Event::HistoryStats(..) => {}
                 Event::History(stats, listens, total) => {
                     self.history_stats = Some(*stats);
                     self.history = listens;
@@ -1944,7 +2248,48 @@ impl AppView {
                 Event::HomeYear(year) => self.home_year = year,
                 Event::Found(generation, tab, found) => self.found(generation, tab, found),
                 Event::SearchHome(recent, browse) => self.search_home(recent, browse),
-                Event::Waveform(id, heights) => self.waveform = Some((id, heights)),
+                Event::FolderPlaylist(folder, result) => {
+                    self.folders_busy.remove(&folder);
+                    self.playlists = self.library.playlists().unwrap_or_default();
+                    match result {
+                        Ok((line, made)) => {
+                            self.notify(line);
+                            if let Some(id) = made {
+                                self.navigate(Page::Playlist(id), window, cx);
+                            }
+                        }
+                        Err(line) => self.fail(line),
+                    }
+                }
+                Event::PlaylistRead(id, result) => {
+                    self.playlists_reading.remove(&id);
+                    self.playlists = self.library.playlists().unwrap_or_default();
+                    match result {
+                        Ok(()) => {
+                            if self
+                                .playlist_read_failed
+                                .as_ref()
+                                .is_some_and(|(f, _)| *f == id)
+                            {
+                                self.playlist_read_failed = None;
+                            }
+                            if self.page == Page::Playlist(id) {
+                                self.refresh(cx);
+                            }
+                        }
+                        Err(line) => self.playlist_read_failed = Some((id, line)),
+                    }
+                }
+                Event::Liked(id, refused) => {
+                    self.likes_waiting.remove(&id);
+                    if let Some(line) = refused {
+                        self.fail(line);
+                    }
+                }
+                Event::Waveform(id, heights, until) => {
+                    self.shape_motion.shape(&id, until);
+                    self.waveform = Some((id, heights));
+                }
                 Event::Translated(id, lines) => self.translation = Some((id, lines)),
                 Event::Numbers(numbers) => self.numbers = Some(numbers),
                 Event::GenreMap(spots) => self.genre_spots = std::rc::Rc::new(spots),
@@ -2026,19 +2371,40 @@ impl AppView {
                         Err(error) => self.fail(error),
                     }
                 }
-                Event::Lyrics(id, lyrics) => {
+                Event::Lyrics(id, lyrics, owner) => {
                     // A late answer for a song that is no longer playing (a lookup started
                     // again after turning a plugin on, say) must not replace this song's.
                     let current = self.playback.current.as_ref().map(|c| &c.track.id);
                     if current.is_none_or(|current| *current == id) {
+                        #[cfg(debug_assertions)]
+                        {
+                            let n = lyrics.as_ref().map_or(0, |l| l.lines.len());
+                            let shown = id.clone();
+                            super::ui::e2e::note_lyrics(|| {
+                                format!("answer {shown}: {n} timed lines")
+                            });
+                        }
+                        // The same as what is shown (kept on the device, or kept through a
+                        // switch): the line and the scroll stay.
+                        let same = self
+                            .lyrics
+                            .as_ref()
+                            .is_some_and(|(shown, l)| *shown == id && *l == lyrics);
+                        if !same {
+                            self.lyric_line = None;
+                        }
                         self.lyrics = Some((id, lyrics));
-                        self.lyric_line = None;
+                        self.lyrics_owner = owner;
                     }
                 }
                 Event::ArtistImage(name, path) => {
                     self.artist_images.insert(name, path);
                 }
-                Event::ArtistImages(found) => self.artist_images.extend(found),
+                Event::ArtistImages(found) => artist_photos::take_answers(
+                    &mut self.artist_images,
+                    &mut self.photo_asked,
+                    found,
+                ),
                 Event::ArtistTop(name, top) if name == self.artist_view.name => {
                     self.artist_view.top = top
                 }
@@ -2089,6 +2455,8 @@ impl AppView {
                     self.themes_found(generation, *themes, window, cx)
                 }
                 Event::KeptUsage(usage) => self.kept_usage = usage,
+                Event::Catalogue(msg) => self.catalogue_message(msg, window, cx),
+                Event::PluginLink(msg) => self.plugin_link_message(msg, cx),
                 Event::ArtFetched => {
                     if let Some(item) = self.playback.current.as_ref()
                         && let Ok(Some(track)) = self.library.track(&item.track.id)
@@ -2107,9 +2475,7 @@ impl AppView {
                 Event::Groups(generation, groups) => {
                     if generation == self.generation {
                         if self.page == Page::Artists {
-                            self.cached_artist_images(
-                                groups.iter().map(|g| g.title.clone()).collect(),
-                            );
+                            self.photos_later(groups.iter().map(|g| g.title.clone()).collect());
                         }
                         self.groups = groups;
                         self.loading = false;
@@ -2138,7 +2504,7 @@ impl AppView {
                 }
                 Event::Matches(id, matches) => {
                     self.lookup_busy = false;
-                    if self.focused.as_ref().is_none_or(|t| t.id != id) {
+                    if self.details_track().is_none_or(|t| t.id != id) {
                         continue;
                     }
                     self.matches = matches;
@@ -2246,18 +2612,22 @@ impl AppView {
             || shown_playback(&self.playback) != shown_before
             || self.lyric_line != line_before
             || self.toast.is_some() != toast_before
-            || self.polled_redraw.elapsed() >= Duration::from_secs(1)
+            // Once a second for what follows the clock: only while music plays or a sleep
+            // timer runs (a still screen draws nothing).
+            || ((self.playback.playing || self.playback.sleep.is_some())
+                && self.polled_redraw.elapsed() >= Duration::from_secs(1))
         {
             self.polled_redraw = Instant::now();
-            // A server's song has its shape once it has fully downloaded: ask again now and
-            // then while it has none.
+            // A stream's shape fills in while it downloads: ask again now and then until it
+            // is known whole.
             if let Some(item) = self.playback.current.clone()
                 && item.track.source().is_some()
-                && self
+                && (self
                     .waveform
                     .as_ref()
                     .is_none_or(|(id, _)| *id != item.track.id)
-                && self.waveform_asked.elapsed() >= Duration::from_secs(10)
+                    || !lyrics::shape_whole(&item.track.id))
+                && self.waveform_asked.elapsed() >= Duration::from_secs(3)
             {
                 self.waveform_asked = Instant::now();
                 self.load_waveform(&item.track);
@@ -2282,41 +2652,20 @@ impl AppView {
         } else if search.is_empty() {
             base
         } else {
+            // Searching within a page keeps the page's own order (an album's disc and track).
             let text = quote(&search);
-            let base = base
-                .split(" order by ")
-                .next()
-                .unwrap_or_default()
-                .to_string();
+            let (base, own) = split_order(&base);
+            let order = own.map(|o| format!(" order by {o}")).unwrap_or_default();
             format!(
-                "({base}) and (title contains {text} or artist contains {text} or album contains {text})"
+                "({base}) and (title contains {text} or artist contains {text} or album contains {text}){order}"
             )
         };
         if let Sort::Asc(field) | Sort::Desc(field) = self.sort
             && !expression.contains("shuffle")
             && !expression.contains(" limit ")
         {
-            // The chosen sort replaces the page's own order (Folders, Recently added, …).
-            if let Some((rule, _)) = expression.split_once(" order by ") {
-                expression = rule.to_string();
-            }
-            let direction = if matches!(self.sort, Sort::Asc(_)) {
-                "asc"
-            } else {
-                "desc"
-            };
-            if expression.trim().is_empty() {
-                expression = format!("order by {field} {direction}");
-            } else if query::compile(&expression, 0)
-                .is_ok_and(|q| q.explanation.starts_with("Title, artist"))
-            {
-                let text = quote(&expression);
-                expression = format!(
-                    "(title contains {text} or artist contains {text} or album contains {text} or genre contains {text}) order by {field} {direction}"
-                );
-            } else {
-                expression = format!("{expression} order by {field} {direction}");
-            }
+            // The chosen sort comes first; the page's own order keeps the ties in place.
+            expression = column_sorted(&expression, field, matches!(self.sort, Sort::Desc(_)));
         }
         expression
     }
@@ -2335,8 +2684,20 @@ impl AppView {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let choice = self.artist_choice();
         let _slow = bench::Slow::new("refresh");
+        if matches!(self.page, Page::Catalogue { .. }) {
+            self.load_catalogue_page(cx);
+            return;
+        }
+        if self.page.is_grid() || self.page == Page::Search {
+            self.refresh_source_index();
+        }
         if !self.page.is_tracks() {
             return;
+        }
+        // An account playlist whose songs wait: they are read now ("Loading songs…").
+        if let Page::Playlist(id) = &self.page {
+            let id = id.clone();
+            self.read_waiting_playlist(&id);
         }
         let mut expression = self.expression(cx);
         if let Page::Playlist(id) = &self.page
@@ -2669,6 +3030,24 @@ impl AppView {
         }
         cx.notify();
     }
+    /// The item the Details panel shows and acts on (`details_item`), with the file type the
+    /// core found for it once it plays (a source's song knows it only from its link).
+    pub(super) fn details_track(&self) -> Option<Track> {
+        let playing = self.playback.current.as_ref().map(|c| &c.track);
+        let mut track = details_item(
+            self.focused.as_ref(),
+            &self.selection.ids,
+            self.editing,
+            playing,
+        )?
+        .clone();
+        if track.format.is_empty()
+            && let Some(now) = playing.filter(|p| p.id == track.id)
+        {
+            track.format = now.format.clone();
+        }
+        Some(track)
+    }
     fn focus_track(&mut self, track: Track) {
         if self.focused.as_ref().is_none_or(|t| t.id != track.id) {
             self.editing = false;
@@ -2821,6 +3200,50 @@ impl AppView {
         cx.notify();
     }
 
+    /// An account playlist listed but not read yet (`songs_waiting`): its songs are read now,
+    /// off this thread (it goes first; up to a minute), then the page shows them. Once at a
+    /// time for each playlist.
+    pub(super) fn read_waiting_playlist(&mut self, id: &str) {
+        let waiting = self
+            .playlists
+            .iter()
+            .any(|p| p.id == id && p.server.as_ref().is_some_and(|s| s.songs_waiting));
+        if !waiting || !self.playlists_reading.insert(id.to_string()) {
+            return;
+        }
+        let (host, library, sender, id) = (
+            self.plugins.clone(),
+            self.library.clone(),
+            self.sender.clone(),
+            id.to_string(),
+        );
+        std::thread::spawn(move || {
+            let result = host
+                .read_playlist_now(&library, &id)
+                .map_err(|e| sentence_of(&format!("{e:#}")));
+            let _ = sender.send(Event::PlaylistRead(id, result));
+        });
+    }
+
+    /// A waiting account playlist's line for its page: "<count> songs · Loading songs…", or
+    /// why its songs could not be read.
+    pub(super) fn waiting_playlist_line(&self, playlist: &Playlist) -> Option<String> {
+        let server = playlist.server.as_ref().filter(|s| s.songs_waiting)?;
+        if let Some((_, line)) = self
+            .playlist_read_failed
+            .as_ref()
+            .filter(|(id, _)| *id == playlist.id)
+        {
+            return Some(line.clone());
+        }
+        let count = server.listed_count;
+        Some(match count {
+            0 => "Loading songs…".to_string(),
+            1 => "1 song · Loading songs…".to_string(),
+            n => format!("{} songs · Loading songs…", widgets::count(n)),
+        })
+    }
+
     fn reason(&self, cx: &App) -> String {
         match &self.page {
             Page::Album { album, .. } => format!("From the album {album}"),
@@ -2844,11 +3267,42 @@ impl AppView {
 
     /// Play everything the current view matches — across pages — starting at `index` of the shown page.
     fn play_view(&mut self, index: usize, shuffle: bool, cx: &mut Context<Self>) {
+        // An account playlist whose songs still wait: the core reads them first, then plays.
+        if let Page::Playlist(id) = &self.page
+            && let Some(playlist) = self
+                .playlists
+                .iter()
+                .find(|p| &p.id == id && p.server.as_ref().is_some_and(|s| s.songs_waiting))
+                .cloned()
+        {
+            self.play_playlist(playlist, shuffle, false);
+            return;
+        }
+        // A source's song not out yet does not start.
+        if !shuffle
+            && self
+                .tracks
+                .get(index)
+                .is_some_and(|t| catalogue_ui::not_out(&t.id))
+        {
+            return;
+        }
         let reason = if shuffle {
             format!("Shuffled · {}", self.reason(cx))
         } else {
             self.reason(cx)
         };
+        // A source playlist's rows (songs and videos, in its order): the core's queue items,
+        // from the row pressed.
+        if !shuffle && let Some(rows) = self.open_playlist_rows() {
+            let items = needle_core::catalogue::row_items(&rows, &reason);
+            if !items.is_empty() {
+                let start = index.min(items.len() - 1);
+                self.player
+                    .send(needle_core::audio::Command::PlayAt(items, start));
+                return;
+            }
+        }
         let start = index;
         let complete = self.tracks.len() >= self.matched_total;
         let sender = self.sender.clone();
@@ -2862,7 +3316,7 @@ impl AppView {
             if !shuffle {
                 // Keep earlier tracks in the list so Repeat all comes back round to them.
                 let first = tracks.get(start).map(|t| t.id.clone());
-                tracks.retain(|t| !t.missing);
+                tracks.retain(|t| !t.missing && !catalogue_ui::not_out(&t.id));
                 let start = first
                     .and_then(|id| tracks.iter().position(|t| t.id == id))
                     .unwrap_or(tracks.len());
@@ -2889,7 +3343,7 @@ impl AppView {
             } else {
                 tracks.drain(start.min(tracks.len())..).collect()
             };
-            tracks.retain(|t| !t.missing);
+            tracks.retain(|t| !t.missing && !catalogue_ui::not_out(&t.id));
             let items = tracks
                 .into_iter()
                 .map(|track| QueueItem {
@@ -2926,6 +3380,12 @@ impl AppView {
             }
         });
     }
+    /// The message shown now, if any (for the end-to-end run's log).
+    #[cfg(debug_assertions)]
+    fn toast_text(&self) -> Option<String> {
+        self.toast.as_ref().map(|t| t.text.clone())
+    }
+
     fn play_tracks(&mut self, tracks: Vec<Track>, reason: &str) {
         let items = tracks
             .into_iter()
@@ -2993,7 +3453,18 @@ impl AppView {
             let serial = self.heart_pop.as_ref().map_or(0, |(_, n)| n + 1);
             self.heart_pop = Some((id.clone(), serial));
         }
-        for id in ids {
+        // A music video of a song: the heart and stars are the song's (one heart for both).
+        // The playing copy shows the new stars at once.
+        if let Some(item) = self
+            .playback
+            .current
+            .as_mut()
+            .filter(|c| ids.contains(&c.track.id))
+        {
+            item.track.rating = rating;
+        }
+        let ids: Vec<String> = ids.iter().map(|id| self.heart_target(id)).collect();
+        for id in &ids {
             if let Err(e) = self.library.rate(id, rating) {
                 self.fail(e.to_string());
                 return;
@@ -3016,11 +3487,36 @@ impl AppView {
         }
     }
 
+    /// What a heart or stars on `id` act on: its own row; for a music video of a song in the
+    /// queue, the song (`video::heart_id`), as the phones do.
+    fn heart_target(&self, id: &str) -> String {
+        if self.library.track(id).ok().flatten().is_some() {
+            return id.to_string();
+        }
+        self.playback
+            .current
+            .iter()
+            .chain(self.playback.queue.iter())
+            .find(|i| i.track.id == id)
+            .and_then(|i| needle_core::video::heart_id(&self.library, &i.track))
+            .unwrap_or_else(|| id.to_string())
+    }
+
     fn add_to_playlist(&mut self, playlist_id: &str, tracks: Vec<Track>) {
         let Some(mut playlist) = self.playlists.iter().find(|p| p.id == playlist_id).cloned()
         else {
             return;
         };
+        // A service's playlist (Apple Music) holds only that service's songs.
+        if playlist_saves::locked(&playlist) {
+            let ids: Vec<String> = tracks.iter().map(|t| t.id.clone()).collect();
+            if let Err(error) =
+                needle_core::catalogue::may_add_to_playlist(&self.library, &playlist, &ids)
+            {
+                self.fail(format!("{error:#}"));
+                return;
+            }
+        }
         // Never offered; kept out here too.
         if playlist_saves::read_only(&playlist) {
             self.fail(format!(
@@ -3028,6 +3524,14 @@ impl AppView {
                 playlist.name
             ));
             return;
+        }
+        // A music video (a source's video tile, the playing video): kept for playlists first
+        // (never a library row), so the playlist can hold it.
+        for track in tracks.iter().filter(|t| needle_core::video::is_video(t)) {
+            if let Err(error) = self.library.keep_playlist_video(track) {
+                self.fail(format!("{error:#}"));
+                return;
+            }
         }
         // As shown when the change was made: only the change is saved (see
         // `Library::save_playlist_changes`).
@@ -3085,7 +3589,7 @@ impl AppView {
         };
         self.playlists
             .iter()
-            .find(|p| &p.id == id && playlist_saves::takes_songs(p))
+            .find(|p| &p.id == id && playlist_saves::takes_songs(p) && !playlist_saves::locked(p))
             .filter(|_| self.sort == Sort::Default && self.search_text(cx).is_empty())
             .cloned()
     }
@@ -3196,12 +3700,38 @@ impl AppView {
 
     /// The seek bar. While it is held the music is silent and the bar only moves; letting go
     /// jumps once to where it was left and plays on.
+    /// The playing item's length is not known yet (0): its seek bars draw no knob (a knob at
+    /// the start beside a running clock is wrong); the knob and the total come with the length.
+    pub(super) fn length_unknown(&self) -> bool {
+        self.playback
+            .current
+            .as_ref()
+            .is_some_and(|c| c.track.duration <= 0.)
+    }
+
+    /// The seek bar while the length is not known: a plain line, nothing to hold.
+    pub(super) fn length_unknown_line(cx: &App) -> AnyElement {
+        div()
+            .flex_1()
+            .h(px(3.))
+            .rounded_full()
+            .bg(pal(cx).ink.opacity(0.12))
+            .into_any_element()
+    }
+
     pub(super) fn seek_bar(
         &self,
         id: &'static str,
         disabled: bool,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
+        if self.length_unknown() {
+            return Self::length_unknown_line(cx);
+        }
+        // The mini player draws the chosen seek style with its own slider over it.
+        if mini::seek_paint_only() {
+            return div().flex_1().into_any_element();
+        }
         div()
             .id(id)
             .flex_1()
@@ -3216,11 +3746,14 @@ impl AppView {
                 }))
             })
             .child(gpui_component::slider::Slider::new(&self.seek).disabled(disabled))
+            .into_any_element()
     }
 
     /// The seek bar over the song's shape: its loud and quiet parts as bars, the part played in
-    /// the accent; the bar itself is see-through on top, for clicking and dragging. A plain seek
-    /// bar until the shape is measured.
+    /// the accent; the bar itself is see-through on top, for clicking and dragging. Until the
+    /// shape is measured (a stream's comes once it has downloaded), the same bars low and even,
+    /// the shape's own quiet waiting form; the shape then fades in over them. Never another
+    /// style in its place.
     pub(super) fn wave_seek_bar(
         &self,
         id: &'static str,
@@ -3228,19 +3761,19 @@ impl AppView {
         height: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if self.length_unknown() {
+            return Self::length_unknown_line(cx);
+        }
         let current = self.playback.current.as_ref().map(|c| c.track.id.clone());
         let style = self.settings.seek_style.as_str();
         if style != "shape" {
             return self.styled_seek_bar(id, disabled, height, cx);
         }
-        let Some(heights) = self
+        let heights = self
             .waveform
             .as_ref()
             .filter(|(id, _)| Some(id) == current.as_ref())
-            .map(|(_, h)| h.clone())
-        else {
-            return self.seek_bar(id, disabled, cx).into_any_element();
-        };
+            .map(|(_, h)| h.clone());
         let p = pal(cx);
         let duration = self
             .playback
@@ -3252,37 +3785,63 @@ impl AppView {
         } else {
             0.
         };
-        let (accent, rest) = (p.accent, p.ink.opacity(0.22));
+        let look = shape_wave::ShapeLook {
+            accent: p.accent,
+            rest: p.ink.opacity(0.22),
+            played,
+        };
+        // The loading wave and the rising bars (DESIGN part 22). The bar at the foot sits in the
+        // page under (a view of its own): while they move, the wave over it (`foot_wave`) draws
+        // it, so a frame for the wave alone reuses the page. The other bars draw it themselves.
+        let foot = id == FOOT_SEEK;
+        let frame = if foot {
+            self.shape_frame.get()
+        } else {
+            self.shape_motion
+                .frame(current.as_deref(), !motion::enabled(cx))
+        };
+        let foot_bar = self.foot_bar.clone();
+        let bars = move |heights: Vec<f32>| {
+            let foot_bar = foot_bar.clone();
+            canvas(
+                |_, _, _| {},
+                move |b, _, window, _| {
+                    if foot {
+                        foot_bar.set(Some(b));
+                        if frame.moving() {
+                            return;
+                        }
+                    }
+                    shape_wave::paint(b, &heights, &frame, &look, window);
+                    if frame.moving() {
+                        window.request_animation_frame();
+                    }
+                },
+            )
+            .absolute()
+            .inset_0()
+        };
+        let known = heights.is_some();
+        let shape = heights.map(|heights| {
+            motion::animate(
+                div().absolute().inset_0().child(bars(heights)),
+                SharedString::from(format!(
+                    "{id}-shape-{}",
+                    current.clone().unwrap_or_default()
+                )),
+                400,
+                cx,
+                |el, t| el.opacity(t),
+            )
+        });
         div()
             .flex_1()
             .h(px(height))
             .relative()
-            .child(
-                canvas(
-                    |_, _, _| {},
-                    move |b, _, window, _| {
-                        let count = heights.len().max(1);
-                        let step = b.size.width / count as f32;
-                        let bar = (step * 0.62).max(px(1.));
-                        for (i, h) in heights.iter().enumerate() {
-                            let tall = (b.size.height * h.max(0.06)).max(px(2.));
-                            let x = b.left() + step * i as f32;
-                            let y = b.top() + (b.size.height - tall) / 2.;
-                            let color = if (i as f32 + 0.5) / count as f32 <= played {
-                                accent
-                            } else {
-                                rest
-                            };
-                            window.paint_quad(
-                                fill(Bounds::new(point(x, y), size(bar, tall)), color)
-                                    .corner_radii(bar / 2.),
-                            );
-                        }
-                    },
-                )
-                .absolute()
-                .inset_0(),
-            )
+            // Waiting for the shape: the same bars, low and even (the wave runs over them while
+            // the sound loads).
+            .when(!known, |el| el.child(bars(vec![0.; 120])))
+            .children(shape)
             .child(
                 div()
                     .absolute()
@@ -3292,6 +3851,54 @@ impl AppView {
                     .opacity(0.)
                     .child(self.seek_bar(id, disabled, cx)),
             )
+            .into_any_element()
+    }
+
+    /// The foot bar's shape while its wave or a rise moves, drawn over the page under (which a
+    /// frame for the wave alone reuses), where the bar was last drawn: a small view of its own,
+    /// whose frames notify only it. Nothing is drawn, and no frame asked, when nothing moves.
+    fn foot_wave(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let frame = self.shape_frame.get();
+        let tick = self
+            .wave_tick
+            .get_or_insert_with(|| {
+                cx.new(|_| WaveTick {
+                    shown: Default::default(),
+                })
+            })
+            .clone();
+        let shown = (frame.moving()
+            && self.settings.seek_style == "shape"
+            && !self.length_unknown())
+        .then(|| {
+            let current = self.playback.current.as_ref().map(|c| c.track.id.clone());
+            let heights = self
+                .waveform
+                .as_ref()
+                .filter(|(id, _)| Some(id) == current.as_ref())
+                .map_or_else(|| vec![0.; 120], |(_, h)| h.clone());
+            let duration = self
+                .playback
+                .current
+                .as_ref()
+                .map_or(0., |c| c.track.duration);
+            let p = pal(cx);
+            let look = shape_wave::ShapeLook {
+                accent: p.accent,
+                rest: p.ink.opacity(0.22),
+                played: if duration > 0. {
+                    (self.playback.position / duration).clamp(0., 1.) as f32
+                } else {
+                    0.
+                },
+            };
+            (heights, frame, look, self.foot_bar.clone())
+        });
+        *tick.read(cx).shown.borrow_mut() = shown;
+        div()
+            .absolute()
+            .inset_0()
+            .child(AnyView::from(tick))
             .into_any_element()
     }
 
@@ -3437,28 +4044,6 @@ impl AppView {
             .into_any_element()
     }
 
-    /// The seek bar as a thin line (its knob shows under the pointer), for the floating
-    /// player's small screen.
-    pub(super) fn thin_seek_bar(&self, disabled: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("thin-seek-bar")
-            .flex_1()
-            .when(!disabled, |el| {
-                el.capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
-                    if event.button == MouseButton::Left && !this.seek_held {
-                        this.seek_held = true;
-                        this.seek_to = None;
-                        this.player.send(Command::Scrub(true));
-                    }
-                }))
-            })
-            .child(
-                gpui_component::slider::Slider::new(&self.seek)
-                    .thin()
-                    .disabled(disabled),
-            )
-    }
-
     /// Lets go of a held seek bar: one jump, if the same song still plays, then the sound
     /// comes back. The whole window listens for the button, so this works even when the bar
     /// itself is gone, for example after F11 while it was held.
@@ -3479,7 +4064,7 @@ impl AppView {
     }
 
     fn lookup(&mut self, cx: &mut Context<Self>) {
-        if let Some(track) = &self.focused {
+        if let Some(track) = &self.details_track() {
             let library = self.library.clone();
             let sender = self.sender.clone();
             let id = track.id.clone();
@@ -3549,6 +4134,7 @@ fn shown_playback(p: &needle_core::audio::PlaybackState) -> impl PartialEq + use
             p.position.floor() as i64,
             p.volume.to_bits(),
             p.loading,
+            p.sound_loading,
         ),
         (
             p.output.clone(),
@@ -3569,9 +4155,362 @@ fn shown_playback(p: &needle_core::audio::PlaybackState) -> impl PartialEq + use
     )
 }
 
+/// The page under the big player, as its own view (see `AppView::page_under_view`).
+pub struct PageUnder(WeakEntity<AppView>);
+
+/// The foot bar's loading wave, drawn over the page under (`AppView::foot_wave`): what it
+/// draws this frame. Its frames notify only it, so a frame asked by it alone reuses the page.
+pub struct WaveTick {
+    #[allow(clippy::type_complexity)]
+    shown: std::rc::Rc<
+        std::cell::RefCell<
+            Option<(
+                Vec<f32>,
+                shape_wave::ShapeFrame,
+                shape_wave::ShapeLook,
+                std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+            )>,
+        >,
+    >,
+}
+
+impl Render for WaveTick {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let shown = self.shown.borrow().clone();
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let Some((heights, frame, look, bounds)) = &shown else {
+                    return;
+                };
+                if let Some(b) = bounds.get() {
+                    shape_wave::paint(b, heights, frame, look, window);
+                    window.request_animation_frame();
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+}
+
+/// The seek bar at the page's foot (the floating player's), in the page under.
+const FOOT_SEEK: &str = "floating-seek";
+
+impl Render for PageUnder {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(debug_assertions)]
+        bench::PAGE_UNDER_RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.0
+            .update(cx, |app, cx| app.page_under(window, cx))
+            .unwrap_or_else(|_| div())
+    }
+}
+
+impl AppView {
+    /// The page under the big player (the sidebar, the page, the player at the foot), as its
+    /// own view. While the big player moves over it (DESIGN part 17) GPUI reuses its layout and
+    /// paint from the frame before the motion (the page does not change under it) instead of
+    /// building them again in every frame. At rest it is drawn each time, as the rest of the
+    /// window is.
+    fn page_under_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // Test builds: `NEEDLE_E2E_OLD_PAGE` draws it in the window's own view, as before (for
+        // the numbers and pictures before).
+        #[cfg(debug_assertions)]
+        if std::env::var_os("NEEDLE_E2E_OLD_PAGE").is_some() {
+            return div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(self.page_under(window, cx))
+                .into_any_element();
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = window;
+        let view = self
+            .page_under
+            .get_or_insert_with(|| {
+                let app = cx.entity().downgrade();
+                cx.new(|_| PageUnder(app))
+            })
+            .clone();
+        // At rest it is drawn afresh each frame, its layout and paint kept, so the motion's
+        // first frame reuses them too.
+        let moving = self.big_moving;
+        // A frame the foot bar's wave alone asked for (nothing else changed): the page is
+        // reused too, and only the wave over the bar is drawn anew.
+        let wave_only = self.shape_frame.get().moving()
+            && self
+                .wave_tick
+                .as_ref()
+                .is_some_and(|tick| window.notified_only(tick.entity_id()));
+        let view = AnyView::from(view)
+            .cached(StyleRefinement::default().size_full())
+            .fresh(!moving && !wave_only);
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(view)
+            .into_any_element()
+    }
+
+    /// What `PageUnder` draws.
+    fn page_under(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        #[cfg(debug_assertions)]
+        let _part = e2e::Part::new("page under");
+        let el = div().size_full().flex().flex_col();
+        let p = pal(cx);
+        let width = widgets::content_size(window).width;
+        let (sidebar, panel_width, show_panel, content_width) = self.page_layout;
+        // With Liquid Glass the system draws the cover behind the whole window instead.
+        let backdrop = if self.liquid() {
+            div().into_any_element()
+        } else {
+            self.page_backdrop(cx)
+        };
+        // macOS Liquid Glass: one surface (the system draws it, under Needle's
+        // layer), with the sidebar, the player, and the side panel floating on it;
+        // the player sits beside the sidebar, which runs the window's height.
+        let floating = self.floating();
+        let on_glass = self.on_glass();
+        // Windows and Linux glass: the page floats as a sheet, inset on every
+        // side, with the panes' corners.
+        let glass_sheet = self.floating_glass();
+        let sheet = div()
+            .id("sheet")
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .relative()
+            .flex()
+            .overflow_hidden()
+            // Elsewhere, the content surface: flush with the window's right edge
+            // and the player, one hairline and a rounded corner where it meets
+            // the sidebar and title bar, like Windows 11's own apps.
+            .when(!on_glass && !glass_sheet, |el| {
+                el.rounded_tl(px(if floating { 12. } else { 10. }))
+                    .bg(p.canvas)
+                    .border_t_1()
+                    .border_l_1()
+                    .border_color(if p.dark { p.line_soft } else { p.line })
+            })
+            .when(glass_sheet, |el| {
+                // A see-through page (Ambient, or Glass behind the page) has
+                // no shadow: GPUI would draw it under the page too.
+                let lift = if p.canvas.a > 0.95 {
+                    glass::Lift::Low
+                } else {
+                    glass::Lift::Flat
+                };
+                glass::edge(el.rounded(px(glass::MEDIUM)).bg(p.canvas), lift, cx)
+            })
+            .when(floating && !on_glass && !glass_sheet, |el| el.size_full())
+            // macOS Liquid Glass: the page is drawn under the glass, so the
+            // floating player shows the songs passing beneath it.
+            .when(on_glass, |el| el.size_full().under_glass())
+            .child(backdrop)
+            // With the side panel floating over the sheet, the page stops beside it
+            // (wide shelves would run on under it).
+            .map(|el| {
+                if floating && !on_glass && show_panel {
+                    el.child(
+                        div()
+                            .w(px(content_width))
+                            .h_full()
+                            .flex_shrink_0()
+                            .overflow_hidden()
+                            .child(self.main(content_width, window, cx)),
+                    )
+                } else {
+                    el.child(self.main(content_width, window, cx))
+                }
+            })
+            .when(show_panel && !floating, |el| {
+                el.child(self.panel(panel_width, window, cx))
+            })
+            // Windows and Linux: the page fades out under the title bar and
+            // under the floating player, not a hard cut.
+            .when(floating && !on_glass && !cfg!(target_os = "macos"), |el| {
+                el.children(self.scroll_edges(cx))
+            });
+        // The player at the bottom; or, with it in the title bar and the
+        // sidebar folded away, the search field there (unless hidden too).
+        let player_foot = !self.settings.layout.player_on_top;
+        let foot = if player_foot && floating && !on_glass {
+            // Needle 2.0: the Mac's floating bar, centred over the page's foot
+            // and clear of the side panel.
+            let room = f32::from(width) - sidebar - if show_panel { panel_width } else { 0. } - 40.;
+            Some(self.floating_player(room, cx).into_any_element())
+        } else if player_foot {
+            Some(
+                self.player_bar(if floating { width - px(sidebar) } else { width }, cx)
+                    .into_any_element(),
+            )
+        } else if !self.settings.layout.search_hidden
+            && !self.big
+            && self.settings.layout.sidebar_hidden
+        {
+            // Only with the sidebar folded away: the sidebar has the search
+            // field at its top. (Over the big player, the title bar has it.)
+            Some(self.search_strip(window, cx).into_any_element())
+        } else {
+            None
+        };
+        let row = div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .bg(p.back)
+            .when(sidebar > 0., |el| {
+                el.child(self.sidebar(sidebar, window, cx))
+            });
+        if floating && !on_glass {
+            // Needle 2.0 on Windows and Linux: the page is a sheet with one
+            // round corner; the side panel floats over its right side and the
+            // player over its foot, both frosted.
+            let (over, below) = if player_foot {
+                (foot, None)
+            } else {
+                (None, foot)
+            };
+            // With the player in the title bar, the line being sung sits right
+            // under it (at the foot, it is in the floating player): across the
+            // window, above the sidebar and the page, so both start at the same
+            // height, and on the title bar's own back layer, drawn once (in the
+            // page's column it was drawn over the row's: a darker band with
+            // glass and Ambient, whose back layer is see-through). Its line
+            // stays centred over the page.
+            let sung_top = if player_foot {
+                None
+            } else {
+                self.player_lyrics(sidebar, cx)
+            };
+            // On glass the sheet is inset, and the panel and the player keep
+            // to it.
+            let inset = if glass_sheet { PAGE_INSET } else { 0. };
+            el.children(sung_top).child(
+                row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .relative()
+                                .when(glass_sheet, |el| {
+                                    el.flex()
+                                        .pl(px(PAGE_INSET))
+                                        .pr(px(PAGE_INSET))
+                                        .pb(px(PAGE_INSET))
+                                })
+                                .child(sheet)
+                                .when(show_panel || self.panel_closing.is_some(), |el| {
+                                    el.child(
+                                        div()
+                                            .absolute()
+                                            .top(px(6. + inset))
+                                            .right(px(10. + inset))
+                                            .bottom(px(10. + inset))
+                                            .child(self.panel_pane(
+                                                panel_width,
+                                                show_panel,
+                                                window,
+                                                cx,
+                                            )),
+                                    )
+                                })
+                                .children(over.map(|player| {
+                                    div()
+                                        .absolute()
+                                        .left(px(inset))
+                                        .right(px(if show_panel {
+                                            panel_width + inset
+                                        } else {
+                                            inset
+                                        }))
+                                        .bottom(px(14. + inset))
+                                        .flex()
+                                        .justify_center()
+                                        .child(player)
+                                })),
+                        )
+                        .children(below),
+                ),
+            )
+        } else if floating {
+            // The page fills the column; the player floats over its foot (the
+            // page leaves room to scroll its end out from under it), and the side
+            // panel floats beside it.
+            let (over, below) = if player_foot {
+                (foot, None)
+            } else {
+                (None, foot)
+            };
+            el.child(
+                row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .flex()
+                                .child(div().flex_1().min_w_0().relative().child(sheet).children(
+                                    over.map(|player| {
+                                        div().absolute().left_0().right_0().bottom_0().child(player)
+                                    }),
+                                ))
+                                .when(show_panel, |el| {
+                                    el.child(self.panel_pane(panel_width, true, window, cx))
+                                }),
+                        )
+                        .children(below),
+                ),
+            )
+        } else {
+            // Lyrics under the player: at the foot, under it; with the player in
+            // the title bar, right under that.
+            let lyrics = self.player_lyrics(0., cx);
+            let (above, under) = if player_foot {
+                (None, lyrics)
+            } else {
+                (lyrics, None)
+            };
+            el.children(above)
+                .child(row.child(sheet))
+                .children(foot)
+                .children(under)
+        }
+    }
+}
+
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         motion::begin_frame();
+        // This frame's wave and rise, the same for the foot bar and the wave drawn over it.
+        let current = self.playback.current.as_ref().map(|c| c.track.id.as_str());
+        self.shape_frame
+            .set(self.shape_motion.frame(current, !motion::enabled(cx)));
+        // Test builds: the frame log (when a run asks for it).
+        #[cfg(debug_assertions)]
+        let _frame = e2e::FrameMark::new();
+        #[cfg(debug_assertions)]
+        let _part = e2e::Part::new("render");
+        #[cfg(debug_assertions)]
+        if self.frames_until.is_some_and(|t| Instant::now() < t) {
+            window.request_animation_frame();
+        }
         self.window_height = f32::from(widgets::content_size(window).height);
         let _slow = bench::Slow::new("render");
         // The artist pictures sweep looks only with online lookups and its setting on, and not
@@ -3609,9 +4548,15 @@ impl Render for AppView {
         };
         let panel_width = self.settings.layout.inspector_width.clamp(280., 340.) + 16.;
         // The side panel shows when the page keeps at least 360 px beside it, so a narrow
-        // window with the sidebar folded away still has room for the queue.
+        // window with the sidebar folded away still has room for the queue. Settings keeps
+        // more: its tab list and a column its cards fit in (else they run past its edge).
+        let least = if self.page == Page::Settings {
+            SETTINGS_LEAST
+        } else {
+            360.
+        };
         let show_panel = self.settings.show_inspector
-            && f32::from(width) - sidebar - panel_width >= 360.
+            && f32::from(width) - sidebar - panel_width >= least
             && self.total > 0
             && (self.page.is_tracks() || self.panel != Panel::Details || self.details_here);
         let shown = show_panel.then_some(self.panel);
@@ -3658,12 +4603,7 @@ impl Render for AppView {
             - if show_panel { panel_width } else { 0. }
             - 1.
             - sheet_insets;
-        // With Liquid Glass the system draws the cover behind the whole window instead.
-        let backdrop = if self.liquid() {
-            div().into_any_element()
-        } else {
-            self.page_backdrop(cx)
-        };
+        self.page_layout = (sidebar, panel_width, show_panel, content_width);
         let grain = self.grain(window, cx);
         let ambient_layer = self.ambient_layer(window, cx);
         self.glide_lyrics(window, cx);
@@ -3929,11 +4869,18 @@ impl Render for AppView {
             )
             .on_action(cx.listener(|this, _: &EscapePanel, window, cx| {
                 motion::key_started();
+                // A song of Up next held: it goes back to its place.
+                if this.cancel_queue_drag(window, cx) {
+                    return;
+                }
                 if this.immersive {
                     this.set_immersive(false, window, cx);
                     return;
                 }
-                if this.big {
+                // The big player's More closes first, then the player.
+                if this.big && this.big_opts.more.is_some() {
+                    this.close_big_more();
+                } else if this.big {
                     this.big = false;
                 } else if this.editor.take().is_some() || this.add_songs.take().is_some() {
                     // Esc closes the playlist window.
@@ -3992,245 +4939,8 @@ impl Render for AppView {
                         el.child(self.immersive_view(window, cx))
                     })
                     .when(!self.immersive && (!self.big || self.big_moving), |el| {
-                        // macOS Liquid Glass: one surface (the system draws it, under Needle's
-                        // layer), with the sidebar, the player, and the side panel floating on it;
-                        // the player sits beside the sidebar, which runs the window's height.
-                        let floating = self.floating();
-                        let on_glass = self.on_glass();
-                        // Windows and Linux glass: the page floats as a sheet, inset on every
-                        // side, with the panes' corners.
-                        let glass_sheet = self.floating_glass();
-                        let sheet = div()
-                            .id("sheet")
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .relative()
-                            .flex()
-                            .overflow_hidden()
-                            // Elsewhere, the content surface: flush with the window's right edge
-                            // and the player, one hairline and a rounded corner where it meets
-                            // the sidebar and title bar, like Windows 11's own apps.
-                            .when(!on_glass && !glass_sheet, |el| {
-                                el.rounded_tl(px(if floating { 12. } else { 10. }))
-                                    .bg(p.canvas)
-                                    .border_t_1()
-                                    .border_l_1()
-                                    .border_color(if p.dark { p.line_soft } else { p.line })
-                            })
-                            .when(glass_sheet, |el| {
-                                // A see-through page (Ambient, or Glass behind the page) has
-                                // no shadow: GPUI would draw it under the page too.
-                                let lift = if p.canvas.a > 0.95 {
-                                    glass::Lift::Low
-                                } else {
-                                    glass::Lift::Flat
-                                };
-                                glass::edge(el.rounded(px(glass::MEDIUM)).bg(p.canvas), lift, cx)
-                            })
-                            .when(floating && !on_glass && !glass_sheet, |el| el.size_full())
-                            // macOS Liquid Glass: the page is drawn under the glass, so the
-                            // floating player shows the songs passing beneath it.
-                            .when(on_glass, |el| el.size_full().under_glass())
-                            .child(backdrop)
-                            // With the side panel floating over the sheet, the page stops beside it
-                            // (wide shelves would run on under it).
-                            .map(|el| {
-                                if floating && !on_glass && show_panel {
-                                    el.child(
-                                        div()
-                                            .w(px(content_width))
-                                            .h_full()
-                                            .flex_shrink_0()
-                                            .overflow_hidden()
-                                            .child(self.main(content_width, window, cx)),
-                                    )
-                                } else {
-                                    el.child(self.main(content_width, window, cx))
-                                }
-                            })
-                            .when(show_panel && !floating, |el| {
-                                el.child(self.panel(panel_width, window, cx))
-                            })
-                            // Windows and Linux: the page fades out under the title bar and
-                            // under the floating player, not a hard cut.
-                            .when(floating && !on_glass && !cfg!(target_os = "macos"), |el| {
-                                el.children(self.scroll_edges(cx))
-                            });
-                        // The player at the bottom; or, with it in the title bar and the
-                        // sidebar folded away, the search field there (unless hidden too).
-                        let player_foot = !self.settings.layout.player_on_top;
-                        let foot = if player_foot && floating && !on_glass {
-                            // Needle 2.0: the Mac's floating bar, centred over the page's foot
-                            // and clear of the side panel.
-                            let room = f32::from(width)
-                                - sidebar
-                                - if show_panel { panel_width } else { 0. }
-                                - 40.;
-                            Some(self.floating_player(room, cx).into_any_element())
-                        } else if player_foot {
-                            Some(
-                                self.player_bar(
-                                    if floating { width - px(sidebar) } else { width },
-                                    cx,
-                                )
-                                .into_any_element(),
-                            )
-                        } else if !self.settings.layout.search_hidden
-                            && !self.big
-                            && self.settings.layout.sidebar_hidden
-                        {
-                            // Only with the sidebar folded away: the sidebar has the search
-                            // field at its top. (Over the big player, the title bar has it.)
-                            Some(self.search_strip(window, cx).into_any_element())
-                        } else {
-                            None
-                        };
-                        let row = div()
-                            .flex_1()
-                            .min_h_0()
-                            .flex()
-                            .bg(p.back)
-                            .when(sidebar > 0., |el| {
-                                el.child(self.sidebar(sidebar, window, cx))
-                            });
-                        if floating && !on_glass {
-                            // Needle 2.0 on Windows and Linux: the page is a sheet with one
-                            // round corner; the side panel floats over its right side and the
-                            // player over its foot, both frosted.
-                            let (over, below) = if player_foot {
-                                (foot, None)
-                            } else {
-                                (None, foot)
-                            };
-                            // With the player in the title bar, the line being sung sits right
-                            // under it (at the foot, it is in the floating player).
-                            let sung_top = if player_foot {
-                                None
-                            } else {
-                                self.player_lyrics(cx)
-                            };
-                            // On glass the sheet is inset, and the panel and the player keep
-                            // to it.
-                            let inset = if glass_sheet { PAGE_INSET } else { 0. };
-                            el.child(
-                                row.child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .children(sung_top)
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_h_0()
-                                                .relative()
-                                                .when(glass_sheet, |el| {
-                                                    el.flex()
-                                                        .pl(px(PAGE_INSET))
-                                                        .pr(px(PAGE_INSET))
-                                                        .pb(px(PAGE_INSET))
-                                                })
-                                                .child(sheet)
-                                                .when(
-                                                    show_panel || self.panel_closing.is_some(),
-                                                    |el| {
-                                                        el.child(
-                                                            div()
-                                                                .absolute()
-                                                                .top(px(6. + inset))
-                                                                .right(px(10. + inset))
-                                                                .bottom(px(10. + inset))
-                                                                .child(self.panel_pane(
-                                                                    panel_width,
-                                                                    show_panel,
-                                                                    window,
-                                                                    cx,
-                                                                )),
-                                                        )
-                                                    },
-                                                )
-                                                .children(over.map(|player| {
-                                                    div()
-                                                        .absolute()
-                                                        .left(px(inset))
-                                                        .right(px(if show_panel {
-                                                            panel_width + inset
-                                                        } else {
-                                                            inset
-                                                        }))
-                                                        .bottom(px(14. + inset))
-                                                        .flex()
-                                                        .justify_center()
-                                                        .child(player)
-                                                })),
-                                        )
-                                        .children(below),
-                                ),
-                            )
-                        } else if floating {
-                            // The page fills the column; the player floats over its foot (the
-                            // page leaves room to scroll its end out from under it), and the side
-                            // panel floats beside it.
-                            let (over, below) = if player_foot {
-                                (foot, None)
-                            } else {
-                                (None, foot)
-                            };
-                            el.child(
-                                row.child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_h_0()
-                                                .flex()
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .relative()
-                                                        .child(sheet)
-                                                        .children(over.map(|player| {
-                                                            div()
-                                                                .absolute()
-                                                                .left_0()
-                                                                .right_0()
-                                                                .bottom_0()
-                                                                .child(player)
-                                                        })),
-                                                )
-                                                .when(show_panel, |el| {
-                                                    el.child(self.panel_pane(
-                                                        panel_width,
-                                                        true,
-                                                        window,
-                                                        cx,
-                                                    ))
-                                                }),
-                                        )
-                                        .children(below),
-                                ),
-                            )
-                        } else {
-                            // Lyrics under the player: at the foot, under it; with the player in
-                            // the title bar, right under that.
-                            let lyrics = self.player_lyrics(cx);
-                            let (above, under) = if player_foot {
-                                (None, lyrics)
-                            } else {
-                                (lyrics, None)
-                            };
-                            el.children(above)
-                                .child(row.child(sheet))
-                                .children(foot)
-                                .children(under)
-                        }
+                        el.child(self.page_under_view(window, cx))
+                            .child(self.foot_wave(cx))
                     })
                     .children(big_over_page),
             )
@@ -4241,7 +4951,9 @@ impl Render for AppView {
             .children(self.group_menu_view(cx))
             .children(self.collections_menu_view(cx))
             .children(self.player_menu_view(cx))
+            .children(self.big.then(|| self.big_more_view(window, cx)).flatten())
             .children(self.header_menu_view(cx))
+            .children(self.pick_menu_view(cx))
             .children(self.blend_menu_view(cx))
             .children(self.speaker_menu_view(cx))
             .children(self.tool_pane_view(cx))
@@ -4251,6 +4963,16 @@ impl Render for AppView {
             .children(self.playlist_editor_view(window, cx))
             .children(self.add_songs_view(window, cx))
             .children(self.asking_view(cx))
+    }
+}
+
+/// A plain line that ends as a sentence.
+fn sentence_of(text: &str) -> String {
+    let text = text.trim();
+    if text.ends_with(['.', '!', '?']) {
+        text.to_string()
+    } else {
+        format!("{text}.")
     }
 }
 
@@ -4264,5 +4986,141 @@ mod collection_tests {
                 "{key}: {rule}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod details_tests {
+    use super::details_item;
+    use needle_core::catalogue::{CatalogueSong, ItemSource, SourceKind, song_track};
+    use std::collections::HashSet;
+
+    fn source_song(id: &str, title: &str) -> needle_core::model::Track {
+        song_track(&CatalogueSong {
+            source: ItemSource {
+                id: "sample".into(),
+                name: "Sample".into(),
+                mark: None,
+                kind: SourceKind::Catalogue,
+            },
+            id: id.into(),
+            title: title.into(),
+            ..Default::default()
+        })
+    }
+
+    /// The owner's case: a source song picked on an album page, then another page, another
+    /// song played from it: Details shows the second, not the first pick.
+    #[test]
+    fn details_follow_the_next_source_item() {
+        let (first, second) = (
+            source_song("s1", "Celebration"),
+            source_song("s2", "Made My Night"),
+        );
+        assert_ne!(first.id, second.id);
+        // Picked in a list: that one.
+        let picked = HashSet::from([first.id.clone()]);
+        let shown = details_item(Some(&first), &picked, false, None);
+        assert_eq!(shown.map(|t| &t.title), Some(&first.title));
+        // Another page (the selection cleared), the second plays from a press there.
+        let shown = details_item(Some(&first), &HashSet::new(), false, Some(&second));
+        assert_eq!(shown.map(|t| &t.title), Some(&second.title));
+        // Picked one after the other in a list: the second.
+        let picked = HashSet::from([second.id.clone()]);
+        let shown = details_item(Some(&second), &picked, false, Some(&first));
+        assert_eq!(shown.map(|t| &t.title), Some(&second.title));
+        // Still picked while the next song plays on its own: the pick stays.
+        let picked = HashSet::from([first.id.clone()]);
+        let shown = details_item(Some(&first), &picked, false, Some(&second));
+        assert_eq!(shown.map(|t| &t.title), Some(&first.title));
+        // Its tags open: it stays, whatever is picked or plays.
+        let shown = details_item(Some(&first), &HashSet::new(), true, Some(&second));
+        assert_eq!(shown.map(|t| &t.title), Some(&first.title));
+    }
+}
+
+#[cfg(test)]
+mod album_order_tests {
+    use super::{Page, column_sorted};
+    use needle_core::{database::Library, model::Track};
+
+    /// A compilation over two discs: three track artists, the artists not in track order.
+    fn library() -> (tempfile::TempDir, Library) {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path()).unwrap();
+        let rows = [
+            ("a", 1, 1, "Zed", "One"),
+            ("b", 1, 2, "Alma", "Two"),
+            ("c", 1, 3, "Moss", "Three"),
+            ("d", 2, 1, "Moss", "Four"),
+            ("e", 2, 2, "Alma", "Five"),
+            ("f", 2, 3, "Zed", "Six"),
+        ];
+        for (id, disc, number, artist, title) in rows {
+            library
+                .upsert(&Track {
+                    id: id.into(),
+                    path: format!("C:/music/{id}.flac"),
+                    title: title.into(),
+                    artist: artist.into(),
+                    album: "Since We Met".into(),
+                    album_artist: "Various Artists".into(),
+                    disc,
+                    track_number: number,
+                    duration: 200.,
+                    format: "FLAC".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        (dir, library)
+    }
+
+    fn titles(library: &Library, rule: &str) -> Vec<String> {
+        library
+            .search(rule)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.title)
+            .collect()
+    }
+
+    fn album() -> Page {
+        Page::Album {
+            album: "Since We Met".into(),
+            artist: "Various Artists".into(),
+            query: "album_artist = \"Various Artists\" and album = \"Since We Met\"".into(),
+        }
+    }
+
+    const IN_ORDER: [&str; 6] = ["One", "Two", "Three", "Four", "Five", "Six"];
+
+    /// An album lists (and plays: the same rule) by disc and track, not by track artist.
+    #[test]
+    fn an_album_lists_by_disc_and_track() {
+        let (_dir, library) = library();
+        assert_eq!(titles(&library, &album().base()), IN_ORDER);
+    }
+
+    /// A column sort whose values are all equal (one format, one length) keeps disc and track
+    /// order under it; one that differs puts the column first.
+    #[test]
+    fn a_column_sort_keeps_disc_and_track_for_ties() {
+        let (_dir, library) = library();
+        let base = album().base();
+        for field in ["format", "duration"] {
+            for descending in [false, true] {
+                assert_eq!(
+                    titles(&library, &column_sorted(&base, field, descending)),
+                    IN_ORDER,
+                    "{field} desc={descending}"
+                );
+            }
+        }
+        // By artist: Alma's, Moss's, Zed's songs, each in disc and track order.
+        assert_eq!(
+            titles(&library, &column_sorted(&base, "artist", false)),
+            ["Two", "Five", "Three", "Four", "One", "Six"]
+        );
     }
 }

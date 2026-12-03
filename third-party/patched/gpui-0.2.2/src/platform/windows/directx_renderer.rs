@@ -26,6 +26,10 @@ use crate::{
     *,
 };
 
+/// Needle patch (glass trial): the blur behind a region.
+#[path = "backdrop_blur.rs"]
+mod backdrop_blur;
+
 pub(crate) const DISABLE_DIRECT_COMPOSITION: &str = "GPUI_DISABLE_DIRECT_COMPOSITION";
 const RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 // This configuration is used for MSAA rendering on paths only, and it's guaranteed to be supported by DirectX 11.
@@ -45,6 +49,9 @@ pub(crate) struct DirectXRenderer {
     pipelines: DirectXRenderPipelines,
     direct_composition: Option<DirectComposition>,
     font_info: &'static FontInfo,
+    /// Needle patch (glass trial): see `backdrop_blur` (none if its shaders failed: then the
+    /// regions are not blurred).
+    blur: Option<backdrop_blur::BlurPass>,
 }
 
 /// Direct3D objects
@@ -143,6 +150,10 @@ impl DirectXRenderer {
             .context("Creating DirectX global elements")?;
         let pipelines = DirectXRenderPipelines::new(&devices.device)
             .context("Creating DirectX render pipelines")?;
+        let blur = backdrop_blur::BlurPass::new(&devices.device)
+            .context("Creating the blur")
+            .log_err();
+        crate::BACKDROP_BLUR_READY.store(blur.is_some(), std::sync::atomic::Ordering::Relaxed);
 
         let direct_composition = if disable_direct_composition {
             None
@@ -164,6 +175,7 @@ impl DirectXRenderer {
             pipelines,
             direct_composition,
             font_info: Self::get_font_info(),
+            blur,
         })
     }
 
@@ -257,6 +269,8 @@ impl DirectXRenderer {
         )?;
         let globals = DirectXGlobalElements::new(&devices.device)?;
         let pipelines = DirectXRenderPipelines::new(&devices.device)?;
+        let blur = backdrop_blur::BlurPass::new(&devices.device).log_err();
+        crate::BACKDROP_BLUR_READY.store(blur.is_some(), std::sync::atomic::Ordering::Relaxed);
 
         let direct_composition = if disable_direct_composition {
             None
@@ -273,6 +287,7 @@ impl DirectXRenderer {
         self.resources = resources;
         self.globals = globals;
         self.pipelines = pipelines;
+        self.blur = blur;
         self.direct_composition = direct_composition;
 
         unsafe {
@@ -285,7 +300,17 @@ impl DirectXRenderer {
 
     pub(crate) fn draw(&mut self, scene: &Scene) -> Result<()> {
         self.pre_draw()?;
+        if let Some(pass) = self.blur.as_mut() {
+            pass.frame_start(&self.devices.device, &self.devices.device_context);
+        }
+        // Needle patch (glass trial): each blur at its place in the draw order, before the
+        // first batch that is above it (the batches never cross a blur).
+        let mut blurs = scene.backdrop_blurs.iter().peekable();
         for batch in scene.batches() {
+            let first = batch.first_order();
+            while let Some(blur) = blurs.next_if(|b| b.order <= first) {
+                self.run_blur(blur);
+            }
             match batch {
                 PrimitiveBatch::Shadows(shadows) => self.draw_shadows(shadows),
                 PrimitiveBatch::Quads(quads) => self.draw_quads(quads),
@@ -312,12 +337,36 @@ impl DirectXRenderer {
                     scene.polychrome_sprites.len(),
                     scene.surfaces.len(),))?;
         }
+        for blur in blurs {
+            self.run_blur(blur);
+        }
+        if let Some(pass) = self.blur.as_mut() {
+            pass.frame_end(&self.devices.device_context);
+        }
         frame_dump::maybe_write(
             &self.devices.device,
             &self.devices.device_context,
             &self.resources.render_target,
         );
         self.present()
+    }
+
+    /// Needle patch (glass trial): one blur; a failure leaves the region unblurred.
+    fn run_blur(&mut self, blur: &BackdropBlur) {
+        let Some(pass) = self.blur.as_mut() else {
+            return;
+        };
+        pass.blurs_mark(&self.devices.device_context, true);
+        pass.run(
+                &self.devices.device,
+                &self.devices.device_context,
+                &self.resources.render_target,
+                &self.resources.render_target_view,
+                &self.resources.viewport,
+                blur,
+            )
+            .log_err();
+        pass.blurs_mark(&self.devices.device_context, false);
     }
 
     pub(crate) fn resize(&mut self, new_size: Size<DevicePixels>) -> Result<()> {
@@ -1766,7 +1815,7 @@ mod dxgi {
 }
 
 /// Needle patch: with `NEEDLE_FRAME_DUMP` set to a `.png` path, the frame as drawn (before
-/// Windows puts it over the window's backdrop) is written there, at most twice a second, so
+/// Windows puts it over the window's backdrop) is written there (its size added to the name), at most twice a second, so
 /// tests can check its see-through pixels. Window pictures cannot: they come back composed,
 /// and GDI+ turns one colour (RGB 13, 11, 12) see-through. Off by default; for tests only.
 mod frame_dump {
@@ -1837,6 +1886,9 @@ mod frame_dump {
                 }
             }
             context.Unmap(&staging, 0);
+            // One file for each window's size (the main window and the mini player apart).
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("frame");
+            let path = path.with_file_name(format!("{stem}-{}x{}.png", desc.Width, desc.Height));
             image::RgbaImage::from_raw(desc.Width, desc.Height, rgba)
                 .context("frame size")?
                 .save(path)?;

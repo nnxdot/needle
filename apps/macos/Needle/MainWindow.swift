@@ -34,10 +34,16 @@ struct MainWindow: View {
                 detail
             }
             .modifier(SearchField(searchFocused: $searchFocused, suggestions: suggestions))
+            // Under the big player the page takes no focus (Tab went into its hidden search
+            // field, whose ring showed over the cover, and Esc only left that field) and
+            // VoiceOver does not read it.
+            .disabled(store.big || store.immersive)
+            .accessibilityHidden(store.big || store.immersive)
             .toolbar(removing: .sidebarToggle)
-            // Under the big player and the full screen one alike: in full screen, the sidebar's
-            // button and Back showed over the cover when the pointer touched the top.
-            .toolbar(store.big || store.immersive ? .hidden : .visible, for: .windowToolbar)
+            // Under the full screen player none: the sidebar's button and Back showed over the
+            // cover when the pointer touched the top. Under the big player in a window it stays,
+            // empty (see `toolbar`), so the window's own three buttons stay where they are.
+            .toolbar(store.immersive ? .hidden : .visible, for: .windowToolbar)
             // No band behind the toolbar over the page only: the window's one background shows
             // through the whole top bar, the search field included.
             .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
@@ -60,6 +66,8 @@ struct MainWindow: View {
             // AppKit drew the field's ring over the cover, and keys went into the hidden field
             // instead of playing and pausing. They take the focus from the field when they open.
             .onChange(of: store.big || store.immersive) { _, covered in
+                // The big player's More is closed with it (⌘P, the menu), not open next time.
+                if !covered { store.bigMore = nil }
                 guard covered else { return }
                 searchFocused = false
                 // Only a search field's editor: a field being typed in Settings stays as it is.
@@ -108,7 +116,9 @@ struct MainWindow: View {
             drop(providers)
             return true
         }
-        .sheet(item: $store.editor) { playlist in PlaylistEditor(playlist: playlist).environment(store) }
+        .sheet(item: $store.editor, onDismiss: { store.editorFolder = nil }) { playlist in
+            PlaylistEditor(playlist: playlist, folder: store.editorFolder).environment(store)
+        }
         .sheet(item: $store.addingTo) { playlist in AddSongs(playlist: playlist).environment(store) }
         .sheet(item: Binding(get: { store.tagging.map { TagSheet.Target(ids: $0) } }, set: { store.tagging = $0?.ids })) { target in
             TagSheet(ids: target.ids).environment(store)
@@ -129,6 +139,7 @@ struct MainWindow: View {
     /// side panel two seconds later), to look at it.
     private func showForTest() {
         let arguments = CommandLine.arguments
+        BigPlayer.testFlags(arguments)
         if let i = arguments.firstIndex(of: "--window-size"), arguments.indices.contains(i + 1) {
             let parts = arguments[i + 1].split(separator: "x").compactMap { Double($0) }
             if parts.count == 2, let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }) {
@@ -353,7 +364,7 @@ struct MainWindow: View {
     /// Pages with a picture across the top, which runs on under the side panel.
     static func runsUnder(_ route: Route) -> Bool {
         switch route {
-        case .album, .artist: true
+        case .album, .artist, .sourceAlbum, .sourceArtist: true
         default: false
         }
     }
@@ -391,7 +402,7 @@ struct MainWindow: View {
         }
         .toolbar { toolbar }
         // The page's name stays the window's, but leaves the bar to the player, as in Apple Music.
-        .toolbar(removing: store.settings.layout.playerOnTop ? .title : nil)
+        .toolbar(removing: store.settings.layout.playerOnTop || store.big ? .title : nil)
         .navigationTitle(title)
     }
 
@@ -465,7 +476,7 @@ struct MainWindow: View {
         // An album's, artist's, or playlist's own big title shows on the page until it folds
         // away on scroll; then the title bar takes it.
         let folds: Bool = switch store.route {
-        case .album, .artist, .playlist: true
+        case .album, .artist, .playlist, .sourceAlbum, .sourceArtist, .sourcePlaylist: true
         default: false
         }
         if folds && !store.headerFolded { return "" }
@@ -475,8 +486,15 @@ struct MainWindow: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
-        // Right after Back and Forward: as the bar's middle item macOS pushed it over to the
-        // right, half over the side panel.
+        // Under the big player the bar is empty: the window's three buttons stay, and the
+        // player draws its own buttons (see `BigPlayer`).
+        if !store.big {
+            pageToolbar
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var pageToolbar: some ToolbarContent {
         if store.settings.layout.playerOnTop && !Self.drop.contains("player") {
             if #available(macOS 26, *) {
                 // One group of glass: the buttons, the player, and the line being sung flow
@@ -503,8 +521,9 @@ struct MainWindow: View {
     private var navigation: some ToolbarContent {
         // The sidebar's button leads Back and Forward, in one place whether the sidebar is open,
         // folded, or a strip of icons.
+        // The fold button its own round glass item; Back and Forward one capsule.
+        ToolbarItem(placement: .navigation) { SidebarButton() }
         ToolbarItemGroup(placement: .navigation) {
-            SidebarButton()
             Button { store.goBack() } label: { Image(systemName: "chevron.left") }
                 .help("Back · ⌘[")
                 .accessibilityLabel("Back")
@@ -695,14 +714,18 @@ struct PageView: View {
     var body: some View {
         Group {
             switch store.route {
-            case .home: library { HomePage() }
+            // An empty library with a music source on: the welcome part, and the source's shelves
+            // under it (as on Windows); else the library's Home or the welcome.
+            case .home: if total == 0, !store.scan.running, !Streaming.shared.sources.isEmpty { EmptyHome() } else { library { HomePage() } }
             case .radio: library { RadioPage() }
             case .albums: library { AlbumsPage() }
             case .artists: library { ArtistsPage() }
             case .artist(let name): ArtistPage(name: name)
+            case .sourceArtist(let ref, let name): ArtistPage(name: name, source: ref)
             case .folders: FoldersPage()
             case .history: HistoryPage()
-            case .search: library { SearchPage() }
+            // Search asks the music sources too: never the welcome page in its place while one is on.
+            case .search: if Streaming.shared.searching.isEmpty { library { SearchPage() } } else { SearchPage() }
             case .numbers: library { NumbersPage() }
             case .genreMap: library { GenreMapPage() }
             case .wrapped(let year): YearReviewPage(year: year)
@@ -715,7 +738,9 @@ struct PageView: View {
             case .importing: ImportPage()
             case .timing: TimingPage()
             case .doctor: DoctorPage()
-            default: library { SongsPage(route: store.route) }
+            // A source's album or playlist is the source's, never the welcome page (an empty
+            // library showed the welcome in its place).
+            default: if store.route.sourceRef != nil { SongsPage(route: store.route) } else { library { SongsPage(route: store.route) } }
             }
         }
         .id(store.route)

@@ -6,6 +6,7 @@ import android.net.wifi.WifiManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -110,8 +111,10 @@ fun tellSaved(from: String, saved: fyi.nnx.needle.core.PlaylistSaved, done: Stri
 enum class SideKind { Lyrics, Queue }
 
 sealed interface Sheet {
-    data class AddToPlaylist(val ids: List<String>) : Sheet
-    data class NewPlaylist(val ids: List<String>, val smart: Boolean = false) : Sheet
+    /** `folder`: a whole folder goes in (its songs, by the core's rules), not `ids`. */
+    data class AddToPlaylist(val ids: List<String>, val folder: String? = null) : Sheet
+    /** `folder`: a playlist from a folder (its name filled in, "Keep it up to date"). */
+    data class NewPlaylist(val ids: List<String>, val smart: Boolean = false, val folder: String? = null) : Sheet
     data class EditPlaylist(val id: String) : Sheet
     data object PlayOn : Sheet
     data class EditTags(val ids: List<String>) : Sheet
@@ -183,8 +186,8 @@ fun Overlays(snackbar: SnackbarHostState) {
     }
     questions.firstOrNull()?.let { q -> androidx.compose.runtime.key(q.id) { PluginQuestion(q) { questions.remove(q) } } }
     when (val s = sheet) {
-        is Sheet.AddToPlaylist -> AddToPlaylistSheet(s.ids)
-        is Sheet.NewPlaylist -> PlaylistDialog(null, s.ids, s.smart)
+        is Sheet.AddToPlaylist -> AddToPlaylistSheet(s.ids, s.folder)
+        is Sheet.NewPlaylist -> PlaylistDialog(null, s.ids, s.smart, s.folder)
         is Sheet.EditPlaylist -> PlaylistDialog(s.id, emptyList(), false)
         Sheet.PlayOn -> SpeakersSheet(context)
         is Sheet.EditTags -> TagEditorDialog(s.ids) { Ui.sheet.value = null }
@@ -268,14 +271,14 @@ fun <T> pickedFile(context: Context, uri: Uri?, action: (String) -> T, finished:
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AddToPlaylistSheet(ids: List<String>) {
+private fun AddToPlaylistSheet(ids: List<String>, folder: String? = null) {
     val playlistsLoad = rememberLoaded { playlists() }
     val playlists by playlistsLoad
     GlassSheet(onDismissRequest = { Ui.sheet.value = null }) {
         Column(Modifier.navigationBarsPadding().padding(bottom = 16.dp)) {
             Text("Add to a playlist", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = Edge, vertical = 8.dp))
             Row(
-                Modifier.fillMaxWidth().clickable { Ui.sheet.value = Sheet.NewPlaylist(ids) }.padding(horizontal = Edge, vertical = 14.dp),
+                Modifier.fillMaxWidth().clickable { Ui.sheet.value = Sheet.NewPlaylist(ids, folder = folder) }.padding(horizontal = Edge, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
@@ -284,14 +287,27 @@ private fun AddToPlaylistSheet(ids: List<String>) {
             }
             LazyColumn(Modifier.heightIn(max = 420.dp)) {
                 // Not one that picks its own songs, nor one the server lets you only read.
-                items(playlists.orEmpty().filter { !it.smart && !it.readOnly }, key = { it.id }) { playlist ->
+                // Nor one on a service that takes no songs from here (its own flags).
+                items(playlists.orEmpty().filter { !it.smart && !it.readOnly && it.canAddSongs }, key = { it.id }) { playlist ->
                     Row(
                         Modifier.fillMaxWidth().clickable {
-                            libraryWrite({ core.addToPlaylist(playlist.id, ids) }, { showMessage(it.message ?: "Could not add it") }) { saved ->
-                                tellSaved(playlist.id, saved, "Added to ${playlist.name}")
-                                refreshLibrary()
-                            }
                             Ui.sheet.value = null
+                            // A whole folder: the core reads it, adds and counts (and refuses
+                            // a playlist that cannot take it, with its own sentence).
+                            if (folder != null) return@clickable FolderWork.addTo(folder, playlist.id, playlist.name)
+                            NeedleApp.instance.scope.launch(kotlinx.coroutines.Dispatchers.Main) {
+                                // A playlist that lives on a service (Apple Music, Navidrome) holds
+                                // only that service's songs: the core's one plain line, if it says no.
+                                val refused = withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { core.playlistRefuses(playlist.id, ids) }.getOrNull() }
+                                if (refused != null) {
+                                    showMessage(refused)
+                                    return@launch
+                                }
+                                libraryWrite({ core.addToPlaylist(playlist.id, ids) }, { showMessage(it.message ?: "Could not add it") }) { saved ->
+                                    tellSaved(playlist.id, saved, "Added to ${playlist.name}")
+                                    refreshLibrary()
+                                }
+                            }
                         }.padding(horizontal = Edge, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -310,18 +326,23 @@ private fun AddToPlaylistSheet(ids: List<String>) {
 
 /** Makes a playlist (of songs, or a smart one that follows a rule), or changes one. */
 @Composable
-private fun PlaylistDialog(editing: String?, ids: List<String>, smartAtFirst: Boolean) {
+private fun PlaylistDialog(editing: String?, ids: List<String>, smartAtFirst: Boolean, folder: String? = null) {
     val detailLoad = rememberLoaded(editing) { editing?.let { playlistDetail(it) } }
     val detail by detailLoad
     // Filled in once the playlist has loaded, then left to the person: a scan that reloads the
-    // library while they type does not put the old words back.
-    var name by remember(detail?.id) { mutableStateOf(detail?.name ?: "") }
+    // library while they type does not put the old words back. From a folder: its name.
+    var name by remember(detail?.id) { mutableStateOf(detail?.name ?: folder?.let { folderName(it) } ?: "") }
+    // From a folder: whether new files in it join by themselves (a smart playlist of the folder).
+    var follow by remember { mutableStateOf(false) }
     var description by remember(detail?.id) { mutableStateOf(detail?.description ?: "") }
     var smart by remember(detail?.id) { mutableStateOf(detail?.rule != null || (editing == null && smartAtFirst)) }
     var rule by remember(detail?.id) { mutableStateOf(detail?.rule ?: "") }
     // What the dialog showed at first: only what the person changes is saved.
     val before = remember(detail?.id) { (detail?.name ?: "") to (detail?.description ?: "") }
     var saving by remember { mutableStateOf(false) }
+    // A new playlist may live on a signed-in source's account (YouTube Music's), not in Needle.
+    val accounts = remember { if (editing == null && folder == null) Sources.list.value.filter { it.signedIn && it.canEditPlaylists } else emptyList() }
+    var onAccount by remember { mutableStateOf<fyi.nnx.needle.core.CatalogueSource?>(null) }
     // Checked off the main thread as the rule is typed.
     val problem by androidx.compose.runtime.produceState<String?>(null, smart, rule) {
         value = if (smart && rule.isNotBlank()) withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { core.checkRule(rule) }.getOrNull() } else null
@@ -333,8 +354,30 @@ private fun PlaylistDialog(editing: String?, ids: List<String>, smartAtFirst: Bo
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.remoteEscape().fillMaxWidth())
-                OutlinedTextField(description, { description = it }, label = { Text("Description (if you like)") }, modifier = Modifier.remoteEscape(lines = true).fillMaxWidth())
-                if (editing == null && ids.isEmpty()) {
+                if (folder != null) {
+                    // One switch, as Settings words one (SETTINGS-STYLE.md).
+                    Row(
+                        Modifier.fillMaxWidth().toggleable(follow, role = androidx.compose.ui.semantics.Role.Switch) { follow = it }.padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Keep it up to date", style = MaterialTheme.typography.bodyLarge)
+                            Text("New songs in this folder join by themselves", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        androidx.compose.material3.Switch(checked = follow, onCheckedChange = null)
+                    }
+                }
+                if (onAccount == null && folder == null) OutlinedTextField(description, { description = it }, label = { Text("Description (if you like)") }, modifier = Modifier.remoteEscape(lines = true).fillMaxWidth())
+                if (accounts.isNotEmpty()) {
+                    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = onAccount == null, onClick = { onAccount = null }, label = { Text("In Needle") })
+                        accounts.forEach { a ->
+                            FilterChip(selected = onAccount?.id == a.id, onClick = { onAccount = a; smart = false }, label = { Text("On ${a.name}") })
+                        }
+                    }
+                }
+                if (editing == null && ids.isEmpty() && onAccount == null && folder == null) {
                     // Onto a second line with large text, rather than squeezed.
                     androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(selected = !smart, onClick = { smart = false }, label = { Text("Songs I pick") })
@@ -359,14 +402,22 @@ private fun PlaylistDialog(editing: String?, ids: List<String>, smartAtFirst: Bo
                 enabled = !saving && name.isNotBlank() && (!smart || (rule.isNotBlank() && problem == null)),
                 onClick = {
                     saving = true
+                    // From a folder: the core makes it (off the main thread; the row shows it works).
+                    if (folder != null) return@TextButton FolderWork.make(folder, name.trim(), follow, failed = { saving = false }) { close() }
+                    val account = onAccount
                     libraryWrite({
-                        if (editing == null) {
+                        if (editing == null && account != null) {
+                            // On the account: the songs of that source only (the core says so
+                            // when one is not), one request.
+                            core.catalogueCreatePlaylist(account.id, name, ids.map { it.removePrefix(SourceRowPrefix) })
+                        } else if (editing == null) {
                             core.createPlaylist(name, description, ids, if (smart) rule else null)
                         } else {
                             core.editPlaylist(editing, name, description, if (smart) rule else null, before.first, before.second)
                         }
                     }, { saving = false; showMessage(it.message ?: "Could not save it") }) { result ->
-                        if (editing != null && result is fyi.nnx.needle.core.PlaylistSaved) tellSaved(editing, result, "Saved") else showMessage("Made $name")
+                        if (editing != null && result is fyi.nnx.needle.core.PlaylistSaved) tellSaved(editing, result, "Saved")
+                        else showMessage(if (account != null) "Made $name on ${account.name}" else "Made $name")
                         refreshLibrary()
                         close()
                     }

@@ -1,3 +1,24 @@
+# 2.1.0
+Apple Music, music services from plugins, and music videos.
+! **Apple Music.** Sign in under Settings › Music servers. Your Apple Music library then sits with your own music, in Songs, Albums, Artists and Playlists, with a small mark, and Search finds the rest of Apple Music. It needs an Apple Music plan. Apple plays these songs itself, so a few tools (the equaliser, speed, Play on) rest while one plays, and come back by themselves.
+- [plugin] **Plugins that bring a music service.** A plugin can now search a service, open its albums, artists and playlists in Needle's own pages, and play them. Settings › Plugins › Add from a link… installs one from its link and keeps it up to date. A song you add sits in your library with the plugin's mark.
+- **Sign in to a music service.** A plugin that asks for it can sign in with your own account under Settings › Plugins. Home, your library, likes and playlists then come from that account, and the heart likes the song there. A spare account is safer.
+- **A whole folder into a playlist.** Add all the songs of a folder to a playlist at once, or make a playlist that follows the folder.
+- A song in Up next plays when you pick it, also after many presses of Previous.
+- [video] **Music videos.** A song that has a video gets a Song | Video switch in the player. The switch keeps your place, and the sound blends from one to the other. Turn the phone on its side for the whole screen. Videos have their own row in Search and on an artist's page.
+- [artists] **Each artist counts.** A song by several artists shows under each of them, and each name is its own link. An artist's menu can split a joined name or keep it as one.
+- [lyrics] **Time the lyrics of any song.** Also for a song from a server, Apple Music, or a plugin. A song's lyrics show for its video too.
+- [wave] **Lossless at a glance.** The format is a small badge: Hi-Res Lossless, Lossless, or the format's name. Hold it for the exact format.
+- [sync] **Last.fm shows what plays now.** Needle tells Last.fm and ListenBrainz when a song starts, not only when it ends.
+- The seek bar keeps your style for every song, and fills in its shape while a song loads.
+- The cover in the player is always whole and sharp.
+- A song from a service has "Open in …" in its menu.
+- Adding songs to Play next, or moving a song in Up next, no longer makes the playing song stutter.
+- Lyrics of another song no longer show for a song with the same length.
+- Fixed a fault that could close Needle when the sound output opened again, for example at a song change or when headphones connect.
+- "Mark server songs" is now "Mark where songs are from".
+- TV: a music video plays as its sound for now.
+
 # 2.0.7
 A new player, a new Search, a new Library, and a Home that starts fast.
 ! **A new player.** The cover fills the top of the screen and fades into its own colour, or sits as a plain card (Settings › Appearance › Player › Immersive cover). Under it are the song, the line being sung, the seek bar, and one glass pill with Lyrics, Up next, Play on, the sleep timer, and More. On a tablet or an unfolded phone the player follows the shape of the screen, and the side pane with Up next and Lyrics opens and closes.

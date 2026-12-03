@@ -160,6 +160,22 @@ impl AppView {
                 move |this, window, cx| this.navigate(target.clone(), window, cx),
             )
         }));
+        // One setting found by its own words (DESIGN part 19: "low data", "data", "video"): the
+        // first row of Settings › Playback.
+        if super::video_ui::offered() {
+            items.push(item(
+                "Settings",
+                "signal",
+                "Low data mode",
+                "Settings › Playback · Smaller video pictures, to use less data.",
+                None,
+                |this, window, cx| {
+                    this.settings_tab = 0;
+                    this.navigate(Page::Settings, window, cx);
+                    this.settings_scroll.set_offset(point(px(0.), px(0.)));
+                },
+            ));
+        }
         items.extend(SETTINGS_TABS.iter().enumerate().map(|(i, (name, icon))| {
             item(
                 "Settings",
@@ -381,8 +397,8 @@ impl AppView {
         ]);
         if let Some(current) = self.playback.current.as_ref().map(|c| c.track.clone()) {
             let (album, artist, stems) = (
-                super::album_page(&current),
-                Page::Artist(current.artist.clone()),
+                self.album_target(&current),
+                self.artist_target(&current),
                 current.clone(),
             );
             items.extend([

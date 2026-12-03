@@ -7,6 +7,24 @@ import SwiftUI
 enum Waveforms {
     private static var kept: [String: [Float]] = [:]
 
+    /// The shape as far as it is known now (PORT-1123 A9): "known", "partial" (a stream that
+    /// downloads: `heights` up to `until` of the bar), "waiting" (nothing yet), "none" (an
+    /// outside player: no sound here to measure). Works for every item, in the library or not.
+    static func shape(_ id: String, store: Store) async -> (heights: [Float], state: String, until: Double) {
+        if let known = kept[id] { return (known, "known", 1) }
+        let core = store.core
+        guard let found = await Task.detached(operation: { try? core.waveformShape(id: id, count: 64) }).value else {
+            return ([], "waiting", 0)
+        }
+        if found.state == "known" {
+            // A song measured as silence (or not read) keeps the quiet form, not a row of dots.
+            guard (found.heights.max() ?? 0) >= 0.02 else { return ([], "none", 0) }
+            kept[id] = found.heights
+            if kept.count > 200 { kept.removeAll() }
+        }
+        return (found.heights, found.state, found.knownUntil)
+    }
+
     static func heights(_ id: String, store: Store) async -> [Float] {
         if let known = kept[id] { return known }
         let core = store.core

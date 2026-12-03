@@ -120,8 +120,10 @@ impl AppView {
             let new_song = keys.shown.as_ref().is_none_or(|(id, _, _)| *id != track.id);
             if new_song {
                 let artist = track.display_artist().to_string();
+                // A video of a song shows the song's title, not its upload's.
+                let title = needle_core::video::shown_title(track);
                 let base = MediaMetadata {
-                    title: Some(&track.title),
+                    title: Some(&title),
                     artist: Some(&artist),
                     album: Some(&track.album),
                     duration: (track.duration > 0.)
@@ -130,10 +132,16 @@ impl AppView {
                 };
                 // Text first, so it shows even if the picture cannot be read.
                 let _ = keys.controls.set_metadata(base.clone());
+                // A wide picture (a music video's own, when it has no song or album cover):
+                // its centred square, as the app's small covers show it.
                 let cover = track
                     .artwork
                     .as_deref()
-                    .map(str::to_string)
+                    .map(|path| {
+                        super::thumbs::for_square(path, 300.)
+                            .map(|file| file.to_string_lossy().to_string())
+                            .unwrap_or_else(|| path.to_string())
+                    })
                     .or_else(|| keys.logo.clone())
                     // Windows needs a full path without the long-path prefix.
                     .and_then(|p| std::path::absolute(p).ok())

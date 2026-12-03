@@ -49,8 +49,17 @@ pub struct Remote {
     pub unread: Vec<(usize, String)>,
     /// The server lets this person only read it.
     pub read_only: bool,
+    /// The server takes only new songs at its end (see `ServerPlaylist::append_only`).
+    pub append_only: bool,
     /// When the server last changed it, as the server writes it ("" when it does not say).
     pub changed: String,
+    /// What the service lets the listener do to it, when it says (see
+    /// `ServerPlaylist::rights`).
+    pub rights: Option<crate::model::PlaylistRights>,
+    /// Only its list entry is known: its songs are read later (see `ServerPlaylist::songs_waiting`).
+    pub songs_waiting: bool,
+    /// How many songs its list entry says it has.
+    pub listed_count: usize,
 }
 
 impl Remote {
@@ -122,6 +131,21 @@ pub trait Server {
     /// The server and person signed in ("" when not known): what waits for a server is
     /// dropped when the next sign-in is to another.
     fn account(&self) -> String;
+    /// Its playlists' songs are read later, one playlist at a time (a plugin source's account:
+    /// see `crate::plugin_playlists`). A full sync then only lists them: a new or changed one
+    /// becomes a playlist whose songs wait (`ServerPlaylist::songs_waiting`), read by
+    /// [`read_one`].
+    fn songs_later(&self) -> bool {
+        false
+    }
+    /// A playlist as its list entry says it, before its songs are read (for `songs_later`).
+    fn listed_remote(&self, _entry: &Listed) -> Option<Remote> {
+        None
+    }
+    /// The server asked to be left alone for a while: a sync stops at once, and goes on later.
+    fn paused(&self) -> bool {
+        false
+    }
 }
 
 /// What a sync changed.
@@ -145,6 +169,10 @@ pub struct Report {
     /// What waits for the server, and why: for the person when they made the change, not at each
     /// try again.
     pub waits: Vec<String>,
+    /// Playlists whose songs wait to be read (see `Server::songs_later`).
+    pub songs_waiting: usize,
+    /// Playlists the server listed.
+    pub listed: usize,
 }
 
 impl Report {
@@ -218,7 +246,29 @@ pub fn set_edit_hook(hook: impl Fn(&str) + Send + Sync + 'static) {
     *EDITED.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(hook));
 }
 
+/// Sources whose playlist changes are sent by their own code, not the plugin host's.
+static HANDLERS: std::sync::LazyLock<RwLock<HashMap<String, Hook>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Called with `plugin` when one of its playlists is changed or deleted in Needle, in place of
+/// the hook (a built-in source sends its own changes).
+pub fn set_source_handler(plugin: &str, handler: impl Fn(&str) + Send + Sync + 'static) {
+    HANDLERS
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(plugin.to_string(), Arc::new(handler));
+}
+
 pub(crate) fn edited(plugin: &str) {
+    let own = HANDLERS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(plugin)
+        .cloned();
+    if let Some(handler) = own {
+        handler(plugin);
+        return;
+    }
     let hook = EDITED.read().unwrap_or_else(|e| e.into_inner()).clone();
     if let Some(hook) = hook {
         hook(plugin);
@@ -300,9 +350,11 @@ pub fn sync(
         report: Report::default(),
         sign_outs: sign_outs(library, plugin),
         misses: 0,
+        only: None,
     };
     run.check_account()?;
     let listed = server.playlists().map_err(anyhow::Error::new)?;
+    run.report.listed = listed.len();
     run.all(&listed, only_edited)?;
     run.report.waiting = pending_on(&run.db, plugin)?;
     if run.misses >= STOP_AFTER && run.report.waiting {
@@ -311,6 +363,47 @@ pub fn sync(
             .push("The server stopped answering; your playlist changes wait for it".into());
     }
     Ok(run.report)
+}
+
+/// Read one playlist whose songs wait (see `Server::songs_later`): its songs, as a sync reads a
+/// playlist that changed on the server. No other playlist is asked about or changed. A
+/// playlist not waiting, or gone from Needle, is not read.
+pub fn read_one(library: &Library, plugin: &str, server: &dyn Server, id: &str) -> Result<Report> {
+    let _one = SYNCING.lock().unwrap_or_else(|e| e.into_inner());
+    if is_signing_out(library, plugin) {
+        return Ok(Report::default());
+    }
+    let needle = playlist_id(plugin, id);
+    let Some(link) = library
+        .playlist_by_id(&needle)?
+        .and_then(|p| p.server)
+        .filter(|s| s.plugin == plugin && s.songs_waiting)
+    else {
+        return Ok(Report::default());
+    };
+    let mut run = Run {
+        library,
+        plugin,
+        server,
+        db: library.connection()?,
+        report: Report::default(),
+        sign_outs: sign_outs(library, plugin),
+        misses: 0,
+        only: Some(id.to_string()),
+    };
+    let entry = Listed {
+        id: id.to_string(),
+        read_only: link.read_only,
+        changed: link.changed.clone(),
+        song_count: None,
+    };
+    run.all(&[entry], false)?;
+    Ok(run.report)
+}
+
+/// The plain line while a playlist's songs are read.
+pub fn still_loading(name: &str) -> String {
+    format!("“{name}” is still loading its songs. Try again in a moment.")
 }
 
 /// One sync under way.
@@ -325,12 +418,15 @@ struct Run<'a> {
     sign_outs: u64,
     /// Requests in a row that reached no server.
     misses: usize,
+    /// Only this playlist (see [`read_one`]): no other is asked about, added or removed.
+    only: Option<String>,
 }
 
 impl Run<'_> {
-    /// Stop here: the source began signing out, or the server stopped answering.
+    /// Stop here: the source began signing out, the server stopped answering, or it asked to
+    /// be left alone for a while.
     fn stop(&self) -> bool {
-        self.misses >= STOP_AFTER || self.signed_out()
+        self.misses >= STOP_AFTER || self.signed_out() || self.server.paused()
     }
 
     fn signed_out(&self) -> bool {
@@ -394,7 +490,9 @@ impl Run<'_> {
         // name, songs, and comment). One that changed there, or that the server would not
         // delete, comes back at once. One the server could not be asked about waits.
         let key = deleted_key(plugin);
-        let deleted: Vec<ServerPlaylist> = {
+        let deleted: Vec<ServerPlaylist> = if self.only.is_some() {
+            vec![]
+        } else {
             let _write = writing();
             Library::get_json_on(&self.db, &key)?.unwrap_or_default()
         };
@@ -507,7 +605,28 @@ impl Run<'_> {
             if only_edited && !back.contains(id) && !edited {
                 continue;
             }
-            if !only_edited
+            // A server whose songs are read later: listed only; a new or changed playlist waits
+            // for its songs (read one at a time, see `read_one`).
+            if self.only.is_none() && self.server.songs_later() && !edited && !back.contains(id) {
+                let waiting = local
+                    .as_ref()
+                    .and_then(|l| l.server.as_ref())
+                    .is_some_and(|s| s.songs_waiting);
+                if waiting {
+                    self.report.songs_waiting += 1;
+                } else if local.as_ref().is_some_and(|l| same_as_listed(l, entry)) {
+                } else if let Some(mut listed) = self.server.listed_remote(entry) {
+                    listed.songs_waiting = true;
+                    match &local {
+                        None => self.add_new(id, &listed, vec![])?,
+                        Some(local) => self.mark_waiting(local, &listed)?,
+                    }
+                    self.report.songs_waiting += 1;
+                }
+                continue;
+            }
+            if self.only.is_none()
+                && !only_edited
                 && !back.contains(id)
                 && !edited
                 && local.as_ref().is_some_and(|l| same_as_listed(l, entry))
@@ -539,8 +658,11 @@ impl Run<'_> {
             }
         }
 
-        // Gone from the server.
+        // Gone from the server (not known when only one playlist was read).
         for (id, playlist) in ours {
+            if self.only.is_some() {
+                break;
+            }
             if on_server.contains_key(id.as_str()) || gone.contains(&id) {
                 continue;
             }
@@ -613,6 +735,28 @@ impl Run<'_> {
         Ok(())
     }
 
+    /// A playlist in Needle that changed on a server whose songs are read later: its songs wait
+    /// (it is read by `read_one`). Its name, rights and count are the list's now.
+    fn mark_waiting(&mut self, local: &Playlist, listed: &Remote) -> Result<()> {
+        let _write = writing();
+        let tx = immediate(&mut self.db)?;
+        let Some(mut now) = Library::playlist_on(&tx, &local.id)? else {
+            return Ok(());
+        };
+        if now.edited_here() {
+            return Ok(());
+        }
+        if let Some(link) = now.server.as_mut() {
+            link.songs_waiting = true;
+            link.listed_count = listed.listed_count;
+            // The list's mark: given back by the read, so an unchanged one is not read again.
+            link.changed = listed.changed.clone();
+        }
+        Library::store_playlist_on(&tx, &now)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// One playlist that is both in Needle and on the server.
     fn sync_one(&mut self, local: &Playlist, remote: &Remote, theirs: Vec<String>) -> Result<()> {
         let base = local.server.clone().unwrap_or_default();
@@ -636,9 +780,17 @@ impl Run<'_> {
             self.commit(local, version, Pulled(why))?;
             self.report.updated += 1;
         } else {
-            let shown =
-                there || remote.comment != base.comment || remote.read_only != base.read_only;
-            if shown || remote.changed != base.changed || remote.unread != base.unread {
+            let shown = there
+                || remote.comment != base.comment
+                || remote.read_only != base.read_only
+                || remote.append_only != base.append_only
+                || remote.rights != base.rights;
+            // A playlist whose songs waited is stored once read, even unchanged (it waits no more).
+            if shown
+                || base.songs_waiting
+                || remote.changed != base.changed
+                || remote.unread != base.unread
+            {
                 let version = server_version(self.plugin, local, remote, theirs);
                 self.commit(local, version, Pulled(None))?;
                 if shown {
@@ -747,6 +899,12 @@ impl Run<'_> {
             let mut known = tx.prepare_cached("SELECT missing FROM tracks WHERE id=?")?;
             for song in songs {
                 let track = sources::to_track(plugin, song, now);
+                // A music video in a service's playlist: kept for playlists, not a library row.
+                if crate::video::is_video(&track) {
+                    Library::keep_playlist_video_on(&tx, &track)?;
+                    ids.push(track.id);
+                    continue;
+                }
                 let missing: Option<bool> =
                     known.query_row([&track.id], |r| r.get(0)).optional()?;
                 match missing {
@@ -972,10 +1130,8 @@ fn server_songs(
     track_ids: &[String],
 ) -> Result<(Vec<String>, Vec<String>)> {
     let (mut mine, mut ids) = (vec![], vec![]);
-    let mut path = db.prepare_cached("SELECT path FROM tracks WHERE id=?")?;
     for id in track_ids {
-        let found: Option<String> = path.query_row([id], |r| r.get(0)).optional()?;
-        if let Some(found) = found
+        if let Some(found) = Library::path_on(db, id)?
             && let Some((owner, song)) = sources::parse_path(&found)
             && owner == plugin
         {
@@ -989,9 +1145,8 @@ fn server_songs(
 /// Whether a playlist holds songs that cannot be on this source's server (files, another
 /// server's songs), not just songs gone from the library.
 fn has_foreign(db: &Connection, plugin: &str, track_ids: &[String]) -> Result<bool> {
-    let mut path = db.prepare_cached("SELECT path FROM tracks WHERE id=?")?;
     for id in track_ids {
-        let found: Option<String> = path.query_row([id], |r| r.get(0)).optional()?;
+        let found = Library::path_on(db, id)?;
         if found.is_some_and(|p| sources::parse_path(&p).is_none_or(|(owner, _)| owner != plugin)) {
             return Ok(true);
         }
@@ -1001,10 +1156,9 @@ fn has_foreign(db: &Connection, plugin: &str, track_ids: &[String]) -> Result<bo
 
 /// The songs still in the library, in order.
 fn in_library(db: &Connection, track_ids: &[String]) -> Result<Vec<String>> {
-    let mut known = db.prepare_cached("SELECT 1 FROM tracks WHERE id=?")?;
     let mut kept = vec![];
     for id in track_ids {
-        if known.exists([id])? {
+        if Library::path_on(db, id)?.is_some() {
             kept.push(id.clone());
         }
     }
@@ -1121,10 +1275,182 @@ fn link(plugin: &str, remote: &Remote, songs: Vec<String>) -> ServerPlaylist {
         songs,
         comment: remote.comment.clone(),
         read_only: remote.read_only,
+        append_only: remote.append_only,
         changed: remote.changed.clone(),
         unread: remote.unread.clone(),
         pushed_over: None,
+        rights: remote.rights,
+        songs_waiting: remote.songs_waiting,
+        listed_count: if remote.songs_waiting {
+            remote.listed_count
+        } else {
+            0
+        },
     }
+}
+
+/// A playlist that takes only new songs at its end (see `ServerPlaylist::append_only`):
+/// whether `name` and `songs` change it in a way its server refuses, and the plain line why.
+/// Songs added from another source are refused too. Its words and picture are Needle's own and
+/// may change.
+pub(crate) fn refuse_append_only(
+    db: &Connection,
+    stored: &Playlist,
+    name: &str,
+    songs: &[String],
+) -> Result<Option<String>> {
+    // Its songs not read yet: no change of its name or songs until they are.
+    if let Some(link) = stored.server.as_ref()
+        && link.songs_waiting
+        && (name != stored.name || songs != stored.track_ids)
+    {
+        return Ok(Some(still_loading(&stored.name)));
+    }
+    if let Some(link) = stored.server.as_ref()
+        && let Some(rights) = link.rights
+    {
+        return refuse_by_rights(db, stored, link, rights, name, songs);
+    }
+    let Some(link) = stored.server.as_ref().filter(|s| s.append_only) else {
+        return Ok(None);
+    };
+    let change = if name != stored.name {
+        crate::catalogue::Change::RenamePlaylist
+    } else if songs.starts_with(&stored.track_ids) {
+        let added = &songs[stored.track_ids.len()..];
+        if has_foreign(db, &link.plugin, added)? {
+            return Ok(Some(crate::catalogue::only_its_own(
+                &stored.name,
+                &link.plugin,
+            )));
+        }
+        return Ok(None);
+    } else {
+        let mut mine = songs.to_vec();
+        let mut theirs = stored.track_ids.clone();
+        mine.sort();
+        theirs.sort();
+        if mine == theirs {
+            crate::catalogue::Change::ReorderPlaylist
+        } else {
+            crate::catalogue::Change::RemoveFromPlaylist
+        }
+    };
+    Ok(Some(refusal(&link.plugin, change)))
+}
+
+/// A playlist with the service's own rights (see `ServerPlaylist::rights`): whether `name` and
+/// `songs` change it in a way the service does not allow, and the plain line why. Songs added
+/// from another source are refused too.
+fn refuse_by_rights(
+    db: &Connection,
+    stored: &Playlist,
+    link: &ServerPlaylist,
+    rights: crate::model::PlaylistRights,
+    name: &str,
+    songs: &[String],
+) -> Result<Option<String>> {
+    use crate::catalogue::Change;
+    let before = &stored.track_ids;
+    let mut left: Vec<&String> = before.iter().collect();
+    let mut added: Vec<String> = vec![];
+    for song in songs {
+        match left.iter().position(|s| *s == song) {
+            Some(at) => {
+                left.remove(at);
+            }
+            None => added.push(song.clone()),
+        }
+    }
+    let removed = !left.is_empty();
+    // The songs that stay, in their new order and in their old one.
+    let kept_now: Vec<&String> = songs.iter().filter(|s| !added.contains(s)).collect();
+    let kept_before: Vec<&String> = before.iter().filter(|s| songs.contains(s)).collect();
+    let moved = kept_now != kept_before
+        || songs
+            .iter()
+            .skip_while(|s| !added.contains(s))
+            .any(|s| !added.contains(s));
+    let change = if name != stored.name && !rights.rename {
+        Some(Change::RenamePlaylist)
+    } else if removed && !rights.remove {
+        Some(Change::RemoveFromPlaylist)
+    } else if moved && !rights.reorder {
+        Some(Change::ReorderPlaylist)
+    } else {
+        None
+    };
+    if let Some(change) = change {
+        return Ok(Some(rights_refusal(&link.plugin, &stored.name, change)));
+    }
+    if !added.is_empty() {
+        if !rights.add {
+            let source =
+                crate::catalogue::source_name(&link.plugin).unwrap_or_else(|| link.plugin.clone());
+            return Ok(Some(format!(
+                "{source} does not let Needle add songs to “{}”.",
+                stored.name
+            )));
+        }
+        if has_foreign(db, &link.plugin, &added)? {
+            return Ok(Some(crate::catalogue::only_its_own(
+                &stored.name,
+                &link.plugin,
+            )));
+        }
+    }
+    Ok(None)
+}
+
+/// The plain line for a change the service does not allow on one of its playlists.
+pub(crate) fn rights_refusal(
+    plugin: &str,
+    playlist: &str,
+    change: crate::catalogue::Change,
+) -> String {
+    use crate::catalogue::Change;
+    let source = crate::catalogue::source_name(plugin).unwrap_or_else(|| plugin.to_string());
+    let what = match change {
+        Change::RenamePlaylist => "rename",
+        Change::ReorderPlaylist => "reorder",
+        Change::RemoveFromPlaylist => "take songs out of",
+        Change::DeletePlaylist => "delete",
+        Change::RemoveFromLibrary | Change::RemoveFavourite => "change",
+    };
+    format!("{source} does not let Needle {what} “{playlist}”.")
+}
+
+type Refusals = Arc<dyn Fn(crate::catalogue::Change) -> String + Send + Sync>;
+/// What each source whose playlists take only new songs says when it refuses a change.
+static REFUSALS: std::sync::LazyLock<RwLock<HashMap<String, Refusals>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// The plain line `plugin` gives for each change to its playlists it refuses.
+pub fn set_refusals(
+    plugin: &str,
+    lines: impl Fn(crate::catalogue::Change) -> String + Send + Sync + 'static,
+) {
+    REFUSALS
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(plugin.to_string(), Arc::new(lines));
+}
+
+/// The source's plain line for a change it refuses.
+pub(crate) fn refusal(plugin: &str, change: crate::catalogue::Change) -> String {
+    let own = REFUSALS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(plugin)
+        .cloned();
+    if let Some(lines) = own {
+        return lines(change);
+    }
+    crate::catalogue::built_in(plugin)
+        .and_then(|source| source.refuses(change))
+        .unwrap_or_else(|| {
+            "This playlist only takes new songs at its end. Do this where it lives.".into()
+        })
 }
 
 /// A playlist needs a name in Needle; a server can have one without.
@@ -1440,7 +1766,10 @@ mod tests {
         );
         // Sending only what changed in Needle asks nothing more of the server.
         assert_eq!(
-            sync(&library, "subsonic", &fake, true).unwrap(),
+            Report {
+                listed: 0,
+                ..sync(&library, "subsonic", &fake, true).unwrap()
+            },
             Report::default()
         );
         assert_eq!(*fake.saved.borrow(), 1);
@@ -1945,7 +2274,10 @@ mod tests {
         fake.lists.borrow_mut().push(remote("1", "Mix", &["a"]));
         signing_out(&library, "test-signing-out", true);
         assert_eq!(
-            sync(&library, "test-signing-out", &fake, false).unwrap(),
+            Report {
+                listed: 0,
+                ..sync(&library, "test-signing-out", &fake, false).unwrap()
+            },
             Report::default()
         );
         signing_out(&library, "test-signing-out", false);

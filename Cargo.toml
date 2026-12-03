@@ -1,9 +1,9 @@
 [workspace]
-members = ["crates/needle-core", "crates/needle", "crates/needle-mobile"]
+members = ["crates/needle-core", "crates/needle", "crates/needle-mobile", "crates/needle-am-web"]
 resolver = "2"
 
 [workspace.package]
-version = "2.0.7"
+version = "2.1.0"
 edition = "2024"
 license = "LicenseRef-Proprietary"
 
@@ -24,10 +24,26 @@ opt-level = 3
 [profile.dev.package.wasmi_collections]
 opt-level = 3
 
+# The same for JavaScript plugins: an unoptimized QuickJS takes over 15 s (the heavy-work limit)
+# for work that takes about 4 s optimized.
+[profile.dev.package.rquickjs-sys]
+opt-level = 3
+[profile.dev.package.rquickjs-core]
+opt-level = 3
+
 [profile.release]
 opt-level = 3
 lto = "thin"
 strip = "debuginfo"
+
+# Frame-time checks: optimized as a release, with the debug-only test driver and frame log in
+# (cargo build --profile measure). Not for shipping.
+[profile.measure]
+inherits = "release"
+debug-assertions = true
+lto = false
+codegen-units = 16
+incremental = true
 
 # Pure-Rust Opus decoder with a faster MDCT FFT; see THIRD-PARTY-NOTICES.md.
 [patch.crates-io]
@@ -37,7 +53,8 @@ opus-decoder = { path = "third-party/patched/opus-decoder-0.1.1" }
 cpal = { path = "third-party/patched/cpal-0.16.0" }
 # Blends soft edges correctly on see-through (glass) windows; see third-party/patched/gpui-0.2.2.
 gpui = { path = "third-party/patched/gpui-0.2.2" }
-# The text input no longer asks for a new frame on every frame, and Linux resize
-# hit testing uses the current viewport and respects tiled edges; see
+# The text input no longer asks for a new frame on every frame, Linux resize
+# hit testing uses the current viewport and respects tiled edges, and the title bar
+# takes the app's own window buttons (the big player's pill); see
 # third-party/patched/gpui-component-0.5.1.
 gpui-component = { path = "third-party/patched/gpui-component-0.5.1" }

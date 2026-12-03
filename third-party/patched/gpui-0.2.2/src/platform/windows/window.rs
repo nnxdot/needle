@@ -473,7 +473,26 @@ impl WindowsWindow {
             this.state.borrow().scale_factor,
             this.state.borrow().border_offset,
         )?;
-        if params.show {
+        if params.show && quiet_test() {
+            // Needle patch (test builds only): a quiet test copy stays off every display, out of
+            // the person's way. Both the placement above and Windows' SetWindowPlacement move a
+            // window that is off every display back onto one; SetWindowPos does not. It is shown
+            // without taking the focus.
+            let scale = this.state.borrow().scale_factor;
+            let border = this.state.borrow().border_offset;
+            let rect = calculate_window_rect(params.bounds.to_device_pixels(scale), border);
+            unsafe {
+                SetWindowPos(
+                    hwnd,
+                    None,
+                    -20000,
+                    -20000,
+                    rect.right - rect.left,
+                    rect.bottom - rect.top,
+                    SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
+                )?
+            };
+        } else if params.show {
             unsafe { SetWindowPlacement(hwnd, &placement)? };
         } else {
             this.state.borrow_mut().initial_placement = Some(WindowOpenStatus {
@@ -546,6 +565,12 @@ impl PlatformWindow for WindowsWindow {
         let bounds =
             crate::bounds(self.bounds().origin, size).to_device_pixels(self.scale_factor());
         let rect = calculate_window_rect(bounds, self.0.state.borrow().border_offset);
+        // Needle patch: a quiet test copy is resized without taking the focus.
+        let flags = if quiet_test() {
+            SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER
+        } else {
+            SWP_NOMOVE
+        };
 
         self.0
             .executor
@@ -558,7 +583,7 @@ impl PlatformWindow for WindowsWindow {
                         bounds.origin.y.0,
                         rect.right - rect.left,
                         rect.bottom - rect.top,
-                        SWP_NOMOVE,
+                        flags,
                     )
                     .context("unable to set window content size")
                     .log_err();
@@ -693,6 +718,11 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn activate(&self) {
+        // Needle patch: a quiet test copy never comes forward (this would put it back on a
+        // display and send an Alt key press to the system).
+        if quiet_test() {
+            return;
+        }
         let hwnd = self.0.hwnd;
         let this = self.0.clone();
         self.0
@@ -789,6 +819,11 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn minimize(&self) {
+        // Needle patch, test builds: a quiet window is never minimized (a minimized window with
+        // no taskbar button is laid as a small bar on a display).
+        if quiet_test() {
+            return;
+        }
         unsafe { ShowWindowAsync(self.0.hwnd, SW_MINIMIZE).ok().log_err() };
     }
 
@@ -1304,6 +1339,12 @@ fn calculate_client_rect(
         origin: logical_point(left as f32, top as f32, scale_factor),
         size: physical_size.to_pixels(scale_factor),
     }
+}
+
+/// Needle patch: a quiet test copy (`NEEDLE_TEST_QUIET`, test builds with debug assertions
+/// only; never in a release).
+fn quiet_test() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("NEEDLE_TEST_QUIET").is_some()
 }
 
 fn retrieve_window_placement(

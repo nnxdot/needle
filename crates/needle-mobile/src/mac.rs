@@ -136,6 +136,58 @@ pub struct MacPlayback {
     pub loop_end: Option<f64>,
     /// The song playing from its stems.
     pub stems: Option<String>,
+    /// What kind `error` is: "source" (a music source's own sentence: show it as it is),
+    /// "file" (a file here that cannot be read), or "playback" (anything else).
+    #[uniffi(default = "playback")]
+    pub error_kind: String,
+    /// Its own page on its catalogue source's service (https; "" when there is none): show
+    /// "Open in <source name>" and open it in the browser.
+    #[uniffi(default = "")]
+    pub web_url: String,
+    /// For a music video of a song: the SONG's title, to show and to give the media controls
+    /// (`title` stays the video's upload title); "" for anything else.
+    #[uniffi(default = "")]
+    pub shown_title: String,
+    /// Its own id, its artist's and its album's on its source ("" when not known; see the
+    /// phones' `Song`): open the artist's or album's page with `catalogue_page_json`.
+    #[uniffi(default = "")]
+    pub source_item_id: String,
+    #[uniffi(default = "")]
+    pub source_artist_id: String,
+    #[uniffi(default = "")]
+    pub source_album_id: String,
+    /// The link of the small cover, for a song with no `artwork` file (see the phones'
+    /// `Song::cover_url`): load it as it is.
+    #[uniffi(default = "")]
+    pub cover_url: String,
+    /// The quality badge's level: "hi-res-lossless", "lossless", or "" (lossy).
+    #[uniffi(default = "")]
+    pub quality_level: String,
+    /// The playing song's artists one by one, when it names more than one (see the phones'
+    /// `Song::artists`); empty: show `artist` as today.
+    #[uniffi(default = [])]
+    pub artists: Vec<crate::SongArtist>,
+    /// The playing song or video waits for the network (see the phones'
+    /// `Playback::waiting_for_network`).
+    #[uniffi(default = false)]
+    pub waiting_for_network: bool,
+    /// The lyrics' clock (see the phones' `Playback::lyrics_shift` and `lyrics_timed`).
+    #[uniffi(default = 0.0)]
+    pub lyrics_shift: f64,
+    #[uniffi(default = true)]
+    pub lyrics_timed: bool,
+    /// The seek bar's loading wave (see the phones' `Playback::sound_loading`).
+    #[uniffi(default = false)]
+    pub sound_loading: bool,
+    /// The playing video's best still (see the phones' `Playback::still`): show it before the
+    /// live frame of a video started directly, in place of a list row's small picture.
+    #[uniffi(default = None)]
+    pub still: Option<String>,
+    /// The playing song's bitrate in kbps as it plays (see the phones'
+    /// `Playback::bitrate_kbps`): `bitrate` is only what the library row says, 0 for most
+    /// streams.
+    #[uniffi(default = None)]
+    pub bitrate_kbps: Option<u32>,
 }
 
 /// One song up next.
@@ -148,6 +200,53 @@ pub struct QueueEntry {
     pub duration: f64,
     pub artwork: Option<String>,
     pub reason: String,
+    /// Its own page on its catalogue source's service (https; "" when there is none): show
+    /// "Open in <source name>" and open it in the browser.
+    #[uniffi(default = "")]
+    pub web_url: String,
+    /// A music video (show the small "Video" sign), and for a video of a song the SONG's title
+    /// to show ("" for anything else).
+    #[uniffi(default = false)]
+    pub is_video: bool,
+    #[uniffi(default = "")]
+    pub shown_title: String,
+    /// Its own id, its artist's and its album's on its source ("" when not known).
+    #[uniffi(default = "")]
+    pub source_item_id: String,
+    #[uniffi(default = "")]
+    pub source_artist_id: String,
+    #[uniffi(default = "")]
+    pub source_album_id: String,
+    /// The link of the small cover, for a song with no `artwork` file: load it as it is.
+    #[uniffi(default = "")]
+    pub cover_url: String,
+    /// Its artists one by one, when it names more than one (see the phones' `Song::artists`).
+    #[uniffi(default = [])]
+    pub artists: Vec<crate::SongArtist>,
+}
+
+/// A song up next, for the Mac.
+pub(crate) fn queue_entry(q: &QueueItem) -> QueueEntry {
+    let (source_item_id, source_artist_id, source_album_id) = crate::source_ids(&q.track);
+    QueueEntry {
+        id: q.track.id.clone(),
+        title: q.track.title.clone(),
+        artist: q.track.display_artist().to_string(),
+        album: q.track.album.clone(),
+        duration: q.track.duration,
+        artwork: q.track.artwork.clone(),
+        reason: q.reason.clone(),
+        web_url: web_url(Some(&q.track)).unwrap_or_default(),
+        is_video: needle_core::video::is_video(&q.track),
+        shown_title: needle_core::video::song_id_of(&q.track)
+            .map(|_| needle_core::video::shown_title(&q.track))
+            .unwrap_or_default(),
+        source_item_id,
+        source_artist_id,
+        source_album_id,
+        cover_url: needle_core::video::small_cover_link(&q.track).unwrap_or_default(),
+        artists: crate::song_artists(&q.track),
+    }
 }
 
 #[derive(Clone, uniffi::Record)]
@@ -392,14 +491,14 @@ fn measure(library: Library) {
     });
 }
 
-/// Keeps Discord's "Listening to" status and Last.fm's and ListenBrainz's "now playing" in
-/// step with playback, as the desktop does.
+/// Keeps Discord's "Listening to" status in step with playback, as the desktop does. Last.fm's
+/// and ListenBrainz's "now playing" go out from the bridge itself, as on the phones
+/// (`NowPlayingWorker`, started with `Needle`).
 fn follow_status(player: needle_core::audio::Player, library: Library) {
     std::thread::spawn(move || {
         let mut presence: Option<discord::Presence> = None;
         let mut sent: Option<(String, bool, i64)> = None;
         let mut idle_since: Option<i64> = None;
-        let mut now_playing: Option<String> = None;
         let mut settings = library.settings().unwrap_or_default();
         let mut ticks = 0u32;
         loop {
@@ -410,34 +509,6 @@ fn follow_status(player: needle_core::audio::Player, library: Library) {
                 settings = library.settings().unwrap_or(settings);
             }
             let state = player.state();
-            // Last.fm and ListenBrainz: once per song, when it plays.
-            let scrobbling = settings.lastfm_enabled || settings.listenbrainz_enabled;
-            let song = state
-                .current
-                .as_ref()
-                .filter(|_| scrobbling && state.playing)
-                .map(|c| &c.track);
-            let key = song.map(|t| t.id.clone());
-            if key != now_playing {
-                now_playing = key;
-                if let Some(track) = song {
-                    let song = integrations::NowPlaying {
-                        artist: track.display_artist().to_string(),
-                        title: track.title.clone(),
-                        album: track.album.clone(),
-                        duration: track.duration,
-                    };
-                    let settings = settings.clone();
-                    std::thread::spawn(move || {
-                        let credentials = integrations::Credentials::load();
-                        if let Err(error) =
-                            integrations::send_now_playing(&settings, &credentials, &song)
-                        {
-                            needle_core::logfile::error(format!("Now playing: {error:#}"));
-                        }
-                    });
-                }
-            }
             // Discord.
             if !settings.discord_presence {
                 presence = None;
@@ -462,10 +533,11 @@ fn follow_status(player: needle_core::audio::Player, library: Library) {
             let activity = state.current.as_ref().filter(|_| !hidden).map(|item| {
                 let track = &item.track;
                 let started = now - state.position.round() as i64;
+                let told = integrations::NowPlaying::of(track);
                 discord::Activity {
-                    title: track.title.clone(),
-                    artist: track.display_artist().to_string(),
-                    album: track.album.clone(),
+                    title: told.title,
+                    artist: told.artist,
+                    album: told.album,
                     started,
                     ends: (track.duration > 0.).then(|| started + track.duration.round() as i64),
                     paused: !state.playing,
@@ -807,6 +879,17 @@ impl Needle {
         };
         let track = fresh.as_ref().or(s.current.as_ref().map(|c| &c.track));
         let text = |f: fn(&Track) -> String| track.map(f).unwrap_or_default();
+        // The source's ids: the library's copy, else the queue's (a song not in the library).
+        let ids = {
+            let ids = |t: Option<&Track>| t.map(crate::source_ids).unwrap_or_default();
+            let (mine, queued) = (ids(track), ids(s.current.as_ref().map(|c| &c.track)));
+            let pick = |a: String, b: String| if a.is_empty() { b } else { a };
+            (
+                pick(mine.0, queued.0),
+                pick(mine.1, queued.1),
+                pick(mine.2, queued.2),
+            )
+        };
         MacPlayback {
             current: track.map(|t| t.id.clone()),
             title: text(|t| t.title.clone()),
@@ -853,6 +936,44 @@ impl Needle {
             loop_start: s.loop_range.map(|r| r.0),
             loop_end: s.loop_range.map(|r| r.1),
             stems: s.stems.clone(),
+            error_kind: s.error_kind.name().into(),
+            web_url: web_url(track)
+                .or_else(|| web_url(s.current.as_ref().map(|c| &c.track)))
+                .unwrap_or_default(),
+            shown_title: s
+                .current
+                .as_ref()
+                .filter(|c| needle_core::video::song_id_of(&c.track).is_some())
+                .map(|c| needle_core::video::shown_title(&c.track))
+                .unwrap_or_default(),
+            source_item_id: ids.0,
+            source_artist_id: ids.1,
+            source_album_id: ids.2,
+            // The queue's copy: it carries the source's links (the library's may not).
+            cover_url: s
+                .current
+                .as_ref()
+                .and_then(|c| needle_core::video::small_cover_link(&c.track))
+                .or_else(|| track.and_then(needle_core::video::small_cover_link))
+                .unwrap_or_default(),
+            quality_level: track.map_or("", |t| t.quality_level()).into(),
+            // The queue's copy first: it carries the source's list.
+            artists: s
+                .current
+                .as_ref()
+                .map(|c| &c.track)
+                .or(track)
+                .map(crate::song_artists)
+                .unwrap_or_default(),
+            waiting_for_network: s.waiting_for_network,
+            lyrics_shift: s.lyrics_shift,
+            lyrics_timed: s.lyrics_timed,
+            sound_loading: s.sound_loading,
+            still: s
+                .current
+                .as_ref()
+                .and_then(|c| needle_core::video::still_of(&c.track)),
+            bitrate_kbps: s.bitrate,
         }
     }
 
@@ -864,15 +985,7 @@ impl Needle {
             .iter()
             .skip(offset as usize)
             .take(limit as usize)
-            .map(|q| QueueEntry {
-                id: q.track.id.clone(),
-                title: q.track.title.clone(),
-                artist: q.track.display_artist().to_string(),
-                album: q.track.album.clone(),
-                duration: q.track.duration,
-                artwork: q.track.artwork.clone(),
-                reason: q.reason.clone(),
-            })
+            .map(queue_entry)
             .collect()
     }
 
@@ -901,11 +1014,6 @@ impl Needle {
 
     pub fn stop(&self) {
         self.player.send(Command::Stop);
-    }
-
-    /// Plays this song up next: the one at `index` if it is still there.
-    pub fn jump_to(&self, id: String, index: u32) {
-        self.player.send(Command::JumpTo(id, index as usize));
     }
 
     // ---------- Settings, as the desktop keeps them
@@ -2225,6 +2333,28 @@ pub fn track_quality(format: String, bit_depth: i64, sample_rate: i64, bitrate: 
         ..Track::default()
     }
     .quality()
+}
+
+/// The quality badge's level for a song from its fields ("hi-res-lossless", "lossless", or ""
+/// for a lossy format: see `Track::quality_level`). For the Mac's `Track`, which comes as JSON.
+#[uniffi::export]
+pub fn track_quality_level(format: String, bit_depth: i64, sample_rate: i64) -> String {
+    Track {
+        format,
+        bit_depth,
+        sample_rate,
+        ..Track::default()
+    }
+    .quality_level()
+    .into()
+}
+
+/// A song's own page on its catalogue source's service, when it has one.
+fn web_url(track: Option<&Track>) -> Option<String> {
+    track
+        .and_then(|t| t.catalogue.as_ref())
+        .map(|c| c.web_url.clone())
+        .filter(|u| !u.is_empty())
 }
 
 #[cfg(test)]

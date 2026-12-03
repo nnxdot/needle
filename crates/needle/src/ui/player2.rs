@@ -8,17 +8,23 @@ use super::{
     menus::Entry,
     motion, pal,
     player_tools::Tool,
-    widgets::{artwork, glyph, icon, icon_button},
+    widgets::{glyph, icon, icon_button},
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
     ActiveTheme, Selectable, Sizable,
     button::{Button, ButtonVariants},
 };
-use needle_core::{audio::Command, audio::Repeat};
+use needle_core::{audio::Command, audio::Repeat, model::format_duration};
 
 /// The bar's height and its widest.
-pub(super) const HEIGHT: f32 = 58.;
+pub(super) const HEIGHT: f32 = 64.;
+/// The bar's time row: the seek line, the times and the quality badge.
+const SEEK_ROW: f32 = 14.;
+/// The bar narrower than this: no volume line and no quality badge; narrower than `TINY`: no
+/// times beside the seek line either.
+const NARROW: f32 = 640.;
+const TINY: f32 = 520.;
 
 pub(super) const MAX_WIDTH: f32 = 860.;
 /// The buttons that sit left of the screen, with the transport.
@@ -70,42 +76,117 @@ impl AppView {
     /// The floating player, `width` wide at most.
     pub(super) fn floating_player(&self, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let width = width.min(MAX_WIDTH);
-        let narrow = width < 640.;
+        let narrow = width < NARROW;
+        let tiny = width < TINY;
         let buttons = self.bar_buttons(narrow);
         let (left, right): (Vec<&str>, Vec<&str>) =
             buttons.iter().partition(|b| TRANSPORT.contains(b));
+        let volume = right.contains(&"volume");
+        let more = buttons.len() < BUTTONS.len()
+            || self.version_entry().is_some()
+            || self
+                .playback
+                .current
+                .as_ref()
+                .and_then(|c| super::catalogue_ui::track_page(&c.track))
+                .is_some();
+        // Thin dividers: the buttons, the song, the tools, the volume.
+        let line = pal(cx).ink.opacity(0.1);
+        let divider = move || {
+            div()
+                .w(px(1.))
+                .h(px(26.))
+                .mx(px(3.))
+                .flex_shrink_0()
+                .bg(line)
+        };
         div()
             .id("floating-player")
             .occlude()
             .w(px(width))
             .h(px(HEIGHT))
             .flex_shrink_0()
-            .map(|el| frosted(el, HEIGHT / 2., cx))
+            .map(|el| self.bar_glass(el, cx))
             .flex()
             .items_center()
-            .gap(px(if narrow { 10. } else { 16. }))
-            .pl(px(if narrow { 14. } else { 20. }))
-            .pr(px(if narrow { 12. } else { 18. }))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(if narrow { 6. } else { 10. }))
-                    .children(left.iter().filter_map(|b| self.player_button(b, cx))),
-            )
-            .child(self.player_screen(narrow, cx))
+            .gap(px(if narrow { 4. } else { 6. }))
+            .px(px(if narrow { 10. } else { 14. }))
             .child(
                 div()
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .gap(px(4.))
-                    .children(right.iter().filter_map(|b| self.player_button(b, cx)))
-                    .when(buttons.len() < BUTTONS.len(), |el| {
-                        el.child(self.player_more(narrow, cx))
-                    }),
+                    .children(left.iter().filter_map(|b| self.player_button(b, cx))),
             )
+            .child(divider())
+            .child(self.player_screen(narrow, tiny, cx))
+            .child(divider())
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .children(
+                        right
+                            .iter()
+                            .filter(|b| **b != "volume")
+                            .filter_map(|b| self.player_button(b, cx)),
+                    )
+                    .when(more && !volume, |el| el.child(self.player_more(narrow, cx))),
+            )
+            .when(volume, |el| {
+                el.child(divider()).child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(2.))
+                        .children(self.player_button("volume", cx))
+                        .when(more, |el| el.child(self.player_more(narrow, cx))),
+                )
+            })
+    }
+
+    /// The bar's glass: darker than the panes, with a little of the cover's colour, so covers
+    /// on the page behind it do not shine through and its words read on any page. No shine,
+    /// a thin edge (macOS keeps its own frosted bar).
+    fn bar_glass<E: Styled>(&self, el: E, cx: &App) -> E {
+        if cfg!(target_os = "macos") {
+            return frosted(el, HEIGHT / 2., cx);
+        }
+        let p = pal(cx);
+        let base = if p.dark {
+            hsla(228. / 360., 0.12, 0.11, 0.9)
+        } else {
+            hsla(0., 0., 0.97, 0.92)
+        };
+        // True glass: the page under the bar blurred, the fill more see-through (a few
+        // buttons and two lines).
+        let (el, base) = super::glass::true_fill(el, base, super::glass::Holds::Few, &p);
+        let fill = match self.known_now_look() {
+            Some(look) => {
+                let tint = look.vivid.opacity(1.);
+                motion::mix(base.opacity(1.), tint, if p.dark { 0.12 } else { 0.08 })
+                    .opacity(base.a)
+            }
+            None => base,
+        };
+        el.rounded(px(HEIGHT / 2.))
+            .bg(fill)
+            .border_1()
+            .border_color(if p.dark {
+                hsla(0., 0., 1., 0.1)
+            } else {
+                hsla(0., 0., 0., 0.08)
+            })
+            .shadow(vec![BoxShadow {
+                color: hsla(0., 0., 0., if p.dark { 0.45 } else { 0.18 }),
+                offset: point(px(0.), px(10.)),
+                blur_radius: px(30.),
+                spread_radius: px(0.),
+            }])
     }
     /// The buttons in the bar now: the chosen ones, without the volume in a narrow window.
     fn bar_buttons(&self, narrow: bool) -> Vec<&'static str> {
@@ -129,31 +210,12 @@ impl AppView {
             "next" => icon_button("next", "next", "Next · Ctrl+Right")
                 .on_click(cx.listener(|this, _, _, _| this.player.send(Command::Next)))
                 .into_any_element(),
+            // Play in the listener's Play style and the accent, as in the big player.
             "play" => {
-                let playing = self.playback.playing;
+                let style = self.big_opts.style().to_string();
                 div()
-                    .id("play-pause")
-                    .size(px(34.))
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(p.raised_hover))
-                    .child(
-                        glyph(if playing { "pause" } else { "play" })
-                            .size(px(22.))
-                            .text_color(p.ink),
-                    )
-                    .tooltip(move |window, cx| {
-                        gpui_component::tooltip::Tooltip::new(if playing {
-                            "Pause · Space"
-                        } else {
-                            "Play · Space"
-                        })
-                        .build(window, cx)
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_playback(cx)))
+                    .mx(px(2.))
+                    .child(self.big_play(&style, 40., cx))
                     .into_any_element()
             }
             "repeat" => {
@@ -207,35 +269,97 @@ impl AppView {
         };
         Some(element)
     }
-    /// The small screen in the bar's middle: the cover (it opens the big player), the song and
-    /// "artist — album" (they open the album and the artist), and where the song is, along its
-    /// foot, with the signal path at its right.
-    fn player_screen(&self, narrow: bool, cx: &mut Context<Self>) -> Div {
+    /// The quality badge of the song playing, with the source's mark in it: the exact format
+    /// and the signal path on hover, Settings on a press. `None` with nothing to show.
+    pub(super) fn quality_pill(
+        &self,
+        id: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        self.quality_pill_high(id, 18., cx)
+    }
+
+    /// `quality_pill`, `high` tall (the bar's: its time row's height, so it sits on one line
+    /// with the times and keeps their clear space under it).
+    fn quality_pill_high(
+        &self,
+        id: &'static str,
+        high: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
         let p = pal(cx);
         let current = self.playback.current.as_ref().map(|i| i.track.clone());
         let (path, path_detail, exclusive) = self.signal_path(cx);
+        let source_mark = self.playing_mark(cx);
+        let level = current.as_ref().and_then(super::badge::level);
+        if level.is_none() && (source_mark.is_none() || path.is_empty()) {
+            return None;
+        }
+        let color = if exclusive { p.accent } else { p.ink_2 };
+        Some(
+            div()
+                .id(id)
+                .flex_shrink_0()
+                .h(px(high))
+                .px(px(7.))
+                .rounded(px(high / 2.))
+                .border_1()
+                .border_color(if exclusive {
+                    p.accent
+                } else {
+                    p.ink.opacity(0.2)
+                })
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .cursor_pointer()
+                .children(source_mark)
+                .children(
+                    level
+                        .as_ref()
+                        .map(|level| super::badge::content(level, 10., color)),
+                )
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(path_detail.clone()).build(window, cx)
+                })
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.navigate(Page::Settings, window, cx)),
+                ),
+        )
+    }
+
+    /// The song, straight on the bar's glass: the cover (it opens the big player), the name
+    /// (the "Video" sign after it), "artist — album" (they open the album and the artist), and
+    /// the seek line in the listener's style with the time played and the time left, and the
+    /// quality badge (the source's mark in it). Narrow: no badge; tiny: no times.
+    fn player_screen(&self, narrow: bool, tiny: bool, cx: &mut Context<Self>) -> Div {
+        let p = pal(cx);
+        let current = self.playback.current.as_ref().map(|i| i.track.clone());
+        let badge = (!narrow)
+            .then(|| self.quality_pill_high("signal-path", SEEK_ROW, cx))
+            .flatten();
+        let position = if current.is_some() {
+            self.playback.position
+        } else {
+            0.
+        };
+        let duration = current.as_ref().map_or(0., |t| t.duration);
+        let known = duration > 0. && !self.length_unknown();
+        let time = |text: String| {
+            super::lists::even_digits(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(10.))
+                    .text_color(p.ink_3)
+                    .child(text),
+            )
+        };
         div()
             .flex_1()
             .min_w_0()
-            .h(px(44.))
-            .rounded(px(super::glass::MEDIUM))
-            .bg(if p.dark {
-                hsla(0., 0., 1., 0.045)
-            } else {
-                hsla(0., 0., 0., 0.035)
-            })
-            .border_1()
-            .border_color(if p.dark {
-                hsla(0., 0., 1., 0.05)
-            } else {
-                hsla(0., 0., 0., 0.05)
-            })
             .flex()
             .items_center()
             .gap(px(10.))
-            .pl(px(4.))
-            .pr(px(10.))
-            .overflow_hidden()
             .child(
                 div()
                     .id("open-big")
@@ -252,7 +376,12 @@ impl AppView {
                         )
                     })
                     .relative()
-                    .child(artwork(current.as_ref(), 36., cx))
+                    .child(super::widgets::artwork_rounded(
+                        current.as_ref(),
+                        42.,
+                        10.,
+                        cx,
+                    ))
                     .child(self.big_art_probe())
                     .tooltip(|window, cx| {
                         gpui_component::tooltip::Tooltip::new(super::widgets::keys(
@@ -272,46 +401,84 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .justify_center()
+                    .gap(px(1.))
                     .child(match &current {
                         None => div()
                             .text_size(px(12.5))
                             .text_color(p.ink_2)
-                            .text_center()
                             .child("Nothing playing")
                             .into_any_element(),
                         Some(track) => {
-                            let album = super::album_page(track);
-                            let artist = Page::Artist(track.artist.clone());
+                            let album = self.album_target(track);
                             let second = if track.album.is_empty() {
                                 track.display_artist().to_string()
                             } else {
                                 format!("{} — {}", track.display_artist(), track.album)
                             };
+                            // Each artist of the credit opens its own page; " — album" plain.
+                            let artists = self.artist_links(
+                                "now-artist",
+                                track,
+                                track.display_artist().to_string(),
+                                p.ink_2,
+                                cx,
+                            );
+                            let album_name =
+                                (!track.album.is_empty()).then(|| format!(" — {}", track.album));
                             // Lyrics under the player: the line being sung takes the second
                             // row while it is sung (between lines, the artist again).
                             let sung = self.sung_line().flatten();
                             let serial = self.lyric_line.map_or(0, |i| i as u64 + 1);
+                            // A music video says so after its name (its cover is its song's).
+                            let sign = (super::video_ui::offered()
+                                && needle_core::video::is_video(track))
+                            .then(|| super::video_ui::video_sign(cx));
                             div()
                                 .flex()
                                 .flex_col()
                                 .min_w_0()
-                                .px(px(2.))
                                 .child(
                                     div()
-                                        .id("now-title")
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .min_w_0()
                                         .max_w_full()
-                                        .text_size(px(12.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .truncate()
-                                        .map(|el| super::chrome::full_text(el, track.title.clone()))
-                                        .cursor_pointer()
-                                        .hover(|s| s.underline())
-                                        .child(track.title.clone())
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.navigate(album.clone(), window, cx)
-                                        })),
+                                        .child(
+                                            div()
+                                                .id("now-title")
+                                                .min_w_0()
+                                                .text_size(px(13.5))
+                                                .font_weight(FontWeight::BOLD)
+                                                .truncate()
+                                                .map(|el| {
+                                                    super::chrome::full_text(
+                                                        el,
+                                                        needle_core::video::shown_title(track),
+                                                    )
+                                                })
+                                                .cursor_pointer()
+                                                .hover(|s| s.underline())
+                                                .child(needle_core::video::shown_title(track))
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.navigate(album.clone(), window, cx)
+                                                    },
+                                                )),
+                                        )
+                                        .children(sign.map(|s| s.flex_shrink_0())),
                                 )
                                 .child(match sung {
+                                    // The song waits for the network: one quiet line in its
+                                    // place (DESIGN part 18), gone when the song plays again.
+                                    _ if self.playback.waiting_for_network => div()
+                                        .id("now-network-line")
+                                        .max_w_full()
+                                        .text_size(px(11.5))
+                                        .text_color(p.ink_2)
+                                        .truncate()
+                                        .child(super::video_ui::NO_NETWORK)
+                                        .into_any_element(),
                                     Some(line) => super::motion::fade(
                                         div()
                                             .max_w_full()
@@ -327,53 +494,51 @@ impl AppView {
                                     )
                                     .into_any_element(),
                                     None => div()
-                                        .id("now-artist")
+                                        .id("now-artist-line")
                                         .max_w_full()
+                                        .min_w_0()
+                                        .flex()
+                                        .overflow_hidden()
                                         .text_size(px(11.5))
                                         .text_color(p.ink_2)
-                                        .truncate()
                                         .map(|el| super::chrome::full_text(el, second.clone()))
-                                        .cursor_pointer()
-                                        .hover(|s| s.underline().text_color(p.ink))
-                                        .child(second)
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.navigate(artist.clone(), window, cx)
+                                        .child(artists.flex_shrink())
+                                        .children(album_name.map(|a| {
+                                            div().flex_shrink_0().whitespace_nowrap().child(a)
                                         }))
                                         .into_any_element(),
                                 })
                                 .into_any_element()
                         }
                     })
+                    // The seek line in the listener's style, with both times.
                     .child(
                         div()
+                            .mt(px(3.))
+                            .h(px(SEEK_ROW))
                             .flex()
                             .items_center()
-                            .h(px(10.))
-                            .child(self.thin_seek_bar(current.is_none(), cx)),
+                            .gap(px(8.))
+                            .when(!tiny, |el| {
+                                el.child(time(if current.is_some() {
+                                    format_duration(position)
+                                } else {
+                                    String::new()
+                                }))
+                            })
+                            .child(div().flex_1().min_w_0().flex().items_center().child(
+                                self.wave_seek_bar("floating-seek", current.is_none(), 14., cx),
+                            ))
+                            .when(!tiny, |el| {
+                                el.child(time(if known {
+                                    format!("-{}", format_duration((duration - position).max(0.)))
+                                } else {
+                                    String::new()
+                                }))
+                            })
+                            .children(badge),
                     ),
             )
-            .when(!narrow && !path.is_empty(), |el| {
-                el.child(
-                    div()
-                        .id("signal-path")
-                        .flex_shrink_0()
-                        .px(px(6.))
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(if exclusive { p.accent } else { p.line })
-                        .text_size(px(10.5))
-                        .text_color(if exclusive { p.accent } else { p.ink_3 })
-                        .cursor_pointer()
-                        .child(short_path(&path))
-                        .tooltip(move |window, cx| {
-                            gpui_component::tooltip::Tooltip::new(path_detail.clone())
-                                .build(window, cx)
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.navigate(Page::Settings, window, cx)
-                        })),
-                )
-            })
     }
     /// ••• : the buttons not in the bar, as a menu.
     fn player_more(&self, narrow: bool, cx: &mut Context<Self>) -> Button {
@@ -395,6 +560,17 @@ impl AppView {
         let shown = self.bar_buttons(narrow);
         let playing = self.playback.current.is_some();
         let mut entries = vec![];
+        // Song | Video: the other version of what plays.
+        if let Some(switch) = self.version_entry() {
+            entries.push(switch);
+        }
+        // "Open in <source>": what plays, on its service's own page.
+        entries.extend(super::catalogue_ui::open_in_entry(
+            self.playback
+                .current
+                .as_ref()
+                .and_then(|c| super::catalogue_ui::track_page(&c.track)),
+        ));
         for &(name, glyph_name, label) in BUTTONS.iter().filter(|b| !shown.contains(&b.0)) {
             let entry = match name {
                 "shuffle" if self.settings.shuffle_stays => Entry::item(
@@ -444,7 +620,7 @@ impl AppView {
                         .playback
                         .current
                         .as_ref()
-                        .is_some_and(|i| i.track.rating >= 4);
+                        .is_some_and(|i| self.hearted(&i.track, i.track.rating));
                     Entry::item(
                         if favorite { "heart-fill" } else { "heart" },
                         if favorite {
@@ -553,11 +729,6 @@ impl AppView {
     }
 }
 
-/// The signal path's first part, for the chip: "FLAC 24/96 → 48 kHz (resampled)" → "FLAC 24/96".
-fn short_path(path: &str) -> String {
-    path.split(" → ").next().unwrap_or(path).trim().to_string()
-}
-
 /// A button being dragged in the Player buttons editor (Settings › Appearance › Layout).
 #[derive(Clone)]
 pub(super) struct DraggedButton(pub &'static str);
@@ -623,14 +794,17 @@ fn place(list: &[&'static str], name: &'static str, before: Option<&'static str>
 
 impl AppView {
     /// Settings › Appearance › Layout › Player buttons: a small copy of the player bar to drag
-    /// buttons in, along, and out of, with the unused ones below it.
+    /// buttons in, along, and out of, with the unused ones below it; then the same for the big
+    /// player's pill of tools, and its heart.
     pub(super) fn player_buttons_row(&self, cx: &mut Context<Self>) -> Div {
         let chosen = chosen_buttons(&self.settings);
         let count = chosen.len();
+        let tools = self.settings.player_tools();
+        let heart = self.settings.player_heart;
         self.expander(
             "player-buttons",
             "Player buttons",
-            "Which buttons the player shows, in which order. The rest are in its ••• menu.",
+            "Which buttons the player shows, in which order, and the big player's tools. The rest are in More.",
             Some(
                 div()
                     .text_size(px(12.5))
@@ -787,18 +961,16 @@ impl AppView {
                                 )
                             }),
                     )
+                    // The button under the help where both do not fit (the owner: "going off
+                    // the box").
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
+                        super::widgets::text_and_button(
                                 div()
                                     .text_size(px(12.))
                                     .text_color(p.ink_3)
                                     .child("Drag to move a button, add one, or take one out. The ones below are in the ••• menu."),
-                            )
-                            .child(
+
+
                                 super::widgets::small_button(
                                     "player-buttons-reset",
                                     "Put back Needle's buttons",
@@ -813,11 +985,256 @@ impl AppView {
                                 )),
                             ),
                     )
+                    .child(tools_editor(tools, heart, cx))
                     .into_any_element()
             },
             cx,
         )
     }
+}
+
+/// Every tool the big player's pill can hold (the core's `PLAYER_TOOLS`): its settings name,
+/// icon, and name for people.
+const TOOLS: [(&str, &str, &str); 9] = [
+    ("lyrics", "lyrics", "Lyrics"),
+    ("queue", "queue", "Up next"),
+    ("speakers", "cast", "Play on"),
+    ("sleep", "moon", "Sleep timer"),
+    ("speed", "speed", "Speed and pitch"),
+    ("sound", "eq", "Equalizer and sound tools"),
+    ("loop", "loop", "A–B loop"),
+    ("video", "video", "Song | Video"),
+    ("timing", "edit", "Time the lyrics"),
+];
+
+fn tool_glyph(name: &str) -> &'static str {
+    TOOLS.iter().find(|t| t.0 == name).map_or("blank", |t| t.1)
+}
+
+fn tool_label(name: &str) -> &'static str {
+    TOOLS.iter().find(|t| t.0 == name).map_or("", |t| t.2)
+}
+
+/// A tool being dragged in the big player's part of the editor.
+#[derive(Clone)]
+struct DraggedTool(&'static str);
+
+struct ToolGhost(&'static str);
+
+impl Render for ToolGhost {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = pal(cx);
+        div()
+            .size(px(36.))
+            .rounded_full()
+            .bg(p.raised)
+            .border_1()
+            .border_color(p.accent.opacity(0.6))
+            .shadow_lg()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(glyph(tool_glyph(self.0)).size(px(17.)).text_color(p.ink))
+    }
+}
+
+/// The pill's tools with `name` moved (or added) just before `before`, or at the end. The pill
+/// holds at most `MAX_PLAYER_TOOLS`: a new tool dropped on one of a full pill takes its place
+/// (that one goes back to More); dropped on a full pill elsewhere, nothing changes.
+fn place_tool(
+    list: &[&'static str],
+    name: &'static str,
+    before: Option<&'static str>,
+) -> Vec<String> {
+    let max = needle_core::model::MAX_PLAYER_TOOLS;
+    let mut out: Vec<&'static str> = list.to_vec();
+    if !out.contains(&name) && out.len() >= max {
+        if let Some(at) = before.and_then(|b| out.iter().position(|x| *x == b)) {
+            out[at] = name;
+        }
+    } else {
+        out.retain(|t| *t != name);
+        let at = before
+            .and_then(|b| out.iter().position(|x| *x == b))
+            .unwrap_or(out.len());
+        out.insert(at, name);
+    }
+    out.truncate(max);
+    out.into_iter().map(String::from).collect()
+}
+
+/// The big player's part of Player buttons: a small copy of its pill of tools (More always
+/// last) to drag tools in, along, and out of, the tools not in it below (they stay in More),
+/// and the heart beside the title, shown or hidden.
+fn tools_editor(tools: Vec<&'static str>, heart: bool, cx: &mut Context<AppView>) -> Div {
+    let p = pal(cx);
+    let max = needle_core::model::MAX_PLAYER_TOOLS;
+    let full = tools.len() >= max;
+    let unused: Vec<&'static str> = TOOLS
+        .iter()
+        .map(|t| t.0)
+        .filter(|t| !tools.contains(t))
+        .collect();
+    let chip = |name: &'static str, in_pill: bool, cx: &mut Context<AppView>| {
+        let list = tools.clone();
+        div()
+            .id(SharedString::from(format!(
+                "tool-{}-{name}",
+                if in_pill { "pill" } else { "spare" }
+            )))
+            .size(px(36.))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_grab()
+            .bg(if in_pill {
+                gpui::transparent_black()
+            } else {
+                p.raised
+            })
+            .hover(|s| s.bg(p.raised_hover))
+            .drag_over::<DraggedTool>(move |s, _, _, _| s.border_l_2().border_color(p.accent))
+            .child(glyph(tool_glyph(name)).size(px(17.)).text_color(p.ink))
+            .tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(tool_label(name)).build(window, cx)
+            })
+            .on_drag(DraggedTool(name), |drag: &DraggedTool, _, _, cx| {
+                cx.new(|_| ToolGhost(drag.0))
+            })
+            .when(in_pill, |el| {
+                el.on_drop(cx.listener(move |this, dragged: &DraggedTool, _, cx| {
+                    this.settings.player_tools = place_tool(&list, dragged.0, Some(name));
+                    this.persist_settings();
+                    cx.notify();
+                }))
+            })
+    };
+    let pill_list = tools.clone();
+    let spare_list = tools.clone();
+    div()
+        .mt_2()
+        .pt(px(14.))
+        .border_t_1()
+        .border_color(p.line_soft)
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            div()
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .child("The big player's tools"),
+        )
+        .child(
+            div().flex().justify_center().child(
+                div()
+                    .id("player-tools-pill")
+                    .h(px(52.))
+                    .px(px(10.))
+                    .map(|el| frosted(el, 26., cx))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .drag_over::<DraggedTool>(move |s, _, _, _| s.border_color(p.accent))
+                    .on_drop(cx.listener(move |this, dragged: &DraggedTool, _, cx| {
+                        this.settings.player_tools = place_tool(&pill_list, dragged.0, None);
+                        this.persist_settings();
+                        cx.notify();
+                    }))
+                    .children(tools.iter().map(|t| chip(t, true, cx)))
+                    // More: always there, always last.
+                    .child(
+                        div()
+                            .size(px(36.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(glyph("more").size(px(17.)).text_color(p.ink_3)),
+                    ),
+            ),
+        )
+        .child(
+            div()
+                .id("player-tools-spare")
+                .min_h(px(52.))
+                .p(px(8.))
+                .rounded(px(12.))
+                .border_1()
+                .border_dashed()
+                .border_color(p.line)
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.))
+                .drag_over::<DraggedTool>(move |s, _, _, _| {
+                    s.border_color(p.accent).bg(p.accent_soft)
+                })
+                .on_drop(cx.listener(move |this, dragged: &DraggedTool, _, cx| {
+                    this.settings.player_tools = spare_list
+                        .iter()
+                        .filter(|t| **t != dragged.0)
+                        .map(|t| t.to_string())
+                        .collect();
+                    this.persist_settings();
+                    cx.notify();
+                }))
+                .children(unused.iter().map(|t| chip(t, false, cx))),
+        )
+        .child(super::widgets::text_and_button(
+            div()
+                .text_size(px(12.))
+                .text_color(p.ink_3)
+                .child(if full {
+                    format!(
+                        "The pill holds {max} tools and More. Drop one on a tool in it to swap them; the ones below are in More."
+                    )
+                } else {
+                    format!(
+                        "Up to {max} tools, then More. Drag to move a tool, add one, or take one out; the ones below are in More."
+                    )
+                }),
+            super::widgets::small_button("player-tools-reset", "Put back Needle's tools").on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.settings.player_tools = needle_core::model::DEFAULT_PLAYER_TOOLS
+                        .iter()
+                        .map(|t| t.to_string())
+                        .collect();
+                    this.persist_settings();
+                    cx.notify();
+                }),
+            ),
+        ))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_4()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(div().text_size(px(13.)).child("Heart"))
+                        .child(
+                            div()
+                                .w_full()
+                                .text_size(px(12.))
+                                .text_color(p.ink_3)
+                                .child("The heart beside the song's name in the big player. Hidden, the title takes its room."),
+                        ),
+                )
+                .child(
+                    gpui_component::switch::Switch::new("player-heart")
+                        .checked(heart)
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            this.settings.player_heart = *checked;
+                            this.persist_settings();
+                            cx.notify();
+                        })),
+                ),
+        )
 }
 
 #[cfg(test)]
@@ -840,6 +1257,35 @@ mod tests {
     }
 
     #[test]
+    fn tools_move_join_and_swap_in_a_full_pill() {
+        let place = super::place_tool;
+        assert_eq!(
+            place(&["lyrics", "queue"], "sleep", None),
+            ["lyrics", "queue", "sleep"]
+        );
+        assert_eq!(
+            place(&["lyrics", "queue"], "queue", Some("lyrics")),
+            ["queue", "lyrics"]
+        );
+        let full = ["lyrics", "queue", "speakers", "sleep"];
+        // A full pill: a new tool dropped on one takes its place; elsewhere nothing changes.
+        assert_eq!(
+            place(&full, "speed", Some("speakers")),
+            ["lyrics", "queue", "speed", "sleep"]
+        );
+        assert_eq!(place(&full, "speed", None), full);
+        // Moving one inside a full pill still works.
+        assert_eq!(
+            place(&full, "sleep", Some("lyrics")),
+            ["sleep", "lyrics", "queue", "speakers"]
+        );
+        // Every tool of the core can be named in the editor.
+        for name in needle_core::model::PLAYER_TOOLS {
+            assert!(super::TOOLS.iter().any(|t| t.0 == name), "{name}");
+        }
+    }
+
+    #[test]
     fn an_unchanged_list_is_the_short_one() {
         let mut settings = needle_core::model::Settings::default();
         assert_eq!(super::chosen_buttons(&settings), super::DEFAULT);
@@ -852,14 +1298,5 @@ mod tests {
         {
             assert!(super::BUTTONS.iter().any(|b| b.0 == *name), "{name}");
         }
-    }
-
-    #[test]
-    fn the_chip_shows_the_file_part() {
-        assert_eq!(
-            super::short_path("FLAC 24/96 → 48 kHz (resampled)"),
-            "FLAC 24/96"
-        );
-        assert_eq!(super::short_path("MP3 320"), "MP3 320");
     }
 }

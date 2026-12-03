@@ -41,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
@@ -66,6 +67,7 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.blur.HazeBlurStyle
 import dev.chrisbanes.haze.blur.HazeColorEffect
 import dev.chrisbanes.haze.blur.hazeBlur
+import dev.chrisbanes.haze.glass.hazeGlass
 import fyi.nnx.needle.NeedleApp
 
 /*
@@ -102,7 +104,8 @@ fun blurAllowed(large: Boolean = false): Boolean {
     val lowRam = remember {
         context.getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice == true
     }
-    return canBlur && !lowRam && !(large && tv)
+    // The Material style blurs nothing (material/Style.kt).
+    return canBlur && !lowRam && !(large && tv) && !materialStyle()
 }
 
 /** The page is dark (Night, Midnight, a dark cover's scheme). */
@@ -116,11 +119,15 @@ internal fun darkPage(): Boolean = MaterialTheme.colorScheme.background.luminanc
  * glass a white line alone would not show, so there it is a soft dark line with the white light
  * just inside it.
  */
-fun Modifier.edgeLight(shape: Shape, dark: Boolean): Modifier = drawWithCache {
-    val draw = edgeLightOf(shape, dark, size, foot = true)
-    onDrawWithContent {
-        drawContent()
-        draw()
+fun Modifier.edgeLight(shape: Shape, dark: Boolean): Modifier = composed {
+    // The Material style has no edge light (material/Style.kt).
+    if (materialStyle()) return@composed Modifier
+    Modifier.drawWithCache {
+        val draw = edgeLightOf(shape, dark, size, foot = true)
+        onDrawWithContent {
+            drawContent()
+            draw()
+        }
     }
 }
 
@@ -189,16 +196,92 @@ private fun coverBrush(cover: Color, dark: Boolean, strength: Float = 1f): Brush
     Brush.horizontalGradient(0f to cover.copy(alpha = cover.alpha * strength * if (dark) 0.42f else 0.3f), 0.8f to cover.copy(alpha = 0f))
 
 /**
+ * The true glass (GLASS-TRIAL.md, "The owner's decision"): Haze's own glass (`haze-glass`) on every
+ * glass part of the app that floats in the app's window (the dock and the small player, the
+ * player's round buttons, pill and Video chip, the bar of chosen songs, messages, the side bar and
+ * the panes). Its full look needs Android 13 (Haze draws it with RuntimeShader render effects:
+ * `isRuntimeShaderRenderEffectSupported()` is `SDK_INT >= 33`). Below it, on a TV, and where
+ * today's glass cannot blur (a phone with little memory, Android 11), the glass of before, with
+ * exactly its values. Test builds keep a switch for the owner's comparison (Settings › Appearance ›
+ * Backdrop › Glass trial; off: the glass of before); a release build has none, and it is on.
+ */
+object TrueGlass {
+    private val prefs get() = NeedleApp.instance.getSharedPreferences("player", android.content.Context.MODE_PRIVATE)
+
+    /** On by itself; only a test build can turn it off (kept on the phone). */
+    val on = kotlinx.coroutines.flow.MutableStateFlow(
+        !fyi.nnx.needle.BuildConfig.TEST_LOG || runCatching { prefs.getBoolean("glass_trial", true) }.getOrDefault(true),
+    )
+
+    fun set(value: Boolean) {
+        if (!fyi.nnx.needle.BuildConfig.TEST_LOG) return
+        on.value = value
+        runCatching { prefs.edit().putBoolean("glass_trial", value).apply() }
+    }
+
+    /** Haze's full glass renderer is there (Android 13 and newer). */
+    val full: Boolean = Build.VERSION.SDK_INT >= 33
+}
+
+/**
+ * The few kinds of glass, all set here (the one place to change the whole app's glass):
+ * - `Text`: a part with lists or much text (the dock with its small player, a message, the bar of
+ *   chosen songs, the side bar, a pane): Haze's Regular, today's blur and today's tint, as solid as
+ *   today, so its words read on any page;
+ * - `Icons`: a small part with a few icons (the pull-to-refresh circle): Regular, its own blur;
+ * - `OverPicture`: a control over a cover or a video (the player's round buttons, pill and Video
+ *   chip), on the dark fade that is under it: Haze's Clear, with the player's faint tint.
+ */
+enum class GlassKind { Text, Icons, OverPicture }
+
+/** The true glass shows here: on, the full renderer, a page to sample, blur allowed, not a TV. */
+@Composable
+fun trueGlassOn(large: Boolean = false): Boolean {
+    val on by TrueGlass.on.collectAsState()
+    return on && TrueGlass.full && LocalHaze.current != null && blurAllowed(large) && !isTv()
+}
+
+/** Haze's glass style for a kind: `tint` over the captured page, `back` behind it. */
+private fun trueGlassStyle(kind: GlassKind, shape: RoundedCornerShape, tint: Color, back: Color): dev.chrisbanes.haze.glass.GlassStyle =
+    (if (kind == GlassKind.OverPicture) dev.chrisbanes.haze.glass.GlassStyle.clear else dev.chrisbanes.haze.glass.GlassStyle.regular).then {
+        shape(shape)
+        tint(tint)
+        // The page's colour behind what it captures, as the glass of before has.
+        backgroundColor(back)
+        // Parts with words: the blur of before (28 dp), so they read as before.
+        if (kind == GlassKind.Text) optics { copy(blurRadius = dev.chrisbanes.haze.glass.OpticalSizeValue.Fixed(28.dp)) }
+    }
+
+/**
  * Frosted glass (the dock, a tablet's player and side bar): the page behind it blurred and tinted
  * with the page's raised colour, with `cover`'s colour from the left when given, the edge light,
  * and a soft shadow. Where it cannot blur (see [blurAllowed]), the raised colour (or `solid`),
  * solid. The player passes its own `fill` and `solid`: a faint white over its blurred cover.
  */
 @Composable
-fun Modifier.glass(shape: Shape, cover: Color? = null, large: Boolean = false, shadow: Dp = 18.dp, solid: Color? = null, fill: Color? = null): Modifier {
+fun Modifier.glass(shape: Shape, cover: Color? = null, large: Boolean = false, shadow: Dp = 18.dp, solid: Color? = null, fill: Color? = null, kind: GlassKind? = null): Modifier {
+    if (materialStyle()) return materialSurface(shape, large, shadow, solid, fill)
     val scheme = MaterialTheme.colorScheme
     val dark = darkPage()
     val haze = LocalHaze.current
+    // The true glass: Haze's glass in the same shape, the same colours and the same shadow; its own
+    // rim and highlight in place of the edge light. A part over a picture passes its own `fill`.
+    val glassKind = kind ?: if (fill != null) GlassKind.OverPicture else GlassKind.Text
+    // Haze's glass only on controls over a cover or a video. A part with words or icons over a
+    // page keeps the proven blur of before: Haze's glass can draw no blur at all and give no sign
+    // of it (the PC's emulator, and a tester's Galaxy Z Fold7 on Android 17, where the page's
+    // words showed sharp through the dock); the code cannot know, and words under glass must
+    // never be readable. Even an 84 % fill let them through.
+    if (glassKind == GlassKind.OverPicture && trueGlassOn(large) && haze != null && shape is RoundedCornerShape) {
+        val tint = fill ?: scheme.surfaceContainer.copy(alpha = if (dark) 0.62f else 0.72f)
+        val back = scheme.background
+        val glassStyle = remember(glassKind, tint, shape, back) { trueGlassStyle(glassKind, shape, tint, back) }
+        return this
+            .then(if (shadow > 0.dp) Modifier.shadow(shadow, shape, ambientColor = Color.Black.copy(alpha = 0.35f), spotColor = Color.Black.copy(alpha = 0.35f)) else Modifier)
+            .hazeGlass(input = HazeInput.Sources(haze), style = glassStyle)
+            .clip(shape)
+            .then(if (cover != null) Modifier.background(coverBrush(cover, dark)) else Modifier)
+    }
     val blur = haze != null && blurAllowed(large)
     // `fill`: the tint over the blur, for glass on a picture rather than a page (the player's).
     val tint = fill ?: scheme.surfaceContainer.copy(alpha = if (dark) 0.62f else 0.72f)
@@ -239,6 +322,8 @@ fun Modifier.glass(shape: Shape, cover: Color? = null, large: Boolean = false, s
 fun Modifier.coverGlass(shape: Shape, cover: Color): Modifier {
     val haze = LocalHaze.current ?: return this
     val night = Color(0xFF0F0E0D)
+    // A pane of lyrics and lists: the proven blur of before (see Modifier.glass: Haze's glass can
+    // draw no blur, and words under glass must never be readable).
     val style = remember(cover) {
         HazeBlurStyle {
             blurRadius(28.dp)
@@ -264,7 +349,7 @@ fun Modifier.coverGlass(shape: Shape, cover: Color): Modifier {
 fun playingGlassCover(): Color? {
     val app by NeedleApp.instance.app.collectAsState()
     val playback = NeedleApp.instance.playback.collectAsState()
-    val art by remember { derivedStateOf { playback.value?.current?.artwork } }
+    val art by remember { derivedStateOf { playback.value?.current?.shownCover } }
     if (!app.miniPlayerColored) return null
     return glassCover(art)
 }
@@ -294,6 +379,7 @@ fun glassCover(path: String?): Color {
  */
 @Composable
 fun TopEdge(solid: Dp, fade: Dp, scrolled: Boolean, modifier: Modifier = Modifier) {
+    if (materialStyle()) return MaterialTopEdge(solid, scrolled, modifier)
     val page = MaterialTheme.colorScheme.background
     val haze = LocalHaze.current
     val blur = scrolled && haze != null && blurAllowed(large = true)
@@ -421,6 +507,7 @@ fun GlassSheet(
     maxWidth: androidx.compose.ui.unit.Dp = BottomSheetDefaults.SheetMaxWidth,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    if (materialStyle()) return MaterialSheet(onDismissRequest, sheetState, maxWidth, content)
     var blurred by remember { mutableStateOf(false) }
     val shape = BottomSheetDefaults.ExpandedShape
     val shown = sheetState.targetValue != SheetValue.Hidden
@@ -443,6 +530,10 @@ fun GlassSheet(
         sheetMaxWidth = maxWidth,
         shape = shape,
         containerColor = windowFill(MaterialTheme.colorScheme.surfaceContainerLow, blurred, shown),
+        // Set, not derived: Material takes the text's colour from `contentColorFor(containerColor)`,
+        // and the see-through fill is no colour of the scheme, so that gave the sheet window's
+        // default, black: dark words on the dark glass wherever the page behind was blurred.
+        contentColor = MaterialTheme.colorScheme.onSurface,
         // No room kept for the status bar inside the sheet: it never reaches it (see `tallest`).
         contentWindowInsets = { androidx.compose.foundation.layout.WindowInsets.safeDrawing.only(androidx.compose.foundation.layout.WindowInsetsSides.Bottom) },
         // The glass's tint and edge light are drawn from the handle's row, which moves with the
@@ -472,7 +563,7 @@ fun GlassSheet(
  */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun StillSheetMotion(still: Boolean, content: @Composable () -> Unit) {
+internal fun StillSheetMotion(still: Boolean, content: @Composable () -> Unit) {
     if (!still) return content()
     val base = MaterialTheme.motionScheme
     val scheme = remember(base) {
@@ -507,6 +598,7 @@ fun GlassAlertDialog(
     text: (@Composable () -> Unit)? = null,
     properties: DialogProperties = DialogProperties(),
 ) {
+    if (materialStyle()) return MaterialAlertDialog(onDismissRequest, confirmButton, modifier, dismissButton, icon, title, text, properties)
     var blurred by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(28.dp)
     AlertDialog(
@@ -544,6 +636,7 @@ fun GlassMenu(
     offset: DpOffset = DpOffset(0.dp, 0.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    if (materialStyle()) return MaterialMenu(expanded, onDismissRequest, modifier, offset, content)
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismissRequest,
@@ -590,7 +683,7 @@ fun androidx.compose.foundation.layout.BoxScope.PullGlass(
                 scaleY = 0.7f + 0.3f * shown
             }
             .size(40.dp)
-            .glass(androidx.compose.foundation.shape.CircleShape, shadow = 8.dp),
+            .glass(androidx.compose.foundation.shape.CircleShape, shadow = 8.dp, kind = GlassKind.Icons),
         contentAlignment = androidx.compose.ui.Alignment.Center,
     ) {
         androidx.compose.foundation.Canvas(Modifier.size(20.dp)) {

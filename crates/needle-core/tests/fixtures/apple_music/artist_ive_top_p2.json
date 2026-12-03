@@ -1,0 +1,544 @@
+{
+ "data": [
+  {
+   "id": "1795111115",
+   "type": "songs",
+   "href": "/v1/catalog/us/songs/1795111115",
+   "attributes": {
+    "albumName": "아티스트가 소개하는 앨범: 아이브의 'IVE EMPATHY'",
+    "artistName": "IVE",
+    "artwork": {
+     "bgColor": "f1cdd7",
+     "height": 3840,
+     "textColor1": "0c0a0b",
+     "textColor2": "0f0c0d",
+     "textColor3": "3a3133",
+     "textColor4": "3c3335",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/80/65/c8/8065c85c-35a7-ef46-fa57-5b36022af5a8/SDS-MS-en_US-Track_by_Track-IVE_EMPATHY-ADAM_ID_159415999.png/{w}x{h}bb.jpg",
+     "width": 3840
+    },
+    "discNumber": 1,
+    "durationInMillis": 33834,
+    "genreNames": [
+     "Spoken Word",
+     "Music",
+     "Pop",
+     "K-Pop"
+    ],
+    "isrc": "US23A9491412",
+    "name": "아이브의 곡 소개: You Wanna Cry",
+    "playParams": {
+     "id": "1795111115",
+     "kind": "song"
+    },
+    "releaseDate": "2025-02-07",
+    "trackNumber": 4,
+    "url": "https://music.apple.com/us/album/%EC%95%84%EC%9D%B4%EB%B8%8C%EC%9D%98-%EA%B3%A1-%EC%86%8C%EA%B0%9C-you-wanna-cry/1795111111?i=1795111115"
+   }
+  },
+  {
+   "id": "1795111114",
+   "type": "songs",
+   "href": "/v1/catalog/us/songs/1795111114",
+   "attributes": {
+    "albumName": "아티스트가 소개하는 앨범: 아이브의 'IVE EMPATHY'",
+    "artistName": "IVE",
+    "artwork": {
+     "bgColor": "f1cdd7",
+     "height": 3840,
+     "textColor1": "0c0a0b",
+     "textColor2": "0f0c0d",
+     "textColor3": "3a3133",
+     "textColor4": "3c3335",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/80/65/c8/8065c85c-35a7-ef46-fa57-5b36022af5a8/SDS-MS-en_US-Track_by_Track-IVE_EMPATHY-ADAM_ID_159415999.png/{w}x{h}bb.jpg",
+     "width": 3840
+    },
+    "discNumber": 1,
+    "durationInMillis": 26159,
+    "genreNames": [
+     "Spoken Word",
+     "Music",
+     "Pop",
+     "K-Pop"
+    ],
+    "isrc": "US23A9491413",
+    "name": "아이브의 곡 소개: FLU",
+    "playParams": {
+     "id": "1795111114",
+     "kind": "song"
+    },
+    "releaseDate": "2025-02-07",
+    "trackNumber": 3,
+    "url": "https://music.apple.com/us/album/%EC%95%84%EC%9D%B4%EB%B8%8C%EC%9D%98-%EA%B3%A1-%EC%86%8C%EA%B0%9C-flu/1795111111?i=1795111114"
+   }
+  },
+  {
+   "id": "1795111113",
+   "type": "songs",
+   "href": "/v1/catalog/us/songs/1795111113",
+   "attributes": {
+    "albumName": "아티스트가 소개하는 앨범: 아이브의 'IVE EMPATHY'",
+    "artistName": "IVE",
+    "artwork": {
+     "bgColor": "f1cdd7",
+     "height": 3840,
+     "textColor1": "0c0a0b",
+     "textColor2": "0f0c0d",
+     "textColor3": "3a3133",
+     "textColor4": "3c3335",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/80/65/c8/8065c85c-35a7-ef46-fa57-5b36022af5a8/SDS-MS-en_US-Track_by_Track-IVE_EMPATHY-ADAM_ID_159415999.png/{w}x{h}bb.jpg",
+     "width": 3840
+    },
+    "discNumber": 1,
+    "durationInMillis": 37538,
+    "genreNames": [
+     "Spoken Word",
+     "Music",
+     "Pop",
+     "K-Pop"
+    ],
+    "isrc": "US23A9491498",
+    "name": "아이브의 곡 소개: REBEL HEART",
+    "playParams": {
+     "id": "1795111113",
+     "kind": "song"
+    },
+    "releaseDate": "2025-02-07",
+    "trackNumber": 2,
+    "url": "https://music.apple.com/us/album/%EC%95%84%EC%9D%B4%EB%B8%8C%EC%9D%98-%EA%B3%A1-%EC%86%8C%EA%B0%9C-rebel-heart/1795111111?i=1795111113"
+   }
+  },
+  {
+   "id": "1795111112",
+   "type": "songs",
+   "href": "/v1/catalog/us/songs/1795111112",
+   "attributes": {
+    "albumName": "아티스트가 소개하는 앨범: 아이브의 'IVE EMPATHY'",
+    "artistName": "IVE",
+    "artwork": {
+     "bgColor": "f1cdd7",
+     "height": 3840,
+     "textColor1": "0c0a0b",
+     "textColor2": "0f0c0d",
+     "textColor3": "3a3133",
+     "textColor4": "3c3335",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/80/65/c8/8065c85c-35a7-ef46-fa57-5b36022af5a8/SDS-MS-en_US-Track_by_Track-IVE_EMPATHY-ADAM_ID_159415999.png/{w}x{h}bb.jpg",
+     "width": 3840
+    },
+    "discNumber": 1,
+    "durationInMillis": 9209,
+    "genreNames": [
+     "Spoken Word",
+     "Music",
+     "Pop",
+     "K-Pop"
+    ],
+    "isrc": "US23A9491499",
+    "name": "아이브의 곡 소개: 'IVE EMPATHY'",
+    "playParams": {
+     "id": "1795111112",
+     "kind": "song"
+    },
+    "releaseDate": "2025-02-07",
+    "trackNumber": 1,
+    "url": "https://music.apple.com/us/album/%EC%95%84%EC%9D%B4%EB%B8%8C%EC%9D%98-%EA%B3%A1-%EC%86%8C%EA%B0%9C-ive-empathy/1795111111?i=1795111112"
+   }
+  },
+  {
+   "id": "1795103109",
+   "type": "songs",
+   "href": "/v1/catalog/us/songs/1795103109",
+   "attributes": {
+    "albumName": "Track by Track Commentary:  IVE on IVE EMPATHY",
+    "artistName": "IVE",
+    "artwork": {
+     "bgColor": "f1cdd7",
+     "height": 3840,
+     "textColor1": "0c0a0b",
+     "textColor2": "0f0c0d",
+     "textColor3": "3a3133",
+     "textColor4": "3c3335",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/9f/17/81/9f178172-3a82-26e1-3a55-cede6e114cf8/SDS-MS-en_US-Track_by_Track-IVE_EMPATHY-ADAM_ID_159415999.png/{w}x{h}bb.jpg",
+     "width": 3840
+    },
+    "discNumber": 1,
+    "durationInMillis": 46547,
+    "genreNames": [
+     "Spoken Word",
+     "Music",
+     "Pop",
+     "K-Pop"
+    ],
+    "isrc": "US23A9491496",
+    "name": "IVE on TKO",
+    "playParams": {
+     "id": "1795103109",
+     "kind": "song"
+    },
+    "releaseDate": "2025-02-07",
+    "trackNumber": 7,
+    "url": "https://music.apple.com/us/album/ive-on-tko/1795103099?i=1795103109"
+   }
+  },
+  {
+   "id": "1795103108",
+   "type": "songs",
+   "href": "/v1/catalog/us/songs/1795103108",
+   "attributes": {
+    "albumName": "Track by Track Commentary:  IVE on IVE EMPATHY",
+    "artistName": "IVE",
+    "artwork": {
+     "bgColor": "f1cdd7",
+     "height": 3840,
+     "textColor1": "0c0a0b",
+     "textColor2": "0f0c0d",
+     "textColor3": "3a3133",
+     "textColor4": "3c3335",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/9f/17/81/9f178172-3a82-26e1-3a55-cede6e114cf8/SDS-MS-en_US-Track_by_Track-IVE_EMPATHY-ADAM_ID_159415999.png/{w}x{h}bb.jpg",
+     "width": 3840
+    },
+    "discNumber": 1,
+    "durationInMillis": 43810,
+    "genreNames": [
+     "Spoken Word",
+     "Music",
+     "Pop",
+     "K-Pop"
+    ],
+    "isrc": "US23A9491497",
+    "name": "IVE on ATTITUDE",
+    "playParams": {
+     "id": "1795103108",
+     "kind": "song"
+    },
+    "releaseDate": "2025-02-07",
+    "trackNumber": 6,
+    "url": "https://music.apple.com/us/album/ive-on-attitude/1795103099?i=1795103108"
+   }
+  },
+  {
+   "id": "1795103107",
+   "type": "songs",
+   "href": "/v1/catalog/us/songs/1795103107",
+   "attributes": {
+    "albumName": "Track by Track Commentary:  IVE on IVE EMPATHY",
+    "artistName": "IVE",
+    "artwork": {
+     "bgColor": "f1cdd7",
+     "height": 3840,
+     "textColor1": "0c0a0b",
+     "textColor2": "0f0c0d",
+     "textColor3": "3a3133",
+     "textColor4": "3c3335",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/9f/17/81/9f178172-3a82-26e1-3a55-cede6e114cf8/SDS-MS-en_US-Track_by_Track-IVE_EMPATHY-ADAM_ID_159415999.png/{w}x{h}bb.jpg",
+     "width": 3840
+    },
+    "discNumber": 1,
+    "durationInMillis": 35636,
+    "genreNames": [
+     "Spoken Word",
+     "Music",
+     "Pop",
+     "K-Pop"
+    ],
+    "isrc": "US23A9491494",
+    "name": "IVE on Thank U",
+    "playParams": {
+     "id": "1795103107",
+     "kind": "song"
+    },
+    "releaseDate": "2025-02-07",
+    "trackNumber": 5,
+    "url": "https://music.apple.com/us/album/ive-on-thank-u/1795103099?i=1795103107"
+   }
+  },
+  {
+   "id": "1795103104",
+   "type": "songs",
+   "href": "/v1/catalog/us/songs/1795103104",
+   "attributes": {
+    "albumName": "Track by Track Commentary:  IVE on IVE EMPATHY",
+    "artistName": "IVE",
+    "artwork": {
+     "bgColor": "f1cdd7",
+     "height": 3840,
+     "textColor1": "0c0a0b",
+     "textColor2": "0f0c0d",
+     "textColor3": "3a3133",
+     "textColor4": "3c3335",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/9f/17/81/9f178172-3a82-26e1-3a55-cede6e114cf8/SDS-MS-en_US-Track_by_Track-IVE_EMPATHY-ADAM_ID_159415999.png/{w}x{h}bb.jpg",
+     "width": 3840
+    },
+    "discNumber": 1,
+    "durationInMillis": 29830,
+    "genreNames": [
+     "Spoken Word",
+     "Music",
+     "Pop",
+     "K-Pop"
+    ],
+    "isrc": "US23A9491492",
+    "name": "IVE on FLU",
+    "playParams": {
+     "id": "1795103104",
+     "kind": "song"
+    },
+    "releaseDate": "2025-02-07",
+    "trackNumber": 3,
+    "url": "https://music.apple.com/us/album/ive-on-flu/1795103099?i=1795103104"
+   }
+  },
+  {
+   "id": "1795103103",
+   "type": "songs",
+   "href": "/v1/catalog/us/songs/1795103103",
+   "attributes": {
+    "albumName": "Track by Track Commentary:  IVE on IVE EMPATHY",
+    "artistName": "IVE",
+    "artwork": {
+     "bgColor": "f1cdd7",
+     "height": 3840,
+     "textColor1": "0c0a0b",
+     "textColor2": "0f0c0d",
+     "textColor3": "3a3133",
+     "textColor4": "3c3335",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/9f/17/81/9f178172-3a82-26e1-3a55-cede6e114cf8/SDS-MS-en_US-Track_by_Track-IVE_EMPATHY-ADAM_ID_159415999.png/{w}x{h}bb.jpg",
+     "width": 3840
+    },
+    "discNumber": 1,
+    "durationInMillis": 38472,
+    "genreNames": [
+     "Spoken Word",
+     "Music",
+     "Pop",
+     "K-Pop"
+    ],
+    "isrc": "US23A9491493",
+    "name": "IVE on REBEL HEART",
+    "playParams": {
+     "id": "1795103103",
+     "kind": "song"
+    },
+    "releaseDate": "2025-02-07",
+    "trackNumber": 2,
+    "url": "https://music.apple.com/us/album/ive-on-rebel-heart/1795103099?i=1795103103"
+   }
+  },
+  {
+   "id": "1795099709",
+   "type": "songs",
+   "href": "/v1/catalog/us/songs/1795099709",
+   "attributes": {
+    "albumName": "トラック・バイ・トラック・コメント:IVE『 IVE EMPATHY』",
+    "artistName": "IVE",
+    "artwork": {
+     "bgColor": "f1cdd7",
+     "height": 3840,
+     "textColor1": "0c0a0b",
+     "textColor2": "0f0c0d",
+     "textColor3": "3a3133",
+     "textColor4": "3c3335",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/5d/54/17/5d541762-3228-9559-544b-2f58b5d84384/SDS-MS-en_US-Track_by_Track-IVE_EMPATHY-ADAM_ID_159415999.png/{w}x{h}bb.jpg",
+     "width": 3840
+    },
+    "discNumber": 1,
+    "durationInMillis": 35969,
+    "genreNames": [
+     "Spoken Word",
+     "Music",
+     "Pop",
+     "K-Pop"
+    ],
+    "isrc": "US23A9038390",
+    "name": "IVEが語る「TKO」",
+    "playParams": {
+     "id": "1795099709",
+     "kind": "song"
+    },
+    "releaseDate": "2025-02-07",
+    "trackNumber": 7,
+    "url": "https://music.apple.com/us/album/ive%E3%81%8C%E8%AA%9E%E3%82%8B-tko/1795099702?i=1795099709"
+   }
+  },
+  {
+   "id": "1795099708",
+   "type": "songs",
+   "href": "/v1/catalog/us/songs/1795099708",
+   "attributes": {
+    "albumName": "トラック・バイ・トラック・コメント:IVE『 IVE EMPATHY』",
+    "artistName": "IVE",
+    "artwork": {
+     "bgColor": "f1cdd7",
+     "height": 3840,
+     "textColor1": "0c0a0b",
+     "textColor2": "0f0c0d",
+     "textColor3": "3a3133",
+     "textColor4": "3c3335",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/5d/54/17/5d541762-3228-9559-544b-2f58b5d84384/SDS-MS-en_US-Track_by_Track-IVE_EMPATHY-ADAM_ID_159415999.png/{w}x{h}bb.jpg",
+     "width": 3840
+    },
+    "discNumber": 1,
+    "durationInMillis": 42576,
+    "genreNames": [
+     "Spoken Word",
+     "Music",
+     "Pop",
+     "K-Pop"
+    ],
+    "isrc": "US23A8838795",
+    "name": "IVEが語る「ATTITUDE」",
+    "playParams": {
+     "id": "1795099708",
+     "kind": "song"
+    },
+    "releaseDate": "2025-02-07",
+    "trackNumber": 6,
+    "url": "https://music.apple.com/us/album/ive%E3%81%8C%E8%AA%9E%E3%82%8B-attitude/1795099702?i=1795099708"
+   }
+  },
+  {
+   "id": "1795099707",
+   "type": "songs",
+   "href": "/v1/catalog/us/songs/1795099707",
+   "attributes": {
+    "albumName": "トラック・バイ・トラック・コメント:IVE『 IVE EMPATHY』",
+    "artistName": "IVE",
+    "artwork": {
+     "bgColor": "f1cdd7",
+     "height": 3840,
+     "textColor1": "0c0a0b",
+     "textColor2": "0f0c0d",
+     "textColor3": "3a3133",
+     "textColor4": "3c3335",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/5d/54/17/5d541762-3228-9559-544b-2f58b5d84384/SDS-MS-en_US-Track_by_Track-IVE_EMPATHY-ADAM_ID_159415999.png/{w}x{h}bb.jpg",
+     "width": 3840
+    },
+    "discNumber": 1,
+    "durationInMillis": 28962,
+    "genreNames": [
+     "Spoken Word",
+     "Music",
+     "Pop",
+     "K-Pop"
+    ],
+    "isrc": "US23A9038391",
+    "name": "IVEが語る「Thank U」",
+    "playParams": {
+     "id": "1795099707",
+     "kind": "song"
+    },
+    "releaseDate": "2025-02-07",
+    "trackNumber": 5,
+    "url": "https://music.apple.com/us/album/ive%E3%81%8C%E8%AA%9E%E3%82%8B-thank-u/1795099702?i=1795099707"
+   }
+  },
+  {
+   "id": "1795099706",
+   "type": "songs",
+   "href": "/v1/catalog/us/songs/1795099706",
+   "attributes": {
+    "albumName": "トラック・バイ・トラック・コメント:IVE『 IVE EMPATHY』",
+    "artistName": "IVE",
+    "artwork": {
+     "bgColor": "f1cdd7",
+     "height": 3840,
+     "textColor1": "0c0a0b",
+     "textColor2": "0f0c0d",
+     "textColor3": "3a3133",
+     "textColor4": "3c3335",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/5d/54/17/5d541762-3228-9559-544b-2f58b5d84384/SDS-MS-en_US-Track_by_Track-IVE_EMPATHY-ADAM_ID_159415999.png/{w}x{h}bb.jpg",
+     "width": 3840
+    },
+    "discNumber": 1,
+    "durationInMillis": 43677,
+    "genreNames": [
+     "Spoken Word",
+     "Music",
+     "Pop",
+     "K-Pop"
+    ],
+    "isrc": "US23A8838796",
+    "name": "IVEが語る「You Wanna Cry」",
+    "playParams": {
+     "id": "1795099706",
+     "kind": "song"
+    },
+    "releaseDate": "2025-02-07",
+    "trackNumber": 4,
+    "url": "https://music.apple.com/us/album/ive%E3%81%8C%E8%AA%9E%E3%82%8B-you-wanna-cry/1795099702?i=1795099706"
+   }
+  },
+  {
+   "id": "1795099705",
+   "type": "songs",
+   "href": "/v1/catalog/us/songs/1795099705",
+   "attributes": {
+    "albumName": "トラック・バイ・トラック・コメント:IVE『 IVE EMPATHY』",
+    "artistName": "IVE",
+    "artwork": {
+     "bgColor": "f1cdd7",
+     "height": 3840,
+     "textColor1": "0c0a0b",
+     "textColor2": "0f0c0d",
+     "textColor3": "3a3133",
+     "textColor4": "3c3335",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/5d/54/17/5d541762-3228-9559-544b-2f58b5d84384/SDS-MS-en_US-Track_by_Track-IVE_EMPATHY-ADAM_ID_159415999.png/{w}x{h}bb.jpg",
+     "width": 3840
+    },
+    "discNumber": 1,
+    "durationInMillis": 24892,
+    "genreNames": [
+     "Spoken Word",
+     "Music",
+     "Pop",
+     "K-Pop"
+    ],
+    "isrc": "US23A9038396",
+    "name": "IVEが語る「 FLU」",
+    "playParams": {
+     "id": "1795099705",
+     "kind": "song"
+    },
+    "releaseDate": "2025-02-07",
+    "trackNumber": 3,
+    "url": "https://music.apple.com/us/album/ive%E3%81%8C%E8%AA%9E%E3%82%8B-flu/1795099702?i=1795099705"
+   }
+  },
+  {
+   "id": "1795099704",
+   "type": "songs",
+   "href": "/v1/catalog/us/songs/1795099704",
+   "attributes": {
+    "albumName": "トラック・バイ・トラック・コメント:IVE『 IVE EMPATHY』",
+    "artistName": "IVE",
+    "artwork": {
+     "bgColor": "f1cdd7",
+     "height": 3840,
+     "textColor1": "0c0a0b",
+     "textColor2": "0f0c0d",
+     "textColor3": "3a3133",
+     "textColor4": "3c3335",
+     "url": "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/5d/54/17/5d541762-3228-9559-544b-2f58b5d84384/SDS-MS-en_US-Track_by_Track-IVE_EMPATHY-ADAM_ID_159415999.png/{w}x{h}bb.jpg",
+     "width": 3840
+    },
+    "discNumber": 1,
+    "durationInMillis": 37704,
+    "genreNames": [
+     "Spoken Word",
+     "Music",
+     "Pop",
+     "K-Pop"
+    ],
+    "isrc": "US23A9038397",
+    "name": "IVEが語る「REBEL HEART」",
+    "playParams": {
+     "id": "1795099704",
+     "kind": "song"
+    },
+    "releaseDate": "2025-02-07",
+    "trackNumber": 2,
+    "url": "https://music.apple.com/us/album/ive%E3%81%8C%E8%AA%9E%E3%82%8B-rebel-heart/1795099702?i=1795099704"
+   }
+  }
+ ]
+}

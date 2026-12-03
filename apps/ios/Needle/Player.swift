@@ -15,16 +15,22 @@ struct MiniPlayer: View {
     @State private var lines: [LyricLine] = []
     /// Presses of Play/Pause here: the buzz is for them, not for a song that ends.
     @State private var presses = 0
+    /// The bar's height as the system gives it (about 48 points in both places).
+    @State private var height: CGFloat = 48
+
+    /// The cover's side.
+    private static let cover: CGFloat = 32
 
     var body: some View {
         let song = store.playback?.current
         let playing = store.isPlaying
+        let fit = Self.fit(height: height)
         HStack(spacing: 10) {
             Button(action: open) {
                 HStack(spacing: 10) {
-                    Artwork(path: song?.artwork, seed: (song?.album ?? "") + (song?.artist ?? ""), size: 120)
-                        .frame(width: 34, height: 34)
-                        .clipShape(.soft(Corner.smallCover))
+                    Artwork(path: song?.cover, seed: (song?.album ?? "") + (song?.artist ?? ""), size: 120)
+                        .frame(width: Self.cover, height: Self.cover)
+                        .clipShape(.soft(fit.corner))
                         .overlay(alignment: .bottomTrailing) {
                             if store.onComputer {
                                 Image(systemName: "laptopcomputer").font(.system(size: 9, weight: .bold))
@@ -32,7 +38,11 @@ struct MiniPlayer: View {
                             }
                         }
                     VStack(alignment: .leading, spacing: 0) {
-                        Text(song?.title ?? "Not Playing").font(.needle(.subheadline).weight(.semibold)).lineLimit(1)
+                        HStack(spacing: 5) {
+                            Text(song?.shown ?? "Not Playing").font(.needle(.subheadline).weight(.semibold)).lineLimit(1)
+                            // A music video: its song's cover here, and the small sign.
+                            if song?.signsVideo == true { VideoSign() }
+                        }
                         if placement != .inline, let song {
                             if store.app.miniPlayerLyrics, !lines.isEmpty {
                                 MiniLyricLine(lines: lines)
@@ -71,9 +81,23 @@ struct MiniPlayer: View {
             }
         }
         .buttonStyle(.plain)
-        .padding(.leading, 6)
+        .padding(.leading, fit.leading)
         .padding(.trailing, 2)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if $0 > Self.cover { height = $0 } }
         .task(id: "\(store.playingID ?? "")|\(store.lyricsVersion)|\(store.app.miniPlayerLyrics)") { await loadLines() }
+    }
+
+    /// Where the cover sits in the capsule: as far from its round end as from its top and
+    /// foot. The room above and below is the bar's height less the cover; the end is a half
+    /// circle, so at the cover's middle the edge is right at the left, but toward its corners
+    /// the curve comes in: 2 points more at the left keeps the gap even all round. The corners
+    /// follow the curve (the capsule's radius less the inset, a little under so the cover
+    /// stays a square with round corners, not a circle; fully concentric would be a circle).
+    static func fit(height: CGFloat) -> (leading: CGFloat, corner: CGFloat) {
+        let inset = max(4, (height - cover) / 2)
+        let leading = inset + 2
+        let corner = min(cover * 0.375, max(Corner.smallCover, height / 2 - leading - 2))
+        return (leading, corner)
     }
 
     private func loadLines() async {
@@ -86,8 +110,10 @@ struct MiniPlayer: View {
             let id = song.id
             found = await store.load { try $0.lyrics(id: id) } ?? nil
         }
-        guard !Task.isCancelled, song.id == store.playback?.current?.id, let found, !found.instrumental else { return }
-        lines = found.lines
+        guard !Task.isCancelled, song.id == store.playback?.current?.id, let found, !found.instrumental,
+              found.itemId.isEmpty || found.itemId == song.id else { return }
+        // Lines are lit only when they carry times (`timed`).
+        lines = found.timed ? found.lines : []
     }
 }
 
@@ -98,8 +124,8 @@ struct MiniLyricLine: View {
     let lines: [LyricLine]
 
     var body: some View {
-        let position = store.position
-        let index = lines.lastIndex(where: { $0.time <= position + 0.2 }) ?? -1
+        // The lyrics' clock (DESIGN part 20); no lit line while it is not known.
+        let index = store.lyricsPosition.map { t in lines.lastIndex(where: { $0.time <= t + 0.2 }) ?? -1 } ?? -1
         let text = index >= 0 ? lines[index].text.trimmingCharacters(in: .whitespaces) : ""
         ZStack(alignment: .leading) {
             Text(text.isEmpty ? "♪" : text)
@@ -296,6 +322,50 @@ struct BigButton: View {
     }
 }
 
+/// The quality badge in the seek bar's row (PORT-1123 A6): "Hi-Res Lossless" / "Lossless" (the
+/// core's `quality_level`), else the format's name, with Needle's own small record mark. A
+/// pointer's hover and a long press show the exact format.
+struct QualityBadge: View {
+    let song: Song
+    /// The song's bitrate as it plays (the core's `bitrate_kbps`): " · 1,411 kbps" after the
+    /// words, dropped when there is no room for it (never the words cut); nothing when unknown.
+    var kbps: UInt32? = nil
+
+    var body: some View {
+        let exact = song.quality.isEmpty ? song.format.uppercased() : song.quality
+        let word = switch song.qualityLevel {
+        case "hi-res-lossless": "Hi-Res Lossless"
+        case "lossless": "Lossless"
+        default: song.format.isEmpty ? exact : song.format.uppercased()
+        }
+        let rate = kbps.flatMap { $0 > 0 ? "\($0.formatted()) kbps" : nil }
+        if !word.isEmpty {
+            HStack(spacing: 4) {
+                ZStack {
+                    Circle().strokeBorder(lineWidth: 1.2)
+                    Circle().frame(width: 3, height: 3)
+                }
+                .frame(width: 10, height: 10)
+                if let rate {
+                    ViewThatFits(in: .horizontal) {
+                        Text("\(word) · \(rate)").lineLimit(1)
+                        Text(word).lineLimit(1)
+                    }
+                } else {
+                    Text(word)
+                }
+            }
+            .font(.needle(.caption2).weight(.bold))
+            .padding(.horizontal, 7).padding(.vertical, 2)
+            .overlay(Capsule().stroke(.secondary, lineWidth: 1))
+            .contentShape(.capsule)
+            .help(exact)
+            .contextMenu { Text(exact) }
+            .accessibilityLabel((word == exact ? word : "\(word), \(exact)") + (rate.map { ", \($0)" } ?? ""))
+        }
+    }
+}
+
 /// The seek bar: a strip of glass that grows while it is dragged, with the A-B loop marked.
 struct SeekBar: View {
     @Environment(Store.self) private var store
@@ -309,8 +379,18 @@ struct SeekBar: View {
     @State private var dragSideways: Bool?
     /// Lets go of `dragged` 1.5 s after a seek, if the core has not reported the place by then.
     @State private var settle: Task<Void, Never>?
-    /// The song's loud and quiet shape, once measured.
+    /// The song's loud and quiet shape as far as it is known (the Shape style), how much of the
+    /// bar it covers, and whether more is coming ("partial", "waiting").
     @State private var shape: [Float] = []
+    @State private var shapeUntil: Double = 0
+    // The loading wave (DESIGN part 22): the newest part that rises, when the wave ended (it
+    // fades), whether this item's sound was seen loading, and whether a rise or a fade runs (the
+    // only times, with the wave itself, that frames are asked).
+    @State private var rise: ShapeRise?
+    @State private var waveEnded: Date?
+    @State private var streamed = false
+    @State private var animating = false
+    @State private var animation = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotionSystem
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -327,28 +407,31 @@ struct SeekBar: View {
                                        moving: store.playback?.playing == true && dragged == nil && !(reduceMotionSystem || store.app.reduceMotion),
                                        lit: store.colors.accent.opacity(dragged == nil ? 0.95 : 1), dim: .white.opacity(0.22))
                     }
-                    if style == "shape", shape.isEmpty { Capsule().fill(.white.opacity(0.18)) }
                     if loop.count == 2, duration > 0 {
                         Capsule().fill(Color.accentColor.opacity(0.5))
                             .frame(width: max(4, geo.size.width * (loop[1] - loop[0]) / duration))
                             .offset(x: geo.size.width * loop[0] / duration)
-                            .frame(height: shape.isEmpty ? nil : 4)
+                            .frame(height: style == "shape" ? 4 : nil)
                     }
                     if style == "shape" {
-                        if shape.isEmpty {
-                            Capsule().fill(store.colors.accent.opacity(dragged == nil ? 0.9 : 1))
-                                .frame(width: max(0, geo.size.width * part))
-                        } else {
-                            WaveBars(heights: shape, part: part, held: dragged != nil, lit: store.colors.accent)
+                        // The Shape style for every item (PORT-1123 A9): what is known of the
+                        // shape, and the style's own quiet form (low even bars) for the rest,
+                        // never another style. While the sound loads, the wave runs over them
+                        // (DESIGN part 22); frames only while it or a rise or its fade shows.
+                        let still = reduceMotionSystem || store.app.reduceMotion
+                        let wave = waveWanted && !still
+                        TimelineView(.animation(paused: !(wave || animating))) { context in
+                            LoadingShapeBars(heights: shape, until: shapeUntil, part: part, held: dragged != nil, lit: store.colors.accent,
+                                             now: context.date, wave: wave, waveEnded: waveEnded, rise: rise, still: still)
                         }
                     }
                 }
-                .frame(height: style != "shape" ? 24 : shape.isEmpty ? (dragged == nil ? 7 : 12) : (dragged == nil ? 24 : 30))
+                .frame(height: style != "shape" ? 24 : (dragged == nil ? 24 : 30))
                 .frame(maxHeight: .infinity)
                 .contentShape(.rect)
                 .gesture(seekDrag(width: geo.size.width).exclusively(before: seekTap(width: geo.size.width)))
             }
-            .frame(height: store.choices.seekStyle != "shape" ? 28 : shape.isEmpty ? 20 : 32)
+            .frame(height: store.choices.seekStyle != "shape" ? 28 : 32)
             // The core has reported the place the finger chose: the bar follows the song again.
             .onChange(of: store.position) { _, now in
                 if dragStart == nil, let dragged, settle != nil, abs(now - dragged) < 1 { letGo() }
@@ -356,7 +439,7 @@ struct SeekBar: View {
             .motion(.spring(response: 0.3, dampingFraction: 0.7), value: dragged == nil)
             .accessibilityElement()
             .accessibilityLabel("Position")
-            .accessibilityValue("\(clock(position)) of \(clock(duration))")
+            .accessibilityValue(duration > 0 ? "\(clock(position)) of \(clock(duration))" : "Length not known")
             .accessibilityAdjustableAction { direction in
                 switch direction {
                 case .increment: store.jumpBy(10)
@@ -365,32 +448,69 @@ struct SeekBar: View {
                 }
             }
             HStack {
-                Text(clock(position))
+                // A length not known yet: no time at all (never "0:00"), and no knob.
+                Text(duration > 0 ? clock(position) : " ")
                 Spacer()
-                // The core's format text ("FLAC 24/48", "MP3 320"), or the bare format.
-                if let song = store.playback?.current, case let format = song.quality.isEmpty ? song.format : song.quality, !format.isEmpty {
-                    Text(format).font(.needle(.caption2).weight(.bold)).padding(.horizontal, 6).padding(.vertical, 2)
-                        .overlay(Capsule().stroke(.secondary, lineWidth: 1))
+                HStack(spacing: 6) {
+                    // Where the song is from (a music server, Apple Music, a plugin), beside the
+                    // format chip.
+                    if store.app.serverMark, let source = store.playback?.current?.source {
+                        SourceMark(source: source, size: 11)
+                    }
+                    // The quality badge (PORT-1123 A6).
+                    if let song = store.playback?.current { QualityBadge(song: song, kbps: store.playback?.bitrateKbps) }
                 }
                 Spacer()
-                Text("-" + clock(max(0, duration - position)))
+                Text(duration > 0 ? "-" + clock(max(0, duration - position)) : " ")
             }
             .font(.needle(.caption).weight(.semibold).monospacedDigit())
             .foregroundStyle(contrast.quiet)
         }
-        .task(id: store.playback?.current?.id) {
+        .task(id: "\(store.playback?.current?.id ?? "")|\(store.choices.seekStyle)") {
             shape = []
-            guard let song = store.playback?.current, !song.onComputer else { return }
+            shapeUntil = 0
+            rise = nil
+            waveEnded = nil
+            streamed = store.playback?.soundLoading == true
+            guard store.choices.seekStyle == "shape", let song = store.playback?.current, !song.onComputer else { return }
             while !Task.isCancelled {
-                let found = await Waveforms.heights(song.id, store: store)
-                if !found.isEmpty {
-                    if !Task.isCancelled { withFade(.easeOut(duration: 0.3)) { shape = found } }
-                    return
+                let found = await Waveforms.shape(song.id, store: store)
+                guard !Task.isCancelled else { return }
+                if store.playback?.soundLoading == true { streamed = true }
+                if found.heights != shape || found.until != shapeUntil {
+                    if streamed, found.until > shapeUntil, !found.heights.isEmpty {
+                        // A part came: its bars rise from the dots, one after another (220 ms
+                        // each, 400 ms in all); bars that were there stay as they are.
+                        rise = ShapeRise(from: shapeUntil, to: found.until, at: .now)
+                        shape = found.heights
+                        shapeUntil = found.until
+                        animate(for: 0.45)
+                    } else {
+                        withFade(.easeOut(duration: 0.3)) { shape = found.heights; shapeUntil = found.until }
+                    }
                 }
-                // A server song's shape is measured once its whole file is here: the plain line
-                // until then, asked again every 10 s.
-                guard song.fromServer else { return }
-                try? await Task.sleep(for: .seconds(10))
+                // Known, or nothing to measure (an outside player): done. A stream fills in as
+                // it loads: asked again every 0.5 s while its sound loads, else every few seconds.
+                if found.state == "known" || found.state == "none" { return }
+                try? await Task.sleep(for: .seconds(store.playback?.soundLoading == true ? 0.5 : 3))
+            }
+        }
+        // While the sound loads, the state is read every 100 ms, so the wave starts and stops
+        // within about 200 ms of the core (only for this time; the store's own reads go on).
+        .task(id: waveWanted) {
+            guard waveWanted else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(100))
+                store.tickSoon()
+            }
+        }
+        // The wave ends: it fades in about 200 ms, then nothing moves and no frame is asked.
+        .onChange(of: waveWanted) { was, now in
+            if was && !now {
+                waveEnded = .now
+                animate(for: 0.25)
+            } else if now {
+                waveEnded = nil
             }
         }
     }
@@ -450,6 +570,103 @@ extension SeekBar {
         settle?.cancel()
         settle = nil
         dragged = nil
+    }
+
+    /// The wave runs: the item's sound loads now and its shape is not whole (DESIGN part 22).
+    private var waveWanted: Bool {
+        store.choices.seekStyle == "shape" && store.playback?.soundLoading == true && !store.onComputer && shapeUntil < 1
+    }
+
+    /// Frames for a rise or a fade for `seconds`, then none (the latest call counts).
+    private func animate(for seconds: Double) {
+        animation += 1
+        let mine = animation
+        animating = true
+        Task {
+            try? await Task.sleep(for: .seconds(seconds))
+            if animation == mine { animating = false }
+        }
+    }
+
+}
+
+/// A part of the shape that came while the sound loads: from where to where (0 to 1), and when.
+struct ShapeRise: Equatable {
+    let from: Double
+    let to: Double
+    let at: Date
+}
+
+/// The Shape seek bar while the sound loads (DESIGN part 22, the owner's demo): the known shape,
+/// low even dots for the rest, and over the dots a soft bell about 5 dots wide that runs from the
+/// end of the known shape to the bar's end at a steady 46 dots a second, again and again, lifting
+/// each dot to a short line and brightening it (25 % to 55 % white). The newest part's bars grow
+/// from the dots to their heights (220 ms, ease-out, one after another from the left). With Reduce
+/// motion no wave, and new bars fade in (150 ms). The played part and its colour are as before.
+struct LoadingShapeBars: View {
+    let heights: [Float]
+    let until: Double
+    /// How far the song is, 0 to 1.
+    let part: Double
+    let held: Bool
+    let lit: Color
+    let now: Date
+    let wave: Bool
+    let waveEnded: Date?
+    let rise: ShapeRise?
+    let still: Bool
+
+    private static let count = 64
+    private static let quiet: CGFloat = 0.12
+
+    var body: some View {
+        Canvas { context, size in
+            let count = Self.count
+            let step = size.width / CGFloat(count)
+            let t = now.timeIntervalSinceReferenceDate
+            // The wave's strength: whole while it runs, fading for 200 ms after it ended.
+            let strength: Double = still ? 0 : wave ? 1 : waveEnded.map { max(0, 1 - now.timeIntervalSince($0) / 0.2) } ?? 0
+            let knownBars = Double(count) * until
+            let span = (1 - until) * Double(count) + 10
+            let head = knownBars - 4 + (t * 46).truncatingRemainder(dividingBy: max(1, span))
+            let since = rise.map { now.timeIntervalSince($0.at) } ?? 99
+            for i in 0..<count {
+                let f = (Double(i) + 0.5) / Double(count)
+                let played = f <= part
+                var height = Self.quiet
+                var opacity: Double = 1
+                var white = 0.25
+                if f <= until, i < heights.count {
+                    let full = CGFloat(heights[i])
+                    var grow: Double = 1
+                    if let rise, f > rise.from, rise.to > rise.from {
+                        let local = since - (f - rise.from) / (rise.to - rise.from) * 0.18
+                        if still {
+                            opacity = min(1, max(0, since / 0.15))
+                        } else {
+                            let x = min(1, max(0, local / 0.22))
+                            grow = 1 - pow(1 - x, 3)
+                        }
+                    }
+                    height = Self.quiet + (full - Self.quiet) * CGFloat(grow)
+                } else if strength > 0 {
+                    let d = (Double(i) - head) / 2.6
+                    let lift = exp(-d * d) * strength
+                    height = Self.quiet + CGFloat(lift) * 0.2
+                    white = 0.25 + lift * 0.3
+                }
+                let h = max(3, height * size.height)
+                let rect = CGRect(x: CGFloat(i) * step + step * 0.16, y: (size.height - h) / 2, width: step * 0.68, height: h)
+                let colour: Color = played ? lit.opacity(held ? 1 : 0.9) : .white.opacity(white)
+                if opacity < 1, !played {
+                    // Reduce motion: the dot under the new bar while it fades in.
+                    let dot = max(3, Self.quiet * size.height)
+                    context.fill(Path(roundedRect: CGRect(x: rect.minX, y: (size.height - dot) / 2, width: rect.width, height: dot), cornerRadius: step * 0.34),
+                                 with: .color(.white.opacity(0.25 * (1 - opacity))))
+                }
+                context.fill(Path(roundedRect: rect, cornerRadius: step * 0.34), with: .color(colour.opacity(opacity)))
+            }
+        }
     }
 }
 
@@ -587,7 +804,7 @@ struct ImmersiveCover: View {
         self.seed = seed
         self.animated = animated
         // The colour already known, so it never starts from black.
-        _tone = State(initialValue: PageColors.cached(song?.artwork, seed: seed)?.page.darkened(to: 0.3) ?? .black)
+        _tone = State(initialValue: PageColors.cached(song?.cover, seed: seed)?.page.darkened(to: 0.3) ?? .black)
     }
 
     var body: some View {
@@ -599,7 +816,7 @@ struct ImmersiveCover: View {
             ZStack(alignment: .top) {
                 tone
                 ZStack {
-                    Artwork(path: song?.artwork, seed: seed, size: 1400)
+                    Artwork(path: song?.cover, seed: seed, size: 1400)
                     // A video plays; an animated WebP or GIF shows its frames.
                     if animated, let video { if AnimatedImage.isPicture(video) { AnimatedImage(url: video) } else { LoopingVideo(url: video) } }
                 }
@@ -615,7 +832,7 @@ struct ImmersiveCover: View {
         .animation(Motion.fade(.easeInOut(duration: 0.5)), value: tone)
         .task(id: "\(song?.id ?? "")|\(animated)") {
             video = nil
-            let colors = await PageColors.of(song?.artwork, seed: seed)
+            let colors = await PageColors.of(song?.cover, seed: seed)
             guard !Task.isCancelled else { return }
             tone = colors.page.darkened(to: 0.3)
             #if DEBUG
@@ -742,7 +959,8 @@ struct LyricsPane: View {
     var body: some View {
         Group {
             if let lyrics, !lyrics.lines.isEmpty {
-                if store.app.liveLyrics { timed(lyrics.lines) } else { plain(lyrics.lines.map(\.text).joined(separator: "\n")) }
+                // Lines are lit only when they carry times (`timed`); else they show as plain words.
+                if store.app.liveLyrics, lyrics.timed { timed(lyrics.lines) } else { plain(lyrics.lines.map(\.text).joined(separator: "\n")) }
             } else if let lyrics, !lyrics.plain.isEmpty {
                 plain(lyrics.plain)
             } else if loaded {
@@ -826,6 +1044,8 @@ struct LyricsPane: View {
         }
         // The song changed while these were looked up: they are the last song's.
         guard !Task.isCancelled, song.id == store.playback?.current?.id else { return }
+        // An answer for another item (one that started meanwhile) is not this one's.
+        if let found, !found.itemId.isEmpty, found.itemId != song.id { return }
         online = isOnline
         lyrics = found
         loaded = true
@@ -884,8 +1104,10 @@ private struct TimedLyrics: View {
 
     var body: some View {
         let reduce = systemReduceMotion || store.app.reduceMotion
-        let position = store.position
-        let current = lines.lastIndex { $0.time <= position + 0.2 } ?? -1
+        // The lyrics' clock (DESIGN part 20). Not known yet (a video's start): plain lyrics, no
+        // lit line, every line readable, the list where it is.
+        let plain = store.lyricsPosition == nil
+        let current = store.lyricsPosition.map { t in lines.lastIndex { $0.time <= t + 0.2 } ?? -1 } ?? -1
         let anchor = UnitPoint(x: stage ? 0.5 : 0, y: stage ? 0.4 : 0.25)
         return ScrollViewReader { reader in
             ScrollView(showsIndicators: false) {
@@ -908,8 +1130,8 @@ private struct TimedLyrics: View {
                                     .multilineTextAlignment(stage ? .center : .leading)
                             }
                         }
-                        .opacity(i == current ? 1 : contrast == .increased ? 0.6 : 0.32)
-                        .blur(radius: i == current || reduce || contrast == .increased ? 0 : 1)
+                        .opacity(i == current || plain ? 1 : contrast == .increased ? 0.6 : 0.32)
+                        .blur(radius: i == current || plain || reduce || contrast == .increased ? 0 : 1)
                         // Room for the playing line to grow without going past the edge.
                         .padding(.horizontal, stage ? 8 : 0)
                         .padding(.trailing, stage ? 0 : 16)
@@ -917,9 +1139,10 @@ private struct TimedLyrics: View {
                         .frame(maxWidth: .infinity, alignment: stage ? .center : .leading)
                         .id(i)
                         .onTapGesture {
-                            // A tapped line plays: the lyrics follow it again at once.
+                            // A tapped line plays (on the lyrics' clock: on a video, the line's
+                            // place in the video): the lyrics follow it again at once.
                             userScrolled = nil
-                            store.seek(line.time)
+                            store.seekLyrics(line.time)
                         }
                         .contextMenu {
                             if !line.text.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -946,7 +1169,8 @@ private struct TimedLyrics: View {
                 try? await Task.sleep(for: Self.handScrollPause)
                 guard !Task.isCancelled else { return }
                 userScrolled = nil
-                let now = lines.lastIndex { $0.time <= store.position + 0.2 } ?? -1
+                guard let t = store.lyricsPosition else { return }
+                let now = lines.lastIndex { $0.time <= t + 0.2 } ?? -1
                 guard now >= 0 else { return }
                 withMotion(.spring(response: 0.6, dampingFraction: 0.9)) { reader.scrollTo(now, anchor: anchor) }
             }
@@ -967,7 +1191,8 @@ private struct KaraokeLine: View {
         // Read here so the line starts again from the core's place at each of its reports.
         let _ = clock.position
         TimelineView(.animation(minimumInterval: 1 / 30, paused: clock.rate == 0)) { context in
-            let position = clock.estimate(at: context.date)
+            // The lyrics' clock between reports (DESIGN part 20): no lit word while not known.
+            let position = store.lyricsEstimate(at: context.date) ?? -.infinity
             line.words.reduce(Text("")) { text, word in
                 Text("\(text)\(Text(word.text).foregroundStyle(word.time <= position ? Color.white : Color.white.opacity(0.4)))")
             }
@@ -1020,10 +1245,13 @@ private struct QueueList: View {
                         let song = row.song
                         Button { store.jump(i) } label: {
                             HStack(spacing: 14) {
-                                Artwork(path: song.artwork, seed: song.album + song.artist, size: 150)
+                                Artwork(path: song.cover, seed: song.album + song.artist, size: 150)
                                     .frame(width: 50, height: 50).clipShape(.soft(Corner.cover))
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(song.title).lineLimit(1)
+                                    HStack(spacing: 6) {
+                                        Text(song.shown).lineLimit(1)
+                                        if song.signsVideo { VideoSign(tint: .white.opacity(0.7)) }
+                                    }
                                     Text(song.artist).font(.needle(.subheadline)).foregroundStyle(.secondary).lineLimit(1)
                                 }
                                 Spacer()
@@ -1125,6 +1353,11 @@ struct SpeakersView: View {
             } footer: {
                 Text("Headphones and speakers near this \(Device.name).")
             }
+            // Needle's own speakers rest for a song they cannot play (an outside player's): the
+            // system's AirPlay and Bluetooth above still work for it.
+            if let rest = store.restLine(.speakers) {
+                Section { Text(rest).foregroundStyle(.secondary) }
+            }
             Section {
                 Toggle(isOn: $phone) { Label("This \(Device.name)", systemImage: Device.symbol) }
                 if let all {
@@ -1145,6 +1378,7 @@ struct SpeakersView: View {
             } footer: {
                 Text("Needle's own speakers on your network. Choose one, or several to play on all at once.")
             }
+            .disabled(store.resting(.speakers))
             // As on the Mac: a group playing now is timed while it plays.
             if !members.isEmpty {
                 Section {
@@ -1182,6 +1416,9 @@ struct SpeakersView: View {
                 }
             }
         }
+        // "Line them up" grows in and out with the second speaker, never in one frame (issue 7
+        // of 2.1.0).
+        .animation(Motion.of(.snappy(duration: 0.3)), value: chosen.count + (phone ? 1 : 0) > 1)
         .navigationTitle("Play on")
         .navigationBarTitleDisplayMode(.inline)
         // Half height first, on the system's glass, as the other tools of the player.
@@ -1239,6 +1476,9 @@ struct TimingView: View {
     @State private var words = false
     /// Something changed since it opened.
     @State private var dirty = false
+    /// The song an edit saves to (the core's `belongs_to`: a video showing its song's lyrics
+    /// saves to the song).
+    @State private var belongsTo: String?
     @State private var taps = 0
 
     var body: some View {
@@ -1283,7 +1523,7 @@ struct TimingView: View {
                     }))
                     .disabled(timer == nil)
                     Button("Forget My Timing", systemImage: "trash", role: .destructive) {
-                        store.core.deleteTimedLyrics(id: song.id)
+                        store.core.deleteTimedLyrics(id: belongsTo ?? song.id)
                         store.lyricsChanged()
                         store.message = "Timing taken off"
                         dismiss()
@@ -1294,6 +1534,7 @@ struct TimingView: View {
         .task {
             let id = song.id
             let found = await store.load { try $0.lyrics(id: id) } ?? nil
+            if let to = found?.belongsTo, !to.isEmpty { belongsTo = to }
             if let found, !found.lines.isEmpty || !found.plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 begin(LyricTimer(lyrics: found, text: ""), dirty: false)
             }
@@ -1306,7 +1547,7 @@ struct TimingView: View {
         let colors = store.colors
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
-                Artwork(path: song.artwork, seed: song.album + song.artist, size: 120)
+                Artwork(path: song.cover, seed: song.album + song.artist, size: 120)
                     .frame(width: 48, height: 48).clipShape(.soft(Corner.cover))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(song.title).font(.needle(.headline)).lineLimit(1)
@@ -1315,7 +1556,11 @@ struct TimingView: View {
                 Spacer()
                 TimingClock(duration: song.duration, playing: thisSong, progress: false)
             }
-            if thisSong {
+            if store.resting(.timingEditor) {
+                // The song playing now cannot be timed (its player does not tell its time
+                // exactly): this waits, with the work kept, and never closes by itself.
+                Text(Resting.waiting(store.playingFrom)).font(.needle(.footnote)).foregroundStyle(colors.muted)
+            } else if thisSong {
                 TimingClock(duration: song.duration, playing: true, progress: true)
             } else {
                 Button("Play it from the start", systemImage: "play.fill") { store.play([song]) }
@@ -1391,7 +1636,7 @@ struct TimingView: View {
                     fix("− 0.2 s", label: "The line starts earlier") { timer?.earlier() }
                     fix("↺ Line", label: "Tap this line again") {
                         timer?.redoLine()
-                        if let i = selected, i < lines.count, let time = lines[i].time, thisSong { store.seek(max(0, time - 2)) }
+                        if let i = selected, i < lines.count, let time = lines[i].time, thisSong { store.seekLyrics(max(0, time - 2)) }
                     }
                     fix("+ 0.2 s", label: "The line starts later") { timer?.later() }
                     Button { if timer?.undo() == true { changed() } } label: {
@@ -1408,7 +1653,8 @@ struct TimingView: View {
                 }
                 .buttonStyle(.glassProminent)
                 .foregroundStyle(colors.onAccent)
-                .disabled(!thisSong || done)
+                // While a video's place on its song is not known, a tap would stamp a wrong time.
+                .disabled(!thisSong || done || store.lyricsPosition == nil)
                 .sensoryFeedback(.impact(weight: .light), trigger: taps) { _, _ in store.app.haptics }
             }
         }
@@ -1446,8 +1692,10 @@ struct TimingView: View {
     }
 
     private func tap() {
-        guard let timer, store.playback?.current?.id == song.id else { return }
-        timer.tap(position: store.position)
+        // The lyrics' clock (DESIGN part 20): a video stamps its song's times; it saves to the
+        // lyrics' owner (`belongsTo`).
+        guard let timer, store.playback?.current?.id == song.id, let at = store.lyricsPosition else { return }
+        timer.tap(position: at)
         taps += 1
         changed()
     }
@@ -1455,13 +1703,13 @@ struct TimingView: View {
     /// Tapping starts again from this line; a tapped line plays from a little before.
     private func choose(_ i: Int, at time: Double?, thisSong: Bool) {
         timer?.select(index: UInt32(i))
-        if let time, thisSong { store.seek(max(0, time - 2)) }
+        if let time, thisSong { store.seekLyrics(max(0, time - 2)) }
         refresh()
     }
 
     private func save() {
         guard let timer else { return }
-        let id = song.id
+        let id = belongsTo ?? song.id
         Task {
             guard let saved = await store.ask({ try $0.saveLyricTimer(id: id, timer: timer) }) else { return }
             if saved {
@@ -1485,7 +1733,8 @@ private struct TimingClock: View {
     let progress: Bool
 
     var body: some View {
-        let position = playing ? store.position : 0
+        // The lyrics' clock, as the stamps are (DESIGN part 20).
+        let position = playing ? (store.lyricsPosition ?? store.position) : 0
         if progress {
             ProgressView(value: min(position, duration), total: max(duration, 1)).tint(store.colors.accent)
         } else {

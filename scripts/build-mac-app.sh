@@ -92,6 +92,12 @@ if [ -f "$ffmpeg" ]; then
     lipo -thin arm64 -output "$app/Contents/MacOS/needle-ffmpeg" "$ffmpeg" 2>/dev/null || cp "$ffmpeg" "$app/Contents/MacOS/needle-ffmpeg"
     chmod 755 "$app/Contents/MacOS/needle-ffmpeg"
 fi
+# The Apple Music player page (its one source is assets/apple-music-player), for
+# AppleMusicWebPlayer.swift. Apple's MusicKit script is not in it: the page loads it from Apple.
+page="$app/Contents/Resources/AppleMusicPlayer"
+rm -rf "$page"
+mkdir -p "$page"
+cp "$here/assets/apple-music-player/index.html" "$here/assets/apple-music-player/player.js" "$page/"
 xattr -cr "$app"
 source "$here/scripts/mac-sign.sh"
 mac_sign "$app"

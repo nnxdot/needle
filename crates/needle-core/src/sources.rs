@@ -27,6 +27,12 @@ const STALL: Duration = Duration::from_secs(30);
 /// How long a dropped stream is asked for again, from where it stopped, before playback gives
 /// up: a locked phone's Wi-Fi can sleep for a while, and a train goes through tunnels.
 const GIVE_UP: Duration = Duration::from_secs(5 * 60);
+/// The least time between two fresh links for one song (DESIGN part 18: a changed network
+/// refuses the old link; one fresh link for each refusal, never faster than this).
+#[cfg(not(test))]
+const FRESH_GAP: Duration = Duration::from_secs(10);
+#[cfg(test)]
+const FRESH_GAP: Duration = Duration::from_millis(400);
 
 /// A network error in plain words, without the link: a source's links carry sign-in tokens,
 /// which must not end up on screen or in the log.
@@ -55,6 +61,8 @@ pub struct Song {
     pub id: String,
     pub title: String,
     pub artist: String,
+    /// The artists one by one, in credit order, when the source gives them.
+    pub artists: Vec<crate::model::ArtistCredit>,
     pub album: String,
     pub album_artist: String,
     pub genre: String,
@@ -76,6 +84,9 @@ pub struct Song {
     /// their links differ (a link can carry a new sign-in code each time).
     pub cover_id: String,
     pub musicbrainz_id: String,
+    /// A catalogue source's own ids for it, when its list gives them (`artist_id`,
+    /// `album_id`, `video_id`, `web_url`): kept on its row.
+    pub ids: crate::model::CatalogueIds,
 }
 
 impl Song {
@@ -101,6 +112,7 @@ impl Song {
             id: text("id"),
             title: text("title"),
             artist: text("artist"),
+            artists: crate::model::artist_credits(&value["artists"]),
             album: text("album"),
             album_artist: text("album_artist"),
             genre: text("genre"),
@@ -117,6 +129,13 @@ impl Song {
             cover: text("cover"),
             cover_id: text("cover_id"),
             musicbrainz_id: text("musicbrainz_id"),
+            ids: crate::model::CatalogueIds {
+                artist_id: text("artist_id"),
+                album_id: text("album_id"),
+                video_id: text("video_id"),
+                web_url: crate::catalogue::web_url(&text("web_url")),
+                ..Default::default()
+            },
         };
         (!song.id.is_empty() && !song.title.is_empty()).then_some(song)
     }
@@ -173,6 +192,7 @@ pub fn to_track(plugin: &str, song: &Song, now: i64) -> Track {
         path: path_for(plugin, &song.id),
         title: song.title.clone(),
         artist: song.artist.clone(),
+        artists: song.artists.clone(),
         album: song.album.clone(),
         album_artist: song.album_artist.clone(),
         genre: song.genre.clone(),
@@ -189,6 +209,7 @@ pub fn to_track(plugin: &str, song: &Song, now: i64) -> Track {
         modified_at: now,
         file_size: song.size,
         musicbrainz_id: Some(song.musicbrainz_id.clone()).filter(|m| !m.is_empty()),
+        catalogue: (song.ids != crate::model::CatalogueIds::default()).then(|| song.ids.clone()),
         ..Default::default()
     }
 }
@@ -251,6 +272,12 @@ pub fn apply_with(library: &Library, plugin: &str, songs: &[Song], full: bool) -
                 track.replay_gain = old.replay_gain;
                 track.replay_peak = old.replay_peak;
                 track.bpm = old.bpm;
+                // A sync's list rarely carries a catalogue source's ids: the row's pair, page
+                // and ids stay unless the list gives new ones.
+                track.catalogue = crate::model::CatalogueIds::merged(
+                    old.catalogue.as_ref(),
+                    track.catalogue.as_ref(),
+                );
                 if track != *old {
                     synced.updated += 1;
                     track.modified_at = now;
@@ -386,6 +413,7 @@ pub fn fetch_covers(
                         break;
                     };
                     let saved = (|| -> Result<PathBuf> {
+                        crate::request_cap::ask("cover", link).map_err(anyhow::Error::msg)?;
                         let response = client
                             .get(link)
                             .timeout(Duration::from_secs(20))
@@ -450,6 +478,494 @@ pub fn fetch_covers(
 
 pub type Resolver = dyn Fn(&str, &str) -> Result<String> + Send + Sync;
 static RESOLVER: RwLock<Option<Arc<Resolver>>> = RwLock::new(None);
+
+/// A stream link with what goes with it: when it stops working, the file type, and headers to
+/// send with every request for it.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Link {
+    pub url: String,
+    /// Unix seconds; past it, the source is asked for a new link before the next request.
+    pub expires_at: Option<i64>,
+    pub format: Option<String>,
+    pub headers: Vec<(String, String)>,
+    /// The source wants the song in one open request (`Range: bytes=N-`), not in bounded parts
+    /// of [`CHUNK`] (the default for a catalogue source's link).
+    #[serde(default)]
+    pub open_ended: bool,
+    /// The stream's bitrate in kbps, when the source says (see [`kbps`]).
+    #[serde(default)]
+    pub bitrate: Option<u32>,
+}
+
+/// A bitrate a source gave, in kbps: a number under 16 000 is kbps already, a bigger one is
+/// bits per second (as YouTube's formats give it). None for none, zero, or nonsense.
+pub fn kbps(number: Option<f64>) -> Option<u32> {
+    let n = number.filter(|n| n.is_finite() && *n > 0.)?;
+    let kbps = if n >= 16_000. { n / 1000. } else { n };
+    Some(kbps.round().min(f64::from(u32::MAX)) as u32).filter(|k| *k > 0)
+}
+
+/// The size of one request for a catalogue source's link: a service may slow down a request
+/// for the whole rest of a file to a crawl, and answer bounded parts at full speed. (Tests use
+/// small parts, so a small test file comes in several.)
+#[cfg(not(test))]
+pub const CHUNK: u64 = 512 * 1024;
+#[cfg(test)]
+pub const CHUNK: u64 = 16 * 1024;
+/// Tests: the file a link is for, for the time line ("video-sound/v1").
+#[cfg(test)]
+fn test_name(url: &str) -> String {
+    let path = url
+        .split("//")
+        .nth(1)
+        .and_then(|r| r.split_once('/'))
+        .map_or("", |(_, p)| p);
+    path.split('?').next().unwrap_or_default().to_string()
+}
+
+/// Tests: the part size, when one measures with the real one (`CHUNK` otherwise).
+#[cfg(test)]
+pub(crate) static TEST_CHUNK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+fn chunk() -> u64 {
+    #[cfg(test)]
+    {
+        let set = TEST_CHUNK.load(std::sync::atomic::Ordering::SeqCst);
+        if set > 0 {
+            return set;
+        }
+    }
+    CHUNK
+}
+/// How far a catalogue link's download may run ahead of where its song is read, for a song
+/// that does not play now, or with "Low data mode" on.
+fn ahead() -> u64 {
+    3 * chunk()
+}
+
+/// The stream each player plays now (its key: the player's own; the stream: the song's id and
+/// its cache file, plugin folder and name). With "Low data mode" off it downloads whole at once
+/// (still in its parts, one after another with no hold): its shape is whole in the first
+/// seconds on a fast line. Everything else stays [`ahead`] of its reader, as with Low data mode
+/// on. A song that stops playing goes back to that hold after its running part.
+static PLAYING: LazyLock<Mutex<HashMap<usize, Playing>>> = LazyLock::new(Default::default);
+/// A stream that plays: the item's id, and its cache file's plugin folder and name.
+type Playing = (String, (String, String));
+
+/// Say which streamed item `player` plays now (`None`: none). Cheap when it did not change.
+pub fn set_playing(player: usize, track: Option<&Track>) {
+    let mut playing = PLAYING.lock().unwrap_or_else(|e| e.into_inner());
+    let now = track.map(|t| t.id.as_str());
+    if playing.get(&player).map(|(id, _)| id.as_str()) == now {
+        return;
+    }
+    match track.and_then(|t| Some((t.id.clone(), file_name(t).ok()?))) {
+        Some(entry) => playing.insert(player, entry),
+        None => playing.remove(&player),
+    };
+    drop(playing);
+    // A download held back may go on now.
+    for job in ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).values() {
+        job.changed.notify_all();
+    }
+}
+
+/// Whether a download is the stream of an item that plays now.
+fn plays(job: &Download) -> bool {
+    let name = job.target.file_name().and_then(|n| n.to_str());
+    let folder = job
+        .target
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|p| p.to_str());
+    PLAYING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .any(|(_, (plugin, file))| Some(file.as_str()) == name && Some(plugin.as_str()) == folder)
+}
+
+/// A catalogue source's own sentence for why a song cannot play (shown as it is), and, when
+/// the source said so, how many seconds not to ask it again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceError {
+    pub message: String,
+    pub retry_after: Option<u64>,
+}
+
+impl std::fmt::Display for SourceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for SourceError {}
+
+/// The source's own error, when that is why a song could not play.
+pub fn source_error(error: &anyhow::Error) -> Option<&SourceError> {
+    error.chain().find_map(|e| e.downcast_ref::<SourceError>())
+}
+
+/// Sources that asked not to be asked again for a while: until when, and their sentence.
+static RESTING: LazyLock<Mutex<HashMap<String, (Instant, String)>>> =
+    LazyLock::new(Default::default);
+
+/// A source said "try again later": it is not asked again until then.
+fn note_rest(source: &str, error: &anyhow::Error) {
+    if let Some(error) = source_error(error)
+        && let Some(seconds) = error.retry_after.filter(|s| *s > 0)
+    {
+        RESTING.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            source.to_string(),
+            (
+                Instant::now() + Duration::from_secs(seconds.min(86_400)),
+                error.message.clone(),
+            ),
+        );
+    }
+}
+
+/// A source asked not to be asked for `seconds` (its sentence `message`; Needle's own wait for
+/// its request budget too): nothing asks it until then.
+pub(crate) fn rest(source: &str, seconds: u64, message: &str) {
+    if seconds == 0 {
+        return;
+    }
+    let until = Instant::now() + Duration::from_secs(seconds.min(86_400));
+    let mut all = RESTING.lock().unwrap_or_else(|e| e.into_inner());
+    // A longer rest already under way stays.
+    if all.get(source).is_some_and(|(at, _)| *at >= until) {
+        return;
+    }
+    all.insert(source.to_string(), (until, message.trim().to_string()));
+}
+
+/// While a source rests: the plain line for the listener, with its name and the seconds left
+/// ("<source> asked Needle to wait: <its words>. Try again in 40 s.").
+pub fn rest_line(source: &str) -> Option<SourceError> {
+    let rest = resting(source)?;
+    let name = crate::catalogue::source_name(source).unwrap_or_else(|| source.to_string());
+    let seconds = rest.retry_after.unwrap_or(1);
+    let words = rest.message.trim().trim_end_matches('.');
+    let message = if words.is_empty() {
+        format!("{name} asked Needle to wait. Try again in {seconds} s.")
+    } else {
+        format!("{name} asked Needle to wait: {words}. Try again in {seconds} s.")
+    };
+    Some(SourceError {
+        message,
+        retry_after: Some(seconds),
+    })
+}
+
+/// Make a source rest for `seconds` (tests).
+#[cfg(test)]
+pub(crate) fn rest_for_tests(source: &str, seconds: u64) {
+    RESTING.lock().unwrap_or_else(|e| e.into_inner()).insert(
+        source.to_string(),
+        (
+            Instant::now() + Duration::from_secs(seconds),
+            "Try again later.".into(),
+        ),
+    );
+}
+
+/// The source's sentence while it rests, with the seconds left.
+pub fn resting(source: &str) -> Option<SourceError> {
+    let mut all = RESTING.lock().unwrap_or_else(|e| e.into_inner());
+    let (until, message) = all.get(source)?.clone();
+    let left = until.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        all.remove(source);
+        return None;
+    }
+    Some(SourceError {
+        message,
+        retry_after: Some(left.as_secs().max(1)),
+    })
+}
+
+/// Links got ready before a switch was pressed (see `ready_link`), by source and id, with when.
+type ReadyLinks = HashMap<(String, String), (Link, Instant)>;
+static READY: LazyLock<Mutex<ReadyLinks>> = LazyLock::new(Default::default);
+/// How long a link with no end time is kept.
+const READY_KEPT: Duration = Duration::from_secs(300);
+
+/// Ask the song's catalogue source for its link now (one request; none while the source rests)
+/// and keep it for the song's next open, until it expires. Links only: nothing is downloaded.
+/// `links`: the way to ask (the plugin host's when `None`).
+pub fn ready_link(track: &Track, links: Option<Arc<LinkResolver>>) -> bool {
+    let Some((plugin, id)) = track.source() else {
+        return false;
+    };
+    let Some(links) = links.or_else(link_resolver) else {
+        return false;
+    };
+    if resting(plugin).is_some() {
+        return false;
+    }
+    match links(plugin, &id, None) {
+        Some(Ok(Resolved::Link(link))) => {
+            let mut ready = READY.lock().unwrap_or_else(|e| e.into_inner());
+            if ready.len() > 64 {
+                ready.clear();
+            }
+            ready.insert((plugin.to_string(), id), (link, Instant::now()));
+            true
+        }
+        Some(Err(error)) => {
+            note_rest(plugin, &error);
+            false
+        }
+        _ => false,
+    }
+}
+
+/// Forget what was kept of a source's answers that may differ with its account (a sign-in, a
+/// sign-out, a session that ended): the links got ready ahead, and a rest it asked for.
+pub(crate) fn forget_answers(source: &str) {
+    READY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|(s, _), _| s != source);
+    RESTING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(source);
+}
+
+/// A link got ready for this song, when it is still good. It stays for the next open too (a
+/// second press after a switch was turned round, a switch back): the source is not asked again
+/// for a link it gave a moment ago. A link that stops working is asked again as always.
+fn ready_for(plugin: &str, id: &str) -> Option<Link> {
+    let key = (plugin.to_string(), id.to_string());
+    let mut ready = READY.lock().unwrap_or_else(|e| e.into_inner());
+    let (link, at) = ready.get(&key)?.clone();
+    let fresh = match link.expires_at {
+        Some(end) => end > chrono::Utc::now().timestamp() + 30,
+        None => at.elapsed() < READY_KEPT,
+    };
+    if !fresh {
+        ready.remove(&key);
+    }
+    fresh.then_some(link)
+}
+
+/// The file type each catalogue song's link said, by library id (for the player's chip).
+static LINK_FORMATS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
+/// The bitrate (kbps) each catalogue song's link said, by library id (for the player's chip).
+static LINK_BITRATES: LazyLock<Mutex<HashMap<String, u32>>> = LazyLock::new(Default::default);
+
+/// The bitrate in kbps a catalogue song's link said, once its link came, when it said one.
+pub fn link_bitrate(track_id: &str) -> Option<u32> {
+    LINK_BITRATES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(track_id)
+        .copied()
+}
+
+/// The file type a catalogue song's link said, once its link came.
+pub fn link_format(track_id: &str) -> Option<String> {
+    LINK_FORMATS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(track_id)
+        .cloned()
+}
+
+/// What a source song's stream on this device said when it opened with no link asked (a
+/// cached or kept stream; the link maps above are lost when the app ends): its type by its
+/// first bytes, and its kbps by its size over its length. By library id.
+static FILE_FACTS: LazyLock<Mutex<HashMap<String, FileFacts>>> = LazyLock::new(Default::default);
+
+/// What a stream's file on this device says of itself (see [`file_facts`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FileFacts {
+    /// A file type as a link gives it ("m4a", "webm", ...), for [`chip_format`].
+    pub format: Option<String>,
+    pub kbps: Option<u32>,
+}
+
+/// What the stream of a source song said of itself the last time it opened from this device
+/// with no link asked (a cached replay, a replay after a restart).
+pub fn file_facts(track_id: &str) -> Option<FileFacts> {
+    FILE_FACTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(track_id)
+        .cloned()
+}
+
+/// The file type of a stream by its first bytes, as a link names it.
+fn sniffed_format(head: &[u8]) -> Option<&'static str> {
+    if head.len() >= 8 && &head[4..8] == b"ftyp" {
+        Some("m4a")
+    } else if head.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        Some("webm")
+    } else if head.starts_with(b"OggS") {
+        Some("ogg")
+    } else if head.starts_with(b"fLaC") {
+        Some("flac")
+    } else if head.len() >= 12 && head.starts_with(b"RIFF") && &head[8..12] == b"WAVE" {
+        Some("wav")
+    } else if head.starts_with(b"ID3")
+        || head.len() >= 2 && head[0] == 0xFF && head[1] & 0xE6 == 0xE2
+    {
+        Some("mp3")
+    } else if head.len() >= 2 && head[0] == 0xFF && head[1] & 0xF6 == 0xF0 {
+        Some("aac")
+    } else {
+        None
+    }
+}
+
+/// Note what `path`, the whole stream of `track` on this device, says of itself, for the
+/// player's chip (see [`file_facts`]): `seconds` is its length as its decoder knows it.
+fn note_file_facts(track: &Track, path: &Path, seconds: Option<f64>) {
+    let mut head = [0u8; 12];
+    let read = File::open(path)
+        .and_then(|mut f| {
+            let mut n = 0;
+            while n < head.len() {
+                match f.read(&mut head[n..])? {
+                    0 => break,
+                    got => n += got,
+                }
+            }
+            Ok(n)
+        })
+        .unwrap_or(0);
+    let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let seconds = seconds
+        .filter(|s| s.is_finite() && *s > 0.)
+        .or_else(|| Some(track.duration).filter(|s| s.is_finite() && *s > 0.));
+    let facts = FileFacts {
+        format: sniffed_format(&head[..read]).map(str::to_string),
+        kbps: seconds
+            .map(|s| (size as f64 * 8. / s / 1000.).round() as u32)
+            .filter(|k| *k > 0),
+    };
+    let mut all = FILE_FACTS.lock().unwrap_or_else(|e| e.into_inner());
+    if all.len() > 10_000 {
+        all.clear();
+    }
+    all.insert(track.id.clone(), facts);
+}
+
+/// Tests: as after a restart, nothing is known of a song's link or its file any more.
+#[cfg(test)]
+pub fn forget_stream_facts(track_id: &str) {
+    LINK_FORMATS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(track_id);
+    LINK_BITRATES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(track_id);
+    FILE_FACTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(track_id);
+}
+
+/// How a link's file type reads on the player's chip: the codec people know.
+pub fn chip_format(format: &str) -> String {
+    match format.to_ascii_lowercase().as_str() {
+        "m4a" | "mp4" | "m4b" | "aac" | "adts" => "AAC".into(),
+        "webm" | "opus" => "OPUS".into(),
+        "oga" | "ogg" => "OGG".into(),
+        other => other.to_ascii_uppercase(),
+    }
+}
+
+/// How a catalogue source plays a song.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Resolved {
+    Link(Link),
+    /// Only a player outside the core can play it.
+    Outside {
+        player: String,
+        id: String,
+    },
+}
+
+/// How catalogue sources play their songs: `(source, id, failed)`, where `failed` is the
+/// status of a link that stopped working (the one time it is asked again). `None` when the
+/// source is not a catalogue source: then [`Resolver`] gives the link.
+pub type LinkResolver = dyn Fn(&str, &str, Option<u16>) -> Option<Result<Resolved>> + Send + Sync;
+static LINK_RESOLVER: RwLock<Option<Arc<LinkResolver>>> = RwLock::new(None);
+
+/// A song only an outside player can play: what `open` fails with for it. The core does not
+/// decode it; the app's outside player will (not built yet).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutsideStream {
+    pub player: String,
+    pub id: String,
+}
+
+impl std::fmt::Display for OutsideStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "This song needs an outside player ({}), which this version of Needle does not have",
+            self.player
+        )
+    }
+}
+
+impl std::error::Error for OutsideStream {}
+
+/// The outside player a song needs, when that is why it could not be opened.
+pub fn outside_player(error: &anyhow::Error) -> Option<&OutsideStream> {
+    error.downcast_ref::<OutsideStream>()
+}
+
+/// Sources whose songs only stream: no Keep, no Save to my music, no export.
+static STREAM_ONLY: LazyLock<RwLock<std::collections::HashSet<String>>> =
+    LazyLock::new(Default::default);
+
+/// Say whether a source's songs only stream (the plugin host and built-in sources do).
+pub fn set_stream_only(source: &str, on: bool) {
+    let mut all = STREAM_ONLY.write().unwrap_or_else(|e| e.into_inner());
+    if on {
+        all.insert(source.to_string());
+    } else {
+        all.remove(source);
+    }
+}
+
+/// Whether a song comes from a source whose songs only stream.
+pub fn is_stream_only(track: &Track) -> bool {
+    // A music video only streams, whatever its source.
+    if crate::video::is_video(track) {
+        return true;
+    }
+    track.source().is_some_and(|(source, _)| {
+        STREAM_ONLY
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(source)
+    })
+}
+
+/// Refuse a song that only streams, in plain words: `what` is what was asked, such as "kept
+/// on this device".
+fn refuse_stream_only(track: &Track, what: &str) -> Result<()> {
+    if is_stream_only(track) {
+        bail!(
+            "\"{}\" can only be streamed: its source does not allow it to be {what}",
+            track.title
+        );
+    }
+    Ok(())
+}
+
+/// Whether a song may leave Needle as a file (any export: to a folder, a device, another
+/// app). Songs that only stream may not.
+pub fn may_export(track: &Track) -> Result<()> {
+    refuse_stream_only(track, "exported")
+}
 static CACHE: RwLock<Option<PathBuf>> = RwLock::new(None);
 /// Downloads under way, by cache file.
 static ACTIVE: LazyLock<Mutex<HashMap<PathBuf, Arc<Download>>>> = LazyLock::new(Default::default);
@@ -462,6 +978,20 @@ const JUMP_AFTER: u64 = 1 << 20;
 /// How to turn a source song into a stream link (the plugin host sets this).
 pub fn set_resolver(resolver: impl Fn(&str, &str) -> Result<String> + Send + Sync + 'static) {
     *RESOLVER.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(resolver));
+}
+
+/// How catalogue sources play their songs (the plugin host sets this; see [`LinkResolver`]).
+pub fn set_link_resolver(
+    resolver: impl Fn(&str, &str, Option<u16>) -> Option<Result<Resolved>> + Send + Sync + 'static,
+) {
+    *LINK_RESOLVER.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(resolver));
+}
+
+pub(crate) fn link_resolver() -> Option<Arc<LinkResolver>> {
+    LINK_RESOLVER
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
 }
 
 /// Where streamed songs are kept. Songs kept on purpose go in `stream-kept` beside it.
@@ -502,40 +1032,123 @@ pub fn local_copy(track: &Track) -> Option<PathBuf> {
     .find(|p| p.is_file())
 }
 
+/// The start of a source song's stream already on this device while it downloads: its `.part`
+/// file and how many bytes from its start have come (none when no download runs for it).
+pub fn partial_copy(track: &Track) -> Option<(PathBuf, u64)> {
+    partial_copy_in(&cache_dir().ok()?, track)
+}
+
+/// `partial_copy` in the cache folder `cache`.
+pub(crate) fn partial_copy_in(cache: &Path, track: &Track) -> Option<(PathBuf, u64)> {
+    let target = cache_path_in(cache, track).ok()?;
+    let job = ACTIVE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&target)
+        .cloned()?;
+    let until = job.lock().covered_until(0)?;
+    Some((job.part.clone(), until))
+}
+
 /// The cache file for a source song.
 pub fn cache_path(track: &Track) -> Result<PathBuf> {
     cache_path_in(&cache_dir()?, track)
 }
 
+/// The file name of a source song's stream: its id's hash, and the song's file type. A
+/// catalogue source's song (and a music video's sound) is always `.audio`: its type comes with
+/// its link, and the player then writes that type on the song for the chip (`note_chip`), so
+/// a name made from it would change while the song downloads, and the stream would no longer
+/// be found (its shape, the whole file, the next play).
 fn file_name(track: &Track) -> Result<(String, String)> {
     let (plugin, id) = track.source().context("Not a streamed song")?;
-    let extension = Some(track.format.to_lowercase())
-        .filter(|f| !f.is_empty() && f.chars().all(|c| c.is_ascii_alphanumeric()))
-        .unwrap_or_else(|| "audio".into());
-    Ok((
-        plugin.to_string(),
-        format!(
-            "{}.{extension}",
-            &blake3::hash(id.as_bytes()).to_hex()[..32]
-        ),
-    ))
+    let extension = if crate::catalogue::is_catalogue_track(track) {
+        "audio".to_string()
+    } else {
+        named_type(track).unwrap_or_else(|| "audio".into())
+    };
+    Ok((plugin.to_string(), format!("{}.{extension}", hash_of(&id))))
 }
 
-fn cache_path_in(cache: &Path, track: &Track) -> Result<PathBuf> {
+fn hash_of(id: &str) -> String {
+    blake3::hash(id.as_bytes()).to_hex()[..32].to_string()
+}
+
+/// The song's own file type, as a file name's end.
+fn named_type(track: &Track) -> Option<String> {
+    Some(track.format.to_lowercase())
+        .filter(|f| !f.is_empty() && f.chars().all(|c| c.is_ascii_alphanumeric()))
+}
+
+pub(crate) fn cache_path_in(cache: &Path, track: &Track) -> Result<PathBuf> {
     let (plugin, name) = file_name(track)?;
     Ok(cache.join(plugin).join(name))
 }
 
 fn kept_path_in(cache: &Path, track: &Track) -> Result<PathBuf> {
     let (plugin, name) = file_name(track)?;
-    Ok(kept_dir(cache).join(plugin).join(name))
+    let path = kept_dir(cache).join(&plugin).join(name);
+    // Kept before catalogue songs were always `.audio`: under its type's name.
+    if !path.is_file()
+        && crate::catalogue::is_catalogue_track(track)
+        && let Some(extension) = named_type(track)
+        && let Some((_, id)) = track.source()
+    {
+        let old = kept_dir(cache)
+            .join(&plugin)
+            .join(format!("{}.{extension}", hash_of(&id)));
+        if old.is_file() {
+            return Ok(old);
+        }
+    }
+    Ok(path)
 }
 
 /// Whether the song's stream holds its player still: a reader waits for a part that has not
 /// come yet (a slow server, or a dropped connection that is asked again). The output does
 /// not move then, but it is not stuck.
 pub fn waiting(track: &Track) -> bool {
-    track.source().is_some() && cache_dir().is_ok_and(|cache| waiting_in(&cache, track))
+    job_of(track).is_some_and(|job| job.lock().waiting > 0)
+}
+
+/// Whether the song's stream is downloading now (once it is whole, or never started, false).
+pub fn downloading(track: &Track) -> bool {
+    job_of(track).is_some()
+}
+
+/// Whether the song's sound is being downloaded now (DESIGN part 22: the seek bar's loading
+/// wave): a request for it in flight, or bytes in the last half second. False when it is whole,
+/// held (Low data mode's few parts ahead, waiting for its reader), stopped, on the device, or
+/// asking again after a dropped connection.
+pub fn sound_loading(track: &Track) -> bool {
+    job_of(track).is_some_and(|job| job.lock().loading_now())
+}
+
+/// The download under way for a song's stream (in whichever cache folder it goes to: found by
+/// its file's name).
+fn job_of(track: &Track) -> Option<Arc<Download>> {
+    let (plugin, name) = file_name(track).ok()?;
+    let active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+    active
+        .iter()
+        .find(|(target, _)| {
+            target.file_name().is_some_and(|n| n == name.as_str())
+                && target
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .is_some_and(|p| p == plugin.as_str())
+        })
+        .map(|(_, job)| job.clone())
+}
+
+/// Whether the song's stream is asking again for a part that did not come (a dropped or
+/// stalled connection, a refused link waiting for a fresh one) while someone listens: the
+/// player waits for the network.
+pub fn retrying(track: &Track) -> bool {
+    job_of(track).is_some_and(|job| {
+        let progress = job.lock();
+        progress.retrying && progress.readers > 0
+    })
 }
 
 /// Whether the song's stream gave up part way (the server stopped answering for `GIVE_UP`,
@@ -558,6 +1171,7 @@ fn cut_short_in(cache: &Path, track: &Track) -> bool {
     })
 }
 
+#[cfg(test)]
 fn waiting_in(cache: &Path, track: &Track) -> bool {
     let Ok(target) = cache_path_in(cache, track) else {
         return false;
@@ -665,9 +1279,70 @@ struct Progress {
     retrying: bool,
     /// Readers waiting now for a part that has not come yet.
     waiting: usize,
+    /// The file type a catalogue source's link says, when it says one.
+    format: Option<String>,
+    /// The furthest a reader has read: a catalogue link's download stays at most [`AHEAD`]
+    /// past it.
+    read_to: u64,
+    /// Someone waits for the whole song (Keep, a prefetch, a format read from its end).
+    want_all: bool,
+    /// A request for a part is in flight now, and when bytes last came (DESIGN part 22: the
+    /// seek bar's loading wave).
+    asking: bool,
+    bytes_at: Option<Instant>,
+    /// Requests sent for this song, and how many were refused (403), for the log and checks.
+    requests: usize,
+    forbidden: usize,
+    /// The source's own sentence, when that is why the download failed (it was asked again
+    /// for a link and said no).
+    own: Option<SourceError>,
 }
 
+/// What a song's download did (see [`stream_stats_in`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StreamStats {
+    pub requests: usize,
+    /// Answers that were 403 (a link that stopped working).
+    pub forbidden: usize,
+    pub received: u64,
+    pub total: Option<u64>,
+    /// Since the download began (to its end, once done).
+    pub seconds: f64,
+    pub done: bool,
+}
+
+/// Downloads that ended, by cache file: what they did.
+static ENDED: LazyLock<Mutex<HashMap<PathBuf, StreamStats>>> = LazyLock::new(Default::default);
+
+/// What the download of `track` into `cache` did (or does, while it runs).
+pub fn stream_stats_in(cache: &Path, track: &Track) -> Option<StreamStats> {
+    let target = cache_path_in(cache, track).ok()?;
+    if let Some(job) = ACTIVE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&target)
+    {
+        return Some(job.stats());
+    }
+    ENDED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&target)
+        .cloned()
+}
+
+/// Bytes this recent count as "loading now" (between two parts that follow at once).
+const LOADING_GAP: Duration = Duration::from_millis(500);
+
 impl Progress {
+    /// Being downloaded now (DESIGN part 22): a request in flight, or bytes in the last
+    /// [`LOADING_GAP`]; never while it asks again after a dropped or stalled connection (the
+    /// player says it waits for the network).
+    fn loading_now(&self) -> bool {
+        !self.retrying
+            && (self.asking || self.bytes_at.is_some_and(|at| at.elapsed() < LOADING_GAP))
+    }
+
     /// The end of the arrived part that holds `at`.
     fn covered_until(&self, at: u64) -> Option<u64> {
         self.ranges
@@ -687,6 +1362,22 @@ impl Progress {
         }
         self.ranges = merged;
     }
+    /// Where a waiting reader makes the download (now at `at`, its part from `start`) go: to the
+    /// reader when it waits behind this part or well past it; else nowhere yet. The reader's
+    /// wish stays until the download goes there (or the part arrives): taken and dropped, a
+    /// reader just past the download could wait for ever once the download stops at its lead.
+    fn jump_for_reader(&mut self, start: u64, at: u64) -> Option<u64> {
+        let want = self.want?;
+        if self.covered_until(want).is_some() {
+            self.want = None;
+            return None;
+        }
+        if want < start || want > at + JUMP_AFTER {
+            self.want = None;
+            return Some(want);
+        }
+        None
+    }
     /// The first byte that has not arrived, if any is missing.
     fn first_gap(&self) -> Option<u64> {
         let total = self.total?;
@@ -703,11 +1394,25 @@ struct Download {
     target: PathBuf,
     progress: Mutex<Progress>,
     changed: Condvar,
+    /// A catalogue source's link (its id): its errors are the source's own.
+    source: Option<String>,
+    started: Instant,
 }
 
 impl Download {
     fn lock(&self) -> std::sync::MutexGuard<'_, Progress> {
         self.progress.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn stats(&self) -> StreamStats {
+        let progress = self.lock();
+        StreamStats {
+            requests: progress.requests,
+            forbidden: progress.forbidden,
+            received: progress.received,
+            total: progress.total,
+            seconds: self.started.elapsed().as_secs_f64(),
+            done: progress.done,
+        }
     }
     fn add_reader(&self) {
         self.lock().readers += 1;
@@ -734,9 +1439,10 @@ impl Download {
                 last = progress.received;
                 quiet = Instant::now();
             }
-            // A download that is asking again after a dropped connection is waited for (it
-            // gives up by itself after `GIVE_UP`).
-            if (quiet.elapsed() > STALL && !progress.retrying) || started.elapsed() > limit {
+            // The download asks again by itself after a dropped or stalled connection, and
+            // gives up after `GIVE_UP` (DESIGN part 18: the player waits at its second): it is
+            // waited for, with a margin in case it never says.
+            if quiet.elapsed() > GIVE_UP + STALL || started.elapsed() > limit {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     "The server stopped sending the song",
@@ -751,27 +1457,127 @@ impl Download {
     }
     /// Wait for the whole song.
     fn finish(&self, limit: Duration) -> io::Result<()> {
+        self.lock().want_all = true;
+        self.changed.notify_all();
         self.wait(|_| false, limit)
     }
 }
 
 /// Start (or join) the download of a source song into `target`. The caller counts as a
 /// reader until it calls `release`.
+/// Asks a catalogue source for a new link once a link stopped working (its status, if any).
+type AskAgain = Box<dyn Fn(Option<u16>) -> Result<Link> + Send>;
+
+/// The link for a source song: from its catalogue source (with a way to ask again), or from
+/// the music server's plugin as today.
+fn link_for(
+    plugin: &str,
+    id: &str,
+    resolver: &Resolver,
+    links: Option<&Arc<LinkResolver>>,
+) -> Result<(Link, Option<AskAgain>)> {
+    // A source that asked not to be asked for a while is not asked.
+    if links.is_some()
+        && let Some(rest) = resting(plugin)
+    {
+        return Err(rest.into());
+    }
+    if let Some(links) = links
+        && let Some(answer) = ready_for(plugin, id)
+            .map(|link| Ok(Resolved::Link(link)))
+            .or_else(|| links(plugin, id, None))
+    {
+        let answer = answer.inspect_err(|error| note_rest(plugin, error));
+        return match answer? {
+            Resolved::Link(link) => {
+                let (links, plugin, id) = (links.clone(), plugin.to_string(), id.to_string());
+                let again: AskAgain = Box::new(move |failed| match links(&plugin, &id, failed) {
+                    Some(Ok(Resolved::Link(link))) => Ok(link),
+                    Some(Ok(Resolved::Outside { player, id })) => {
+                        Err(OutsideStream { player, id }.into())
+                    }
+                    Some(Err(error)) => {
+                        note_rest(&plugin, &error);
+                        Err(error)
+                    }
+                    None => bail!("The music source is no longer on"),
+                });
+                Ok((link, Some(again)))
+            }
+            Resolved::Outside { player, id } => Err(OutsideStream { player, id }.into()),
+        };
+    }
+    Ok((
+        Link {
+            url: resolver(plugin, id)?,
+            ..Default::default()
+        },
+        None,
+    ))
+}
+
+fn web_link(link: &Link) -> Result<()> {
+    if !(link.url.starts_with("http://") || link.url.starts_with("https://")) {
+        bail!("The plugin gave no stream link for this song");
+    }
+    Ok(())
+}
+
+/// `download_with`, for a music server's song (no catalogue source asked).
+#[cfg(test)]
 fn download(
     track: &Track,
     target: &Path,
     cache: &Path,
     resolver: &Resolver,
 ) -> Result<Arc<Download>> {
-    let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(running) = active.get(target) {
+    download_with(track, target, cache, resolver, None)
+}
+
+fn download_with(
+    track: &Track,
+    target: &Path,
+    cache: &Path,
+    resolver: &Resolver,
+    links: Option<&Arc<LinkResolver>>,
+) -> Result<Arc<Download>> {
+    if let Some(running) = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).get(target) {
         running.add_reader();
         return Ok(running.clone());
     }
     let (plugin, id) = track.source().context("Not a streamed song")?;
-    let link = resolver(plugin, &id)?;
-    if !(link.starts_with("http://") || link.starts_with("https://")) {
-        bail!("The plugin gave no stream link for this song");
+    // Asked with no lock held: a source's answer takes a while, and every other stream that
+    // opens meanwhile (the next song, the other version of a switch) must not wait for it.
+    let (link, again) = link_for(plugin, &id, resolver, links)?;
+    crate::switch::mark("link in hand");
+    crate::plugin_calls::switch_step("a sound link in hand");
+    let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+    // Someone else started it meanwhile: theirs.
+    if let Some(running) = active.get(target) {
+        running.add_reader();
+        return Ok(running.clone());
+    }
+    web_link(&link)?;
+    let format = link
+        .format
+        .clone()
+        .filter(|f| !f.is_empty() && f.chars().all(|c| c.is_ascii_alphanumeric()));
+    if let Some(format) = &format {
+        let mut formats = LINK_FORMATS.lock().unwrap_or_else(|e| e.into_inner());
+        if formats.len() > 10_000 {
+            formats.clear();
+        }
+        formats.insert(track.id.clone(), format.clone());
+    }
+    {
+        let mut bitrates = LINK_BITRATES.lock().unwrap_or_else(|e| e.into_inner());
+        if bitrates.len() > 10_000 {
+            bitrates.clear();
+        }
+        match link.bitrate {
+            Some(kbps) => bitrates.insert(track.id.clone(), kbps),
+            None => bitrates.remove(&track.id),
+        };
     }
     if let Some(folder) = target.parent() {
         std::fs::create_dir_all(folder)?;
@@ -785,9 +1591,12 @@ fn download(
         target: target.to_path_buf(),
         progress: Mutex::new(Progress {
             readers: 1,
+            format,
             ..Default::default()
         }),
         changed: Condvar::new(),
+        source: again.is_some().then(|| plugin.to_string()),
+        started: Instant::now(),
     });
     active.insert(target.to_path_buf(), job.clone());
     drop(active);
@@ -796,17 +1605,39 @@ fn download(
         .name("needle-stream".into())
         .spawn(move || {
             let job = thread_job;
-            let result = fetch(&job, &link);
+            let result = fetch(&job, link, again);
+            if let (Err(error), Some(source)) = (&result, &job.source) {
+                note_rest(source, error);
+            }
             let mut progress = job.lock();
             match result {
                 Ok(()) => progress.done = true,
                 Err(error) => {
+                    progress.own = source_error(&error).cloned();
                     progress.error = Some(format!("{error:#}"));
                     let _ = std::fs::remove_file(&job.part);
                 }
             }
             drop(progress);
             job.changed.notify_all();
+            let stats = job.stats();
+            if job.source.is_some() {
+                crate::logfile::info(format!(
+                    "A source's song came in {} requests ({} refused): {} KB in {:.1} s{}",
+                    stats.requests,
+                    stats.forbidden,
+                    stats.received / 1024,
+                    stats.seconds,
+                    if stats.done { "" } else { ", not whole" }
+                ));
+            }
+            {
+                let mut ended = ENDED.lock().unwrap_or_else(|e| e.into_inner());
+                if ended.len() > 1000 {
+                    ended.clear();
+                }
+                ended.insert(job.target.clone(), stats);
+            }
             ACTIVE
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -835,26 +1666,139 @@ fn may_retry(job: &Download, tries: &mut u32, quiet: Instant) -> bool {
     let pause = Duration::from_secs(1 << (*tries).min(4)).min(Duration::from_secs(15));
     *tries += 1;
     let until = Instant::now() + pause;
+    let seen = crate::network::epoch();
     while Instant::now() < until {
         if job.lock().readers == 0 {
             return false;
         }
-        std::thread::sleep(Duration::from_millis(200));
+        // The network came back or changed: ask again at once (the next wait still grows: a
+        // phone may say so often).
+        if crate::network::epoch() != seen {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
     true
+}
+
+/// Whether a source that could not give a fresh link is waited for: the network is away (its
+/// request could not connect), and the source did not say its own "no" or "rest".
+fn waits_for_network(error: &anyhow::Error) -> bool {
+    crate::network::seems_down() && source_error(error).is_none()
+}
+
+/// The web client of every stream: ONE for the run, so a stream's parts, its fresh links and
+/// the next song reuse its connections (and their TLS). `timeout` bounds each read of an
+/// answer, so a server that goes quiet ends the download (and frees its place for the next
+/// try) instead of hanging it.
+fn stream_client() -> Result<reqwest::blocking::Client> {
+    static CLIENT: LazyLock<Result<reqwest::blocking::Client, String>> = LazyLock::new(|| {
+        reqwest::blocking::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(STALL)
+            .build()
+            .map_err(|e| format!("{e:#}"))
+    });
+    CLIENT.clone().map_err(anyhow::Error::msg)
+}
+
+/// Fresh links for a catalogue source's song (DESIGN part 18): one for each refusal (a changed
+/// network refuses the old link, and that may happen more than once for one song), never two
+/// within [`FRESH_GAP`]; a fresh link refused before any of it came, two times in a row, is the
+/// end.
+struct Fresh {
+    ask: Option<AskAgain>,
+    /// When the last fresh link was asked for.
+    at: Option<Instant>,
+    /// The link in use is fresh, and nothing has come from it yet.
+    unproven: bool,
+    /// Fresh links refused before any of them came, in a row.
+    refused_at_once: u32,
+}
+
+/// Why no fresh link came.
+enum NoFresh {
+    /// The end: say it (two fresh links refused at once, nobody listens).
+    End(anyhow::Error),
+    /// The source could not be asked now (the network may be away, or it rests).
+    NotNow(anyhow::Error),
+}
+
+impl Fresh {
+    /// Ask for a fresh link in place of `link` (`status`: why, when it was refused).
+    fn get(&mut self, job: &Download, status: Option<u16>, link: &mut Link) -> Result<(), NoFresh> {
+        let Some(ask) = &self.ask else {
+            return Err(NoFresh::End(anyhow::anyhow!(
+                "No new link can be asked for"
+            )));
+        };
+        if status.is_some() && self.unproven {
+            self.refused_at_once += 1;
+            if self.refused_at_once >= 2 {
+                return Err(NoFresh::End(anyhow::anyhow!(
+                    "The song's link stopped working, and two new links were refused at once too (the server answered {})",
+                    status.unwrap_or(403)
+                )));
+            }
+        }
+        if let Some(at) = self.at {
+            job.lock().retrying = true;
+            job.changed.notify_all();
+            while at.elapsed() < FRESH_GAP {
+                if job.lock().readers == 0 {
+                    return Err(NoFresh::End(anyhow::anyhow!(
+                        "Nobody is listening any more"
+                    )));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        self.at = Some(Instant::now());
+        let fresh = ask(status).map_err(NoFresh::NotNow)?;
+        web_link(&fresh).map_err(NoFresh::End)?;
+        crate::logfile::info("A stream's link stopped working; the source gave a new one");
+        *link = fresh;
+        self.unproven = true;
+        Ok(())
+    }
+    /// Some of the song came from the link in use.
+    fn came(&mut self) {
+        self.unproven = false;
+        self.refused_at_once = 0;
+    }
 }
 
 /// Download the song into its `.part` file, jumping to where a reader waits when the server
 /// can send part of a file, then filling the gaps. Renames it to the cache file when whole.
 /// A dropped connection is asked again from where the song stopped (see `may_retry`), so a
 /// network that sleeps for a while does not end the song.
-fn fetch(job: &Download, link: &str) -> Result<()> {
-    // `timeout` bounds each read of the answer, so a server that goes quiet ends the
-    // download (and frees its place for the next try) instead of hanging it.
-    let client = reqwest::blocking::Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .timeout(STALL)
-        .build()?;
+///
+/// A catalogue source's link comes in bounded parts of [`CHUNK`] (`Range: bytes=a-b`), at most
+/// [`AHEAD`] past where the song is read (unless someone waits for the whole song), with the
+/// link's headers on every request. A server that answers the first part with the whole file
+/// (200) is read whole, as a music server's song is. A music server's link, or one whose source
+/// asked for `open_ended`, is one open request as before.
+fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> {
+    // A catalogue source's link may stop working (it expires, or answers 403 after the network
+    // changed): the source is asked for a new one (see `Fresh`), and the song goes on from
+    // where it was.
+    let could_ask = again.is_some();
+    let mut chunked = could_ask && !link.open_ended;
+    // This request's part: two parts' worth when it goes to a reader that jumped (a seek, a
+    // switch into the other version, the place looked for by sound: they read on from there, and
+    // one request saves a whole wait for the next answer), else one.
+    let mut part = chunk();
+    let mut fresh = Fresh {
+        ask: again,
+        at: None,
+        unproven: false,
+        refused_at_once: 0,
+    };
+    let expired = |link: &Link| {
+        link.expires_at
+            .is_some_and(|at| chrono::Utc::now().timestamp() >= at)
+    };
+    let client = stream_client()?;
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(true)
@@ -878,13 +1822,57 @@ fn fetch(job: &Download, link: &str) -> Result<()> {
             .unwrap_or(0)
     };
     loop {
-        let mut request = client.get(link);
-        if start > 0 {
-            request = request.header("Range", format!("bytes={start}-"));
+        if expired(&link) {
+            match fresh.get(job, None, &mut link) {
+                Ok(()) => {}
+                Err(NoFresh::End(error)) => return Err(error),
+                // The network is away: wait and try again (it ends after `GIVE_UP`). A
+                // source's own "no" or "rest" stays its own.
+                Err(NoFresh::NotNow(error)) => {
+                    if waits_for_network(&error) && may_retry(job, &mut tries, quiet) {
+                        continue;
+                    }
+                    return Err(error);
+                }
+            }
         }
+        let mut request = client.get(&link.url);
+        for (key, value) in &link.headers {
+            // Needle asks for the parts itself.
+            if !key.eq_ignore_ascii_case("range") && !key.eq_ignore_ascii_case("host") {
+                request = request.header(key.as_str(), value.as_str());
+            }
+        }
+        let range = if chunked {
+            format!("bytes={start}-{}", start + part - 1)
+        } else if start > 0 {
+            format!("bytes={start}-")
+        } else {
+            String::new()
+        };
+        if !range.is_empty() {
+            request = request.header("Range", range.as_str());
+        }
+        // Debug test runs: the hard stop for requests to a real service.
+        let number = crate::request_cap::ask("sound", &link.url).map_err(anyhow::Error::msg)?;
+        let asked_at = Instant::now();
+        {
+            let mut progress = job.lock();
+            progress.requests += 1;
+            progress.asking = true;
+        }
+        #[cfg(test)]
+        crate::switch::mark(format!("ask {} {range}", test_name(&link.url)));
         let mut response = match request.send() {
-            Ok(response) => response,
+            Ok(response) => {
+                crate::network::note_worked();
+                #[cfg(test)]
+                crate::switch::mark(format!("answer {} {range}", test_name(&link.url)));
+                response
+            }
             Err(error) => {
+                crate::request_cap::answered(number, "sound", &link.url, &range, None, 0, asked_at);
+                crate::network::note_failed(&error);
                 if may_retry(job, &mut tries, quiet) {
                     crate::logfile::info(format!(
                         "A stream's connection failed ({}); asking again",
@@ -897,6 +1885,33 @@ fn fetch(job: &Download, link: &str) -> Result<()> {
             }
         };
         let status = response.status();
+        if status == reqwest::StatusCode::FORBIDDEN {
+            job.lock().forbidden += 1;
+        }
+        if status == reqwest::StatusCode::FORBIDDEN && could_ask {
+            crate::request_cap::answered(
+                number,
+                "sound",
+                &link.url,
+                &range,
+                Some(403),
+                0,
+                asked_at,
+            );
+            match fresh.get(job, Some(403), &mut link) {
+                Ok(()) => continue,
+                Err(NoFresh::End(error)) => return Err(error),
+                // The source could not be asked now because the network is away: wait, and
+                // the next refusal asks again (it ends after `GIVE_UP`). A source's own "no"
+                // or "rest" stays its own.
+                Err(NoFresh::NotNow(error)) => {
+                    if waits_for_network(&error) && may_retry(job, &mut tries, quiet) {
+                        continue;
+                    }
+                    return Err(error);
+                }
+            }
+        }
         if !status.is_success() {
             bail!("The server answered {status}");
         }
@@ -928,9 +1943,10 @@ fn fetch(job: &Download, link: &str) -> Result<()> {
                 progress.total = total;
             }
         } else {
-            // The whole file, from the start.
-            if start > 0 {
+            // The whole file, from the start: this server does not send parts.
+            if start > 0 || chunked {
                 ranged = false;
+                chunked = false;
                 start = 0;
             }
             let mut progress = job.lock();
@@ -956,6 +1972,8 @@ fn fetch(job: &Download, link: &str) -> Result<()> {
                 break;
             }
             (quiet, tries) = (Instant::now(), 0);
+            fresh.came();
+            crate::plugin_calls::switch_step("a sound's first bytes");
             file.write_all(&buffer[..n])?;
             file.flush()?;
             let mut progress = job.lock();
@@ -969,17 +1987,13 @@ fn fetch(job: &Download, link: &str) -> Result<()> {
             progress.add(at, at + n as u64);
             progress.received += n as u64;
             progress.retrying = false;
+            progress.bytes_at = Some(Instant::now());
             at += n as u64;
             let stop = progress.readers == 0;
             // A reader waiting well past this download, or this download reaching a part
             // that already arrived: go where the song is still missing.
             if ranged {
-                if let Some(want) = progress.want.take()
-                    && progress.covered_until(want).is_none()
-                    && (want < start || want > at + JUMP_AFTER)
-                {
-                    next = Some(want);
-                }
+                next = progress.jump_for_reader(start, at);
                 if next.is_none() && progress.covered_until(at).is_some_and(|end| end > at) {
                     next = progress.first_gap();
                 }
@@ -993,6 +2007,15 @@ fn fetch(job: &Download, link: &str) -> Result<()> {
                 break;
             }
         }
+        crate::request_cap::answered(
+            number,
+            "sound",
+            &link.url,
+            &range,
+            Some(status.as_u16()),
+            at - start,
+            asked_at,
+        );
         if dropped {
             start = resume(ranged);
             continue;
@@ -1003,20 +2026,74 @@ fn fetch(job: &Download, link: &str) -> Result<()> {
             bail!("The server sent an empty answer for this song");
         }
         let mut progress = job.lock();
-        if progress.total.is_none() && next.is_none() {
-            // No size was given: the end of the answer is the end of the song.
+        // This part's answer is in (the next one, when it follows at once, keeps it loading).
+        progress.asking = false;
+        // No size was given: the end of the answer is the end of the song (a whole part of
+        // a bounded download says nothing yet).
+        if progress.total.is_none() && next.is_none() && !(chunked && at - start >= part) {
             progress.total = Some(at);
         }
-        let gap = next.or_else(|| if ranged { progress.first_gap() } else { None });
+        // A reader waits there: go at once (the lead is counted from what was read, and the
+        // reader has read nothing there yet, so pacing would hold it back for ever).
+        let for_reader = next.is_some();
+        let gap = next.or_else(|| {
+            if !ranged {
+                None
+            } else if chunked
+                && progress.total.is_none_or(|total| at < total)
+                && progress.covered_until(at).is_none()
+            {
+                // The next part, where this one ended.
+                Some(at)
+            } else {
+                progress.first_gap()
+            }
+        });
         drop(progress);
         match gap {
-            Some(gap) => start = gap,
+            Some(gap) => {
+                start = gap;
+                part = if for_reader { 2 * chunk() } else { chunk() };
+                if chunked && !for_reader {
+                    pace(job, &mut start)?;
+                }
+            }
             None => break,
         }
     }
     drop(file);
     std::fs::rename(&job.part, &job.target)?;
     Ok(())
+}
+
+/// Before a catalogue link's next part: wait while the download is [`AHEAD`] past where the
+/// song is read (unless someone waits for the whole song, or it plays now with "Low data mode"
+/// off: see [`set_playing`]). A reader that jumps to a part not here yet is followed at once.
+fn pace(job: &Download, start: &mut u64) -> Result<()> {
+    let mut progress = job.lock();
+    loop {
+        if progress.readers == 0 {
+            bail!("Nobody is listening any more");
+        }
+        if let Some(want) = progress.want
+            && progress.covered_until(want).is_none()
+        {
+            progress.want = None;
+            *start = want;
+            return Ok(());
+        }
+        if progress.want_all
+            || *start <= progress.read_to + ahead()
+            || (!crate::video_quality::low_data() && plays(job))
+        {
+            return Ok(());
+        }
+        progress = job
+            .changed
+            .wait_timeout(progress, Duration::from_millis(200))
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
+    }
 }
 
 /// Keep the cache under `limit` bytes, removing the files used longest ago.
@@ -1060,9 +2137,62 @@ struct Growing {
     job: Arc<Download>,
     file: Option<File>,
     position: u64,
+    /// While the decoder first looks through a fragmented MP4 (see [`Scan`]).
+    scan: Option<Scan>,
+    /// Bytes shown in place of the file's own, by where they start (see [`mp4_layout`]).
+    patches: Vec<(u64, Vec<u8>)>,
+}
+
+/// A fragmented MP4 (ftyp, moov, sidx, then moof + mdat pairs) as the decoder's first look
+/// sees it. That look walks every top-level part of the file, reading the end of each
+/// fragment to skip it, so it would wait for the whole download. From the first fragment on it
+/// sees one part to skip (a `skip` atom over the rest of the file, its bytes not waited for).
+/// The decoder then goes back to the start (a seek to 0) and reads the real fragments one after
+/// the other as they come, as it does anyway.
+struct Scan {
+    first_fragment: u64,
+    total: u64,
+    /// The pretend part was read: the next seek to the start ends the look.
+    shown: bool,
+}
+
+impl Scan {
+    /// The pretend bytes at `at` (at or past the first fragment): the `skip` atom's header,
+    /// then zeros to the end of the file.
+    fn fill(&mut self, at: u64, buffer: &mut [u8]) -> usize {
+        self.shown = true;
+        if at >= self.total {
+            return 0;
+        }
+        let size = self.total - self.first_fragment;
+        let header: Vec<u8> = match u32::try_from(size) {
+            Ok(small) => [small.to_be_bytes().as_slice(), b"skip"].concat(),
+            Err(_) => [
+                1u32.to_be_bytes().as_slice(),
+                b"skip",
+                size.to_be_bytes().as_slice(),
+            ]
+            .concat(),
+        };
+        let offset = (at - self.first_fragment) as usize;
+        let n = buffer.len().min((self.total - at) as usize);
+        for (i, byte) in buffer[..n].iter_mut().enumerate() {
+            *byte = header.get(offset + i).copied().unwrap_or(0);
+        }
+        n
+    }
 }
 
 impl Growing {
+    fn new(job: Arc<Download>) -> Self {
+        Self {
+            job,
+            file: None,
+            position: 0,
+            scan: None,
+            patches: vec![],
+        }
+    }
     fn file(&mut self) -> io::Result<&mut File> {
         if self.file.is_none() {
             // Finished downloads are renamed; an open file keeps working after that.
@@ -1079,6 +2209,18 @@ impl Read for Growing {
             return Ok(0);
         }
         let position = self.position;
+        let mut buffer = buffer;
+        if let Some(scan) = &mut self.scan {
+            if position >= scan.first_fragment {
+                let n = scan.fill(position, buffer);
+                self.position += n as u64;
+                return Ok(n);
+            }
+            // Before the first fragment: never past it while the decoder looks.
+            let room = (scan.first_fragment - position) as usize;
+            let room = room.min(buffer.len());
+            buffer = &mut buffer[..room];
+        }
         let missing = {
             let mut progress = self.job.lock();
             let missing = progress.covered_until(position).is_none() && !progress.done;
@@ -1115,13 +2257,30 @@ impl Read for Growing {
         let file = self.file()?;
         file.seek(SeekFrom::Start(position))?;
         let n = file.read(&mut buffer[..size])?;
+        for (at, bytes) in &self.patches {
+            for (i, byte) in bytes.iter().enumerate() {
+                let spot = at + i as u64;
+                if spot >= position && spot < position + n as u64 {
+                    buffer[(spot - position) as usize] = *byte;
+                }
+            }
+        }
         self.position += n as u64;
+        {
+            let mut progress = self.job.lock();
+            progress.read_to = progress.read_to.max(self.position);
+        }
+        self.job.changed.notify_all();
         Ok(n)
     }
 }
 
 impl Seek for Growing {
     fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        // Back to the start after the pretend part: the decoder's first look is over.
+        if to == SeekFrom::Start(0) && self.scan.as_ref().is_some_and(|s| s.shown) {
+            self.scan = None;
+        }
         self.position = match to {
             SeekFrom::Start(at) => at,
             SeekFrom::Current(by) => self
@@ -1147,6 +2306,177 @@ impl Drop for Growing {
     }
 }
 
+/// What Needle reads of an MP4's top-level layout before the decoder opens it.
+#[derive(Debug, Default, PartialEq)]
+struct Mp4 {
+    /// Where the first fragment (`moof`) starts, for a fragmented file.
+    first_fragment: Option<u64>,
+    /// Bytes the decoder is shown in place of the file's own (see [`mp4_layout`]).
+    patches: Vec<(u64, Vec<u8>)>,
+}
+
+/// Read an MP4's layout as it arrives, one top-level header at a time: where its first
+/// fragment is, and, for a fragmented file whose header says it is 0 seconds long (common: the
+/// length is only known from its fragments), the real length from its segment index (`sidx`),
+/// or else `seconds`, written into each track's `mdhd` as the decoder reads it. Without a
+/// length a seek can only go to the start. `None` for a plain MP4 (its `mdat` first) or one
+/// that cannot be read so.
+fn mp4_layout<R: Read + Seek>(reader: &mut R, total: u64, seconds: f64) -> Option<Mp4> {
+    let mut at = 0u64;
+    let (mut moov, mut sidx) = (None, None);
+    let mut first_fragment = None;
+    for _ in 0..32 {
+        if at + 8 > total {
+            break;
+        }
+        let (size, kind, _) = atom_at(reader, at)?;
+        match &kind {
+            b"moof" => {
+                first_fragment = Some(at);
+                break;
+            }
+            b"mdat" => return None,
+            b"moov" => moov = Some((at, size)),
+            b"sidx" => sidx = Some((at, size)),
+            _ => {}
+        }
+        if size < 8 {
+            return None;
+        }
+        at += size;
+    }
+    let first_fragment = first_fragment?;
+    let mut mp4 = Mp4 {
+        first_fragment: Some(first_fragment),
+        patches: vec![],
+    };
+    let Some((moov_at, moov_size)) = moov.filter(|(_, size)| *size < 4 << 20) else {
+        return Some(mp4);
+    };
+    let moov_bytes = read_range(reader, moov_at, moov_size)?;
+    // The segment index: its timescale and the sum of its parts' lengths.
+    let indexed = sidx
+        .filter(|(_, size)| *size < 1 << 20)
+        .and_then(|(at, size)| read_range(reader, at, size))
+        .and_then(|bytes| sidx_length(&bytes));
+    for (offset, timescale, width) in mdhd_durations(&moov_bytes) {
+        let field = moov_at + offset as u64;
+        let now = &moov_bytes[offset..offset + width];
+        if now.iter().any(|b| *b != 0) || timescale == 0 {
+            continue;
+        }
+        let ticks = match indexed {
+            Some((ticks, scale)) if scale > 0 => {
+                (ticks as u128 * timescale as u128 / scale as u128) as u64
+            }
+            _ if seconds > 0. => (seconds * timescale as f64) as u64,
+            _ => continue,
+        };
+        let bytes = if width == 8 {
+            ticks.to_be_bytes().to_vec()
+        } else {
+            match u32::try_from(ticks) {
+                Ok(t) => t.to_be_bytes().to_vec(),
+                Err(_) => continue,
+            }
+        };
+        mp4.patches.push((field, bytes));
+    }
+    Some(mp4)
+}
+
+/// The size and kind of the atom at `at` (and its header's length).
+fn atom_at<R: Read + Seek>(reader: &mut R, at: u64) -> Option<(u64, [u8; 4], u64)> {
+    reader.seek(SeekFrom::Start(at)).ok()?;
+    let mut header = [0u8; 8];
+    reader.read_exact(&mut header).ok()?;
+    let kind: [u8; 4] = header[4..].try_into().ok()?;
+    let size = u64::from(u32::from_be_bytes(header[..4].try_into().ok()?));
+    if size == 1 {
+        let mut large = [0u8; 8];
+        reader.read_exact(&mut large).ok()?;
+        return Some((u64::from_be_bytes(large), kind, 16));
+    }
+    Some((size, kind, 8))
+}
+
+fn read_range<R: Read + Seek>(reader: &mut R, at: u64, size: u64) -> Option<Vec<u8>> {
+    reader.seek(SeekFrom::Start(at)).ok()?;
+    let mut bytes = vec![0u8; size as usize];
+    reader.read_exact(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+fn be(bytes: &[u8], at: usize, width: usize) -> Option<u64> {
+    let part = bytes.get(at..at + width)?;
+    Some(part.iter().fold(0u64, |n, b| (n << 8) | u64::from(*b)))
+}
+
+/// The children of an atom's payload `bytes[from..to]`: (start, size, kind).
+fn children(bytes: &[u8], from: usize, to: usize) -> Vec<(usize, usize, [u8; 4])> {
+    let mut out = vec![];
+    let mut at = from;
+    while at + 8 <= to {
+        let Some(size) = be(bytes, at, 4) else {
+            break;
+        };
+        let kind: [u8; 4] = bytes[at + 4..at + 8].try_into().unwrap_or_default();
+        let size = size as usize;
+        if size < 8 || at + size > to {
+            break;
+        }
+        out.push((at, size, kind));
+        at += size;
+    }
+    out
+}
+
+/// Each track's `mdhd` duration field in a `moov` atom's bytes: its offset, the track's
+/// timescale, and the field's width (4 or 8 bytes).
+fn mdhd_durations(moov: &[u8]) -> Vec<(usize, u32, usize)> {
+    let mut found = vec![];
+    for (trak, size, kind) in children(moov, 8, moov.len()) {
+        if &kind != b"trak" {
+            continue;
+        }
+        for (mdia, size, kind) in children(moov, trak + 8, trak + size) {
+            if &kind != b"mdia" {
+                continue;
+            }
+            for (mdhd, _, kind) in children(moov, mdia + 8, mdia + size) {
+                if &kind != b"mdhd" {
+                    continue;
+                }
+                let version = moov.get(mdhd + 8).copied().unwrap_or(0);
+                let (scale_at, width) = if version == 1 {
+                    (mdhd + 12 + 16, 8)
+                } else {
+                    (mdhd + 12 + 8, 4)
+                };
+                if let Some(scale) = be(moov, scale_at, 4)
+                    && moov.len() >= scale_at + 4 + width
+                {
+                    found.push((scale_at + 4, scale as u32, width));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// A segment index's whole length: the sum of its parts' durations, in its timescale.
+fn sidx_length(sidx: &[u8]) -> Option<(u64, u32)> {
+    let version = *sidx.get(8)?;
+    let timescale = be(sidx, 16, 4)? as u32;
+    let refs_at = if version == 0 { 20 + 8 } else { 20 + 16 };
+    let count = be(sidx, refs_at + 2, 2)? as usize;
+    let mut ticks = 0u64;
+    for n in 0..count {
+        ticks += be(sidx, refs_at + 4 + n * 12 + 4, 4)?;
+    }
+    Some((ticks, timescale))
+}
+
 /// Formats the stream decoder reads while they arrive; others wait for the whole song.
 fn streams_as_it_comes(format: &str) -> bool {
     matches!(
@@ -1166,9 +2496,25 @@ pub fn open_with(
     cache: &Path,
     resolver: &Resolver,
 ) -> Result<Box<dyn Source + Send>> {
+    open_with_links(track, cache, resolver, link_resolver().as_ref())
+}
+
+/// `open_with`, with the way catalogue sources give their links given too.
+pub fn open_with_links(
+    track: &Track,
+    cache: &Path,
+    resolver: &Resolver,
+    links: Option<&Arc<LinkResolver>>,
+) -> Result<Box<dyn Source + Send>> {
     let kept = kept_path_in(cache, track)?;
     if kept.is_file() {
-        return Ok(Box::new(crate::audio_file::decode(&kept)?));
+        let decoder = crate::audio_file::decode(&kept)?;
+        note_file_facts(
+            track,
+            &kept,
+            decoder.total_duration().map(|d| d.as_secs_f64()),
+        );
+        return Ok(Box::new(decoder));
     }
     let target = cache_path_in(cache, track)?;
     // Opened again: an earlier stream of it that gave up is old news.
@@ -1182,20 +2528,63 @@ pub fn open_with(
             .append(true)
             .open(&target)
             .and_then(|f| f.set_modified(SystemTime::now()));
-        return Ok(Box::new(crate::audio_file::decode(&target)?));
+        // No link is asked: what the player's chip shows comes from the file (see
+        // `file_facts`).
+        // A fragmented MP4 that says it is 0 seconds long gets its length (see `mp4_layout`).
+        if let Some(decoder) = open_fragmented(&target, track.duration) {
+            let seconds = decoder.total_duration().map(|d| d.as_secs_f64());
+            note_file_facts(track, &target, seconds);
+            return Ok(decoder);
+        }
+        match crate::audio_file::decode(&target) {
+            Ok(decoder) => {
+                let seconds = decoder.total_duration().map(|d| d.as_secs_f64());
+                note_file_facts(track, &target, seconds);
+                return Ok(Box::new(decoder));
+            }
+            // A kept stream that cannot be read would fail every time, after a restart too:
+            // it goes, and the song is fetched again.
+            Err(error) => {
+                crate::logfile::warn(format!(
+                    "A kept stream of {} could not be read ({error:#}); it is fetched again",
+                    track.title
+                ));
+                let _ = std::fs::remove_file(&target);
+            }
+        }
     }
-    let job = download(track, &target, cache, resolver)?;
-    let format = track.format.to_lowercase();
+    let job = download_with(track, &target, cache, resolver, links)?;
+    let format = job
+        .lock()
+        .format
+        .clone()
+        .unwrap_or_else(|| track.format.to_lowercase());
     if streams_as_it_comes(&format) {
-        job.wait(|p| p.total.is_some() || !p.ranges.is_empty(), STALL)
-            .map_err(|e| anyhow::anyhow!("{} could not be streamed: {e}", track.title))?;
+        job.wait(
+            |p| p.total.is_some() || !p.ranges.is_empty(),
+            GIVE_UP + STALL,
+        )
+        .map_err(|e| stream_error(&job, track, e))?;
         let total = job.lock().total;
-        job.add_reader();
-        let reader = Growing {
-            job: job.clone(),
-            file: None,
-            position: 0,
+        // A fragmented MP4 starts with its first fragments, not after the whole file, and
+        // knows its length, so a seek goes where it should.
+        let mp4 = match (format.as_str(), total) {
+            ("m4a" | "mp4" | "m4b", Some(total)) => {
+                job.add_reader();
+                mp4_layout(&mut Growing::new(job.clone()), total, track.duration)
+            }
+            _ => None,
         };
+        job.add_reader();
+        let mut reader = Growing::new(job.clone());
+        if let (Some(mp4), Some(total)) = (mp4, total) {
+            reader.scan = mp4.first_fragment.map(|first_fragment| Scan {
+                first_fragment,
+                total,
+                shown: false,
+            });
+            reader.patches = mp4.patches;
+        }
         let mut builder = rodio::Decoder::builder()
             .with_data(reader)
             .with_seekable(true)
@@ -1218,8 +2607,86 @@ pub fn open_with(
     // The whole song first (formats read from the end, and Dolby through FFmpeg).
     let waited = job.finish(Duration::from_secs(600));
     job.release();
-    waited.map_err(|e| anyhow::anyhow!("{} could not be streamed: {e}", track.title))?;
+    waited.map_err(|e| stream_error(&job, track, e))?;
     Ok(Box::new(crate::audio_file::decode(&target)?))
+}
+
+/// A cached fragmented MP4 whose header needs its length, with that length shown to the
+/// decoder; `None` for any other file (it opens as files do).
+fn open_fragmented(path: &Path, seconds: f64) -> Option<Box<dyn Source + Send>> {
+    let mut file = File::open(path).ok()?;
+    let total = file.metadata().ok()?.len();
+    let mut head = [0u8; 8];
+    file.read_exact(&mut head).ok()?;
+    if &head[4..] != b"ftyp" {
+        return None;
+    }
+    let mp4 = mp4_layout(&mut file, total, seconds)?;
+    if mp4.patches.is_empty() {
+        return None;
+    }
+    file.seek(SeekFrom::Start(0)).ok()?;
+    let reader = Patched {
+        file,
+        position: 0,
+        patches: mp4.patches,
+    };
+    let decoder = rodio::Decoder::builder()
+        .with_data(reader)
+        .with_byte_len(total)
+        .with_seekable(true)
+        .with_gapless(true)
+        .with_hint("m4a")
+        .build()
+        .ok()?;
+    Some(Box::new(decoder))
+}
+
+/// A file read with some bytes shown in place of its own.
+struct Patched {
+    file: File,
+    position: u64,
+    patches: Vec<(u64, Vec<u8>)>,
+}
+
+impl Read for Patched {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let n = self.file.read(buffer)?;
+        let start = self.position;
+        for (at, bytes) in &self.patches {
+            for (i, byte) in bytes.iter().enumerate() {
+                let spot = at + i as u64;
+                if spot >= start && spot < start + n as u64 {
+                    buffer[(spot - start) as usize] = *byte;
+                }
+            }
+        }
+        self.position += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for Patched {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.position = self.file.seek(to)?;
+        Ok(self.position)
+    }
+}
+
+/// Why a song's stream failed. (the apps show
+/// it as it is); a music server's says which song.
+///
+/// A catalogue source's: its own sentence when it said one (asked again for a link), else the
+/// technical detail, which the player puts in the log and replaces with a plain line naming the
+/// source (see `audio_links`).
+fn stream_error(job: &Download, track: &Track, error: io::Error) -> anyhow::Error {
+    if job.source.is_some() {
+        if let Some(own) = job.lock().own.clone() {
+            return own.into();
+        }
+        return anyhow::anyhow!("{error}");
+    }
+    anyhow::anyhow!("{} could not be streamed: {error}", track.title)
 }
 
 /// Make sure a source song is whole in the cache (downloading it if needed), and return
@@ -1231,7 +2698,7 @@ fn ensure_local(track: &Track, cache: &Path, resolver: &Resolver) -> Result<Path
     }
     let target = cache_path_in(cache, track)?;
     if !target.is_file() {
-        let job = download(track, &target, cache, resolver)?;
+        let job = download_with(track, &target, cache, resolver, link_resolver().as_ref())?;
         let waited = job.finish(Duration::from_secs(1800));
         job.release();
         waited?;
@@ -1263,7 +2730,15 @@ fn prefetch_with(track: &Track, cache: &Path, resolver: Arc<Resolver>) {
     }
     let (track, cache) = (track.clone(), cache.to_path_buf());
     std::thread::spawn(move || {
-        if let Ok(job) = download(&track, &target, &cache, &*resolver) {
+        // Ahead of its turn: after what the listener asks for.
+        crate::plugin_calls::set_why(crate::plugin_calls::Why::Ahead);
+        if let Ok(job) = download_with(
+            &track,
+            &target,
+            &cache,
+            &*resolver,
+            link_resolver().as_ref(),
+        ) {
             let _ = job.finish(Duration::from_secs(1800));
             job.release();
         }
@@ -1273,6 +2748,7 @@ fn prefetch_with(track: &Track, cache: &Path, resolver: Arc<Resolver>) {
 /// Keep a source song on this computer: download it if needed, and move it where the cache
 /// never clears it.
 pub fn keep(track: &Track) -> Result<()> {
+    refuse_stream_only(track, "kept on this device")?;
     keep_with(track, &cache_dir()?, &*resolver()?)
 }
 
@@ -1311,6 +2787,7 @@ pub fn unkeep(track: &Track) -> Result<()> {
 /// Download a source song completely and copy it into `folder` as
 /// `Artist/Album/NN Title.ext`. Returns the new file.
 pub fn save_to(track: &Track, folder: &Path) -> Result<PathBuf> {
+    refuse_stream_only(track, "saved as a file")?;
     let local = ensure_local(track, &cache_dir()?, &*resolver()?)?;
     let clean = |s: &str, fallback: &str| {
         let s: String = s
@@ -1373,6 +2850,10 @@ pub fn save_to(track: &Track, folder: &Path) -> Result<PathBuf> {
     }
     Ok(destination)
 }
+
+#[cfg(test)]
+#[path = "sources_link_tests.rs"]
+pub(crate) mod link_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1692,11 +3173,7 @@ mod tests {
 
     fn read_at(job: &Arc<Download>, at: u64, length: usize) -> Vec<u8> {
         job.add_reader();
-        let mut reader = Growing {
-            job: job.clone(),
-            file: None,
-            position: 0,
-        };
+        let mut reader = Growing::new(job.clone());
         reader.seek(SeekFrom::Start(at)).unwrap();
         let mut out = vec![0u8; length];
         reader.read_exact(&mut out).unwrap();
@@ -1753,6 +3230,8 @@ mod tests {
                 ..Default::default()
             }),
             changed: Condvar::new(),
+            source: None,
+            started: Instant::now(),
         });
         ACTIVE.lock().unwrap().insert(target.clone(), job.clone());
         assert!(!waiting_in(dir.path(), &track));
@@ -1796,14 +3275,13 @@ mod tests {
                 ..Default::default()
             }),
             changed: Condvar::new(),
+            source: None,
+            started: Instant::now(),
         });
         assert!(!cut_short_in(dir.path(), &track));
         job.add_reader();
-        let mut reader = Growing {
-            job: job.clone(),
-            file: None,
-            position: 500,
-        };
+        let mut reader = Growing::new(job.clone());
+        reader.position = 500;
         assert!(reader.read(&mut [0u8; 10]).is_err());
         assert!(cut_short_in(dir.path(), &track));
         assert!(!cut_short_in(dir.path(), &track), "reported once");
@@ -1907,6 +3385,34 @@ mod tests {
         assert!(
             dir.path().join("d.flac.part").exists(),
             "downloads under way stay"
+        );
+    }
+
+    /// A stream on this device names its own type by its first bytes (a cached replay asks for
+    /// no link, so the chip's type comes from there).
+    #[test]
+    fn a_streams_type_is_read_from_its_first_bytes() {
+        let cases: [(&[u8], Option<&str>); 9] = [
+            (b"\0\0\0\x18ftypdash", Some("m4a")),
+            (&[0x1A, 0x45, 0xDF, 0xA3, 0x9F], Some("webm")),
+            (b"OggS\0\x02", Some("ogg")),
+            (b"fLaC\0\0", Some("flac")),
+            (b"RIFF$\0\0\0WAVEfmt ", Some("wav")),
+            (b"ID3\x04\0", Some("mp3")),
+            (&[0xFF, 0xFB, 0x90, 0x64], Some("mp3")),
+            (&[0xFF, 0xF1, 0x50, 0x80], Some("aac")),
+            (b"<html>", None),
+        ];
+        for (head, format) in cases {
+            assert_eq!(sniffed_format(head), format, "{head:?}");
+        }
+        assert_eq!(
+            chip_format(sniffed_format(b"\0\0\0\x18ftypM4A ").unwrap()),
+            "AAC"
+        );
+        assert_eq!(
+            chip_format(sniffed_format(&[0x1A, 0x45, 0xDF, 0xA3]).unwrap()),
+            "OPUS"
         );
     }
 }

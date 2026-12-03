@@ -11,6 +11,8 @@ fn shape(name: &str) -> Option<String> {
     let heart = "M12 20s-7.2-4.4-9.1-9.1C1.5 7.4 3.9 4 7.4 4c2 0 3.5 1.1 4.6 2.7C13.1 5.1 14.6 4 16.6 4c3.5 0 5.9 3.4 4.5 6.9C19.2 15.6 12 20 12 20z";
     let star = "M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z";
     Some(match name {
+        // The list pages' Columns button: three sliders.
+        "columns" => "<path d='M4 6h16M4 12h16M4 18h16'/><circle cx='8' cy='6' r='2.2' fill='currentColor'/><circle cx='16' cy='12' r='2.2' fill='currentColor'/><circle cx='10' cy='18' r='2.2' fill='currentColor'/>".into(),
         "play" => format!("<path d='M7.5 4.8v14.4a.8.8 0 0 0 1.2.7l11.6-7.2a.8.8 0 0 0 0-1.4L8.7 4.1a.8.8 0 0 0-1.2.7z' {FILLED}/>"),
         "pause" => format!("<rect x='6' y='4.5' width='4.2' height='15' rx='1.2' {FILLED}/><rect x='13.8' y='4.5' width='4.2' height='15' rx='1.2' {FILLED}/>"),
         "next" => format!("<path d='M5.5 5.9v12.2a1 1 0 0 0 1.55.83l9.2-6.1a1 1 0 0 0 0-1.66l-9.2-6.1A1 1 0 0 0 5.5 5.9z' {FILLED}/><path d='M17.8 5.2v13.6' stroke-width='2.4'/>"),
@@ -24,6 +26,7 @@ fn shape(name: &str) -> Option<String> {
         "queue" => "<path d='M3 6h14M3 12h10M3 18h7'/><path d='M16 14.5v6.5l5-3.2z' fill='currentColor'/>".into(),
         "songs" => "<path d='M9 18V5l11-2v13'/><circle cx='6' cy='18' r='3'/><circle cx='17' cy='16' r='3'/>".into(),
         "albums" => "<circle cx='12' cy='12' r='9'/><circle cx='12' cy='12' r='2.5'/>".into(),
+        "video" => "<rect x='2.5' y='5' width='19' height='14' rx='3'/><path d='M10 9.2v5.6l4.8-2.8z' fill='currentColor'/>".into(),
         "artists" => "<rect x='9' y='2.5' width='6' height='11.5' rx='3'/><path d='M5 11a7 7 0 0 0 14 0M12 18v3.5M8.5 21.5h7'/>".into(),
         "genres" => "<path d='M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4z'/><circle cx='16.5' cy='16.5' r='3.5'/>".into(),
         "heart" => format!("<path d='{heart}'/>"),
@@ -71,10 +74,16 @@ fn shape(name: &str) -> Option<String> {
         "globe" => "<circle cx='12' cy='12' r='9'/><path d='M3 12h18M12 3c2.5 2.6 3.7 5.6 3.7 9s-1.2 6.4-3.7 9c-2.5-2.6-3.7-5.6-3.7-9S9.5 5.6 12 3z'/>".into(),
         // A server rack, for songs from a music server.
         "server" => "<rect x='3.5' y='4' width='17' height='7' rx='2'/><rect x='3.5' y='13' width='17' height='7' rx='2'/><path d='M7.5 7.4v.2M7.5 16.4v.2'/>".into(),
+        // One note: the placeholder mark for Apple Music songs (named in `marks::APPLE_MUSIC_MARK`).
+        "music-note" => "<path d='M13.4 16.6V4.4l5.6 1.8'/><circle cx='10.1' cy='16.6' r='3.3' fill='currentColor' stroke='none'/>".into(),
         "undo" => "<path d='M9 14 4 9l5-5'/><path d='M4 9h10.5a5.5 5.5 0 0 1 0 11H11'/>".into(),
-        // A speech bubble with a note in it: words to sing, readable when small.
-        "lyrics" => "<path d='M4 6a2.5 2.5 0 0 1 2.5-2.5h11A2.5 2.5 0 0 1 20 6v7.5a2.5 2.5 0 0 1-2.5 2.5H10l-4.5 4v-4A1.5 1.5 0 0 1 4 14.5z'/><path d='M11 12.2V6.8l4.5-1v5.4'/><circle cx='9.6' cy='12.2' r='1.5' fill='currentColor'/><circle cx='14.1' cy='11.2' r='1.5' fill='currentColor'/>".into(),
-        "mini" => "<rect x='3' y='5' width='18' height='14' rx='2.5'/><rect x='11.5' y='11.5' width='7' height='5' rx='1' fill='currentColor' stroke='none'/>".into(),
+        // A speech bubble with quotation marks in it: words, in the strokes of the other icons
+        // (two filled drops, each with its tail, read clearly at 14 px).
+        "lyrics" => format!("<path d='M6.5 3.8h11a3 3 0 0 1 3 3v6.7a3 3 0 0 1-3 3h-5.8l-4.3 3.6a.5.5 0 0 1-.8-.4v-3.2h-.1a3 3 0 0 1-3-3V6.8a3 3 0 0 1 3-3z'/><circle cx='9.4' cy='11.4' r='1.65' {FILLED}/><path d='M7.85 11.2c0-1.9.8-3.1 2.3-3.7' stroke-width='1.5'/><circle cx='14.6' cy='11.4' r='1.65' {FILLED}/><path d='M13.05 11.2c0-1.9.8-3.1 2.3-3.7' stroke-width='1.5'/>"),
+        // The quality badge's mark (Lossless, Hi-Res Lossless): a small record, Needle's own,
+        // drawn heavier so it holds at 11 px.
+        "badge-lossless" => format!("<circle cx='12' cy='12' r='8.4' stroke-width='2.6'/><circle cx='12' cy='12' r='3.1' {FILLED}/>"),
+        "mini" =>"<rect x='3' y='5' width='18' height='14' rx='2.5'/><rect x='11.5' y='11.5' width='7' height='5' rx='1' fill='currentColor' stroke='none'/>".into(),
         "expand" => "<path d='M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7'/>".into(),
         "fullscreen" => "<path d='M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5'/>".into(),
         "fullscreen-exit" => "<path d='M9 4v5H4M15 4v5h5M20 15h-5v5M4 15h5v5'/>".into(),
@@ -105,6 +114,14 @@ impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         if path == "needle/settings.svg" {
             return gpui_component_assets::Assets.load("icons/settings.svg");
+        }
+        // A plugin's own mark: its path data, filled in the ink it is drawn in.
+        if let Some(key) = path
+            .strip_prefix("needle/mark/")
+            .and_then(|p| p.strip_suffix(".svg"))
+            && let Some(mark) = super::marks::plugin_mark(key)
+        {
+            return Ok(Some(Cow::Owned(format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='{mark}' fill='currentColor'/></svg>").into_bytes())));
         }
         if let Some(name) = path
             .strip_prefix("needle/")

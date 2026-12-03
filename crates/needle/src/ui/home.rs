@@ -13,10 +13,52 @@ use needle_core::model::Playlist;
 
 /// Covers per shelf.
 const SHELF: usize = 14;
-const TILE: f32 = 164.;
+pub(super) const TILE: f32 = 164.;
+
+/// The room a shelf keeps above and below its tiles, inside the part that scrolls.
+const SHELF_ROOM: f32 = 16.;
+
+/// Home's greeting for an hour of the day (0-23): morning 5-11, afternoon 12-17, evening
+/// 18-21, night 22-4 (a listener at one in the morning is not greeted with "Good evening").
+pub fn greeting(hour: u32) -> &'static str {
+    match hour {
+        5..=11 => "Good morning",
+        12..=17 => "Good afternoon",
+        18..=21 => "Good evening",
+        _ => "Good night",
+    }
+}
+
+/// The greeting for the hour it is now.
+pub fn greeting_now() -> &'static str {
+    greeting(chrono::Local::now().hour())
+}
+
+/// Home is drawn: draw it again at the next full hour, so a Home left open with nothing
+/// changing still turns to the right greeting. One wait at a time.
+fn wake_at_the_hour(cx: &mut Context<AppView>) {
+    thread_local! {
+        static WAITING_FOR: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+    }
+    let now = chrono::Local::now();
+    let wait = 3600 - i64::from(now.minute() * 60 + now.second());
+    let at = now.timestamp() + wait;
+    if WAITING_FOR.with(|w| w.replace(at)) == at {
+        return;
+    }
+    cx.spawn(async move |this, cx| {
+        cx.background_executor()
+            .timer(std::time::Duration::from_secs(wait as u64 + 1))
+            .await;
+        let _ = this.update(cx, |_, cx| cx.notify());
+    })
+    .detach();
+}
 
 impl AppView {
     pub(super) fn load_home(&mut self) {
+        self.load_catalogue_home();
+        self.refresh_source_index();
         let library = self.library.clone();
         let sender = self.sender.clone();
         std::thread::spawn(move || {
@@ -43,12 +85,10 @@ impl AppView {
 
     pub(super) fn home_view(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
-        let hour = chrono::Local::now().hour();
-        let greeting = match hour {
-            5..=11 => "Good morning",
-            12..=17 => "Good afternoon",
-            _ => "Good evening",
-        };
+        // Read on every draw of Home, so a page left open past noon (or past ten at night)
+        // greets for the hour it is now (2.1.0 item 14).
+        let greeting = greeting_now();
+        wake_at_the_hour(cx);
         let empty = Home::default();
         let home = self.home.as_deref().unwrap_or(&empty);
         let days: Vec<(String, String, Vec<Group>, bool, Page)> = self
@@ -159,11 +199,17 @@ impl AppView {
                         .text_size(px(13.)),
                     ),
             )
-            .child(self.start_fast(width, cx))
+            .child({
+                #[cfg(debug_assertions)]
+                let _part = super::e2e::Part::new("home: start fast");
+                self.start_fast(width, cx)
+            })
             .children(self.home_year_card(cx))
             .when(self.home.is_none(), |el| el.child(Self::shelf_skeleton(cx)))
             .children(shelves.into_iter().enumerate().map(
                 |(i, (title, note, groups, round, all))| {
+                    #[cfg(debug_assertions)]
+                    let _part = super::e2e::Part::new("home: a shelf");
                     let tiles: Vec<AnyElement> = groups
                         .iter()
                         .enumerate()
@@ -200,6 +246,12 @@ impl AppView {
                         .child(self.shelf_row(i, tiles, cx))
                 },
             ))
+            // Each catalogue source's own shelves (Recently played, its picks), with its mark.
+            .children({
+                #[cfg(debug_assertions)]
+                let _part = super::e2e::Part::new("home: source shelves");
+                self.catalogue_home_shelves(cx)
+            })
     }
 
     /// December's card: the year in music is ready.
@@ -256,24 +308,48 @@ impl AppView {
         tiles: Vec<AnyElement>,
         cx: &mut Context<Self>,
     ) -> Div {
+        self.shelf(&format!("home-{i}"), TILE, tiles, cx)
+    }
+
+    /// Needle's shelf, the one every row of tiles uses (Home's, Search's, a source's): it
+    /// scrolls sideways only (the wheel goes on to the page; Shift and the wheel, or a sideways
+    /// swipe, move it), with an arrow at each end while the pointer is over it, only toward
+    /// more, that moves it a page of tiles. `name` keeps its place; `tile` is its tiles' width.
+    pub(super) fn shelf(
+        &self,
+        name: &str,
+        tile: f32,
+        tiles: Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        self.shelf_sized(name, tile, tile, tiles, cx)
+    }
+
+    /// The same shelf for tiles whose picture is `high` tall (a video's wide tile): its arrows
+    /// stand at the picture's middle.
+    pub(super) fn shelf_sized(
+        &self,
+        name: &str,
+        tile: f32,
+        high: f32,
+        tiles: Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let p = pal(cx);
-        let Some(scroll) = self.shelf_scrolls.get(i).cloned() else {
-            return div().child(
-                div()
-                    .id(("shelf", i))
-                    .overflow_x_scroll()
-                    .sideways_only()
-                    .child(div().px_8().flex().gap(px(20.)).children(tiles)),
-            );
-        };
-        let group = SharedString::from(format!("shelf-{i}"));
+        let scroll = self
+            .shelf_handles
+            .borrow_mut()
+            .entry(name.to_string())
+            .or_default()
+            .clone();
+        let group = SharedString::from(format!("shelf-{name}"));
         let (offset, most) = (scroll.offset().x, -scroll.max_offset().width);
         let arrow = |back: bool| {
             let scroll = scroll.clone();
             div()
-                .id(("shelf-arrow", i * 2 + back as usize))
+                .id(SharedString::from(format!("shelf-arrow-{name}-{back}")))
                 .absolute()
-                .top(px((TILE - 56.) / 2.))
+                .top(px((high - 56.) / 2.))
                 .when(back, |el| el.left(px(6.)))
                 .when(!back, |el| el.right(px(6.)))
                 .w(px(30.))
@@ -302,7 +378,7 @@ impl AppView {
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.stop_propagation();
                     // A page: the tiles that fit in the row's width, at least one.
-                    let step = TILE + 20.;
+                    let step = tile + 20.;
                     let shown = f32::from(scroll.bounds().size.width) - 64.;
                     let page = ((shown / step).floor().max(1.)) * step;
                     let now = scroll.offset();
@@ -318,12 +394,23 @@ impl AppView {
             .child(
                 // A row of its own width (wider than the window), so it can scroll.
                 div()
-                    .id(("shelf", i))
+                    .id(SharedString::from(format!("shelf-{name}")))
                     .flex()
                     .overflow_x_scroll()
                     .sideways_only()
                     .track_scroll(&scroll)
-                    .child(div().flex_none().px_8().flex().gap(px(20.)).children(tiles)),
+                    // Room above and below inside the scrolled row (it cuts what is outside
+                    // it), so a lifted tile's shadow is never cut (point 12).
+                    .my(px(-SHELF_ROOM))
+                    .child(
+                        div()
+                            .flex_none()
+                            .px_8()
+                            .py(px(SHELF_ROOM))
+                            .flex()
+                            .gap(px(20.))
+                            .children(tiles),
+                    ),
             )
             .when(offset < px(-1.), |el| el.child(arrow(true)))
             .when(offset > most + px(1.), |el| el.child(arrow(false)))
@@ -529,14 +616,20 @@ impl AppView {
                     .shadow_md()
                     .when(super::motion::enabled(cx), |el| {
                         let glow = self.cover_glow(group.artwork.as_deref(), cx);
-                        el.group_hover("tile", move |s| s.top(px(-2.)).shadow(glow.clone()))
+                        el.group_hover("tile", move |s| s.top(px(-3.)).shadow(glow.clone()))
                     })
                     .child(if round {
-                        self.artist_photo(&group.title, TILE, cx)
+                        self.artist_photo_or(&group.title, group.artwork.as_deref(), TILE, cx)
                     } else {
                         cover(group.artwork.as_deref(), &group.seed, TILE, cx)
                     })
-                    .child(self.cover_play(index, page, TILE, cx)),
+                    .child(self.cover_play_at(
+                        index,
+                        page,
+                        TILE,
+                        if round { TILE * 0.1 } else { 10. },
+                        cx,
+                    )),
             )
             .child(
                 div()
@@ -546,11 +639,7 @@ impl AppView {
                     .when(round, |el| el.text_center())
                     .child(group.title.clone()),
             )
-            .child(
-                meta(group.subtitle.clone(), cx)
-                    .truncate()
-                    .when(round, |el| el.text_center()),
-            )
+            .child(self.group_line(group, round, cx))
             .on_mouse_down(MouseButton::Right, {
                 let page = open.clone();
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -740,7 +829,7 @@ fn quick_image(path: &str, size: f32, (top, bottom): (bool, bool), cx: &App) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{Quick, quick_starts};
+    use super::{Quick, greeting, quick_starts};
     use needle_core::browse::{AlbumSummary, Home};
     use needle_core::model::Playlist;
 
@@ -811,5 +900,25 @@ mod tests {
         assert!(Quick::Playlist(Box::new(playlist("p"))).plays("From the playlist p", "x"));
         assert!(Quick::Station.plays("Radio: like “x”", "x"));
         assert!(!Quick::Station.plays("Radio: Someone", "x"));
+    }
+
+    #[test]
+    fn the_greeting_follows_the_hour_and_says_good_night_after_ten() {
+        let at = |hours: std::ops::RangeInclusive<u32>| {
+            hours
+                .map(greeting)
+                .collect::<std::collections::HashSet<_>>()
+        };
+        assert_eq!(at(5..=11).into_iter().collect::<Vec<_>>(), ["Good morning"]);
+        assert_eq!(
+            at(12..=17).into_iter().collect::<Vec<_>>(),
+            ["Good afternoon"]
+        );
+        assert_eq!(
+            at(18..=21).into_iter().collect::<Vec<_>>(),
+            ["Good evening"]
+        );
+        assert_eq!(at(22..=23).into_iter().collect::<Vec<_>>(), ["Good night"]);
+        assert_eq!(at(0..=4).into_iter().collect::<Vec<_>>(), ["Good night"]);
     }
 }

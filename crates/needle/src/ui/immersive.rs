@@ -1,18 +1,7 @@
-//! Immersive mode: the playing song across the whole screen, like Apple Music's full screen
-//! player. The blurred cover drifts behind a large cover and, when the song has them, large
-//! synced lyrics; the controls fade away while the pointer rests and the music plays.
-use super::{
-    AppView,
-    lyrics::LyricsKind,
-    motion, pal,
-    widgets::{artwork, display, faint, glyph, icon_button, quality},
-};
+//! Full screen: the big player (made like the phone's) across the whole screen; its top strip
+//! and its tools fade away while the pointer rests and the music plays.
+use super::{AppView, motion, pal};
 use gpui::{prelude::*, *};
-use gpui_component::slider::Slider;
-use needle_core::{
-    audio::{Command, Repeat},
-    model::format_duration,
-};
 use std::time::{Duration, Instant};
 
 /// How long the pointer rests before the controls fade.
@@ -34,7 +23,14 @@ impl AppView {
         }
         // Leaving undoes what entering did, even when the system has not reported full screen
         // yet (entering and leaving quickly): asking the window would say it is not.
-        if on {
+        // A quiet test copy (debug builds, NEEDLE_TEST_QUIET) draws full screen's layout in its
+        // window off the screens: the system's full screen would put it on a display.
+        #[cfg(debug_assertions)]
+        let quiet = std::env::var_os("NEEDLE_TEST_QUIET").is_some();
+        #[cfg(not(debug_assertions))]
+        let quiet = false;
+        if quiet {
+        } else if on {
             self.immersive_toggled = !window.is_fullscreen();
             if self.immersive_toggled {
                 window.toggle_fullscreen();
@@ -42,7 +38,10 @@ impl AppView {
         } else if std::mem::take(&mut self.immersive_toggled) {
             window.toggle_fullscreen();
         }
-        if !on && let Some(size) = self.immersive_restore.take() {
+        if !on
+            && !quiet
+            && let Some(size) = self.immersive_restore.take()
+        {
             // After the system has taken the window out of full screen.
             cx.spawn_in(window, async move |_, cx| {
                 cx.background_executor()
@@ -134,56 +133,21 @@ impl AppView {
         kept.as_ref().and_then(|(_, path)| path.clone())
     }
 
+    /// Full screen: the big player across the whole screen (the window's own buttons are the
+    /// system's to hide), with its round buttons at the top. The top strip and the tools rest
+    /// out of sight while the music plays and the pointer is still, as before; over a video the
+    /// pointer rests too.
     pub(super) fn immersive_view(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let p = pal(cx);
-        let size = window.viewport_size();
-        let (w, h) = (f32::from(size.width), f32::from(size.height));
-        let current = self.shown_item();
         let playing = self.playback.playing;
-        let repeat = self.playback.repeat;
-        let look = self.now_look();
-        // Beside the cover: what plays next, or the lyrics.
-        let queue_side = self.immersive_queue && w >= 900.;
-        let lyrics = queue_side || self.immersive_lyrics && self.has_lyrics() && w >= 900.;
-        // The visualizer (its button, or the Visualizer look) fills the cover's place, as on
-        // the Mac and the phones, over the immersive cover too.
-        let light = (self.visualizer || self.big_look() == "visualizer")
-            && self.motion_allowed()
-            && current.is_some();
-        // Settings > Appearance > Immersive cover, for a song with a cover of its own.
-        let moving = current.as_ref().and_then(|c| self.moving_cover(&c.track));
-        let (cover_layer, cover_side, tone) = match (self.settings.immersive_cover && !light)
-            .then(|| {
-                moving
-                    .clone()
-                    .or_else(|| current.as_ref().and_then(|c| c.track.artwork.clone()))
-            })
-            .flatten()
-        {
-            Some(path) => {
-                let widest = if lyrics { w * 0.5 } else { w };
-                let (layer, side, tone) = super::now_playing::immersive_cover(
-                    &path,
-                    moving.is_some(),
-                    look.as_ref(),
-                    w,
-                    h,
-                    widest,
-                    380.,
-                    p.dark,
-                    !lyrics,
-                );
-                (Some(layer), Some(side), Some(tone))
-            }
-            None => (None, None, None),
-        };
-
-        // The controls rest out of sight while the music plays and the pointer is still.
-        let shown = !playing || self.immersive_moved.elapsed() < IDLE;
+        let video = self.big_look() == "video";
+        // The controls rest out of sight while the music plays and the pointer is still (not
+        // while More is open).
+        let shown =
+            !playing || self.big_opts.more.is_some() || self.immersive_moved.elapsed() < IDLE;
         if shown != self.immersive_shown {
             // From the strength they have now: quick to show (the pointer moved), slow to rest.
             let from = self.immersive_strength(self.immersive_shown);
@@ -216,362 +180,33 @@ impl AppView {
             })
             .detach();
         }
-        let fade = move |el: Div, _: &'static str, _: &App| el.opacity(strength);
-
-        let left_w = if lyrics { w * 0.44 } else { w };
-        let art = if lyrics {
-            (h * 0.46).min(left_w * 0.62)
-        } else {
-            (h * 0.5).min(w * 0.4)
-        }
-        .clamp(180., 620.);
-        let column_w = cover_side.map_or(art.max(360.), |side| (side - 96.).clamp(300., 480.));
-
-        // The blurred cover, larger than the screen, drifting slowly.
-        let backdrop = look
-            .as_ref()
-            .and_then(|l| l.blur.clone())
-            .filter(|_| cover_side.is_none())
-            .map(|blur| {
-                motion::slow_repeat(
-                    img(blur)
-                        .absolute()
-                        .w(px(w * 1.5))
-                        .h(px(h * 1.5))
-                        .object_fit(ObjectFit::Cover),
-                    40_000,
-                    0.5,
-                    cx,
-                    move |el, t| {
-                        el.left(px(-w * (0.1 + 0.15 * t)))
-                            .top(px(-h * (0.2 - 0.12 * t)))
-                    },
-                )
-            });
-        let tint = tone.unwrap_or_else(|| {
-            look.as_ref()
-                .map(|l| hsla(l.vivid.h, (l.vivid.s * 0.8).min(0.5), 0.18, 1.))
-                .unwrap_or(p.canvas)
-        });
-
-        let now = match &current {
-            None => div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .child(display("Nothing playing", 34.)),
-            Some(item) => {
-                let track = &item.track;
-                div()
-                    .w(px(column_w))
-                    .flex()
-                    .flex_col()
-                    .when(!lyrics, |el| el.items_center())
-                    .gap_1()
-                    .child(
-                        display(track.title.clone(), if lyrics { 30. } else { 38. })
-                            .max_w_full()
-                            .truncate(),
-                    )
-                    .child(
-                        div()
-                            .max_w_full()
-                            .truncate()
-                            .text_size(px(if lyrics { 16. } else { 19. }))
-                            .text_color(p.ink_2)
-                            .child(format!(
-                                "{} · {}",
-                                track.display_artist(),
-                                track.display_album()
-                            )),
-                    )
-                    .child(faint(quality(track), cx).mt_1())
-            }
-        };
-
-        let seek = div()
-            .w(px(column_w))
-            .flex()
-            .items_center()
-            .gap_3()
-            .child(
-                faint(
-                    format_duration(if current.is_some() {
-                        self.playback.position
-                    } else {
-                        0.
-                    }),
-                    cx,
-                )
-                .w(px(40.))
-                .text_right(),
-            )
-            .child(self.wave_seek_bar("imm-seek", current.is_none(), 30., cx))
-            .child(
-                faint(
-                    current
-                        .as_ref()
-                        .map(|i| format_duration(i.track.duration))
-                        .unwrap_or_else(|| "0:00".into()),
-                    cx,
-                )
-                .w(px(40.)),
-            );
-        let buttons = div()
-            .w(px(column_w))
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap_5()
-            .child(self.shuffle_button("imm-shuffle", cx))
-            .child(
-                icon_button("imm-previous", "previous", "Previous")
-                    .on_click(cx.listener(|this, _, _, _| this.player.send(Command::Previous))),
-            )
-            .child(
-                div()
-                    .id("imm-play")
-                    .size(px(64.))
-                    .rounded_full()
-                    .bg(p.ink)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|s| s.opacity(0.88))
-                    .child(
-                        glyph(if playing { "pause" } else { "play" })
-                            .size(px(28.))
-                            .text_color(p.canvas),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_playback(cx))),
-            )
-            .child(
-                icon_button("imm-next", "next", "Next")
-                    .on_click(cx.listener(|this, _, _, _| this.player.send(Command::Next))),
-            )
-            .child(
-                icon_button(
-                    "imm-repeat",
-                    if repeat == Repeat::One {
-                        "repeat-one"
-                    } else {
-                        "repeat"
-                    },
-                    "Repeat",
-                )
-                .when(repeat != Repeat::Off, |b| b.text_color(p.accent))
-                .on_click(cx.listener(|this, _, _, _| {
-                    let next = match this.playback.repeat {
-                        Repeat::Off => Repeat::All,
-                        Repeat::All => Repeat::One,
-                        Repeat::One => Repeat::Off,
-                    };
-                    this.player.send(Command::Repeat(next));
-                })),
-            );
-        let volume = div()
-            .w(px(220.))
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(glyph("volume-low").size(px(16.)).text_color(p.ink_2))
-            .child(
-                Slider::new(&self.volume)
-                    .flex_1()
-                    .disabled(self.playback.exclusive),
-            )
-            .child(glyph("volume").size(px(16.)).text_color(p.ink_2));
-        let controls = div()
-            .flex()
-            .flex_col()
-            .when(!lyrics, |el| el.items_center())
-            .gap_4()
-            .child(seek)
-            .child(buttons)
-            .child(volume);
-
-        let corner = div()
-            .absolute()
-            .top(px(20.))
-            .right(px(24.))
-            .flex()
-            .gap_2()
-            .child(
-                icon_button(
-                    "imm-visualizer",
-                    "wave",
-                    if light {
-                        "Hide the visualizer"
-                    } else {
-                        "Show the visualizer"
-                    },
-                )
-                .when(light, |b| b.text_color(p.accent))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if light {
-                        this.visualizer = false;
-                        if this.settings.big_look == "visualizer" {
-                            this.settings.big_look = "cover".into();
-                            this.persist_settings();
-                        }
-                    } else {
-                        this.visualizer = true;
-                    }
-                    cx.notify();
-                })),
-            )
-            .child(
-                icon_button(
-                    "imm-queue",
-                    "queue",
-                    if self.immersive_queue {
-                        "Hide what plays next"
-                    } else {
-                        "Show what plays next"
-                    },
-                )
-                .when(self.immersive_queue, |b| b.text_color(p.accent))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.immersive_queue = !this.immersive_queue;
-                    cx.notify();
-                })),
-            )
-            .when(self.has_lyrics(), |el| {
-                el.child(
-                    icon_button(
-                        "imm-lyrics",
-                        "lyrics",
-                        if self.immersive_lyrics {
-                            "Hide the lyrics"
-                        } else {
-                            "Show the lyrics"
-                        },
-                    )
-                    .when(self.immersive_lyrics && !self.immersive_queue, |b| {
-                        b.text_color(p.accent)
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        // From the queue, the lyrics button shows the lyrics.
-                        this.immersive_lyrics = !this.immersive_lyrics || this.immersive_queue;
-                        this.immersive_queue = false;
-                        this.lyric_glide = this.immersive_lyrics && this.lyric_line.is_some();
-                        cx.notify();
-                    })),
-                )
-            })
-            .child(
-                icon_button("imm-exit", "fullscreen-exit", "Leave full screen · Esc").on_click(
-                    cx.listener(|this, _, window, cx| this.set_immersive(false, window, cx)),
-                ),
-            );
-
-        let cover = if light {
-            div().child(self.visualizer_light(art * 1.15, cx))
-        } else {
-            div()
-                .rounded(px(12.))
-                .shadow(vec![BoxShadow {
-                    color: gpui::black().opacity(0.5),
-                    offset: point(px(0.), px(24.)),
-                    blur_radius: px(64.),
-                    spread_radius: px(-8.),
-                }])
-                // Settings › Appearance › Moving covers, with Immersive cover off: the moving one
-                // once it is prepared, the still one until then.
-                .child(
-                    moving
-                        .as_deref()
-                        .and_then(|path| super::widgets::moving_cover("full-cover", path, art))
-                        .unwrap_or_else(|| artwork(current.as_ref().map(|i| &i.track), art, cx)),
-                )
-        };
-
-        let left = div()
-            .h_full()
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            // Immersive: the words and controls over the cover's foot.
-            .map(|el| match cover_side {
-                Some(side) => el.w(px(side)).justify_end().items_center().pb(px(64.)),
-                None => el
-                    .w(px(left_w))
-                    .justify_center()
-                    .when(lyrics, |el| el.items_end().pr(px(w * 0.05)))
-                    .when(!lyrics, |el| el.items_center()),
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .when(!lyrics || cover_side.is_some(), |el| el.items_center())
-                    .gap_6()
-                    .when(cover_side.is_none(), |el| el.child(cover))
-                    .child(now)
-                    .child(fade(controls, "imm-controls", cx)),
-            );
-
+        self.big_opts.rest = strength;
+        let title_h = self.title_height(window);
+        let player = self.big_player(window, cx);
         div()
             .id("immersive")
             .size_full()
             .relative()
             .overflow_hidden()
-            .bg(tint)
-            .text_color(p.ink)
+            .text_color(pal(cx).ink)
             .on_mouse_move(cx.listener(|this, _, _, cx| {
                 this.immersive_moved = Instant::now();
                 cx.notify();
             }))
-            .children(backdrop)
-            .children(cover_layer)
-            // Calm the backdrop so text stays readable over any cover.
-            .when(cover_side.is_none(), |el| {
-                el.child(div().absolute().inset_0().bg(p.canvas.opacity(if p.dark {
-                    0.42
-                } else {
-                    0.5
-                })))
-                .child(div().absolute().inset_0().bg(linear_gradient(
-                    180.,
-                    linear_color_stop(p.canvas.opacity(0.), 0.55),
-                    linear_color_stop(p.canvas.opacity(0.55), 1.),
-                )))
-            })
+            // Over a video the pointer rests out of sight with the controls.
+            .when(video && !shown, |el| el.cursor(CursorStyle::None))
+            .child(player)
             .child(
                 div()
                     .absolute()
-                    .inset_0()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(title_h))
                     .flex()
-                    .child(left)
-                    .when(lyrics, |el| {
-                        el.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .h_full()
-                                .pl(px(w * 0.04))
-                                .pr(px(w * 0.06))
-                                .flex()
-                                .flex_col()
-                                .map(|el| {
-                                    if queue_side {
-                                        el.justify_center().child(
-                                            div()
-                                                .max_h(px(h * 0.7))
-                                                .w(px((w * 0.4).clamp(340., 520.)))
-                                                .flex()
-                                                .flex_col()
-                                                .child(self.queue(cx)),
-                                        )
-                                    } else {
-                                        el.child(self.lyrics_view(LyricsKind::Immersive, cx))
-                                    }
-                                }),
-                        )
-                    }),
+                    .opacity(strength)
+                    .child(self.big_top(cx)),
             )
-            .child(fade(corner, "imm-corner", cx))
             .into_any_element()
     }
 

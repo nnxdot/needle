@@ -427,16 +427,29 @@ impl AppView {
             .as_ref()
             .filter(|(shown, _)| *shown == service)
             .map(|(_, problems)| problems.clone());
-        el.child(
+        // The buttons under the text where both do not fit in the card.
+        el.child(super::widgets::text_and_button(
             div()
                 .flex()
                 .items_center()
                 .gap_3()
-                .child(meta(parts.join(" · "), cx))
+                .child(meta(parts.join(" · "), cx).flex_none())
                 .when_some(
                     queue.sign_in_required.clone().or(queue.last_error.clone()),
-                    |el, error| el.child(faint(error, cx).text_color(p.danger).truncate().flex_1()),
-                )
+                    |el, error| {
+                        el.child(
+                            faint(error, cx)
+                                .text_color(p.danger)
+                                .truncate()
+                                .flex_1()
+                                .min_w_0(),
+                        )
+                    },
+                ),
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
                 // What went wrong, song by song: one reason for every listen (a refused
                 // sign-in) is not the same as a few that the network dropped.
                 .child(
@@ -502,7 +515,7 @@ impl AppView {
                         })),
                     )
                 }),
-        )
+        ))
         .when_some(details, |el, problems| {
             el.child(scrobble_problems_view(&problems, cx))
         })
@@ -818,9 +831,26 @@ impl AppView {
                     // Playback
                     .when(tab == 0, |el| {
                         el
-                    .child(self.first_title("Sound output"))
+                    // The video picture's Low data mode (DESIGN part 19), where a picture shows:
+                    // the page's first row (the owner's choice), a plain row with no heading, and
+                    // a group's room under it before "Sound output".
+                    .when(super::video_ui::offered(), |el| {
+                        el.child(div().mt(px(8.)).child(setting_row(
+                            "Low data mode",
+                            "Smaller video pictures, to use less data.",
+                            Switch::new("low-data").checked(needle_core::video_quality::low_data()).on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                if let Err(error) = needle_core::video_quality::set_low_data(&this.library, *checked) {
+                                    this.fail(error.to_string());
+                                }
+                                cx.notify();
+                            })),
+                            cx,
+                        )))
+                        .child(self.section_title("Sound output", "", cx))
+                    })
+                    .when(!super::video_ui::offered(), |el| el.child(self.first_title("Sound output")))
                     // Exclusive output is WASAPI's, so Windows only.
-                    .when(cfg!(windows), |el| el.child(setting_row(
+                    .when(cfg!(windows), |el| el.child(self.rest_wrap(super::resting::Tool::Speakers, setting_row(
                         "Exclusive output",
                         "Each file at its own sample rate. Volume and ReplayGain are bypassed.",
                         Switch::new("exclusive").checked(self.settings.exclusive).on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -829,7 +859,7 @@ impl AppView {
                             cx.notify();
                         })),
                         cx,
-                    )))
+                    ), cx)))
                     .child(output_devices)
                     .children(self.speaker_timing_view(cx))
                     .child(self.section_title("Playing", "", cx))
@@ -843,8 +873,9 @@ impl AppView {
                         })),
                         cx,
                     ))
-                    .when(self.settings.replay_gain, |el| {
-                        el.child(setting_row(
+                    // A part under a choice opens and closes with it (2.1.0 item 7).
+                    .children(super::motion::reveal("album-gain", self.settings.replay_gain, cx, |cx| {
+                        setting_row(
                             "Keep album dynamics",
                             "Album gain where an album is measured, so quiet songs stay quiet.",
                             Switch::new("album-gain").checked(self.settings.album_gain).on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -853,9 +884,10 @@ impl AppView {
                                 cx.notify();
                             })),
                             cx,
-                        ))
-                    })
-                    .child(setting_row(
+                        )
+                        .into_any_element()
+                    }))
+                    .child(self.rest_wrap(super::resting::Tool::Crossfade, setting_row(
                         "Crossfade",
                         "Songs overlap as one ends. Albums stay gapless.",
                         segmented(
@@ -875,9 +907,9 @@ impl AppView {
                             },
                         ),
                         cx,
-                    ))
-                    .when(self.settings.crossfade > 0., |el| {
-                        el.child(setting_row(
+                    ), cx))
+                    .children(super::motion::reveal("smart-mix", self.settings.crossfade > 0., cx, |cx| {
+                        setting_row(
                             "Smart mixes",
                             "The fade starts where the music ends and lasts whole bars.",
                             Switch::new("smart-mix").checked(self.settings.smart_mix).on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -886,8 +918,9 @@ impl AppView {
                                 cx.notify();
                             })),
                             cx,
-                        ))
-                    })
+                        )
+                        .into_any_element()
+                    }))
                     .child(setting_row(
                         "Shuffle stays on",
                         "As in Spotify: the shuffle button turns shuffle on and off, and the song playing goes on.",
@@ -999,8 +1032,9 @@ impl AppView {
                         })),
                         cx,
                     ))
-                    .child(self.section_title("Music servers", "Navidrome and other Subsonic servers. Their songs show with your own.", cx))
+                    .child(self.section_title("Music servers", "Navidrome and other Subsonic servers, and Apple Music. Their songs show with your own.", cx))
                     .children(self.music_servers(cx))
+                    .child(self.apple_music_row(cx))
                     .child(setting_row(
                         "Measure songs for radio",
                         &match self.measured {
@@ -1924,13 +1958,21 @@ impl AppView {
 }
 
 impl AppView {
-    /// Swatches for the interface color, shown when colors from the music are off.
-    pub(super) fn accent_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Swatches for the interface color. Where they cannot act now (`why_off`: colors from the
+    /// music are on, or the theme sets its own), the row stays, greyed and still, and its line
+    /// says why.
+    pub(super) fn accent_settings(
+        &self,
+        why_off: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let p = pal(cx);
+        let off = why_off.is_some();
         setting_row(
             "Color",
-            "Tints the buttons, highlights, and surfaces.",
+            why_off.unwrap_or("Tints the buttons, highlights, and surfaces."),
             div()
+                .when(off, |el| el.opacity(0.4))
                 .flex()
                 .gap_2()
                 .children(
@@ -1957,7 +1999,6 @@ impl AppView {
                                 } else {
                                     gpui::transparent_black()
                                 })
-                                .cursor_pointer()
                                 .child(div().size_full().rounded_full().bg(look.accent))
                                 .tooltip({
                                     let name = name.to_string();
@@ -1966,11 +2007,15 @@ impl AppView {
                                             .build(window, cx)
                                     }
                                 })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.settings.accent_color = hex.clone();
-                                    this.persist_settings();
-                                    cx.notify();
-                                }))
+                                .when(!off, |el| {
+                                    el.cursor_pointer().on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.settings.accent_color = hex.clone();
+                                            this.persist_settings();
+                                            cx.notify();
+                                        },
+                                    ))
+                                })
                                 .into_any_element()
                         }),
                 ),

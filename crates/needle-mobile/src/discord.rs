@@ -200,10 +200,12 @@ fn follow(player: needle_core::audio::Player, library: needle_core::database::Li
         let activity = state.current.as_ref().filter(|_| !hidden).map(|item| {
             let track = &item.track;
             let started = now - state.position.round() as i64;
+            // A video of a song shows as the song.
+            let told = needle_core::integrations::NowPlaying::of(track);
             Activity {
-                title: track.title.clone(),
-                artist: track.display_artist().to_string(),
-                album: track.album.clone(),
+                title: told.title,
+                artist: told.artist,
+                album: told.album,
                 started,
                 ends: (track.duration > 0.).then(|| started + track.duration.round() as i64),
                 paused: !state.playing,

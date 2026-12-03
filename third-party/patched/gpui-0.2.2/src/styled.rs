@@ -46,6 +46,14 @@ pub trait Styled: Sized {
         self
     }
 
+    /// Blur what is painted under this element, within its rounded bounds, by about `radius`,
+    /// before its own shadow and background: true glass. Give it a see-through background.
+    /// Only the DirectX renderer draws the blur (see `backdrop_blur_available`). Needle patch.
+    fn backdrop_blur(mut self, radius: crate::Pixels) -> Self {
+        self.style().backdrop_blur = Some(radius);
+        self
+    }
+
     gpui_macros::style_helpers!();
     gpui_macros::visibility_style_methods!();
     gpui_macros::margin_style_methods!();

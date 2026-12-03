@@ -115,13 +115,25 @@ impl AppView {
         size: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        self.cover_play_at(index, page, size, 10., cx)
+    }
+
+    /// The same button `inset` in from the picture's corner (inside a round picture).
+    pub(super) fn cover_play_at(
+        &self,
+        index: usize,
+        page: Page,
+        size: f32,
+        inset: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let p = pal(cx);
         let button = (size * 0.22).clamp(34., 46.);
         div()
             .id(("cover-play", index))
             .absolute()
-            .right(px(10.))
-            .bottom(px(10.))
+            .right(px(inset))
+            .bottom(px(inset))
             .size(px(button))
             .rounded_full()
             .bg(p.accent)
@@ -141,6 +153,10 @@ impl AppView {
             .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new("Play").build(window, cx))
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
+                if matches!(page, Page::Catalogue { .. }) {
+                    this.play_source_page(page.clone());
+                    return;
+                }
                 let reason = match &page {
                     Page::Album { album, .. } => format!("From the album {album}"),
                     Page::Artist(name) => format!("From {name}"),
@@ -186,6 +202,32 @@ impl AppView {
                 ),
             ],
             Page::Artist(_) => vec![("Artists".into(), Some(Page::Artists))],
+            Page::Catalogue {
+                kind: super::catalogue_ui::CatKind::Album,
+                ..
+            } => {
+                let header = self.catalogue_header();
+                let artist = header
+                    .as_ref()
+                    .map(|h| h.cover.artist.clone())
+                    .unwrap_or_default();
+                vec![
+                    ("Albums".into(), Some(Page::Albums)),
+                    (
+                        if artist.is_empty() {
+                            "Unknown artist".into()
+                        } else {
+                            artist
+                        },
+                        header.and_then(|h| h.artist_page),
+                    ),
+                ]
+            }
+            Page::Catalogue {
+                kind: super::catalogue_ui::CatKind::Playlist,
+                ..
+            } => vec![("Playlist".into(), None)],
+            Page::Catalogue { .. } => vec![("Artists".into(), Some(Page::Artists))],
             Page::Folder(folder) => self.folder_crumbs(folder),
             Page::Playlist(id) => vec![(
                 if self

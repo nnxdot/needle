@@ -309,7 +309,7 @@ private fun RecentCover(r: RecentSearch, size: Dp) {
             Modifier.size(size).clip(SmallCoverShape).background(MaterialTheme.colorScheme.surfaceContainerHigh),
             contentAlignment = Alignment.Center,
         ) { Icon(Icons.Rounded.History, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(size * 0.5f)) }
-        artist != null -> Cover(photo ?: artist.artwork, Modifier.size(size), artistShape(), seed = artist.name)
+        artist != null -> Cover(photo ?: artist.artwork, Modifier.size(size), artistShape(), seed = artist.name, alignment = ArtistFace)
         r.album != null -> Cover(r.album!!.artwork, Modifier.size(size), SmallCoverShape, seed = r.album!!.title + r.album!!.artist)
         else -> Cover(r.song?.artwork, Modifier.size(size), SmallCoverShape, seed = r.song?.album + r.song?.artist)
     }
@@ -805,7 +805,7 @@ private fun DuoSongRow(song: Song, lit: String?, playing: Boolean, open: (Route)
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Cover(song.artwork, Modifier.size(42.dp), SmallCoverShape, seed = song.album + song.artist)
+        Cover(song.shownCover, Modifier.size(42.dp), SmallCoverShape, seed = song.album + song.artist)
         Column(Modifier.weight(1f)) {
             Text(
                 litText(song.title, lit, MaterialTheme.colorScheme.primary),
@@ -816,7 +816,8 @@ private fun DuoSongRow(song: Song, lit: String?, playing: Boolean, open: (Route)
             )
             Text(song.artist, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Text(time(song.duration), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        // No "0:00" for a song whose length is not known.
+        if (song.duration > 0) Text(time(song.duration), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -833,7 +834,7 @@ private fun LyricHitRow(hit: LyricHit, query: String, playing: Boolean) {
         Column(Modifier.weight(1f)) {
             Text(litText("“" + hit.line.trim() + "”", query, lit), style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Row(Modifier.padding(top = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                Cover(hit.song.artwork, Modifier.size(18.dp), RoundedCornerShape(4.dp), seed = hit.song.album + hit.song.artist)
+                Cover(hit.song.shownCover, Modifier.size(18.dp), RoundedCornerShape(4.dp), seed = hit.song.album + hit.song.artist)
                 Text(
                     "${hit.song.title} · ${hit.song.artist}",
                     style = MaterialTheme.typography.bodyMedium,

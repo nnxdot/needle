@@ -84,6 +84,9 @@ pub struct AnyView {
     entity: AnyEntity,
     render: fn(&AnyView, &mut Window, &mut App) -> AnyElement,
     cached_style: Option<Rc<StyleRefinement>>,
+    /// Needle patch: a cached view drawn afresh this frame, its layout and paint still kept for
+    /// the next (see [`AnyView::fresh`]).
+    fresh: bool,
 }
 
 impl<V: Render> From<Entity<V>> for AnyView {
@@ -92,6 +95,7 @@ impl<V: Render> From<Entity<V>> for AnyView {
             entity: value.into_any(),
             render: any_view::render::<V>,
             cached_style: None,
+            fresh: false,
         }
     }
 }
@@ -102,6 +106,13 @@ impl AnyView {
     /// The one exception is when [Window::refresh] is called, in which case caching is ignored.
     pub fn cached(mut self, style: StyleRefinement) -> Self {
         self.cached_style = Some(style.into());
+        self
+    }
+
+    /// Needle patch: with [`AnyView::cached`], draw the view afresh this frame (as an uncached
+    /// view is) while still keeping its layout and paint, so a later frame can reuse them.
+    pub fn fresh(mut self, fresh: bool) -> Self {
+        self.fresh = fresh;
         self
     }
 
@@ -122,6 +133,7 @@ impl AnyView {
                 entity,
                 render: self.render,
                 cached_style: self.cached_style,
+                fresh: self.fresh,
             }),
         }
     }
@@ -211,6 +223,7 @@ impl Element for AnyView {
                         && element_state.cache_key.text_style == text_style
                         && !window.dirty_views.contains(&self.entity_id())
                         && !window.refreshing
+                        && !self.fresh
                     {
                         let prepaint_start = window.prepaint_index();
                         window.reuse_prepaint(element_state.prepaint_range.clone());
@@ -323,6 +336,7 @@ impl AnyWeakView {
             entity,
             render: self.render,
             cached_style: None,
+            fresh: false,
         })
     }
 }

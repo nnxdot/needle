@@ -13,6 +13,9 @@
 //! permissions = ["files"]
 //! ```
 //!
+//! The script is Rhai (`entry = "main.rhai"`) or JavaScript (`entry = "main.js"`, see
+//! [`crate::js`]); both get the same host functions ([`crate::plugin_api`]).
+//!
 //! Scripts may define `on_load()`, `on_track_start(track)`, `on_listen(listen)`,
 //! `on_pause()`, `on_resume()`, `commands()` (an array of `#{ id, title, scope }` where scope
 //! is "track" or "global"), `run(command, track_ids)`, and `effects()` (sound effects, see
@@ -22,8 +25,9 @@
 //! sandboxed WebAssembly, never as script.
 use crate::{
     database::Library,
-    integrations::client,
-    model::{Listen, Playlist, Track},
+    js::JsPlugin,
+    model::{Listen, Track},
+    plugin_api::HostApi,
 };
 use anyhow::{Context, Result, bail};
 use crossbeam_channel::{Receiver, Sender};
@@ -89,7 +93,42 @@ pub struct Manifest {
     /// Needle's window. It gets them through `on_file_dropped(file)`.
     #[serde(default)]
     pub opens: Vec<String>,
+    /// It may do heavy work: a short-lived JavaScript context of up to 256 MB for up to
+    /// 15 s (`run_heavy`). Shown to the listener when they turn the plugin on.
+    #[serde(default)]
+    pub heavy: bool,
+    /// The plugin's mark, shown beside its songs, albums and playlists: one-colour SVG path
+    /// data (see [`crate::catalogue::valid_mark`]). A mark that is not valid is left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<String>,
+    /// The site it may sign in to on the web (`https://<host>`): a permission, shown before
+    /// the yes (see [`crate::web_sign_in`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_sign_in: Option<String>,
 }
+
+impl Manifest {
+    /// What it may do, as the listener reads it: its permissions, and its web sign-in.
+    pub fn permission_texts(&self) -> Vec<String> {
+        let mut texts: Vec<String> = self
+            .permissions
+            .iter()
+            .map(|p| p.describe().to_string())
+            .collect();
+        if let Some(host) = self
+            .web_sign_in
+            .as_deref()
+            .and_then(|s| crate::web_sign_in::site_host(s).ok())
+        {
+            texts.push(crate::web_sign_in::permission_text(&host));
+        }
+        texts
+    }
+}
+
+/// What `heavy = true` lets a plugin do, as the listener reads it.
+pub const HEAVY_DESCRIPTION: &str = "Use up to 256 MB of memory for a few seconds at a time";
+
 fn default_entry() -> String {
     "main.rhai".into()
 }
@@ -122,11 +161,16 @@ pub struct PluginInfo {
     pub update: Option<String>,
     /// One of the plugins that come with Needle (in its own folder, under its own id).
     pub official: bool,
-    /// Official, and its files exactly as Needle wrote them.
+    /// Verified (`plugin_verified`): it ships inside Needle and its files are as Needle has
+    /// them, or it came from Needle's own site. Else the apps show `UNVERIFIED_LABEL` beside
+    /// its name. Nothing is blocked either way.
     pub verified: bool,
     /// Part of Needle, not a script (Navidrome / Subsonic): always on, with no folder.
     /// Settings show it with the music servers, not in the plugin list.
     pub builtin: bool,
+    /// Set when the plugin is a catalogue source (it defines `catalogue()`, see
+    /// [`crate::catalogue`]) and is turned on.
+    pub catalogue: Option<crate::catalogue::CatalogueInfo>,
 }
 
 /// A music source a plugin brings: what to ask for to sign in, and how it is doing.
@@ -264,7 +308,7 @@ pub fn file_map(path: &Path) -> Result<serde_json::Value> {
 }
 
 /// Ask the person and wait for the reply (at most ten minutes).
-fn ask(
+pub(crate) fn ask(
     actions: &Arc<dyn Fn(HostAction) + Send + Sync>,
     plugin: &str,
     question: Question,
@@ -321,6 +365,9 @@ pub enum PluginEvent {
     },
     /// Fetch a source's whole list of songs again.
     SourceSync(String),
+    /// Read the songs of a source's account playlists that wait (see
+    /// `server_playlists::Server::songs_later`), one at a time beside the plugin thread.
+    ReadPlaylists(String),
     /// Refresh everything: the whole list, every cover again, and songs no longer on the
     /// server leave the library (see `sources::apply_with`).
     SourceRefresh(String),
@@ -368,6 +415,18 @@ pub enum PluginEvent {
         language: String,
         reply: Sender<Result<Option<Vec<String>>, String>>,
     },
+    /// Ask a catalogue source (see [`crate::catalogue`]) one of its functions: `find`,
+    /// `album`, `artist`, `playlist`, `home`, `radio`, `song`, `stream`, `stream_failed`,
+    /// `library`.
+    Catalogue {
+        plugin: String,
+        function: String,
+        args: Vec<serde_json::Value>,
+        reply: Sender<Result<serde_json::Value, String>>,
+        /// Why it is asked (its place in the line, and the facts), and when.
+        why: crate::plugin_calls::Why,
+        asked_at: std::time::Instant,
+    },
     /// Ask the plugins that find lyrics for a song's.
     Lyrics {
         song: Box<Track>,
@@ -385,10 +444,34 @@ pub struct PluginLyrics {
     pub text: String,
     pub timed: bool,
     pub instrumental: bool,
+    /// The title and the artist of what the plugin found, when it says them (`title`,
+    /// `artist`): the core checks them against the song asked.
+    pub found_title: Option<String>,
+    pub found_artist: Option<String>,
+}
+
+impl PluginLyrics {
+    /// Whether these lyrics are for `song`: what the plugin says it found has the same title
+    /// and (when both say one) the same artist. A plugin that says nothing is taken as before.
+    pub fn fits(&self, song: &Track) -> bool {
+        if let Some(title) = &self.found_title
+            && !crate::lyrics_match::same_title(&song.title, title)
+        {
+            return false;
+        }
+        if let Some(artist) = self.found_artist.as_ref().filter(|a| !a.trim().is_empty())
+            && !song.artist.trim().is_empty()
+            && !crate::lyrics_match::same_artist(&song.artist, artist)
+        {
+            return false;
+        }
+        true
+    }
 }
 
 /// What a plugin's `lyrics(song)` returned: `#{ synced: "[00:01.00]…" }`, `#{ plain: "…" }`,
-/// `#{ instrumental: true }`, or a string (LRC or plain); anything else means none.
+/// `#{ instrumental: true }`, or a string (LRC or plain); anything else means none. A map may
+/// also say what it found (`title`, `artist`), which the core checks.
 fn read_lyrics(value: &Dynamic, provider: &str) -> Option<PluginLyrics> {
     let found = |text: String, instrumental: bool| {
         let timed = !crate::media::parse_lrc(&text).is_empty();
@@ -397,6 +480,8 @@ fn read_lyrics(value: &Dynamic, provider: &str) -> Option<PluginLyrics> {
             text,
             timed,
             instrumental,
+            found_title: None,
+            found_artist: None,
         })
     };
     if let Some(text) = value.clone().try_cast::<String>() {
@@ -408,16 +493,22 @@ fn read_lyrics(value: &Dynamic, provider: &str) -> Option<PluginLyrics> {
             .and_then(|v| v.clone().try_cast::<String>())
             .filter(|t| !t.trim().is_empty())
     };
+    let said = |mut lyrics: PluginLyrics| {
+        lyrics.found_title = text("title");
+        lyrics.found_artist = text("artist");
+        lyrics
+    };
     if map
         .get("instrumental")
         .and_then(|v| v.as_bool().ok())
         .unwrap_or(false)
     {
-        return found(String::new(), true);
+        return found(String::new(), true).map(said);
     }
     text("synced")
         .or_else(|| text("plain"))
         .and_then(|t| found(t, false))
+        .map(said)
 }
 
 /// What a lyrics plugin is told about a song: enough to find it, nothing about the files.
@@ -447,11 +538,38 @@ const RESYNC_AFTER: i64 = 6 * 60 * 60;
 const SYNC_AFTER_START: Duration = Duration::from_secs(20);
 
 const ENABLED_KEY: &str = "plugins_enabled";
+/// Catalogue sources whose songs only stream, kept so their songs stay so while the plugin
+/// is off (Keep and Save are refused all the same).
+const STREAM_ONLY_KEY: &str = "catalogue_stream_only";
+/// How long a catalogue source may take to answer.
+const CATALOGUE_WAIT: Duration = Duration::from_secs(45);
+/// The functions a catalogue source may be asked, and the capability each needs ("" for
+/// none).
+const CATALOGUE_FUNCTIONS: &[(&str, &str)] = &[
+    ("find", "search"),
+    ("album", "album"),
+    ("artist", "artist"),
+    ("playlist", "playlist"),
+    ("home", "home"),
+    ("radio", "radio"),
+    ("song", "song"),
+    ("library", "library"),
+    ("video", "video"),
+    ("stream", ""),
+    ("stream_failed", ""),
+    ("history", "account:history"),
+    ("like_song", "account:like"),
+    ("create_playlist", "account:playlists"),
+    ("edit_playlist", "account:playlists"),
+    ("delete_playlist", "account:playlists"),
+];
 
 struct Loaded {
     info: PluginInfo,
     engine: Engine,
     ast: Option<AST>,
+    /// A JavaScript plugin's script (`ast` is then empty).
+    js: Option<JsPlugin>,
     scope: Scope<'static>,
     effects: Vec<Arc<crate::effects::EffectDef>>,
     /// A source built into Needle, called in place of a script.
@@ -462,6 +580,8 @@ struct Loaded {
 #[derive(Clone)]
 pub struct PluginHost {
     tx: Sender<PluginEvent>,
+    /// The listener's calls: before the others that wait (see `plugin_calls::Why`).
+    first: Sender<PluginEvent>,
     infos: Arc<Mutex<Vec<PluginInfo>>>,
     folder: PathBuf,
 }
@@ -473,10 +593,12 @@ impl PluginHost {
         actions: impl Fn(HostAction) + Send + Sync + 'static,
     ) -> Self {
         let (tx, rx) = crossbeam_channel::unbounded();
+        let (first, first_rx) = crossbeam_channel::unbounded();
         let infos = Arc::new(Mutex::new(vec![]));
         let folder = library.directory.join("plugins");
         let host = Self {
             tx,
+            first,
             infos: infos.clone(),
             folder,
         };
@@ -485,6 +607,31 @@ impl PluginHost {
         {
             let host = host.clone();
             crate::sources::set_resolver(move |plugin, id| host.stream_link(plugin, id));
+        }
+        {
+            // Catalogue sources give links with headers and an end, or outside songs.
+            let host_for_links = host.clone();
+            crate::sources::set_link_resolver(move |source, id, failed| {
+                crate::catalogue::resolve(&host_for_links, source, id, failed)
+            });
+            // One song's own data, for the switch from a video to its song.
+            let host_for_songs = host.clone();
+            // Only a source with music videos is asked (a song's video is what is looked for).
+            crate::catalogue::set_song_finder(move |source, id| {
+                let source = crate::catalogue::source(&host_for_songs, source)?;
+                if !source.info().capabilities.video {
+                    return None;
+                }
+                source.song(id).ok()
+            });
+            let stream_only: BTreeSet<String> = library
+                .get_json(STREAM_ONLY_KEY)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            for source in stream_only {
+                crate::sources::set_stream_only(&source, true);
+            }
         }
         {
             let tx = host.tx.clone();
@@ -510,12 +657,20 @@ impl PluginHost {
                     plugin: crate::subsonic::ID.into(),
                     only_edited: true,
                 });
+                for plugin in crate::web_sign_in::signed_in_sources() {
+                    let _ = tx.send(PluginEvent::SourcePlaylists {
+                        plugin,
+                        only_edited: true,
+                    });
+                }
             });
         }
-        let own = host.tx.clone();
+        let own = (host.tx.clone(), host.first.clone());
         std::thread::Builder::new()
             .name("needle-plugins".into())
-            .spawn(move || run(library, rx, own, infos, effects, actions))
+            // JavaScript checks its stack limit against this thread's stack (see `js`).
+            .stack_size(crate::js::THREAD_STACK)
+            .spawn(move || run(library, (first_rx, rx), own, infos, effects, actions))
             .expect("start plugin thread");
         let _ = host.tx.send(PluginEvent::Reload);
         host
@@ -569,7 +724,16 @@ impl PluginHost {
             Err(_) => bail!("The translating plugin did not answer in time"),
         }
     }
-    /// The turned-on plugins that find lyrics, by id: part of the key lyrics are kept under.
+    /// The turned-on plugins that find lyrics, as "id@version": the key lyrics are kept under
+    /// (a new version of a plugin asks again; its old answers are not used).
+    pub fn lyrics_plugin_versions(&self) -> Vec<String> {
+        self.plugins()
+            .into_iter()
+            .filter(|p| p.enabled && p.lyrics)
+            .map(|p| format!("{}@{}", p.manifest.id, p.manifest.version))
+            .collect()
+    }
+    /// The turned-on plugins that find lyrics, by id.
     pub fn lyrics_plugins(&self) -> Vec<String> {
         self.plugins()
             .into_iter()
@@ -611,8 +775,156 @@ impl PluginHost {
             Err(_) => bail!("The music source did not answer in time"),
         }
     }
+    /// Read the songs of an account playlist that wait (see
+    /// `server_playlists::Server::songs_later`) now: it goes first, in the listener's line; one
+    /// read already under way is not read twice. Returns when its songs are there; `Err` with a
+    /// plain line when they cannot be read now (the source rests, no network). A playlist not
+    /// waiting returns at once. Waits up to a minute: call off the interface's thread.
+    pub fn read_playlist_now(&self, library: &Library, playlist_id: &str) -> Result<()> {
+        let waiting = |library: &Library| {
+            library
+                .playlist_by_id(playlist_id)
+                .ok()
+                .flatten()
+                .and_then(|p| p.server)
+                .filter(|s| s.songs_waiting)
+        };
+        let Some(link) = waiting(library) else {
+            return Ok(());
+        };
+        if let Some(rest) = crate::sources::rest_line(&link.plugin) {
+            bail!(rest.message);
+        }
+        let key = (link.plugin.clone(), link.id.clone());
+        {
+            let mut r = reading();
+            r.failed.remove(&key);
+            if r.now.as_ref() != Some(&key) && !r.asked.contains(&key) {
+                r.asked.push(key.clone());
+            }
+        }
+        wake_readers();
+        let _ = self
+            .tx
+            .send(PluginEvent::ReadPlaylists(link.plugin.clone()));
+        let until = std::time::Instant::now() + READ_WAIT;
+        let mut r = reading();
+        loop {
+            if let Some(why) = r.failed.remove(&key) {
+                bail!(why);
+            }
+            drop(r);
+            if waiting(library).is_none() {
+                return Ok(());
+            }
+            r = reading();
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                bail!("Its songs could not be read now. Try again in a moment.");
+            }
+            r = READING
+                .1
+                .wait_timeout(r, left.min(Duration::from_millis(500)))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
+    /// A Needle playlist's songs to play (missing ones left out), in its order: an account
+    /// playlist whose songs wait is read first, in the listener's line (see
+    /// [`PluginHost::read_playlist_now`]). `Err` with a plain line when they cannot be read now.
+    /// Waits up to a minute for a waiting one: call off the interface's thread.
+    pub fn playlist_tracks_now(&self, library: &Library, playlist_id: &str) -> Result<Vec<Track>> {
+        let Some(playlist) = library.playlist_by_id(playlist_id)? else {
+            bail!("That playlist is not there any more");
+        };
+        if playlist.server.as_ref().is_some_and(|s| s.songs_waiting) {
+            self.read_playlist_now(library, playlist_id)?;
+        }
+        let playlist = library.playlist_by_id(playlist_id)?.unwrap_or(playlist);
+        Ok(library
+            .playlist_tracks(&playlist)?
+            .into_iter()
+            .filter(|t| !t.missing)
+            .collect())
+    }
+
+    /// A full sync of a source's account playlists now (it lists them; their songs then come
+    /// one playlist at a time), in the listener's line. `Err` with a plain line while one is
+    /// under way, while the source rests (with the seconds left), or while it is signed out.
+    pub fn sync_playlists_now(&self, plugin: &str) -> Result<()> {
+        let name = crate::catalogue::source_name(plugin).unwrap_or_else(|| plugin.to_string());
+        if !crate::web_sign_in::account(plugin).can().playlists {
+            bail!("Sign in to {name} to sync its playlists.");
+        }
+        if let Some(rest) = crate::sources::rest_line(plugin) {
+            bail!(rest.message);
+        }
+        if playlists_syncing(plugin) {
+            bail!("The playlists of {name} are syncing now.");
+        }
+        SYNC_ASKED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(plugin.to_string());
+        self.send(PluginEvent::SourcePlaylists {
+            plugin: plugin.to_string(),
+            only_edited: false,
+        });
+        Ok(())
+    }
+
     pub fn plugins(&self) -> Vec<PluginInfo> {
         self.infos.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+    /// The turned-on plugins that are catalogue sources.
+    pub fn catalogues(&self) -> Vec<crate::catalogue::CatalogueInfo> {
+        self.infos
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .filter(|p| p.enabled)
+            .filter_map(|p| p.catalogue.clone())
+            .collect()
+    }
+    /// Ask a catalogue source plugin one of its functions (see [`PluginEvent::Catalogue`]).
+    pub fn catalogue_call(
+        &self,
+        plugin: &str,
+        function: &str,
+        args: Vec<serde_json::Value>,
+    ) -> Result<serde_json::Value> {
+        // While the source rests (it asked Needle to wait), it is not asked: its line at once.
+        if let Some(rest) = crate::sources::rest_line(plugin) {
+            return Err(rest.into());
+        }
+        let (reply, answer) = crossbeam_channel::bounded(1);
+        // What the listener pressed, typed or opened goes before the others that wait (the
+        // one under way ends first: a plugin does one thing at a time); work ahead and pair
+        // lookups go after it.
+        let why = crate::plugin_calls::why_now();
+        let line = if why.background() {
+            &self.tx
+        } else {
+            &self.first
+        };
+        line.send(PluginEvent::Catalogue {
+            plugin: plugin.into(),
+            function: function.into(),
+            args,
+            reply,
+            why,
+            asked_at: std::time::Instant::now(),
+        })
+        .map_err(|_| anyhow::anyhow!("Plugins are not running"))?;
+        if !why.background() {
+            crate::plugin_calls::listener_sent();
+        }
+        match answer.recv_timeout(CATALOGUE_WAIT) {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(error)) => bail!("{}", crate::logfile::hide_secrets(&error)),
+            Err(_) => bail!("The music source did not answer in time"),
+        }
     }
     pub fn commands(&self) -> Vec<Command> {
         self.plugins()
@@ -628,8 +940,8 @@ impl PluginHost {
 
 fn run(
     library: Library,
-    rx: Receiver<PluginEvent>,
-    tx: Sender<PluginEvent>,
+    (first_rx, rx): (Receiver<PluginEvent>, Receiver<PluginEvent>),
+    (tx, first_tx): (Sender<PluginEvent>, Sender<PluginEvent>),
     infos: Arc<Mutex<Vec<PluginInfo>>>,
     effects: Arc<crate::effects::Registry>,
     actions: Arc<dyn Fn(HostAction) + Send + Sync>,
@@ -646,7 +958,33 @@ fn run(
             let now = chrono::Utc::now().timestamp();
             for plugin in loaded.iter_mut() {
                 refresh_source(plugin, &library);
+                refresh_catalogue(plugin, &library);
                 let id = plugin.info.manifest.id.clone();
+                // A signed-in account whose last full playlist sync failed, never ran, or is
+                // older than a day: synced after the first pages, once a run.
+                let web = plugin
+                    .info
+                    .catalogue
+                    .as_ref()
+                    .is_some_and(|c| c.sign_in == crate::catalogue::SignIn::WebPage);
+                if web && crate::web_sign_in::account(&id).can().playlists {
+                    crate::account_sync::restore_facts(&library, std::iter::once(id.as_str()));
+                    if crate::account_sync::due_at_start(&library, &id, now)
+                        && START_SYNCS
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(id.clone())
+                    {
+                        let (tx, id) = (tx.clone(), id.clone());
+                        std::thread::spawn(move || {
+                            std::thread::sleep(ACCOUNT_SYNC_AFTER_START);
+                            let _ = tx.send(PluginEvent::SourcePlaylists {
+                                plugin: id,
+                                only_edited: false,
+                            });
+                        });
+                    }
+                }
                 let keeps_playlists = plugin.native.is_some();
                 if let Some(source) = &mut plugin.info.source {
                     // Playlist changes made in Needle that wait for the server (also ones made
@@ -678,6 +1016,12 @@ fn run(
             }
         };
     let publish = |loaded: &Vec<Loaded>| {
+        crate::catalogue::describe_sources(loaded.iter().filter_map(item_source));
+        crate::catalogue::set_source_versions(
+            loaded
+                .iter()
+                .map(|l| (l.info.manifest.id.clone(), l.info.manifest.version.clone())),
+        );
         *infos.lock().unwrap_or_else(|p| p.into_inner()) =
             loaded.iter().map(|l| l.info.clone()).collect();
     };
@@ -690,7 +1034,35 @@ fn run(
                 .collect(),
         );
     };
-    while let Ok(event) = rx.recv() {
+    loop {
+        // Calls made first in line go before the others that wait; while the listener's call is
+        // about to come, no background call starts (it would hold the listener up to its end).
+        let event = match first_rx.try_recv() {
+            Ok(event) => event,
+            Err(_) if let Some(wait) = crate::plugin_calls::background_held() => {
+                match first_rx.recv_timeout(wait) {
+                    Ok(event) => event,
+                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
+                    Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+            Err(_) => crossbeam_channel::select! {
+                recv(first_rx) -> event => match event {
+                    Ok(event) => event,
+                    Err(_) => break,
+                },
+                recv(rx) -> event => match event {
+                    Ok(event) => event,
+                    Err(_) => break,
+                },
+                default(Duration::from_secs(60)) => {
+                    rest_contexts(&mut loaded);
+                    check_links(&library, &tx, &actions);
+                    continue;
+                }
+            },
+        };
+        rest_contexts(&mut loaded);
         match event {
             PluginEvent::Shutdown => break,
             PluginEvent::Reload => {
@@ -698,6 +1070,7 @@ fn run(
                 start_sources(&mut loaded, &syncing);
                 publish(&loaded);
                 offer(&loaded);
+                check_links(&library, &tx, &actions);
             }
             PluginEvent::Enable(id, on) => {
                 let mut enabled: BTreeSet<String> = library
@@ -846,6 +1219,14 @@ fn run(
                         }
                     };
                     match read_lyrics(&value, &name) {
+                        // Lyrics of another song (another title, another artist): none. Wrong
+                        // lyrics are worse than none.
+                        Some(found) if !found.fits(&song) => {
+                            crate::logfile::warn(format!(
+                                "{name} gave lyrics of {:?} by {:?} for {:?}: not taken",
+                                found.found_title, found.found_artist, song.title
+                            ));
+                        }
                         Some(found) if found.timed || found.instrumental => {
                             timed = Some(found);
                             break;
@@ -888,6 +1269,29 @@ fn run(
                 };
                 let _ = reply.send(answer);
             }
+            PluginEvent::Catalogue {
+                plugin,
+                function,
+                args,
+                reply,
+                why,
+                asked_at,
+            } => {
+                let target = loaded
+                    .iter_mut()
+                    .find(|p| p.info.manifest.id == plugin && p.info.enabled);
+                let started = crate::plugin_calls::begin();
+                let answer = match target {
+                    None => Err(format!(
+                        "Turn on the plugin {plugin} in Settings › Plugins to use it"
+                    )),
+                    Some(target) => crate::plugin_calls::as_why(why, || {
+                        catalogue_answer(target, &function, args)
+                    }),
+                };
+                crate::plugin_calls::end(&function, why, asked_at, started, &answer);
+                let _ = reply.send(answer);
+            }
             PluginEvent::SourceLyrics { plugin, id, reply } => {
                 let answer = match source_plugin(&mut loaded, &plugin) {
                     None => Ok(None),
@@ -914,8 +1318,16 @@ fn run(
                                 let _ = tx.send(PluginEvent::SourceSync(plugin.clone()));
                             }
                             Ok(_) => source.error = Some("Signing in did not work".into()),
-                            Err(error) => source.error = Some(error),
+                            Err(error) => source.error = Some(crate::logfile::hide_secrets(&error)),
                         }
+                    }
+                } else if let Some(target) = web_plugin(&mut loaded, &plugin) {
+                    sign_in_on_web(target, fields, &library);
+                    if crate::web_sign_in::account(&plugin).can().playlists {
+                        let _ = tx.send(PluginEvent::SourcePlaylists {
+                            plugin: plugin.clone(),
+                            only_edited: false,
+                        });
                     }
                 }
                 publish(&loaded);
@@ -936,6 +1348,28 @@ fn run(
                         let _ = crate::server_playlists::forget(&library, &plugin);
                         let _ = tx.send(PluginEvent::SourceSignedOut(plugin));
                     });
+                } else if let Some(target) = web_plugin(&mut loaded, &plugin) {
+                    if crate::web_sign_in::account(&plugin).can().playlists {
+                        // As for a music server: changes made in Needle go first (beside the
+                        // plugin thread, which answers the calls), then the playlists leave
+                        // Needle (not the service), then the plugin signs out.
+                        crate::server_playlists::signing_out(&library, &plugin, true);
+                        wake_readers();
+                        let (library, tx, first) = (library.clone(), tx.clone(), first_tx.clone());
+                        std::thread::spawn(move || {
+                            // The listener's sign-out: in the listener's line.
+                            let server = crate::plugin_playlists::PluginPlaylists::new(
+                                &plugin,
+                                plugin_call(tx.clone(), Some(first), plugin.clone()),
+                            );
+                            let _ = crate::server_playlists::sync(&library, &plugin, &server, true);
+                            let _ = crate::server_playlists::forget(&library, &plugin);
+                            let _ = tx.send(PluginEvent::SourceSignedOut(plugin));
+                        });
+                    } else {
+                        sign_out_on_web(target, &library);
+                        publish(&loaded);
+                    }
                 }
             }
             PluginEvent::SourceSignedOut(plugin) => {
@@ -943,6 +1377,9 @@ fn run(
                     let _ = call_source(target, "sign_out", vec![]);
                     let _ = crate::sources::forget(&library, &plugin);
                     refresh_source(target, &library);
+                    actions(HostAction::LibraryChanged);
+                } else if let Some(target) = web_plugin(&mut loaded, &plugin) {
+                    sign_out_on_web(target, &library);
                     actions(HostAction::LibraryChanged);
                 }
                 crate::server_playlists::signing_out(&library, &plugin, false);
@@ -1037,7 +1474,65 @@ fn run(
                 if source_plugin(&mut loaded, &plugin).is_some_and(|t| {
                     t.native.is_some() && t.info.source.as_ref().is_some_and(|s| s.signed_in)
                 }) {
-                    sync_playlists(&library, &actions, &tx, plugin, only_edited);
+                    let make = {
+                        let library = library.clone();
+                        move || -> Box<dyn SyncedServer> {
+                            Box::new(crate::subsonic::Subsonic::new(library))
+                        }
+                    };
+                    sync_playlists(&library, &actions, &tx, plugin, only_edited, Box::new(make));
+                } else if let Some(target) = web_plugin(&mut loaded, &plugin)
+                    && crate::web_sign_in::account(&plugin).can().playlists
+                {
+                    // A plugin source's account playlists (see `crate::plugin_playlists`).
+                    let name = target
+                        .info
+                        .catalogue
+                        .as_ref()
+                        .map_or_else(|| plugin.clone(), |c| c.name.clone());
+                    // Changes made in Needle are the listener's: in the listener's line. A full
+                    // sync (a sign-in, Update now) lists in the background line.
+                    let asked = SYNC_ASKED
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&plugin);
+                    let first = (only_edited || asked).then(|| first_tx.clone());
+                    let make = {
+                        let (tx, plugin) = (tx.clone(), plugin.clone());
+                        move || -> Box<dyn SyncedServer> {
+                            Box::new(AccountPlaylists {
+                                server: crate::plugin_playlists::PluginPlaylists::new(
+                                    &plugin,
+                                    plugin_call(tx, first, plugin.clone()),
+                                ),
+                                plugin,
+                                name,
+                            })
+                        }
+                    };
+                    // One full sync at a time: one under way takes this one's place.
+                    let started = only_edited
+                        || FULL_SYNCS
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(plugin.clone());
+                    if started {
+                        sync_playlists(
+                            &library,
+                            &actions,
+                            &tx,
+                            plugin,
+                            only_edited,
+                            Box::new(make),
+                        );
+                    }
+                }
+            }
+            PluginEvent::ReadPlaylists(plugin) => {
+                if web_plugin(&mut loaded, &plugin).is_some()
+                    && crate::web_sign_in::account(&plugin).can().playlists
+                {
+                    read_waiting(&library, &actions, &tx, &first_tx, plugin);
                 }
             }
             PluginEvent::SourceSyncPage { plugin, page } => {
@@ -1182,7 +1677,161 @@ fn run(
                 publish(&loaded);
             }
         }
+        // What the plugin thread's reads have to tell the listener (a site that changed).
+        let mine = |id: &str| loaded.iter().any(|p| p.info.manifest.id == id);
+        for sentence in crate::web_sign_in::take_notices(mine) {
+            actions(HostAction::Notify(sentence));
+        }
+        // Plugins that said their answers changed during this event (a session that ended).
+        let said = crate::web_sign_in::take_said(mine);
+        if !said.is_empty() {
+            for id in said {
+                if let Some(target) = loaded
+                    .iter_mut()
+                    .find(|p| p.info.manifest.id == id && p.info.enabled)
+                {
+                    web_answers_said(target, &library, &actions);
+                }
+            }
+            publish(&loaded);
+        }
     }
+}
+
+/// A turned-on catalogue plugin with a sign-in on the service's own web page (see
+/// `crate::web_sign_in`).
+fn web_plugin<'a>(loaded: &'a mut [Loaded], id: &str) -> Option<&'a mut Loaded> {
+    loaded.iter_mut().find(|p| {
+        p.info.enabled
+            && p.info.manifest.id == id
+            && p.info
+                .catalogue
+                .as_ref()
+                .is_some_and(|c| c.sign_in == crate::catalogue::SignIn::WebPage)
+            && crate::web_sign_in::account(id).web_sign_in.is_some()
+    })
+}
+
+/// A plugin's answers changed: what the core kept of them goes; the apps load them again. The
+/// plugin's own cache stays: the core cannot tell an account's answers there from the ones that
+/// are the same for everyone (a visitor id, a player script), so the plugin keeps the account's
+/// apart and deletes them itself.
+fn web_answers_changed(plugin: &Loaded) {
+    crate::web_sign_in::changed(&plugin.info.manifest.id);
+}
+
+/// The site a plugin's account belongs to (`old`) is not the one it may sign in to now: it is
+/// signed out before it is asked anything. Its own `sign_out()` when it has one, then the core
+/// deletes every secret it kept itself, forgets its account's answers (its cache too) and its
+/// account playlists in Needle, and the listener is told.
+fn sign_out_for_site(plugin: &mut Loaded, library: &Library, old: &str, now: Option<&str>) {
+    let id = plugin.info.manifest.id.clone();
+    crate::logfile::warn(format!(
+        "[plugin {id}] Signed out: its account was for {old}, it now may sign in to {}",
+        now.unwrap_or("no site")
+    ));
+    if defines(plugin, "sign_out", Some(0)) {
+        let _ = call_source(plugin, "sign_out", vec![]);
+    }
+    crate::web_sign_in::forget_secrets(library, &id);
+    crate::web_sign_in::note_signed_out(library, &id);
+    crate::web_sign_in::forget_said(&id);
+    web_answers_changed(plugin);
+    // Beside the plugin thread: a sync under way waits for this thread's answers.
+    {
+        let (library, id) = (library.clone(), id.clone());
+        std::thread::spawn(move || {
+            let _ = crate::server_playlists::forget(&library, &id);
+        });
+    }
+    let sentence = crate::web_sign_in::site_changed_sentence(&plugin.info.manifest.name, now);
+    crate::web_sign_in::set_error(&id, Some(sentence.clone()));
+    crate::web_sign_in::tell(&id, sentence);
+}
+
+/// A web sign-in: the plugin's `sign_in` with the cookie text, then its `catalogue()` again.
+fn sign_in_on_web(
+    target: &mut Loaded,
+    mut fields: std::collections::BTreeMap<String, String>,
+    library: &Library,
+) {
+    let id = target.info.manifest.id.clone();
+    let page_fields: Vec<String> = crate::web_sign_in::account(&id)
+        .web_sign_in
+        .map(|web| web.page_values.into_keys().collect())
+        .unwrap_or_default();
+    let result = crate::web_sign_in::check_cookies(&mut fields, &page_fields).and_then(|()| {
+        if !defines(target, "sign_in", Some(1)) {
+            return Err(format!(
+                "{} has no sign_in(fields)",
+                target.info.manifest.name
+            ));
+        }
+        let map: Map = fields
+            .into_iter()
+            .map(|(k, v)| (k.into(), Dynamic::from(v)))
+            .collect();
+        call_source(target, "sign_in", vec![map.into()])
+    });
+    refresh_catalogue(target, library);
+    crate::web_sign_in::forget_said(&id);
+    let signed_in = crate::web_sign_in::account(&id).signed_in;
+    crate::web_sign_in::set_error(
+        &id,
+        match result {
+            Ok(_) if signed_in => None,
+            Ok(_) => Some("Signing in did not work".into()),
+            Err(error) => Some(crate::logfile::hide_secrets(&error)),
+        },
+    );
+    web_answers_changed(target);
+}
+
+/// The listener signed out of a web sign-in: the plugin's `sign_out` (it deletes what it kept),
+/// then its `catalogue()` again. The source's songs in the library stay.
+fn sign_out_on_web(target: &mut Loaded, library: &Library) {
+    let id = target.info.manifest.id.clone();
+    let _ = call_source(target, "sign_out", vec![]);
+    crate::web_sign_in::note_signed_out(library, &id);
+    refresh_catalogue(target, library);
+    crate::web_sign_in::forget_said(&id);
+    crate::web_sign_in::set_error(&id, None);
+    web_answers_changed(target);
+}
+
+/// A plugin called `answers_changed()`: its `catalogue()` again. Signed in before and not now
+/// (its session ended): the listener is told, and the source says so until a sign-in.
+fn web_answers_said(
+    target: &mut Loaded,
+    library: &Library,
+    actions: &Arc<dyn Fn(HostAction) + Send + Sync>,
+) {
+    let id = target.info.manifest.id.clone();
+    let before = crate::web_sign_in::account(&id).signed_in;
+    refresh_catalogue(target, library);
+    if before && !crate::web_sign_in::account(&id).signed_in {
+        let name = target
+            .info
+            .catalogue
+            .as_ref()
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| target.info.manifest.name.clone());
+        let sentence = crate::web_sign_in::signed_out_sentence(&name);
+        crate::web_sign_in::set_error(&id, Some(sentence.clone()));
+        crate::web_sign_in::note_signed_out(library, &id);
+        actions(HostAction::Notify(sentence));
+        // Its account playlists leave Needle; changes not sent stay as the listener's own.
+        // Beside the plugin thread: a sync under way waits for this thread's answers.
+        if crate::web_sign_in::account(&id).declared.playlists {
+            let (library, actions, id) = (library.clone(), actions.clone(), id.clone());
+            std::thread::spawn(move || {
+                if crate::server_playlists::forget(&library, &id).unwrap_or(0) > 0 {
+                    actions(HostAction::LibraryChanged);
+                }
+            });
+        }
+    }
+    web_answers_changed(target);
 }
 
 /// Sources whose changes made in Needle wait a moment to be sent (see `sync_playlists`).
@@ -1243,12 +1892,357 @@ fn retries_done(plugin: &str) {
 /// Bring the built-in server's playlists in step, on a thread of its own. Changes made in
 /// Needle wait two seconds first, so a run of quick edits (dragging songs) goes as one. Changes
 /// that find no server try again later (see `RETRY_MINUTES`), and when a network comes back.
+/// A server whose playlists the sync keeps in step with Needle's: the built-in Navidrome /
+/// Subsonic, or a plugin source's account.
+trait SyncedServer: crate::server_playlists::Server + Send {
+    fn signed_in(&self) -> bool;
+    /// Its name, for the listener's notes.
+    fn name(&self) -> String;
+    /// Its songs' covers come a few at a time (see `crate::cover_line`), not all at once.
+    fn covers_later(&self) -> bool {
+        false
+    }
+}
+
+impl SyncedServer for crate::subsonic::Subsonic {
+    fn signed_in(&self) -> bool {
+        crate::subsonic::Subsonic::signed_in(self)
+    }
+    fn name(&self) -> String {
+        crate::subsonic::NAME.into()
+    }
+}
+
+/// A plugin source's account playlists, for the sync.
+struct AccountPlaylists {
+    server: crate::plugin_playlists::PluginPlaylists,
+    plugin: String,
+    name: String,
+}
+
+impl crate::server_playlists::Server for AccountPlaylists {
+    fn playlists(
+        &self,
+    ) -> Result<Vec<crate::server_playlists::Listed>, crate::server_playlists::ServerError> {
+        self.server.playlists()
+    }
+    fn playlist(
+        &self,
+        id: &str,
+    ) -> Result<crate::server_playlists::Remote, crate::server_playlists::ServerError> {
+        self.server.playlist(id)
+    }
+    fn save_playlist(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        songs: &[String],
+    ) -> Result<(), crate::server_playlists::ServerError> {
+        self.server.save_playlist(id, name, songs)
+    }
+    fn delete_playlist(&self, id: &str) -> Result<(), crate::server_playlists::ServerError> {
+        self.server.delete_playlist(id)
+    }
+    fn account(&self) -> String {
+        self.server.account()
+    }
+    fn songs_later(&self) -> bool {
+        self.server.songs_later()
+    }
+    fn listed_remote(
+        &self,
+        entry: &crate::server_playlists::Listed,
+    ) -> Option<crate::server_playlists::Remote> {
+        self.server.listed_remote(entry)
+    }
+    fn paused(&self) -> bool {
+        self.server.paused()
+    }
+}
+
+impl SyncedServer for AccountPlaylists {
+    fn signed_in(&self) -> bool {
+        crate::web_sign_in::account(&self.plugin).can().playlists
+    }
+    fn name(&self) -> String {
+        self.name.clone()
+    }
+    fn covers_later(&self) -> bool {
+        true
+    }
+}
+
+/// Ask a plugin one of its catalogue functions from a thread beside the plugin thread (a
+/// playlist sync), in the line of background calls.
+fn plugin_call(
+    tx: Sender<PluginEvent>,
+    first: Option<Sender<PluginEvent>>,
+    plugin: String,
+) -> crate::plugin_playlists::Call {
+    Arc::new(move |function: &str, args: Vec<serde_json::Value>| {
+        let (reply, answer) = crossbeam_channel::bounded(1);
+        // The listener's read (a playlist opened or played) goes in the listener's line.
+        let (line, why) = match &first {
+            Some(first) => (first, crate::plugin_calls::Why::Listener),
+            None => (&tx, crate::plugin_calls::Why::Ahead),
+        };
+        line.send(PluginEvent::Catalogue {
+            plugin: plugin.clone(),
+            function: function.into(),
+            args,
+            reply,
+            why,
+            asked_at: std::time::Instant::now(),
+        })
+        .map_err(|_| "Plugins are not running".to_string())?;
+        answer
+            .recv_timeout(CATALOGUE_WAIT)
+            .map_err(|_| "The music source did not answer in time".to_string())?
+    })
+}
+
+type MakeServer = Box<dyn FnOnce() -> Box<dyn SyncedServer> + Send>;
+
+// ---- Full syncs of account playlists: one at a time, tried again later ------------------------
+
+/// Sources whose full playlist sync is under way.
+static FULL_SYNCS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+/// Sources with a later try of a full sync set (one at a time).
+static SYNC_TRIES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+/// Sources whose next full sync is the listener's own (`PluginHost::sync_playlists_now`).
+static SYNC_ASKED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+/// Sources whose full sync at the app's start was set (once a run).
+static START_SYNCS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+/// The wait after a start before its full sync (after Home and the first page).
+#[cfg(not(test))]
+const ACCOUNT_SYNC_AFTER_START: Duration = Duration::from_secs(20);
+#[cfg(test)]
+const ACCOUNT_SYNC_AFTER_START: Duration = Duration::from_millis(200);
+
+/// A full sync under way, until dropped.
+struct Running(String);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        FULL_SYNCS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+    }
+}
+
+/// Whether a full sync of `plugin`'s playlists is under way.
+pub fn playlists_syncing(plugin: &str) -> bool {
+    FULL_SYNCS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(plugin)
+}
+
+/// Try a failed full sync of `plugin`'s account playlists once more after `wait`: one try at a
+/// time, none after a sign-out.
+fn try_sync_again(library: &Library, tx: &Sender<PluginEvent>, plugin: &str, wait: Duration) {
+    if !SYNC_TRIES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(plugin.to_string())
+    {
+        return;
+    }
+    let (library, tx, plugin) = (library.clone(), tx.clone(), plugin.to_string());
+    std::thread::spawn(move || {
+        std::thread::sleep(wait);
+        SYNC_TRIES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&plugin);
+        if crate::web_sign_in::account(&plugin).can().playlists
+            && !crate::server_playlists::is_signing_out(&library, &plugin)
+        {
+            let _ = tx.send(PluginEvent::SourcePlaylists {
+                plugin,
+                only_edited: false,
+            });
+        } else {
+            crate::account_sync::tried(&library, &plugin);
+        }
+    });
+}
+
+// ---- Account playlists whose songs wait ---------------------------------------------------------
+
+/// The gap between two background reads of a source's playlists.
+#[cfg(not(test))]
+const READ_GAP: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const READ_GAP: Duration = Duration::from_millis(50);
+/// After a pass where some could not be read: the wait before the next (at most three passes).
+#[cfg(not(test))]
+const READ_AGAIN: Duration = Duration::from_secs(60);
+#[cfg(test)]
+const READ_AGAIN: Duration = Duration::from_millis(300);
+/// How long the listener's read waits for its playlist.
+const READ_WAIT: Duration = Duration::from_secs(60);
+
+/// What the readers share: the sources with a reader, the playlists the listener asked for
+/// (source, server id), the one being read, and the listener's reads that failed (with why).
+#[derive(Default)]
+struct Reading {
+    running: BTreeSet<String>,
+    asked: Vec<(String, String)>,
+    now: Option<(String, String)>,
+    failed: HashMap<(String, String), String>,
+    done: u64,
+}
+
+static READING: std::sync::LazyLock<(Mutex<Reading>, std::sync::Condvar)> =
+    std::sync::LazyLock::new(Default::default);
+
+fn reading() -> std::sync::MutexGuard<'static, Reading> {
+    READING.0.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Readers and waiters look again (a sign-out, a listener's ask, a read that ended).
+fn wake_readers() {
+    READING.1.notify_all();
+}
+
+/// Wait at most `wait` for a change (a listener's ask for `plugin`, a sign-out).
+fn rest_a_while(plugin: &str, wait: Duration) {
+    let state = reading();
+    let _ = READING
+        .1
+        .wait_timeout_while(state, wait, |r| !r.asked.iter().any(|(p, _)| p == plugin));
+}
+
+/// The next playlist of `plugin` whose songs wait, not among `skip`.
+fn next_waiting(
+    library: &Library,
+    plugin: &str,
+    skip: &std::collections::HashSet<String>,
+) -> Option<String> {
+    library
+        .playlists()
+        .ok()?
+        .into_iter()
+        .filter_map(|p| p.server)
+        .find(|s| s.plugin == plugin && s.songs_waiting && !skip.contains(&s.id))
+        .map(|s| s.id)
+}
+
+/// Read the songs of `plugin`'s account playlists that wait, one at a time beside the plugin
+/// thread: the listener's (opened or played) first and at once, in the listener's line; the
+/// others in the background line, [`READ_GAP`] apart. Stops at a sign-out, while the source
+/// rests (and goes on when the rest ends), and when none waits.
+fn read_waiting(
+    library: &Library,
+    actions: &Arc<dyn Fn(HostAction) + Send + Sync>,
+    tx: &Sender<PluginEvent>,
+    first: &Sender<PluginEvent>,
+    plugin: String,
+) {
+    if !reading().running.insert(plugin.clone()) {
+        wake_readers();
+        return;
+    }
+    let (library, actions, tx, first) =
+        (library.clone(), actions.clone(), tx.clone(), first.clone());
+    std::thread::spawn(move || {
+        let mut failed: std::collections::HashSet<String> = Default::default();
+        let mut passes = 0;
+        loop {
+            if !crate::web_sign_in::account(&plugin).can().playlists
+                || crate::server_playlists::is_signing_out(&library, &plugin)
+            {
+                break;
+            }
+            if let Some(rest) = crate::sources::resting(&plugin) {
+                rest_a_while(&plugin, Duration::from_secs(rest.retry_after.unwrap_or(1)));
+                continue;
+            }
+            let asked = {
+                let mut r = reading();
+                let at = r.asked.iter().position(|(p, _)| *p == plugin);
+                at.map(|at| r.asked.remove(at).1)
+            };
+            let (id, listener) = match asked {
+                Some(id) => (id, true),
+                None => match next_waiting(&library, &plugin, &failed) {
+                    Some(id) => (id, false),
+                    None if failed.is_empty() || passes >= 2 => break,
+                    None => {
+                        passes += 1;
+                        rest_a_while(&plugin, READ_AGAIN);
+                        failed.clear();
+                        continue;
+                    }
+                },
+            };
+            reading().now = Some((plugin.clone(), id.clone()));
+            let call = plugin_call(tx.clone(), listener.then(|| first.clone()), plugin.clone());
+            let server = crate::plugin_playlists::PluginPlaylists::new(&plugin, call);
+            let result = crate::server_playlists::read_one(&library, &plugin, &server, &id);
+            let read_ok = library
+                .playlist_by_id(&crate::server_playlists::playlist_id(&plugin, &id))
+                .ok()
+                .flatten()
+                .and_then(|p| p.server)
+                .is_some_and(|s| !s.songs_waiting);
+            crate::account_sync::note_read(&library, &plugin, read_ok);
+            let still = library
+                .playlist_by_id(&crate::server_playlists::playlist_id(&plugin, &id))
+                .ok()
+                .flatten()
+                .and_then(|p| p.server)
+                .is_some_and(|s| s.songs_waiting);
+            {
+                let mut r = reading();
+                r.now = None;
+                r.done += 1;
+                if still {
+                    failed.insert(id.clone());
+                    if listener {
+                        let why = match &result {
+                            Err(error) => format!("{error:#}"),
+                            Ok(_) => crate::sources::rest_line(&plugin)
+                                .map(|rest| rest.message)
+                                .unwrap_or_else(|| {
+                                    "Its songs could not be read now. Try again in a moment.".into()
+                                }),
+                        };
+                        r.failed.insert((plugin.clone(), id.clone()), why);
+                    }
+                }
+            }
+            wake_readers();
+            if let Ok(report) = &result {
+                let told = actions.clone();
+                crate::cover_line::add(
+                    &library,
+                    report.covers.clone(),
+                    listener,
+                    Arc::new(move || told(HostAction::LibraryChanged)),
+                );
+                if report.changed() {
+                    actions(HostAction::LibraryChanged);
+                }
+            }
+            if !listener {
+                rest_a_while(&plugin, READ_GAP);
+            }
+        }
+        reading().running.remove(&plugin);
+        wake_readers();
+    });
+}
+
 fn sync_playlists(
     library: &Library,
     actions: &Arc<dyn Fn(HostAction) + Send + Sync>,
     tx: &Sender<PluginEvent>,
     plugin: String,
     only_edited: bool,
+    make: MakeServer,
 ) {
     if only_edited
         && !PLAYLISTS_WAITING
@@ -1260,6 +2254,8 @@ fn sync_playlists(
     }
     let (library, actions, tx) = (library.clone(), actions.clone(), tx.clone());
     std::thread::spawn(move || {
+        // An account's full sync: "under way" until this thread ends, however it ends.
+        let _running = (!only_edited).then(|| Running(plugin.clone()));
         if only_edited {
             std::thread::sleep(Duration::from_secs(2));
             PLAYLISTS_WAITING
@@ -1267,7 +2263,7 @@ fn sync_playlists(
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&plugin);
         }
-        let server = crate::subsonic::Subsonic::new(library.clone());
+        let server = make();
         // Signed out meanwhile, or signing out: nothing to send here, nor to tell.
         let gone =
             || !server.signed_in() || crate::server_playlists::is_signing_out(&library, &plugin);
@@ -1280,13 +2276,38 @@ fn sync_playlists(
             retries_done(&plugin);
             return;
         }
-        let notify = |text: String| {
-            actions(HostAction::Notify(format!(
-                "{}: {text}.",
-                crate::subsonic::NAME
-            )))
-        };
-        match crate::server_playlists::sync(&library, &plugin, &server, only_edited) {
+        let name = server.name();
+        let notify = |text: String| actions(HostAction::Notify(format!("{name}: {text}.")));
+        let result = crate::server_playlists::sync(&library, &plugin, server.as_ref(), only_edited);
+        // A full sync's end, for the facts and the account's status (no names, no ids); an
+        // account's that failed is tried again once, later.
+        if !only_edited {
+            let ended = result
+                .as_ref()
+                .map(|r| (r.listed, r.added, r.songs_waiting))
+                .map_err(|e| format!("{e:#}"));
+            if server.songs_later() {
+                // An account always lists its own "Liked music": none listed is a failure.
+                let ended = match ended {
+                    Ok((0, _, _)) => {
+                        crate::logfile::warn(
+                            "An account playlist sync listed no playlists: it is tried again later",
+                        );
+                        Err("The service listed no playlists".to_string())
+                    }
+                    other => other,
+                };
+                let rest = crate::sources::resting(&plugin).and_then(|r| r.retry_after);
+                let now = chrono::Utc::now().timestamp();
+                match crate::account_sync::note_end(&library, &plugin, &ended, rest, now) {
+                    Some(wait) => try_sync_again(&library, &tx, &plugin, wait),
+                    None => crate::account_sync::tried(&library, &plugin),
+                }
+            } else {
+                crate::plugin_calls::note_sync(&ended);
+            }
+        }
+        match result {
             Ok(report) => {
                 for note in &report.notes {
                     notify(note.clone());
@@ -1304,12 +2325,24 @@ fn sync_playlists(
                 if report.changed() {
                     actions(HostAction::LibraryChanged);
                 }
-                if !report.covers.is_empty()
+                if server.covers_later() {
+                    let told = actions.clone();
+                    crate::cover_line::add(
+                        &library,
+                        report.covers.clone(),
+                        false,
+                        Arc::new(move || told(HostAction::LibraryChanged)),
+                    );
+                } else if !report.covers.is_empty()
                     && crate::sources::fetch_covers(&library, &report.covers, || {
                         actions(HostAction::LibraryChanged)
                     }) > 0
                 {
                     actions(HostAction::LibraryChanged);
+                }
+                // Playlists whose songs wait: read one at a time, beside.
+                if report.songs_waiting > 0 {
+                    let _ = tx.send(PluginEvent::ReadPlaylists(plugin.clone()));
                 }
             }
             Err(error) => {
@@ -1339,24 +2372,12 @@ fn source_plugin<'a>(loaded: &'a mut [Loaded], id: &str) -> Option<&'a mut Loade
 
 /// Read a source plugin's description and whether it is signed in.
 fn refresh_source(plugin: &mut Loaded, library: &Library) {
-    let defines = |plugin: &Loaded, name: &str| {
-        plugin
-            .ast
-            .as_ref()
-            .is_some_and(|ast| ast.iter_functions().any(|f| f.name == name))
-    };
-    plugin.info.lyrics = plugin.ast.as_ref().is_some_and(|ast| {
-        ast.iter_functions()
-            .any(|f| f.name == "lyrics" && f.params.len() == 1)
-    });
-    plugin.info.translates = plugin.ast.as_ref().is_some_and(|ast| {
-        ast.iter_functions()
-            .any(|f| f.name == "translate" && f.params.len() == 2)
-    });
+    plugin.info.lyrics = defines(plugin, "lyrics", Some(1));
+    plugin.info.translates = defines(plugin, "translate", Some(2));
     // Needle fetches the links a source gives it, so being one needs the network permission:
     // otherwise a plugin could send library data out inside a link.
     if !plugin.info.enabled
-        || !(plugin.native.is_some() || defines(plugin, "source"))
+        || !(plugin.native.is_some() || defines(plugin, "source", None))
         || !plugin
             .info
             .manifest
@@ -1430,6 +2451,161 @@ fn refresh_source(plugin: &mut Loaded, library: &Library) {
     });
 }
 
+/// Where a plugin's songs are from, for the apps' source marks: catalogue sources and music
+/// servers (a plugin turned off keeps what it was last seen as).
+fn item_source(plugin: &Loaded) -> Option<crate::catalogue::ItemSource> {
+    use crate::catalogue::{ItemSource, SourceKind};
+    let kind = if plugin.info.catalogue.is_some() {
+        SourceKind::Catalogue
+    } else if plugin.info.source.is_some() || plugin.info.builtin {
+        SourceKind::Server
+    } else {
+        return None;
+    };
+    Some(ItemSource {
+        id: plugin.info.manifest.id.clone(),
+        name: plugin
+            .info
+            .catalogue
+            .as_ref()
+            .map(|c| c.name.clone())
+            .or_else(|| plugin.info.source.as_ref().map(|s| s.name.clone()))
+            .unwrap_or_else(|| plugin.info.manifest.name.clone()),
+        mark: plugin.info.manifest.mark.clone(),
+        kind,
+    })
+}
+
+/// Read whether a plugin is a catalogue source (it defines `catalogue()` and may use the
+/// network, as a music source must), and what it can do.
+fn refresh_catalogue(plugin: &mut Loaded, library: &Library) {
+    plugin.info.catalogue = None;
+    if !plugin.info.enabled
+        || plugin.native.is_some()
+        || !plugin
+            .info
+            .manifest
+            .permissions
+            .contains(&Permission::Network)
+        || !defines(plugin, "catalogue", Some(0))
+    {
+        return;
+    }
+    let id = plugin.info.manifest.id.clone();
+    // The site it may sign in to changed (an update, or its record and plugin.toml no longer
+    // agree): its account goes before it is asked anything (see `crate::web_sign_in`).
+    let site = crate::web_sign_in::permitted(&plugin.info.manifest, &plugin.info.folder);
+    if let Some(old) = crate::web_sign_in::site_changed(library, &id, site.as_deref()) {
+        sign_out_for_site(plugin, library, &old, site.as_deref());
+    }
+    let about = call_source(plugin, "catalogue", vec![])
+        .ok()
+        .and_then(|d| serde_json::to_value(&d).ok())
+        .unwrap_or_default();
+    let mut info =
+        crate::catalogue::CatalogueInfo::from_value(&id, &plugin.info.manifest.name, &about);
+    info.mark = plugin.info.manifest.mark.clone();
+    // Its account, and its sign-in on the service's own web page (see `crate::web_sign_in`):
+    // only on the site it may sign in to.
+    let asked = (info.sign_in == crate::catalogue::SignIn::WebPage)
+        .then(|| crate::web_sign_in::WebSignIn::from_value(&about["web_sign_in"]))
+        .flatten();
+    let web = asked.as_ref().and_then(|_| {
+        crate::web_sign_in::WebSignIn::permitted(&about["web_sign_in"], site.as_deref())
+    });
+    if let Some(asked) = &asked
+        && web.is_none()
+    {
+        crate::logfile::warn(format!(
+            "[plugin {id}] Its web sign-in to {} was refused: it may sign in to {}",
+            asked.cookie_site.trim_start_matches("https://"),
+            site.as_deref().unwrap_or("no site")
+        ));
+    }
+    // Signed in: the site its account belongs to is kept, to see a change of site later.
+    if about["signed_in"].as_bool() == Some(true)
+        && let Some(site) = &site
+    {
+        crate::web_sign_in::note_signed_in(library, &id, site);
+    }
+    crate::web_sign_in::read(&id, &about, web, site);
+    // A source with music videos defines `video(id)` (its list of what it can do may not say).
+    info.capabilities.video |= defines(plugin, "video", Some(1));
+    // Kept, so its songs stay stream-only while the plugin is off.
+    let mut stream_only: BTreeSet<String> = library
+        .get_json(STREAM_ONLY_KEY)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let changed = if info.stream_only {
+        stream_only.insert(id.clone())
+    } else {
+        stream_only.remove(&id)
+    };
+    if changed && let Err(error) = library.set_json(STREAM_ONLY_KEY, &stream_only) {
+        crate::logfile::warn(format!(
+            "Could not save a source's stream-only flag: {error:#}"
+        ));
+    }
+    crate::sources::set_stream_only(&id, info.stream_only);
+    plugin.info.catalogue = Some(info);
+}
+
+/// A catalogue source's answer to one of its functions, as JSON. Functions it did not say it
+/// can do are refused; a function it does not define gives an error, not "nothing".
+fn catalogue_answer(
+    plugin: &mut Loaded,
+    function: &str,
+    args: Vec<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    let Some(info) = plugin.info.catalogue.clone() else {
+        return Err(format!(
+            "{} is not a catalogue source",
+            plugin.info.manifest.name
+        ));
+    };
+    let Some((_, needs)) = CATALOGUE_FUNCTIONS.iter().find(|(f, _)| *f == function) else {
+        return Err(format!("A catalogue source has no function {function}"));
+    };
+    let can = &info.capabilities;
+    let account = crate::web_sign_in::account(&info.id).can();
+    let allowed = match *needs {
+        "account:history" => account.history,
+        "account:like" => account.like,
+        "account:playlists" => account.playlists,
+        "search" => can.search,
+        "album" => can.album,
+        "artist" => can.artist,
+        "playlist" => can.playlist,
+        "home" => can.home,
+        "radio" => can.radio,
+        "song" => can.song,
+        "library" => can.library,
+        "video" => can.video,
+        _ => true,
+    };
+    if !allowed {
+        return Err(format!("{} cannot do that", info.name));
+    }
+    if !defines(plugin, function, Some(args.len())) {
+        // A notice the plugin does not want is fine.
+        if function == "stream_failed" {
+            return Ok(serde_json::Value::Null);
+        }
+        return Err(format!(
+            "{} has no {function}() with {} arguments",
+            info.name,
+            args.len()
+        ));
+    }
+    let args = args
+        .into_iter()
+        .map(|a| rhai::serde::to_dynamic(a).map_err(|e| e.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let value = call_source(plugin, function, args)?;
+    serde_json::to_value(&value).map_err(|e| e.to_string())
+}
+
 /// The message a script threw, without the engine's wrapping.
 fn plain_error(error: &EvalAltResult) -> String {
     match error {
@@ -1444,6 +2620,17 @@ fn plain_error(error: &EvalAltResult) -> String {
 fn call_source(plugin: &mut Loaded, name: &str, args: Vec<Dynamic>) -> Result<Dynamic, String> {
     if let Some(native) = &plugin.native {
         return call_native(native, name, &args).inspect_err(|message| {
+            crate::logfile::warn(format!(
+                "Source {} failed in {name}: {message}",
+                plugin.info.manifest.id
+            ))
+        });
+    }
+    if let Some(js) = &mut plugin.js {
+        if !plugin.info.enabled {
+            return Ok(Dynamic::UNIT);
+        }
+        return call_js(js, name, &args).inspect_err(|message| {
             crate::logfile::warn(format!(
                 "Source {} failed in {name}: {message}",
                 plugin.info.manifest.id
@@ -1521,6 +2708,18 @@ fn call_native(
 
 /// Call `name` if the plugin defines it; failures are recorded on the plugin, not raised.
 fn call(plugin: &mut Loaded, name: &str, args: Vec<Dynamic>) -> Result<Dynamic, String> {
+    if let Some(js) = &mut plugin.js {
+        if !plugin.info.enabled {
+            return Ok(Dynamic::UNIT);
+        }
+        return call_js(js, name, &args).inspect_err(|message| {
+            crate::logfile::warn(format!(
+                "Plugin {} failed in {name}: {message}",
+                plugin.info.manifest.id
+            ));
+            plugin.info.error = Some(format!("{name}: {message}"));
+        });
+    }
     let Some(ast) = &plugin.ast else {
         return Ok(Dynamic::UNIT);
     };
@@ -1561,6 +2760,9 @@ fn built_in_subsonic(library: &Library) -> Loaded {
                 entry: String::new(),
                 permissions: [Permission::Network].into(),
                 opens: vec![],
+                heavy: false,
+                mark: None,
+                web_sign_in: None,
             },
             folder: PathBuf::new(),
             enabled: true,
@@ -1574,9 +2776,11 @@ fn built_in_subsonic(library: &Library) -> Loaded {
             official: true,
             verified: true,
             builtin: true,
+            catalogue: None,
         },
         engine: Engine::new_raw(),
         ast: None,
+        js: None,
         scope: Scope::new(),
         effects: vec![],
         native: Some(crate::subsonic::Subsonic::new(library.clone())),
@@ -1658,6 +2862,9 @@ fn load_all(
                             entry: default_entry(),
                             permissions: BTreeSet::new(),
                             opens: vec![],
+                            heavy: false,
+                            mark: None,
+                            web_sign_in: None,
                         },
                         folder: dir,
                         enabled: false,
@@ -1671,9 +2878,11 @@ fn load_all(
                         official: false,
                         verified: false,
                         builtin: false,
+                        catalogue: None,
                     },
                     engine: Engine::new_raw(),
                     ast: None,
+                    js: None,
                     scope: Scope::new(),
                     effects: vec![],
                     native: None,
@@ -1688,13 +2897,20 @@ fn load_all(
             continue;
         }
         let is_enabled = enabled.contains(&manifest.id);
-        let engine = engine_for(
+        let javascript = is_javascript(&manifest);
+        let api = Arc::new(HostApi::new(
             &manifest,
             &dir,
             library.clone(),
             actions.clone(),
             now_playing.clone(),
-        );
+            javascript,
+        ));
+        let engine = if javascript {
+            Engine::new_raw()
+        } else {
+            engine_for(api.clone())
+        };
         let mut plugin = Loaded {
             info: PluginInfo {
                 manifest: manifest.clone(),
@@ -1708,12 +2924,13 @@ fn load_all(
                 translates: false,
                 update: bundled_update(&dir, &manifest.id),
                 official: is_official(&dir, &manifest.id),
-                verified: is_official(&dir, &manifest.id)
-                    && unedited_version(&dir, &manifest.id).is_some(),
+                verified: plugin_verified(&dir, &manifest.id),
                 builtin: false,
+                catalogue: None,
             },
             engine,
             ast: None,
+            js: None,
             scope: Scope::new(),
             effects: vec![],
             native: None,
@@ -1723,21 +2940,42 @@ fn load_all(
             loaded.push(plugin);
             continue;
         }
-        match std::fs::read_to_string(dir.join(&manifest.entry))
-            .context("Cannot read the script")
-            .and_then(|source| {
-                plugin
-                    .engine
-                    .compile(&source)
-                    .map_err(|e| anyhow::anyhow!("{e}"))
-            }) {
-            Ok(ast) => {
-                plugin.ast = Some(ast);
+        let source =
+            std::fs::read_to_string(dir.join(&manifest.entry)).context("Cannot read the script");
+        let compiled = if javascript {
+            // Nothing runs before the plugin is turned on: its script starts then.
+            source.map(|source| {
+                plugin.js = Some(JsPlugin::new(api.clone(), &manifest.entry, source));
+            })
+        } else {
+            source
+                .and_then(|source| {
+                    plugin
+                        .engine
+                        .compile(&source)
+                        .map_err(|e| anyhow::anyhow!("{e}"))
+                })
+                .map(|ast| {
+                    // A catalogue source's requests all count against its budget.
+                    if ast.iter_functions().any(|f| f.name == "catalogue") {
+                        api.budget_all
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    plugin.ast = Some(ast);
+                })
+        };
+        match compiled {
+            Ok(()) => {
                 if is_enabled {
                     if let Some(ast) = &plugin.ast
                         && let Err(error) = plugin.engine.run_ast_with_scope(&mut plugin.scope, ast)
                     {
                         plugin.info.error = Some(error.to_string());
+                    }
+                    if let Some(js) = &mut plugin.js
+                        && let Err(error) = js.start()
+                    {
+                        plugin.info.error = Some(error);
                     }
                     let _ = call(&mut plugin, "on_load", vec![]);
                     if let Ok(list) = call(&mut plugin, "commands", vec![]) {
@@ -1771,6 +3009,91 @@ fn load_all(
     loaded
 }
 
+/// Whether a plugin's script is JavaScript.
+fn is_javascript(manifest: &Manifest) -> bool {
+    Path::new(&manifest.entry)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("js") || e.eq_ignore_ascii_case("mjs"))
+}
+
+/// Whether the plugin defines `name` (with `params` parameters, for Rhai; JavaScript does not
+/// count them).
+fn defines(plugin: &mut Loaded, name: &str, params: Option<usize>) -> bool {
+    if let Some(js) = &mut plugin.js {
+        return plugin.info.enabled && js.defines(name);
+    }
+    plugin.ast.as_ref().is_some_and(|ast| {
+        ast.iter_functions()
+            .any(|f| f.name == name && params.is_none_or(|n| f.params.len() == n))
+    })
+}
+
+/// Call a JavaScript plugin's function with Rhai's values (as JSON both ways).
+fn call_js(js: &mut JsPlugin, name: &str, args: &[Dynamic]) -> Result<Dynamic, String> {
+    let args: Vec<serde_json::Value> = args
+        .iter()
+        .map(|a| serde_json::to_value(a).unwrap_or(serde_json::Value::Null))
+        .collect();
+    let value = js.call(name, &args)?;
+    rhai::serde::to_dynamic(value).map_err(|e| e.to_string())
+}
+
+/// A check of the plugins' links for updates is under way.
+static CHECKING_LINKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Once a day: look at the links plugins came from for newer versions, beside the plugin
+/// thread. Updates that may do nothing more are installed (and the plugins load again);
+/// ones that may do more wait for the listener (see `plugin_link::waiting_updates`).
+fn check_links(
+    library: &Library,
+    tx: &Sender<PluginEvent>,
+    actions: &Arc<dyn Fn(HostAction) + Send + Sync>,
+) {
+    use std::sync::atomic::Ordering;
+    let folder = library.directory.join("plugins");
+    let now = chrono::Utc::now().timestamp();
+    if !crate::plugin_link::due(&folder, now) || CHECKING_LINKS.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let (tx, actions) = (tx.clone(), actions.clone());
+    std::thread::spawn(move || {
+        let updates = crate::plugin_link::check_updates(&folder, false, now);
+        for (name, version) in &updates.applied {
+            actions(HostAction::Notify(format!("Updated {name} to {version}.")));
+        }
+        for offer in &updates.waiting {
+            actions(HostAction::Notify(format!(
+                "{} {} asks to do more than before. Open Settings › Plugins to look.",
+                offer.name, offer.version
+            )));
+        }
+        for (id, error) in &updates.failed {
+            crate::logfile::warn(format!(
+                "Could not check the plugin {id} for updates: {error}"
+            ));
+        }
+        if !updates.applied.is_empty() {
+            let _ = tx.send(PluginEvent::Reload);
+        }
+        CHECKING_LINKS.store(false, Ordering::SeqCst);
+    });
+}
+
+/// Let the JavaScript contexts that rested for ten minutes go.
+fn rest_contexts(loaded: &mut [Loaded]) {
+    let now = std::time::Instant::now();
+    for plugin in loaded {
+        if let Some(js) = &mut plugin.js
+            && js.rest(now)
+        {
+            crate::logfile::info(format!(
+                "Plugin {} rested; its JavaScript stopped until it is needed",
+                plugin.info.manifest.id
+            ));
+        }
+    }
+}
+
 pub fn read_manifest(dir: &Path) -> Result<Manifest> {
     let text =
         std::fs::read_to_string(dir.join("plugin.toml")).context("Cannot read plugin.toml")?;
@@ -1785,6 +3108,16 @@ pub fn read_manifest(dir: &Path) -> Result<Manifest> {
     }
     if manifest.entry.contains("..") || Path::new(&manifest.entry).is_absolute() {
         bail!("The entry script must be inside the plugin folder");
+    }
+    let mut manifest = manifest;
+    if let Some(mark) = &manifest.mark
+        && let Err(why) = crate::catalogue::valid_mark(mark)
+    {
+        crate::logfile::warn(format!(
+            "Plugin {}: its mark is left out: {why}",
+            manifest.id
+        ));
+        manifest.mark = None;
     }
     Ok(manifest)
 }
@@ -1855,14 +3188,9 @@ fn ids(array: Array) -> Vec<String> {
 }
 
 /// An engine with safety limits and the host functions this plugin's permissions allow.
-/// Functions outside its permissions exist but fail with a clear message.
-fn engine_for(
-    manifest: &Manifest,
-    folder: &Path,
-    library: Library,
-    actions: Arc<dyn Fn(HostAction) + Send + Sync>,
-    now_playing: Arc<Mutex<Option<Track>>>,
-) -> Engine {
+/// Functions outside its permissions exist but fail with a clear message. The functions
+/// themselves (and their checks) are [`HostApi`]'s, shared with JavaScript plugins.
+fn engine_for(api: Arc<HostApi>) -> Engine {
     let mut engine = Engine::new();
     engine.set_max_operations(2_000_000);
     engine.set_max_call_levels(48);
@@ -1873,62 +3201,52 @@ fn engine_for(
     engine.set_max_array_size(50_000);
     engine.set_max_map_size(200_000);
     engine.disable_symbol("eval");
-    let permissions = manifest.permissions.clone();
-    let name = manifest.name.clone();
-    let id = manifest.id.clone();
-    let allowed = move |p: Permission| -> Result<(), Fail> {
-        if permissions.contains(&p) {
-            Ok(())
-        } else {
-            Err(fail(format!(
-                "{name} did not ask for permission to {}",
-                p.describe().to_lowercase()
-            )))
+    let json = |value: serde_json::Value| -> Result<Dynamic, Fail> {
+        rhai::serde::to_dynamic(value).map_err(|e| fail(e.to_string()))
+    };
+    let optional = |value: Option<serde_json::Value>| -> Result<Dynamic, Fail> {
+        match value {
+            Some(value) => rhai::serde::to_dynamic(value).map_err(|e| fail(e.to_string())),
+            None => Ok(Dynamic::UNIT),
+        }
+    };
+    let text_or_unit = |value: Option<String>| -> Dynamic {
+        match value {
+            Some(text) => text.into(),
+            None => Dynamic::UNIT,
         }
     };
 
     {
-        let (label, actions) = (manifest.name.clone(), actions.clone());
-        engine.register_fn("notify", move |text: &str| {
-            actions(HostAction::Notify(format!("{label}: {text}")))
-        });
+        let api = api.clone();
+        engine.register_fn("notify", move |text: &str| api.notify(text));
     }
     {
-        let id = manifest.id.clone();
-        engine.register_fn("log", move |text: &str| {
-            crate::logfile::info(format!("[plugin {id}] {text}"))
-        });
+        let api = api.clone();
+        engine.register_fn("log", move |text: &str| api.log(text));
     }
     engine.register_fn("now", || chrono::Utc::now().timestamp());
     {
-        let now_playing = now_playing.clone();
+        let api = api.clone();
         engine.register_fn("now_playing", move || -> Dynamic {
-            match &*now_playing.lock().unwrap_or_else(|p| p.into_inner()) {
-                Some(track) => track_map(track).into(),
+            match api.now_playing() {
+                Some(track) => track_map(&track).into(),
                 None => Dynamic::UNIT,
             }
         });
     }
     // Library
     {
-        let (library, allowed) = (library.clone(), allowed.clone());
+        let api = api.clone();
         engine.register_fn("library_search", move |rule: &str| -> Result<Array, Fail> {
-            allowed(Permission::LibraryRead)?;
-            let tracks = library.search(rule).map_err(|e| fail(format!("{e:#}")))?;
-            Ok(tracks
-                .iter()
-                .take(10_000)
-                .map(|t| Dynamic::from(track_map(t)))
-                .collect())
+            let tracks = api.library_search(rule).map_err(fail)?;
+            Ok(tracks.iter().map(|t| Dynamic::from(track_map(t))).collect())
         });
     }
     {
-        let (library, allowed) = (library.clone(), allowed.clone());
+        let api = api.clone();
         engine.register_fn("recent_listens", move |count: i64| -> Result<Array, Fail> {
-            allowed(Permission::LibraryRead)?;
-            let listens = library
-                .history(count.clamp(1, 1000) as usize)
-                .map_err(|e| fail(format!("{e:#}")))?;
+            let listens = api.recent_listens(count).map_err(fail)?;
             Ok(listens
                 .iter()
                 .map(|l| Dynamic::from(listen_map(l)))
@@ -1936,47 +3254,20 @@ fn engine_for(
         });
     }
     {
-        let (library, allowed, actions) = (library.clone(), allowed.clone(), actions.clone());
+        let api = api.clone();
         engine.register_fn(
             "set_rating",
             move |track: &str, stars: i64| -> Result<(), Fail> {
-                allowed(Permission::LibraryWrite)?;
-                library
-                    .rate(track, stars.clamp(0, 5))
-                    .map_err(|e| fail(format!("{e:#}")))?;
-                actions(HostAction::LibraryChanged);
-                Ok(())
+                api.set_rating(track, stars).map_err(fail)
             },
         );
     }
     {
-        let (library, allowed, actions, plugin) = (
-            library.clone(),
-            allowed.clone(),
-            actions.clone(),
-            id.clone(),
-        );
+        let api = api.clone();
         engine.register_fn(
             "save_playlist",
             move |name: &str, tracks: Array| -> Result<(), Fail> {
-                allowed(Permission::LibraryWrite)?;
-                // One playlist per plugin and name, so running a command again updates it.
-                let id = format!(
-                    "plugin-{plugin}-{}",
-                    &blake3::hash(name.as_bytes()).to_hex()[..12]
-                );
-                library
-                    .save_playlist(&Playlist {
-                        id,
-                        name: name.to_string(),
-                        query: None,
-                        track_ids: ids(tracks),
-                        updated_at: chrono::Utc::now().timestamp(),
-                        ..Default::default()
-                    })
-                    .map_err(|e| fail(format!("{e:#}")))?;
-                actions(HostAction::LibraryChanged);
-                Ok(())
+                api.save_playlist(name, ids(tracks)).map_err(fail)
             },
         );
     }
@@ -1986,11 +3277,9 @@ fn engine_for(
         ("enqueue", HostAction::Enqueue),
         ("play_next", HostAction::PlayNext),
     ] {
-        let (allowed, actions) = (allowed.clone(), actions.clone());
+        let api = api.clone();
         engine.register_fn(function, move |tracks: Array| -> Result<(), Fail> {
-            allowed(Permission::Playback)?;
-            actions(make(ids(tracks)));
-            Ok(())
+            api.playback(make(ids(tracks))).map_err(fail)
         });
     }
     for (function, action) in [
@@ -1998,182 +3287,137 @@ fn engine_for(
         ("next_track", HostAction::Next),
         ("previous_track", HostAction::Previous),
     ] {
-        let (allowed, actions) = (allowed.clone(), actions.clone());
+        let api = api.clone();
         engine.register_fn(function, move || -> Result<(), Fail> {
-            allowed(Permission::Playback)?;
-            actions(action.clone());
-            Ok(())
+            api.playback(action.clone()).map_err(fail)
         });
     }
     // Sound effects
     {
-        let (allowed, actions, plugin) = (allowed.clone(), actions.clone(), id.clone());
+        let api = api.clone();
         engine.register_fn(
             "set_effect",
             move |effect: &str, param: &str, value: f64| -> Result<(), Fail> {
-                allowed(Permission::Audio)?;
-                if !value.is_finite() {
-                    return Err(fail("The value must be a number"));
-                }
-                actions(HostAction::EffectParam {
-                    plugin: plugin.clone(),
-                    effect: effect.into(),
-                    param: param.into(),
-                    value: value as f32,
-                });
-                Ok(())
+                api.set_effect(effect, param, value).map_err(fail)
             },
         );
     }
     {
-        let (allowed, actions, plugin) = (allowed.clone(), actions.clone(), id.clone());
+        let api = api.clone();
         engine.register_fn(
             "effect_on",
             move |effect: &str, on: bool| -> Result<(), Fail> {
-                allowed(Permission::Audio)?;
-                actions(HostAction::EffectOn {
-                    plugin: plugin.clone(),
-                    effect: effect.into(),
-                    on,
-                });
-                Ok(())
+                api.effect_on(effect, on).map_err(fail)
             },
         );
     }
     // Network
     {
-        let allowed = allowed.clone();
+        let api = api.clone();
         engine.register_fn("http_get", move |url: &str| -> Result<String, Fail> {
-            allowed(Permission::Network)?;
-            web(client().map_err(|e| fail(e.to_string()))?.get(url))
+            api.http_get(url).map_err(fail)
         });
     }
     {
-        let allowed = allowed.clone();
+        let api = api.clone();
         engine.register_fn(
             "http_post_json",
             move |url: &str, body: Dynamic| -> Result<String, Fail> {
-                allowed(Permission::Network)?;
                 let json = serde_json::to_string(&body).map_err(|e| fail(e.to_string()))?;
-                web(client()
-                    .map_err(|e| fail(e.to_string()))?
-                    .post(url)
-                    .header("Content-Type", "application/json")
-                    .body(json))
+                api.http_post_json(url, json).map_err(fail)
+            },
+        );
+    }
+    {
+        let api = api.clone();
+        engine.register_fn(
+            "http_request",
+            move |request: Map| -> Result<Dynamic, Fail> {
+                let request = serde_json::to_value(Dynamic::from(request))
+                    .map_err(|e| fail(e.to_string()))?;
+                json(api.http_request(&request).map_err(fail)?)
+            },
+        );
+    }
+    {
+        let api = api.clone();
+        engine.register_fn(
+            "http_requests",
+            move |requests: Array| -> Result<Dynamic, Fail> {
+                let requests = serde_json::to_value(Dynamic::from(requests))
+                    .map_err(|e| fail(e.to_string()))?;
+                json(api.http_requests(&requests).map_err(fail)?)
             },
         );
     }
     // Asking the person: type something, or choose a file.
     {
-        let (allowed, actions, name) = (allowed.clone(), actions.clone(), manifest.name.clone());
+        let api = api.clone();
         engine.register_fn(
             "ask_text",
             move |title: &str, prompt: &str| -> Result<Dynamic, Fail> {
-                allowed(Permission::Ask)?;
-                let question = Question::Text {
-                    title: title.into(),
-                    prompt: prompt.into(),
-                    default: String::new(),
-                };
-                Ok(
-                    match ask(&actions, &name, question).and_then(|v| v.as_str().map(String::from))
-                    {
-                        Some(text) => text.into(),
-                        None => Dynamic::UNIT,
-                    },
-                )
+                Ok(text_or_unit(api.ask_text(title, prompt, "").map_err(fail)?))
             },
         );
     }
     {
-        let (allowed, actions, name) = (allowed.clone(), actions.clone(), manifest.name.clone());
+        let api = api.clone();
         engine.register_fn(
             "ask_text",
             move |title: &str, prompt: &str, default: &str| -> Result<Dynamic, Fail> {
-                allowed(Permission::Ask)?;
-                let question = Question::Text {
-                    title: title.into(),
-                    prompt: prompt.into(),
-                    default: default.into(),
-                };
-                Ok(
-                    match ask(&actions, &name, question).and_then(|v| v.as_str().map(String::from))
-                    {
-                        Some(text) => text.into(),
-                        None => Dynamic::UNIT,
-                    },
-                )
+                Ok(text_or_unit(
+                    api.ask_text(title, prompt, default).map_err(fail)?,
+                ))
             },
         );
     }
     {
-        let (allowed, actions, name) = (allowed.clone(), actions.clone(), manifest.name.clone());
+        let api = api.clone();
         engine.register_fn(
             "pick_file",
             move |title: &str, extensions: Array| -> Result<Dynamic, Fail> {
-                allowed(Permission::Ask)?;
-                let extensions = extensions
-                    .into_iter()
-                    .filter_map(|e| e.into_string().ok())
-                    .map(|e| e.trim_start_matches('.').to_lowercase())
-                    .collect();
-                let question = Question::File {
-                    title: title.into(),
-                    extensions,
-                };
-                match ask(&actions, &name, question) {
-                    Some(file) => rhai::serde::to_dynamic(&file).map_err(|e| fail(e.to_string())),
-                    None => Ok(Dynamic::UNIT),
-                }
+                optional(api.pick_file(title, ids(extensions)).map_err(fail)?)
             },
         );
     }
     // Helpers for talking to servers (a source's sign-in, for example).
-    engine.register_fn("md5", |text: &str| {
-        format!("{:x}", md5::compute(text.as_bytes()))
+    engine.register_fn("md5", crate::plugin_api::md5_text);
+    engine.register_fn("sha1", crate::plugin_api::sha1_text);
+    {
+        let api = api.clone();
+        engine.register_fn("answers_changed", move || api.answers_changed());
+    }
+    // Whether Low data mode is on now (a source then picks no large formats).
+    engine.register_fn("low_data", crate::video_quality::low_data);
+    engine.register_fn("random_text", crate::plugin_api::random_text);
+    engine.register_fn("url_encode", crate::plugin_api::url_encode);
+    // Whether lyrics a service found are for the song asked (see `crate::lyrics_match`).
+    engine.register_fn("same_title", |a: &str, b: &str| {
+        crate::lyrics_match::same_title(a, b)
     });
-    engine.register_fn("random_text", |length: i64| {
-        use rand::Rng;
-        rand::thread_rng()
-            .sample_iter(&rand::distributions::Alphanumeric)
-            .take(length.clamp(1, 256) as usize)
-            .map(char::from)
-            .collect::<String>()
-    });
-    engine.register_fn("url_encode", |text: &str| {
-        let mut out = String::new();
-        for byte in text.bytes() {
-            if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
-                out.push(byte as char);
-            } else {
-                out += &format!("%{byte:02X}");
-            }
-        }
-        out
+    engine.register_fn("same_artist", |a: &str, b: &str| {
+        crate::lyrics_match::same_artist(a, b)
     });
     // Secrets (a password), kept in Windows' Credential Manager under the plugin's name.
     {
-        let plugin = id.clone();
+        let api = api.clone();
         engine.register_fn("secret", move |key: &str| -> Result<Dynamic, Fail> {
-            match crate::secrets::plugin::get(&plugin, key).map_err(|e| fail(format!("{e:#}")))? {
-                Some(value) => Ok(value.into()),
-                None => Ok(Dynamic::UNIT),
-            }
+            Ok(text_or_unit(api.secret(key).map_err(fail)?))
         });
     }
     {
-        let plugin = id.clone();
+        let api = api.clone();
         engine.register_fn(
             "set_secret",
             move |key: &str, value: &str| -> Result<(), Fail> {
-                crate::secrets::plugin::set(&plugin, key, value).map_err(|e| fail(format!("{e:#}")))
+                api.set_secret(key, value).map_err(fail)
             },
         );
     }
     {
-        let plugin = id.clone();
+        let api = api.clone();
         engine.register_fn("delete_secret", move |key: &str| -> Result<(), Fail> {
-            crate::secrets::plugin::delete(&plugin, key).map_err(|e| fail(format!("{e:#}")))
+            api.delete_secret(key).map_err(fail)
         });
     }
     engine.register_fn("parse_json", |text: &str| -> Result<Dynamic, Fail> {
@@ -2181,95 +3425,68 @@ fn engine_for(
     });
     // Files, confined to the plugin folder
     {
-        let (allowed, folder) = (allowed.clone(), folder.to_path_buf());
+        let api = api.clone();
         engine.register_fn("read_file", move |name: &str| -> Result<String, Fail> {
-            allowed(Permission::Files)?;
-            std::fs::read_to_string(inside(&folder, name)?).map_err(|e| fail(e.to_string()))
+            api.read_file(name).map_err(fail)
         });
     }
     {
-        let (allowed, folder) = (allowed.clone(), folder.to_path_buf());
+        let api = api.clone();
         engine.register_fn(
             "write_file",
             move |name: &str, text: &str| -> Result<(), Fail> {
-                allowed(Permission::Files)?;
-                let path = inside(&folder, name)?;
-                // A folder inside the plugin's own (such as "themes") is made when needed.
-                if let Some(parent) = path.parent() {
-                    std::fs::create_dir_all(parent).map_err(|e| fail(e.to_string()))?;
-                }
-                std::fs::write(path, text).map_err(|e| fail(e.to_string()))
+                api.write_file(name, text).map_err(fail)
             },
         );
     }
     // Per-plugin settings, stored in the library
     {
-        let (library, plugin) = (library.clone(), id.clone());
+        let api = api.clone();
         engine.register_fn("setting", move |key: &str| -> Dynamic {
-            let all: HashMap<String, serde_json::Value> = library
-                .get_json(&format!("plugin:{plugin}"))
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            all.get(key)
-                .and_then(|v| serde_json::from_value::<Dynamic>(v.clone()).ok())
+            api.setting(key)
+                .and_then(|v| serde_json::from_value::<Dynamic>(v).ok())
                 .unwrap_or(Dynamic::UNIT)
         });
     }
     {
-        let (library, plugin) = (library.clone(), id.clone());
+        let api = api.clone();
         engine.register_fn(
             "set_setting",
             move |key: &str, value: Dynamic| -> Result<(), Fail> {
-                let storage = format!("plugin:{plugin}");
-                let mut all: HashMap<String, serde_json::Value> = library
-                    .get_json(&storage)
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default();
-                all.insert(
-                    key.into(),
-                    serde_json::to_value(&value).map_err(|e| fail(e.to_string()))?,
-                );
-                library
-                    .set_json(&storage, &all)
-                    .map_err(|e| fail(format!("{e:#}")))
+                let value = serde_json::to_value(&value).map_err(|e| fail(e.to_string()))?;
+                api.set_setting(key, value).map_err(fail)
+            },
+        );
+    }
+    // A cache with a maximum age, in the plugin's own folder.
+    {
+        let api = api.clone();
+        engine.register_fn("cache_get", move |key: &str| -> Result<Dynamic, Fail> {
+            optional(api.cache_get(key))
+        });
+    }
+    {
+        let api = api.clone();
+        engine.register_fn(
+            "cache_set",
+            move |key: &str, value: Dynamic, max_age: i64| -> Result<(), Fail> {
+                let value = serde_json::to_value(&value).map_err(|e| fail(e.to_string()))?;
+                api.cache_set(key, &value, max_age).map_err(fail)
+            },
+        );
+    }
+    // Heavy work in a short-lived JavaScript context (for plugins with heavy = true).
+    {
+        let api = api.clone();
+        engine.register_fn(
+            "run_heavy",
+            move |code: &str, input: Dynamic| -> Result<Dynamic, Fail> {
+                let input = serde_json::to_value(&input).map_err(|e| fail(e.to_string()))?;
+                json(api.run_heavy(code, &input).map_err(fail)?)
             },
         );
     }
     engine
-}
-
-fn web(request: reqwest::blocking::RequestBuilder) -> Result<String, Fail> {
-    let response = request
-        .timeout(Duration::from_secs(15))
-        .send()
-        .map_err(|e| fail(crate::sources::http_error(&e)))?;
-    let status = response.status();
-    let text = response
-        .text()
-        .map_err(|e| fail(crate::sources::http_error(&e)))?;
-    if !status.is_success() {
-        return Err(fail(format!("The server answered {status}")));
-    }
-    Ok(text.chars().take(1 << 20).collect())
-}
-
-fn inside(folder: &Path, name: &str) -> Result<PathBuf, Fail> {
-    let path = Path::new(name);
-    // `\` and `:` are refused everywhere, so a plugin names the same files on every system.
-    if name.is_empty()
-        || name.contains(['\\', ':'])
-        || path.is_absolute()
-        || path
-            .components()
-            .any(|c| !matches!(c, std::path::Component::Normal(_)))
-    {
-        return Err(fail(
-            "Plugins can only use files inside their own folder, such as \"notes.txt\" or \"themes/dark.toml\"",
-        ));
-    }
-    Ok(folder.join(path))
 }
 
 /// Example plugins shipped with Needle: (folder name, manifest, script).
@@ -2427,7 +3644,7 @@ fn effects() {
         "netease-lyrics",
         r#"id = "netease-lyrics"
 name = "NetEase lyrics"
-version = "1.0.0"
+version = "1.1.0"
 author = "nnx"
 description = "Finds timed lyrics on NetEase Cloud Music when LRCLIB has none. Good for K-pop, J-pop, C-pop, and much more. Sends only a song's title, artist, and length."
 permissions = ["network"]
@@ -2451,30 +3668,70 @@ fn is_credit(line) {
     false
 }
 
-// The search result closest to the song: about the same length, the same title if it can.
+// A search result's artists, as one credit ("A, B").
+fn credit(candidate) {
+    let names = "";
+    if candidate.artists != () {
+        for artist in candidate.artists {
+            if artist.name != () && artist.name != "" {
+                if names != "" {
+                    names += ", ";
+                }
+                names += artist.name;
+            }
+        }
+    }
+    names
+}
+
+// Whether a search result is the song: the same title (its name, or a name NetEase keeps
+// beside it: an alias or a translated title) and, when it has artists, the same artist.
+// Another song is never taken, however close its length: wrong lyrics are worse than none.
+fn fits(candidate, song) {
+    let names = [candidate.name];
+    if candidate.alias != () {
+        for name in candidate.alias {
+            names.push(name);
+        }
+    }
+    if candidate.transNames != () {
+        for name in candidate.transNames {
+            names.push(name);
+        }
+    }
+    let titled = false;
+    for name in names {
+        if name != () && same_title(song.title, name) {
+            titled = true;
+        }
+    }
+    if !titled {
+        return false;
+    }
+    let names = credit(candidate);
+    names == "" || song.artist == "" || same_artist(song.artist, names)
+}
+
+// The search result for the song: the same title and artist, then the closest length (more
+// than eight seconds apart is another recording).
 fn closest(candidates, song) {
     let want = song.duration * 1000.0;
     let best = ();
-    let best_score = 0.0;
+    let best_gap = 0.0;
     for candidate in candidates {
-        if candidate.duration == () {
+        if candidate.duration == () || candidate.name == () || !fits(candidate, song) {
             continue;
         }
         let gap = candidate.duration.to_float() - want;
         if gap < 0.0 {
             gap = -gap;
         }
-        // More than eight seconds apart is another recording.
         if want > 0.0 && gap > 8000.0 {
             continue;
         }
-        let score = gap;
-        if candidate.name.to_lower() != song.title.to_lower() {
-            score += 5000.0;
-        }
-        if best == () || score < best_score {
+        if best == () || gap < best_gap {
             best = candidate;
-            best_score = score;
+            best_gap = gap;
         }
     }
     best
@@ -2510,7 +3767,8 @@ fn lyrics(song) {
     for line in kept {
         text += line + "\n";
     }
-    #{ synced: text }
+    // What was found, for Needle to check too.
+    #{ synced: text, title: best.name, artist: credit(best) }
 }
 "#,
     ),
@@ -2610,6 +3868,34 @@ fn bundled_files(name: &str) -> Vec<(&'static str, &'static str)> {
     files
 }
 
+/// The small label beside an unverified plugin's name.
+pub const UNVERIFIED_LABEL: &str = "Unverified";
+/// The title of the warning before an unverified plugin is added.
+pub const UNVERIFIED_TITLE: &str = "Unverified plugin";
+/// The warning's text.
+pub const UNVERIFIED_TEXT: &str = "The Needle team did not check this plugin or its developer. It can have content that the Needle team did not approve, and the Needle team is not responsible for it. Add it only if you trust where it came from.";
+
+/// Whether the plugin in `dir` (with this id) is verified, from what is kept (no network):
+/// - one that ships inside Needle, in its own folder and as some version of Needle wrote it;
+/// - a folder that holds the very same plugin (a bundled id, and its files exactly this
+///   build's: a copy from a file);
+/// - one from a link on Needle's own site (`plugin_link::verified`).
+///
+/// Anything else is unverified: any other link, any other folder from a file.
+pub fn plugin_verified(dir: &Path, id: &str) -> bool {
+    (is_official(dir, id) && unedited_version(dir, id).is_some())
+        || same_as_bundled(dir, id)
+        || crate::plugin_link::verified(dir)
+}
+
+/// Whether the files in `dir` are exactly this build's bundled plugin `id`.
+fn same_as_bundled(dir: &Path, id: &str) -> bool {
+    let files = bundled_files(id);
+    !files.is_empty()
+        && fingerprint_on_disk(dir, id)
+            == fingerprint(files.iter().map(|(f, c)| (*f, c.as_bytes().to_vec())))
+}
+
 /// Whether the plugin in `dir` is one Needle ships: its id is a bundled plugin's, in the
 /// folder of that name.
 pub fn is_official(dir: &Path, id: &str) -> bool {
@@ -2684,7 +3970,7 @@ fn manifest_unchanged(dir: &Path, name: &str) -> bool {
 }
 
 /// "1.2.0" is newer than "1.1.9"; missing parts count as 0.
-fn newer_version(candidate: &str, than: &str) -> bool {
+pub(crate) fn newer_version(candidate: &str, than: &str) -> bool {
     let parts = |v: &str| -> Vec<u64> {
         v.trim()
             .trim_start_matches('v')
@@ -2855,7 +4141,92 @@ pub fn install_examples(library: &Library) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugin_api::inside;
     use std::time::Instant;
+
+    /// One rule for "verified", from what is kept (no network): a bundled plugin, and the same
+    /// plugin from a file, are; another file, an edited copy, and a link on another host are
+    /// not; a link on Needle's own site is (over https, its files as they came).
+    #[test]
+    fn plugins_are_verified_by_one_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path()).unwrap();
+        let folder = library.directory.join("plugins");
+        let name = EXAMPLES[0].0;
+        install_example(&library, name).unwrap();
+        assert!(plugin_verified(&folder.join(name), name), "bundled");
+
+        // The same plugin from a file (a folder of another name, no record).
+        let copy = folder.join("copied");
+        std::fs::create_dir_all(&copy).unwrap();
+        for (file, contents) in bundled_files(name) {
+            std::fs::write(copy.join(file), contents).unwrap();
+        }
+        assert!(plugin_verified(&copy, name), "the same plugin from a file");
+        std::fs::write(copy.join("main.rhai"), "// changed").unwrap();
+        assert!(!plugin_verified(&copy, name), "an edited copy");
+
+        // Another plugin from a file.
+        let own = folder.join("my-own");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(
+            own.join("plugin.toml"),
+            "id = \"my-own\"
+name = \"Mine\"
+",
+        )
+        .unwrap();
+        std::fs::write(own.join("main.js"), "function a() {}").unwrap();
+        assert!(!plugin_verified(&own, "my-own"), "another file");
+
+        // From a link: the kept record decides.
+        let record = |link: &str, hashes: &[(&str, &str)]| {
+            let record = crate::plugin_link::Record {
+                link: link.into(),
+                version: "1.0.0".into(),
+                files: vec!["plugin.toml".into(), "main.js".into()],
+                sha256: hashes
+                    .iter()
+                    .map(|(p, h)| (p.to_string(), h.to_string()))
+                    .collect(),
+                ..Default::default()
+            };
+            std::fs::write(
+                own.join(crate::plugin_link::RECORD),
+                serde_json::to_string(&record).unwrap(),
+            )
+            .unwrap();
+        };
+        use sha2::{Digest, Sha256};
+        let script_hash = format!("{:x}", Sha256::digest(b"function a() {}"));
+        record("https://plugins.example.org/list.json", &[]);
+        assert!(!plugin_verified(&own, "my-own"), "a link on another host");
+        record("http://needle.nnx.fyi/plugins/my-own/list.json", &[]);
+        assert!(
+            !plugin_verified(&own, "my-own"),
+            "Needle's host, not over https"
+        );
+        record("https://needle.nnx.fyi.example.org/list.json", &[]);
+        assert!(
+            !plugin_verified(&own, "my-own"),
+            "a host that only starts the same"
+        );
+        record(
+            "https://needle.nnx.fyi/plugins/my-own/list.json",
+            &[("main.js", &script_hash)],
+        );
+        assert!(plugin_verified(&own, "my-own"), "a link on Needle's host");
+        record("https://needle.nnx.fyi/plugins/my-own/list.json", &[]);
+        assert!(
+            plugin_verified(&own, "my-own"),
+            "a record from before the hashes"
+        );
+        record(
+            "https://needle.nnx.fyi/plugins/my-own/list.json",
+            &[("main.js", &"0".repeat(64))],
+        );
+        assert!(!plugin_verified(&own, "my-own"), "its files changed since");
+    }
 
     #[test]
     fn waiting_playlist_changes_try_again_later_and_later() {
@@ -3445,6 +4816,8 @@ mod tests {
 
         // Plays and ratings reach the server.
         host.send(PluginEvent::Listen(Listen {
+            album_artist: Default::default(),
+            cover: Default::default(),
             id: "l1".into(),
             track_id: hey.id.clone(),
             title: hey.title.clone(),
@@ -4000,6 +5373,162 @@ fn on_file_dropped(file) {
             host.translate(&lines, "de").unwrap(),
             Some(vec!["de: ONE".to_string(), "de: TWO".to_string()])
         );
+    }
+
+    /// The bundled NetEase plugin's choice: the same title and artist, then the closest
+    /// length; another song is never taken, however close its length (the owner's case:
+    /// "Made My Night", 167 s, and NetEase has only "CRAZY", 165 s).
+    #[test]
+    fn netease_takes_only_the_song_asked() {
+        let script = EXAMPLES
+            .iter()
+            .find(|(id, ..)| *id == "netease-lyrics")
+            .unwrap()
+            .2;
+        let mut engine = Engine::new();
+        engine.register_fn("same_title", |a: &str, b: &str| {
+            crate::lyrics_match::same_title(a, b)
+        });
+        engine.register_fn("same_artist", |a: &str, b: &str| {
+            crate::lyrics_match::same_artist(a, b)
+        });
+        let ast = engine.compile(script).unwrap();
+        let pick = |candidates: &str, title: &str, artist: &str, seconds: f64| -> String {
+            let candidates: rhai::Array = engine.eval(candidates).unwrap();
+            let mut song = Map::new();
+            song.insert("title".into(), title.into());
+            song.insert("artist".into(), artist.into());
+            song.insert("duration".into(), seconds.into());
+            let found: Dynamic = engine
+                .call_fn(&mut rhai::Scope::new(), &ast, "closest", (candidates, song))
+                .unwrap();
+            found
+                .try_cast::<Map>()
+                .and_then(|m| m.get("name").and_then(|n| n.clone().try_cast::<String>()))
+                .unwrap_or_default()
+        };
+        let crazy = r#"[ #{ id: 1, name: "CRAZY", duration: 165000, artists: [ #{ name: "LE SSERAFIM" } ] } ]"#;
+        assert_eq!(
+            pick(crazy, "Made My Night", "LE SSERAFIM", 167.),
+            "",
+            "never another song"
+        );
+        let both = r#"[ #{ id: 1, name: "CRAZY", duration: 167000, artists: [ #{ name: "LE SSERAFIM" } ] },
+                       #{ id: 2, name: "Made My Night", duration: 166000, artists: [ #{ name: "LE SSERAFIM" } ] } ]"#;
+        assert_eq!(
+            pick(both, "Made My Night", "LE SSERAFIM", 167.),
+            "Made My Night",
+            "a small length gap is fine"
+        );
+        // The forms NetEase writes: a feat. tail, a translated title beside it, an alias.
+        let feat = r#"[ #{ id: 3, name: "Song (feat. Someone)", duration: 200000, artists: [ #{ name: "Band" } ] } ]"#;
+        assert_eq!(pick(feat, "Song", "Band", 200.), "Song (feat. Someone)");
+        let korean = r#"[ #{ id: 4, name: "사랑", alias: ["Love"], duration: 200000, artists: [ #{ name: "Band" } ] } ]"#;
+        assert_eq!(pick(korean, "Love", "Band", 201.), "사랑");
+        let bracket = r#"[ #{ id: 5, name: "사랑 (Love)", duration: 200000, artists: [ #{ name: "Band" } ] } ]"#;
+        assert_eq!(pick(bracket, "Love", "Band", 200.), "사랑 (Love)");
+        // The right title by another artist: not it.
+        let other = r#"[ #{ id: 6, name: "Love", duration: 200000, artists: [ #{ name: "Someone Else" } ] } ]"#;
+        assert_eq!(pick(other, "Love", "Band", 200.), "");
+        // Too far apart: another recording.
+        let long =
+            r#"[ #{ id: 7, name: "Love", duration: 230000, artists: [ #{ name: "Band" } ] } ]"#;
+        assert_eq!(pick(long, "Love", "Band", 200.), "");
+    }
+
+    /// The core checks every plugin's answer when it says what it found: another song's lyrics
+    /// are none, and LRCLIB's plain lyrics for the right song then show. An answer kept by the
+    /// old NetEase plugin (its key without versions) is never used, and is let go.
+    #[test]
+    fn another_songs_lyrics_are_never_shown() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path()).unwrap();
+        let folder = library.directory.join("plugins").join("wrong-lyrics");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("plugin.toml"),
+            "id = \"wrong-lyrics\"\nname = \"Wrong lyrics\"\nversion = \"2.0.0\"\n",
+        )
+        .unwrap();
+        // It says what it found: another song, CRAZY, for everything.
+        std::fs::write(
+            folder.join("main.rhai"),
+            r#"fn lyrics(song) { #{ synced: "[00:01.00]Act like an angel and dress like crazy", title: "CRAZY", artist: "LE SSERAFIM" } }"#,
+        )
+        .unwrap();
+        library
+            .set_json(ENABLED_KEY, &BTreeSet::from(["wrong-lyrics".to_string()]))
+            .unwrap();
+        let host = PluginHost::start(library.clone(), Default::default(), |_| {});
+        wait(|| Some(host.plugins()).filter(|p| p.iter().any(|p| p.lyrics && p.enabled)));
+        let song = Track {
+            id: "made-my-night".into(),
+            title: "Made My Night".into(),
+            artist: "LE SSERAFIM".into(),
+            duration: 167.,
+            ..Default::default()
+        };
+        assert_eq!(
+            host.lyrics(&song).unwrap(),
+            None,
+            "another song's lyrics: none"
+        );
+        // Its own song: taken.
+        let crazy = Track {
+            title: "CRAZY".into(),
+            ..song.clone()
+        };
+        assert!(host.lyrics(&crazy).unwrap().is_some());
+        // The old NetEase plugin's wrong answer, kept under the old key, and LRCLIB's plain
+        // lyrics for the right song.
+        let keep = |key: &str, lyrics: &crate::media::Lyrics| {
+            library
+                .connection()
+                .unwrap()
+                .execute(
+                    "INSERT INTO cache VALUES (?1, ?2, ?3)",
+                    rusqlite::params![
+                        key,
+                        chrono::Utc::now().timestamp() + 3600,
+                        serde_json::to_string(&Some(lyrics)).unwrap()
+                    ],
+                )
+                .unwrap();
+        };
+        let wrong = crate::media::Lyrics {
+            lines: crate::media::parse_lrc("[00:01.00]Act like an angel and dress like crazy"),
+            plain: String::new(),
+            instrumental: false,
+            source: crate::media::LyricsSource::Plugin,
+            provider: "NetEase lyrics".into(),
+        };
+        keep(
+            r#"plugin-lyrics:[["netease-lyrics"],"LE SSERAFIM","Made My Night","",167]"#,
+            &wrong,
+        );
+        let right = crate::media::Lyrics {
+            lines: vec![],
+            plain: "Made my night, the right words".into(),
+            instrumental: false,
+            source: crate::media::LyricsSource::Lrclib,
+            provider: String::new(),
+        };
+        keep("lrclib:LE SSERAFIM:Made My Night::167", &right);
+        let shown = crate::media::lyrics(&library, &song, true, Some(&host))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            shown.plain, "Made my night, the right words",
+            "LRCLIB's, for the right song"
+        );
+        assert!(shown.lines.is_empty());
+        // The old row is never used, and the cleanup lets it go (once).
+        keep(
+            r#"plugin-lyrics:[["netease-lyrics"],"LE SSERAFIM","Made My Night","",167]"#,
+            &wrong,
+        );
+        assert_eq!(crate::media::forget_old_plugin_lyrics(&library).unwrap(), 1);
+        assert_eq!(crate::media::forget_old_plugin_lyrics(&library).unwrap(), 0);
     }
 
     #[test]

@@ -44,6 +44,11 @@ pub struct Track {
     /// The file's sort names for the artist and album artist ("Bowie, David").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub artist_sort: Option<String>,
+    /// The song's artists one by one, in credit order, when its tags or its source give them
+    /// (a multi-value artist tag, a server's or a source's list): nothing is guessed then, and a
+    /// comma inside a name is safe. Empty when only the joined `artist` text is known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artists: Vec<ArtistCredit>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub album_artist_sort: Option<String>,
     /// The artist's and album artist's MusicBrainz ids, from the tags.
@@ -57,6 +62,165 @@ pub struct Track {
     pub metadata_version: u32,
     /// For a track of a CUE sheet: the stretch of the album file it plays.
     pub cue: Option<CueSpan>,
+    /// For a song (or a music video) from a catalogue source: the source's own ids for its
+    /// artist and album, and its other version. `None` for files and for older rows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub catalogue: Option<CatalogueIds>,
+}
+
+/// One artist of a song's credit, as its tags or its source name them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ArtistCredit {
+    /// The source's id for the artist ("" when not known: a file's tag).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    pub name: String,
+}
+
+/// An artist list from a source's JSON (`[{ id, name }]`; ones without a name left out).
+pub fn artist_credits(value: &serde_json::Value) -> Vec<ArtistCredit> {
+    value
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(|v| {
+                    let name = v["name"].as_str()?.trim();
+                    (!name.is_empty()).then(|| ArtistCredit {
+                        id: match &v["id"] {
+                            serde_json::Value::String(s) => s.trim().to_string(),
+                            serde_json::Value::Number(n) => n.to_string(),
+                            _ => String::new(),
+                        },
+                        name: name.to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A catalogue source's own ids that go with a song or a music video (see `Track::catalogue`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CatalogueIds {
+    /// The artist's and the album's ids on the source (one request opens their pages).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub artist_id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub album_id: String,
+    /// A song's music video, on the source.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub video_id: String,
+    /// A music video's song, on the source.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub song_id: String,
+    /// The other version's length in seconds, when the source said it (0: not known).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub other_length: f64,
+    /// A link to its cover (a song's) or its wide picture (a music video's), for a song that is
+    /// not a library row with a cover of its own yet.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub picture: String,
+    /// Its own page on the source's service (https; see `catalogue::web_url`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub web_url: String,
+    /// A music video's song's own title (the names Last.fm, ListenBrainz and Discord get; the
+    /// video's own title often says "Official MV").
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub song_title: String,
+    /// The source was asked for this song's own data (its music video) and answered: it is not
+    /// asked again while the answer is fresh (see `looked_up_at`, `looked_up_by`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub looked_up: bool,
+    /// When the source answered (Unix seconds; 0: before this was kept).
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub looked_up_at: i64,
+    /// The version of the plugin that answered ("" when not known).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub looked_up_by: String,
+    /// The other version's place is this one's plus this many seconds (found by sound when the
+    /// two lengths differ, DESIGN part 16), and the two real lengths it was found for (this
+    /// one's, the other's): used again only while both are still so (±0.5 s).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub other_shift: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shift_lengths: Option<(f64, f64)>,
+    /// A music video's song's cover link (the video's small cover, DESIGN part 13), kept on the
+    /// video so a restored queue or a later run still shows it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub song_cover: String,
+    /// A song's music video's wide picture (its still), kept with the song: shown at once at a
+    /// Song | Video switch, also after a restart.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub other_picture: String,
+    /// The pair's shifts found by sound, part by part (DESIGN part 20; see `shift_map`): in the
+    /// SONG's time, the same on both versions; kept with `shift_lengths` like `other_shift`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shift_parts: Vec<ShiftPart>,
+}
+
+/// A part of a song where its video's place is the song's plus `shift` seconds: from `from` to
+/// `to` seconds of the song's time (found by sound; see `shift_map`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ShiftPart {
+    pub from: f64,
+    pub to: f64,
+    pub shift: f64,
+}
+
+impl CatalogueIds {
+    /// Take what `newer` knows (each id or link it gives, a length it says), keeping the rest:
+    /// a list or a sync that does not carry an id never strips it.
+    pub fn merge(&mut self, newer: &CatalogueIds) {
+        for (own, new) in [
+            (&mut self.artist_id, &newer.artist_id),
+            (&mut self.album_id, &newer.album_id),
+            (&mut self.video_id, &newer.video_id),
+            (&mut self.song_id, &newer.song_id),
+            (&mut self.picture, &newer.picture),
+            (&mut self.web_url, &newer.web_url),
+            (&mut self.song_title, &newer.song_title),
+            (&mut self.song_cover, &newer.song_cover),
+            (&mut self.other_picture, &newer.other_picture),
+        ] {
+            if !new.is_empty() {
+                own.clone_from(new);
+            }
+        }
+        if newer.other_length > 0. {
+            self.other_length = newer.other_length;
+        }
+        self.looked_up |= newer.looked_up;
+        if newer.looked_up && newer.looked_up_at > 0 {
+            self.looked_up_at = newer.looked_up_at;
+            self.looked_up_by.clone_from(&newer.looked_up_by);
+        }
+        if newer.other_shift.is_some() {
+            self.other_shift = newer.other_shift;
+            self.shift_lengths = newer.shift_lengths;
+            self.shift_parts.clone_from(&newer.shift_parts);
+        }
+    }
+
+    /// `old` with what `new` knows put over it (see `merge`).
+    pub fn merged(old: Option<&CatalogueIds>, new: Option<&CatalogueIds>) -> Option<CatalogueIds> {
+        match (old, new) {
+            (Some(old), Some(new)) => {
+                let mut ids = old.clone();
+                ids.merge(new);
+                Some(ids)
+            }
+            (old, new) => old.or(new).cloned(),
+        }
+    }
+}
+
+fn is_zero_i64(n: &i64) -> bool {
+    *n == 0
+}
+
+fn is_zero(n: &f64) -> bool {
+    *n == 0.
 }
 
 /// Where a CUE sheet's track lives in its album file.
@@ -118,6 +282,39 @@ impl Track {
     /// The short format text every app shows for the song: "FLAC 24/96", "FLAC 16/44.1",
     /// "MP3 320", "DSD64", or the format alone when nothing more is known. The same rules as
     /// the desktop's Quality (its player, Details panel, and Quality column).
+    /// The quality badge's level, one rule for every app (from the real format: the stream's
+    /// once it is open, the file's otherwise): "hi-res-lossless" for a lossless format above
+    /// 48 kHz, "lossless" for one up to 48 kHz, "" for a lossy format (show the format's name,
+    /// as today). The hover keeps `quality()`.
+    pub fn quality_level(&self) -> &'static str {
+        let dsd = self.bit_depth == 1 && self.sample_rate >= 2_822_400;
+        let lossless = dsd
+            || matches!(
+                self.format.trim().to_ascii_lowercase().as_str(),
+                "flac"
+                    | "alac"
+                    | "wav"
+                    | "wave"
+                    | "aiff"
+                    | "aif"
+                    | "ape"
+                    | "wv"
+                    | "wavpack"
+                    | "tta"
+                    | "pcm"
+                    | "dsd"
+                    | "dsf"
+                    | "dff"
+            );
+        if !lossless {
+            ""
+        } else if self.sample_rate > 48_000 {
+            "hi-res-lossless"
+        } else {
+            "lossless"
+        }
+    }
+
     pub fn quality(&self) -> String {
         // 1-bit DSD is named by its multiple of 44.1 kHz: DSD64, DSD128, …
         if self.bit_depth == 1 && self.sample_rate >= 2_822_400 {
@@ -142,6 +339,25 @@ impl Track {
 #[cfg(test)]
 mod quality_tests {
     use super::Track;
+
+    #[test]
+    fn the_badge_level_is_one_rule() {
+        let level = |format: &str, bits: i64, rate: i64| {
+            Track {
+                format: format.into(),
+                bit_depth: bits,
+                sample_rate: rate,
+                ..Track::default()
+            }
+            .quality_level()
+        };
+        assert_eq!(level("FLAC", 24, 96_000), "hi-res-lossless");
+        assert_eq!(level("FLAC", 16, 44_100), "lossless");
+        assert_eq!(level("ALAC", 24, 48_000), "lossless");
+        assert_eq!(level("AAC", 0, 44_100), "");
+        assert_eq!(level("MP3", 0, 48_000), "");
+        assert_eq!(level("", 1, 2_822_400), "hi-res-lossless", "DSD");
+    }
 
     fn track(format: &str, bit_depth: i64, sample_rate: i64, bitrate: i64) -> Track {
         Track {
@@ -219,6 +435,11 @@ pub struct ServerPlaylist {
     /// changes made in Needle never go to it, and it is never deleted there.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub read_only: bool,
+    /// The server takes only new songs at the playlist's end (Apple Music): renaming,
+    /// reordering, removing songs and deleting are refused in Needle with the source's plain
+    /// line, and never sent.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub append_only: bool,
     /// When the server last changed it, as the server writes it: a playlist whose time and
     /// count of songs are as at the last sync is not read again.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -231,6 +452,36 @@ pub struct ServerPlaylist {
     /// the push does not take Needle's own change for one made on the server.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pushed_over: Option<(String, Vec<String>)>,
+    /// What the service lets the listener do to it, when it says (a plugin source's account
+    /// playlists): in place of `read_only` and `append_only`. A change it does not allow is
+    /// refused in Needle with a plain line, and never sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rights: Option<PlaylistRights>,
+    /// Its songs are not read yet (a plugin source's account playlist, listed at a sync): they
+    /// come one playlist at a time in the background, or at once when it is opened or played.
+    /// Until then it cannot be changed in Needle.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub songs_waiting: bool,
+    /// How many songs the service's list says it has (while its songs wait).
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub listed_count: usize,
+}
+
+fn is_zero_usize(n: &usize) -> bool {
+    *n == 0
+}
+
+/// What a service lets the listener do to one of its playlists (see `ServerPlaylist::rights`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlaylistRights {
+    pub rename: bool,
+    pub reorder: bool,
+    /// Take songs out.
+    pub remove: bool,
+    pub delete: bool,
+    /// Put songs in (at the end).
+    pub add: bool,
 }
 
 impl ServerPlaylist {
@@ -285,6 +536,13 @@ pub struct Listen {
     pub title: String,
     pub artist: String,
     pub album: String,
+    /// The album's artist (Last.fm's `albumArtist`), when the song has one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub album_artist: String,
+    /// The played item's small cover link (`video::small_cover_link`), for a history row of a
+    /// song that is not in the library.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cover: String,
     pub started_at: i64,
     pub listened_seconds: f64,
     pub duration: f64,
@@ -381,6 +639,11 @@ pub struct Settings {
     /// "favorite", "lyrics", "queue", "speakers", and on Windows and Linux also "volume",
     /// "sleep", "speed", "loop", "sound", and "mini" (see [`MORE_BUTTONS`]). Play always stays.
     pub player_buttons: Vec<String>,
+    /// The tools in the pill under the player, in order, from [`PLAYER_TOOLS`] (see
+    /// [`Settings::player_tools`]). "More" is never in it: the apps always put it last.
+    pub player_tools: Vec<String>,
+    /// The heart beside the song's title in the player shows.
+    pub player_heart: bool,
     /// How the Artists page is ordered: "name", "most_played", "most_songs", or
     /// "recently_added".
     pub artist_order: String,
@@ -465,6 +728,20 @@ pub const PLAYER_BUTTONS: [&str; 9] = [
 /// pitch, the A–B loop, the equalizer, and the mini player. Phones skip them.
 pub const MORE_BUTTONS: [&str; 6] = ["volume", "sleep", "speed", "loop", "sound", "mini"];
 
+/// Every tool the pill under the player can show, in Needle's own order: the lyrics, Up next,
+/// Play on (the speakers), the sleep timer, speed and pitch, the equalizer and sound effects,
+/// the A–B loop, the Song | Video switch, and timing the lyrics. The same words as the
+/// player's buttons where they name the same thing. What is not in the pill stays in More.
+pub const PLAYER_TOOLS: [&str; 9] = [
+    "lyrics", "queue", "speakers", "sleep", "speed", "sound", "loop", "video", "timing",
+];
+
+/// The pill out of the box, as Android's before it could be chosen.
+pub const DEFAULT_PLAYER_TOOLS: [&str; 4] = ["lyrics", "queue", "speakers", "sleep"];
+
+/// The most tools the pill holds, with More after them.
+pub const MAX_PLAYER_TOOLS: usize = 4;
+
 impl Settings {
     /// The speed and pitch kept for every song.
     pub fn tempo(&self) -> crate::tempo::Tempo {
@@ -492,6 +769,20 @@ impl Settings {
             buttons.insert(0, "play");
         }
         buttons
+    }
+    /// The pill's tools: known ones only, each once, at most [`MAX_PLAYER_TOOLS`]. It may be
+    /// empty (only More shows then).
+    pub fn player_tools(&self) -> Vec<&'static str> {
+        let mut tools: Vec<&'static str> = vec![];
+        for name in &self.player_tools {
+            if let Some(known) = PLAYER_TOOLS.iter().find(|t| **t == name.as_str())
+                && !tools.contains(known)
+            {
+                tools.push(known);
+            }
+        }
+        tools.truncate(MAX_PLAYER_TOOLS);
+        tools
     }
 }
 
@@ -549,6 +840,8 @@ impl Default for Settings {
             display_font: "system".into(),
             text_font: "system".into(),
             player_buttons: PLAYER_BUTTONS.iter().map(|b| b.to_string()).collect(),
+            player_tools: DEFAULT_PLAYER_TOOLS.iter().map(|t| t.to_string()).collect(),
+            player_heart: true,
             artist_order: "name".into(),
             album_artists_only: false,
             hide_compilation_artists: false,
@@ -673,3 +966,47 @@ pub const SEEK_STYLES: [&str; 4] = ["shape", "wave", "line", "thick"];
 
 /// The big player's looks, in the order its look button steps through them.
 pub const BIG_LOOKS: [&str; 4] = ["cover", "record", "lyrics", "visualizer"];
+
+#[cfg(test)]
+mod player_tools_tests {
+    use super::*;
+
+    #[test]
+    fn the_pill_keeps_known_tools_once_and_at_most_four() {
+        let s = Settings::default();
+        assert_eq!(s.player_tools(), DEFAULT_PLAYER_TOOLS);
+        assert!(s.player_heart);
+        let s = Settings {
+            player_tools: [
+                "speed", "more", "speed", "eq", "video", "sound", "loop", "sleep",
+            ]
+            .map(String::from)
+            .to_vec(),
+            ..Default::default()
+        };
+        assert_eq!(s.player_tools(), ["speed", "video", "sound", "loop"]);
+        let s = Settings {
+            player_tools: vec![],
+            ..Default::default()
+        };
+        assert!(s.player_tools().is_empty());
+        for tool in DEFAULT_PLAYER_TOOLS {
+            assert!(PLAYER_TOOLS.contains(&tool));
+        }
+    }
+
+    #[test]
+    fn settings_from_before_the_pill_could_be_chosen_still_load() {
+        let s: Settings =
+            serde_json::from_str(r#"{ "player_buttons": ["play", "next"], "volume": 0.5 }"#)
+                .unwrap();
+        assert_eq!(s.player_tools(), DEFAULT_PLAYER_TOOLS);
+        assert!(s.player_heart);
+        assert_eq!(s.player_buttons(), ["play", "next"]);
+        let s: Settings =
+            serde_json::from_str(r#"{ "player_tools": ["timing"], "player_heart": false }"#)
+                .unwrap();
+        assert_eq!(s.player_tools(), ["timing"]);
+        assert!(!s.player_heart);
+    }
+}

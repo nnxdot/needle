@@ -36,9 +36,17 @@ struct Session {
     /// Shuffle stays on (see [`Command::SetShuffle`]).
     #[serde(default)]
     shuffle: bool,
+    /// The catalogue items in it as they were (a song or a video of a source that is not a
+    /// library row has nothing else to come back from): with their pair, page and ids.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    catalogue: Vec<Track>,
 }
+/// Where a play open at the quit is kept until the next start.
+const PLAY_KEPT: &str = "playback_listen";
 /// How many played songs a saved session keeps for Previous.
 const PREVIOUS_KEPT: usize = 500;
+/// How many catalogue items a saved session keeps whole.
+const CATALOGUE_KEPT: usize = 1000;
 /// A session's songs, found in the library.
 struct Restored {
     /// The current song, then the ones after it.
@@ -51,9 +59,28 @@ impl Session {
         self.resolve_with(|id| library.track(id).ok().flatten())
     }
     fn resolve_with(&self, lookup: impl Fn(&str) -> Option<Track>) -> Restored {
+        let kept: HashMap<&str, &Track> =
+            self.catalogue.iter().map(|t| (t.id.as_str(), t)).collect();
+        // The library's row when there is one (its ratings, its plays), with what the kept
+        // item knew of its source put under it; else the kept catalogue item.
+        let restore = |id: &str| -> Option<Track> {
+            let saved = kept.get(id);
+            match lookup(id) {
+                Some(mut row) => {
+                    if let Some(saved) = saved {
+                        row.catalogue = crate::model::CatalogueIds::merged(
+                            saved.catalogue.as_ref(),
+                            row.catalogue.as_ref(),
+                        );
+                    }
+                    Some(row)
+                }
+                None => saved.map(|t| (*t).clone()),
+            }
+        };
         let find = |list: &mut dyn Iterator<Item = &(String, String)>| -> Vec<QueueItem> {
             list.filter_map(|(id, reason)| {
-                lookup(id).filter(|t| !t.missing).map(|track| QueueItem {
+                restore(id).filter(|t| !t.missing).map(|track| QueueItem {
                     track,
                     reason: reason.clone(),
                 })
@@ -155,7 +182,93 @@ pub struct PlaybackState {
     pub tempo_song_only: bool,
     /// Speed and pitch can change: not on bit-perfect or exclusive output.
     pub tempo_available: bool,
+    /// The playing song plays in an outside player (see `crate::outside`).
+    pub outside: Option<OutsideNow>,
+    /// What the playing song can do: the tools that cannot work for it rest for it.
+    pub abilities: crate::outside::Abilities,
+    /// What kind `error` is: a catalogue source's own sentence is shown as it is.
+    pub error_kind: ErrorKind,
+    /// The clock a video's picture follows (see `crate::video::Clock`).
+    pub clock: crate::video::Clock,
+    /// Where a switch between a song and its video is (see `crate::switch`).
+    pub switch: SwitchState,
+    /// The version a switch is getting ready or blending to.
+    pub switch_other: Option<Track>,
+    /// The playing song waits for the network (DESIGN part 18): its stream asks again after a
+    /// dropped, stalled or refused connection, or it stopped until the network is back
+    /// (`error` then says so). The apps show it.
+    pub waiting_for_network: bool,
+    /// Seconds to ADD to `position` to get the time on the lyrics' clock (DESIGN part 20): the
+    /// lyric line (and word) lit is the one at `position + lyrics_shift`. 0 for a song. On a
+    /// music video, the pair's shift at this place (it changes from part to part of the video,
+    /// and in a scene the song does not have it changes with each moment, to hold the line).
+    pub lyrics_shift: f64,
+    /// False while the playing item is a video whose shift at this place is not known yet:
+    /// show its lyrics with no lit line (DESIGN part 20 rule 4). True in every other case.
+    pub lyrics_timed: bool,
+    /// The playing item's sound is being downloaded now (DESIGN part 22: the seek bar's loading
+    /// wave): a request in flight or bytes in the last half second. False when it is whole, held
+    /// (Low data mode's few parts ahead), stopped, on the device, or waiting for the network.
+    pub sound_loading: bool,
+    /// The playing song's bitrate in kbps, to show beside its format (see [`playing_bitrate`]).
+    /// None when it is not known (an outside player's song, such as Apple Music's).
+    pub bitrate: Option<u32>,
 }
+
+/// The bitrate in kbps of `track` as it plays, for the player's chip: for a song from a source,
+/// what its stream link said (a plugin's answer; a music video's sound part), else what the
+/// song says (a Subsonic server's `bitRate`, or what the player kept on it when it opened: an
+/// earlier link's, or its cached stream's size over its length, see `note_chip`); for a file, what its header said when it was read (lossless
+/// too: FLAC, ALAC and WAV give one; DSD is its rate times its channels), else its size over
+/// its length. None for a song an outside player plays, and when nothing is known.
+pub fn playing_bitrate(track: &Track, outside: bool) -> Option<u32> {
+    if outside {
+        return None;
+    }
+    let said = u32::try_from(track.bitrate).ok().filter(|k| *k > 0);
+    if track.source().is_some() {
+        return crate::sources::link_bitrate(&track.id).or(said);
+    }
+    said.or_else(|| {
+        // A CUE track's size is the whole file's: no guess from it.
+        (track.cue.is_none() && track.file_size > 0 && track.duration > 0.)
+            .then(|| (track.file_size as f64 * 8. / track.duration / 1000.).round() as u32)
+            .filter(|k| *k > 0)
+    })
+}
+
+/// An outside player's song, as it plays.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutsideNow {
+    /// The player's name (such as a built-in source's player).
+    pub player: String,
+    /// What the listener calls it.
+    pub name: String,
+    pub state: crate::outside::PlayerState,
+}
+
+#[path = "audio_outside.rs"]
+mod outside_run;
+
+#[path = "audio_links.rs"]
+mod links;
+
+#[path = "audio_video.rs"]
+mod video_run;
+
+#[path = "audio_switch.rs"]
+mod switch_run;
+
+#[path = "audio_rows.rs"]
+mod rows_run;
+
+#[path = "audio_lyrics.rs"]
+mod lyrics_run;
+#[cfg(test)]
+#[path = "audio_queue_tests.rs"]
+mod queue_tests;
+pub use links::ErrorKind;
+pub use switch_run::SwitchState;
 
 /// A song from a server that a helper thread is opening, for the output of `epoch`.
 struct Opening {
@@ -221,6 +334,11 @@ pub enum Command {
     Rated(String, i64),
     /// Start the sleep timer (again, from now), or stop it with `None`.
     Sleep(Option<SleepTimer>),
+    /// Play the other version of the playing item in its place: a song's music video, or a
+    /// video's song (see `video_run`).
+    SwitchVersion,
+    /// Get the playing item's other version's link ready (see `sources::ready_link`).
+    ReadyOther,
     /// Give the sleep timer this many more seconds. A timer for the end of a song or an album
     /// becomes one for the time it had left, plus these.
     SleepLonger(f64),
@@ -234,10 +352,16 @@ pub enum Command {
     /// paused. With no output open, or the queue played to its end, nothing happens (the next
     /// Play opens a new one).
     ReopenOutput,
+    /// Go to this time of the lyrics' clock (DESIGN part 20 rule 5: a tap on a lyric line): on a
+    /// video, the line's place in the video (the line's time moved back by the shift there); on
+    /// a song, a plain seek.
+    SeekLyrics(f64),
 }
 
 #[derive(Clone)]
 pub struct Player {
+    /// Who is told of each change of the clock (see [`Player::on_clock`]).
+    clock: video_run::ClockSlot,
     stem_mix: Arc<crate::stems::StemMix>,
     effects: Arc<crate::effects::Registry>,
     tx: Sender<Command>,
@@ -246,6 +370,7 @@ pub struct Player {
 }
 impl Player {
     pub fn new(library: Library) -> Self {
+        crate::video_quality::load(&library);
         let (tx, rx) = crossbeam_channel::unbounded();
         let settings = library.settings().unwrap_or_default();
         let state = Arc::new(Mutex::new(PlaybackState {
@@ -257,17 +382,21 @@ impl Player {
         let mix = stem_mix.clone();
         let effects = Arc::new(crate::effects::Registry::default());
         let registry = effects.clone();
+        let clock: video_run::ClockSlot = Arc::default();
+        let told = clock.clone();
         let worker = std::thread::Builder::new()
             .name("needle-playback".into())
             .spawn(move || {
                 let mut worker =
                     Worker::new(library, worker_state, settings, Box::new(SystemOutput));
                 worker.stem_mix = mix;
+                worker.clock.listener = told;
                 worker.dsp = crate::dsp::DspControl::new(worker.settings.dsp.clone(), registry);
                 worker.run(rx)
             })
             .expect("start audio worker");
         Self {
+            clock,
             stem_mix,
             effects,
             tx,
@@ -277,6 +406,11 @@ impl Player {
     }
     pub fn send(&self, command: Command) {
         let _ = self.tx.send(command);
+    }
+    /// Be told the playback clock at once on each change (play, pause, seek, rate, a stall and
+    /// its end, a new item), from the playback thread: return quickly. `None` stops it.
+    pub fn on_clock(&self, listener: Option<Arc<dyn Fn(crate::video::Clock) + Send + Sync>>) {
+        *self.clock.lock().unwrap_or_else(|e| e.into_inner()) = listener;
     }
     /// The effects plugins offer; the plugin host fills it.
     pub fn effects(&self) -> &Arc<crate::effects::Registry> {
@@ -393,8 +527,12 @@ fn speaker_meta(track: &Track) -> crate::cast::Meta {
     }
 }
 
+/// A song whose length is still not known (0) counts after four minutes heard.
 fn qualifies(listened: f64, duration: f64) -> bool {
-    duration > 0.0 && listened >= (duration * 0.5).min(240.0)
+    if duration <= 0.0 {
+        return listened >= 240.0;
+    }
+    listened >= (duration * 0.5).min(240.0)
 }
 fn validate_loop(range: Option<(f64, f64)>, duration: f64) -> Result<Option<(f64, f64)>> {
     if let Some((a, b)) = range
@@ -410,6 +548,9 @@ fn loop_restart(range: Option<(f64, f64)>, position: f64) -> Option<f64> {
 }
 /// Previous restarts the current track after this many seconds.
 const RESTART_AFTER: f64 = 3.0;
+/// A tap in Up next on a song that is not up next any more (the list shown was read before
+/// the queue changed): said, never a tap that does nothing.
+const NOT_UP_NEXT: &str = "That song is no longer up next.";
 /// The most seeks or volume changes merged into one before the worker ticks again.
 const COALESCE: usize = 256;
 /// How long closing waits for the audio worker to finish.
@@ -499,7 +640,24 @@ impl Queue {
                 .collect(),
             cycle: self.cycle.iter().map(identity).collect(),
             shuffle: self.shuffle,
+            catalogue: self.catalogue_items(),
         }
+    }
+    /// The catalogue items in the queue, once each (see `Session::catalogue`).
+    fn catalogue_items(&self) -> Vec<Track> {
+        let mut seen = std::collections::HashSet::new();
+        self.active
+            .iter()
+            .chain(self.staged.iter())
+            .chain(self.pending.iter())
+            .chain(self.repeat_tail.iter())
+            .chain(self.previous.iter().rev().take(PREVIOUS_KEPT))
+            .chain(self.cycle.iter())
+            .map(|i| &i.track)
+            .filter(|t| crate::catalogue::is_catalogue_track(t) && seen.insert(t.id.clone()))
+            .take(CATALOGUE_KEPT)
+            .cloned()
+            .collect()
     }
     fn touch(&mut self) {
         self.version += 1;
@@ -653,41 +811,62 @@ impl Queue {
             None
         }
     }
-    /// Next under Repeat One takes the first held item.
+    /// Next under Repeat One takes the first held item. The song left (and one still on its
+    /// way to the output) goes to `previous`, as with any other Next.
     fn next_held(&mut self) -> Option<QueueItem> {
-        (self.repeat == Repeat::One && !self.repeat_tail.is_empty()).then(|| {
-            self.touch();
-            self.repeat_tail.remove(0)
-        })
+        if self.repeat != Repeat::One || self.repeat_tail.is_empty() {
+            return None;
+        }
+        self.previous.extend(self.active.take());
+        self.previous.extend(self.staged.drain(..));
+        self.previous.extend(self.pending.drain(..));
+        self.touch();
+        Some(self.repeat_tail.remove(0))
     }
-    /// Removes and returns upcoming item `index`, discarding the ones before it.
+    /// Removes and returns upcoming item `index` and what follows it, to play. The songs
+    /// before it are not lost: they go to `previous` in playing order after the playing one,
+    /// so Previous walks back through them one by one (and Repeat All's `cycle` is kept by
+    /// the caller).
     fn jump(&mut self, index: usize) -> Option<Vec<QueueItem>> {
-        let items = if self.repeat == Repeat::One {
+        let (skipped, items) = if self.repeat == Repeat::One {
             if index >= self.repeat_tail.len() {
                 return None;
             }
-            let item = self.repeat_tail.drain(..=index).next_back();
-            item.into_iter().collect()
+            let mut skipped: Vec<QueueItem> = self.repeat_tail.drain(..=index).collect();
+            let item = skipped.pop();
+            (skipped, item.into_iter().collect())
         } else {
-            let mut tail = self.tail();
-            if index >= tail.len() {
+            let mut skipped = self.tail();
+            if index >= skipped.len() {
                 return None;
             }
-            tail.split_off(index)
+            let items = skipped.split_off(index);
+            (skipped, items)
         };
-        if let Some(active) = self.active.take() {
-            self.previous.push(active);
-        }
+        self.previous.extend(self.active.take());
+        self.previous.extend(skipped);
         self.touch();
         Some(items)
     }
-    /// The list to play for Previous: the last played item, then everything after.
+    /// The list to play for Previous: the last played item, then everything after. Under
+    /// Repeat One only that item: the song left and the rest are held up next (`repeat_tail`),
+    /// where Next, a tap in Up next (`jump`) and the end of the song look for them.
     fn back(&mut self) -> Option<Vec<QueueItem>> {
         let previous = self.previous.pop()?;
+        let after: Vec<QueueItem> = self
+            .active
+            .iter()
+            .chain(self.staged.iter())
+            .chain(self.pending.iter())
+            .cloned()
+            .collect();
+        if self.repeat == Repeat::One {
+            self.repeat_tail.splice(0..0, after);
+            self.touch();
+            return Some(vec![previous]);
+        }
         let mut items = vec![previous];
-        items.extend(self.active.clone());
-        items.extend(self.staged.iter().cloned());
-        items.extend(self.pending.iter().cloned());
+        items.extend(after);
         Some(items)
     }
     /// Records that the output started `item`.
@@ -695,11 +874,11 @@ impl Queue {
         if let Some(active) = self.active.take() {
             self.previous.push(active);
         }
-        if self
-            .staged
-            .front()
-            .is_some_and(|s| s.track.id == item.track.id)
-        {
+        // Songs put on the output before it and skipped before their first sample (Next
+        // pressed again before the output reached them) never say they started: they are
+        // left, as any song skipped, and not kept up next.
+        if let Some(at) = self.staged.iter().position(|s| s.track.id == item.track.id) {
+            self.previous.extend(self.staged.drain(..at));
             self.staged.pop_front();
         }
         self.active = Some(item);
@@ -821,6 +1000,10 @@ struct Marked<S> {
     channel: u16,
     look_in: u32,
     looking: bool,
+    /// Samples given since the last whole frame (its silence while held too): a hold or an
+    /// end is always a whole frame, else every later frame would come one side off (left as
+    /// right: the owner's "the track is wrong").
+    side: u16,
 }
 impl<S: Source> Marked<S> {
     fn new(
@@ -845,6 +1028,15 @@ impl<S: Source> Marked<S> {
             channel: 0,
             look_in: 0,
             looking: false,
+            side: 0,
+        }
+    }
+
+    /// One more sample given out.
+    fn gave(&mut self) {
+        self.side += 1;
+        if self.side >= self.inner.channels().max(1) {
+            self.side = 0;
         }
     }
 }
@@ -870,9 +1062,23 @@ impl<S: Source> Iterator for Marked<S> {
         }
         if !self.started && self.gate.hold.load(Relaxed) == self.serial {
             self.gate.hit.store(true, Relaxed);
+            self.gave();
+            return Some(0.);
+        }
+        // Held to the middle of a frame: silence to its end first.
+        if !self.started && self.side != 0 {
+            self.gave();
             return Some(0.);
         }
         let sample = self.inner.next();
+        if sample.is_none() && self.side != 0 {
+            // Ended in the middle of a frame: the next item starts on a whole one.
+            self.gave();
+            return Some(0.);
+        }
+        if sample.is_some() {
+            self.gave();
+        }
         if sample.is_some() && !self.started {
             self.started = true;
             let _ = self.tx.send((self.epoch, self.item.clone(), self.serial));
@@ -930,6 +1136,9 @@ struct OpenOutput {
     _stream: Box<dyn Any>,
     /// For a speaker on the network.
     network: Option<Arc<crate::cast::output::Control>>,
+    /// Seconds the device plays behind what it is given, as far as the output knows (0: not
+    /// known).
+    latency: f64,
 }
 trait OutputOpener {
     /// Opens the named device, or the default for `None`. `Ok(None)` means the
@@ -958,6 +1167,8 @@ impl OutputOpener for SystemOutput {
                 failure: network.failure,
                 _stream: Box::new(network.guard),
                 network: Some(network.control),
+                // The speaker's delay is taken off the position already (its lag).
+                latency: 0.,
             }));
         }
         let host = rodio::cpal::default_host();
@@ -996,6 +1207,12 @@ impl OutputOpener for SystemOutput {
             .open_stream()?;
         stream.log_on_drop(false);
         let sink = Sink::connect_new(stream.mixer());
+        // What the system tells of the shared output's delay: WASAPI's device period on
+        // Windows; elsewhere the output layer does not say (the app may: `video`).
+        #[cfg(windows)]
+        let latency = crate::exclusive::shared_latency(Some(&name)).unwrap_or(0.);
+        #[cfg(not(windows))]
+        let latency = 0.;
         Ok(Some(OpenOutput {
             sink: Arc::new(sink),
             name,
@@ -1004,6 +1221,7 @@ impl OutputOpener for SystemOutput {
             failure,
             _stream: Box::new(stream),
             network: None,
+            latency,
         }))
     }
     fn default_name(&mut self) -> Option<String> {
@@ -1070,6 +1288,8 @@ struct Worker {
     tempo_song: Option<String>,
     sleep: Option<Sleep>,
     sleep_ended: u64,
+    /// The song and its place at the last tick, for what was heard (see `tick`).
+    heard_at: Option<(String, f64)>,
     /// The sleep timer's fade: 1 is the full volume.
     fade: f32,
     gate: Arc<Gate>,
@@ -1077,7 +1297,25 @@ struct Worker {
     /// albums, in order.
     serial: u64,
     staged_serials: VecDeque<(u64, String)>,
+    /// A song an outside player plays, or one waiting for the song before it to end.
+    outside: outside_run::Outside,
+    /// Catalogue link songs that failed, and the kind of the error shown.
+    links: links::Links,
+    /// The clock for a video's picture, and who is told of its changes.
+    clock: video_run::ClockState,
+    /// The smooth switch between a song and its video.
+    switch: switch_run::SwitchRun,
+    /// A song's pair, found for a row that did not keep one.
+    rows: rows_run::RowsRun,
+    /// A video's lyrics' clock: its background check (DESIGN part 20).
+    lyrics: lyrics_run::LyricsRun,
+    /// Tests open streamed songs their own way (their own cache and links).
+    #[cfg(test)]
+    stream_opener: Option<StreamOpener>,
 }
+
+#[cfg(test)]
+type StreamOpener = Arc<dyn Fn(&Track) -> Result<Box<dyn Source + Send>> + Send + Sync>;
 
 /// The sleep timer as it runs.
 struct Sleep {
@@ -1177,7 +1415,7 @@ impl Worker {
         let saved_version = queue.version;
         let dsp = crate::dsp::DspControl::new(settings.dsp.clone(), Default::default());
         let tempo = crate::tempo::TempoControl::new(settings.tempo());
-        Self {
+        let mut worker = Self {
             dsp,
             tempo,
             tempo_song: None,
@@ -1187,6 +1425,14 @@ impl Worker {
             gate: Arc::default(),
             serial: 0,
             staged_serials: VecDeque::new(),
+            outside: outside_run::Outside::default(),
+            links: links::Links::default(),
+            clock: video_run::ClockState::default(),
+            switch: switch_run::SwitchRun::default(),
+            rows: rows_run::RowsRun::default(),
+            lyrics: lyrics_run::LyricsRun::default(),
+            #[cfg(test)]
+            stream_opener: None,
             stem_mix: Arc::default(),
             stems: None,
             ending: None,
@@ -1226,11 +1472,36 @@ impl Worker {
             #[cfg(windows)]
             exclusive: None,
             platform: None,
+            heard_at: None,
+        };
+        worker.restore_play();
+        worker
+    }
+    /// A play kept at the last quit: it goes on when its song is the one waiting to resume;
+    /// else it is recorded now (by what was heard), as it would have been at the quit.
+    fn restore_play(&mut self) {
+        let Ok(Some(listen)) = self.library.get_json::<Listen>(PLAY_KEPT) else {
+            return;
+        };
+        let _ = self.library.set_json(PLAY_KEPT, &Option::<Listen>::None);
+        let waiting = self
+            .queue
+            .active
+            .as_ref()
+            .map(|i| crate::video::listen_key(&i.track));
+        if waiting.as_deref() == Some(listen.track_id.as_str()) {
+            self.listen = Some(listen);
+        } else {
+            self.listen = Some(listen);
+            self.finish_listen();
         }
     }
     /// Where the playing song is on the output, in the song's own time (which runs faster or
     /// slower than the clock at another speed).
     fn sink_position(&self, sink: &Sink) -> f64 {
+        if let Some(position) = self.switched_position(sink) {
+            return position;
+        }
         self.queue
             .active
             .as_ref()
@@ -1238,6 +1509,9 @@ impl Worker {
             .unwrap_or_else(|| sink.get_pos().as_secs_f64())
     }
     fn position(&self) -> f64 {
+        if let Some(position) = self.outside_position() {
+            return position;
+        }
         let now = self
             .sink
             .as_ref()
@@ -1250,6 +1524,7 @@ impl Worker {
     }
     fn save_session(&mut self) -> Result<()> {
         let position = match (self.pending_seek, &self.sink) {
+            _ if self.outside.run.is_some() => self.position(),
             (Some(_), Some(_)) => self.position(),
             (None, Some(s)) if !s.empty() => self.sink_position(s),
             (None, Some(_)) => 0.,
@@ -1275,7 +1550,7 @@ impl Worker {
     }
     fn fail(&mut self, error: anyhow::Error) {
         crate::logfile::error(format!("Playback: {error:#}"));
-        self.state.lock().unwrap().error = Some(format!("{error:#}"));
+        self.state.lock().unwrap().error = Some(crate::logfile::hide_links(&format!("{error:#}")));
     }
     fn finish_listen(&mut self) {
         if let Some(mut listen) = self.listen.take() {
@@ -1309,6 +1584,7 @@ impl Worker {
             .store(false, std::sync::atomic::Ordering::Relaxed);
         self.gate.clear_dropped();
         self.tempo.clear_position();
+        self.switch.reset();
         #[cfg(windows)]
         {
             self.exclusive = None;
@@ -1330,6 +1606,32 @@ impl Worker {
             {
                 self.staged_serials.pop_front();
             }
+            // This song's ending (the first one queued for it) is now the playing one's.
+            self.active_ending = self
+                .endings
+                .iter()
+                .position(|(id, _)| *id == item.track.id)
+                .map(|i| self.endings.remove(i).1);
+            // A song that plays ends a run of outside songs that failed.
+            self.outside.failures = 0;
+            self.switch_started(serial, &item);
+            self.song_started(item);
+        }
+    }
+    /// A song has started (on the output, or in an outside player): the speed, the listen, the
+    /// speaker's details, and the queue.
+    fn song_started(&mut self, item: QueueItem) {
+        crate::plugin_calls::switch_step("an item started playing");
+        // A video plays with its picture shown: what it offers is known, also when no answer of
+        // its source came in this run (its stream already here, a start of the app with it).
+        if crate::video::shows_picture(&item.track)
+            && let Some(key) = crate::video::video_of(&item.track)
+        {
+            crate::video_quality::know_offers(&key);
+        }
+        // A song plays: the network is there.
+        self.links.network_since = None;
+        {
             // "Only for this song": the next song plays at the kept speed again.
             if self
                 .tempo_song
@@ -1340,25 +1642,29 @@ impl Worker {
                 self.tempo
                     .set(self.library.settings().unwrap_or_default().tempo());
             }
-            // This song's ending (the first one queued for it) is now the playing one's.
-            self.active_ending = self
-                .endings
-                .iter()
-                .position(|(id, _)| *id == item.track.id)
-                .map(|i| self.endings.remove(i).1);
+            // A video of a song is a play of the song: a switch between the two goes on in the
+            // same play.
+            let key = crate::video::listen_key(&item.track);
             let continuing = self
                 .listen
                 .as_ref()
-                .is_some_and(|listen| listen.track_id == item.track.id)
+                .is_some_and(|listen| listen.track_id == key)
                 && self.queue.active.is_none();
+            if continuing && let Some(listen) = self.listen.as_mut() {
+                listen.duration = item.track.duration;
+            }
             if !continuing {
                 self.finish_listen();
+                // A video's play is its own; it goes out under its song's names.
+                let (title, artist, album) = crate::video::told_names(&item.track);
                 self.listen = Some(Listen {
                     id: uuid::Uuid::new_v4().to_string(),
-                    track_id: item.track.id.clone(),
-                    title: item.track.title.clone(),
-                    artist: item.track.artist.clone(),
-                    album: item.track.album.clone(),
+                    track_id: key,
+                    title,
+                    artist,
+                    album,
+                    album_artist: item.track.album_artist.clone(),
+                    cover: crate::video::small_cover_link(&item.track).unwrap_or_default(),
                     started_at: chrono::Utc::now().timestamp(),
                     listened_seconds: 0.0,
                     duration: item.track.duration,
@@ -1375,16 +1681,23 @@ impl Worker {
             {
                 self.loading = None;
             }
+            let track = item.track.clone();
             self.queue.started(item);
+            self.find_pair(&track);
             // The next song is already loading for a gapless start; fetch the one after it
             // too if it is on a server, so skipping ahead does not wait for the network.
-            if let Some(after) = self.queue.pending.front().filter(|i| i.track.is_streamed()) {
+            if let Some(after) = self.queue.pending.front().filter(|i| {
+                i.track.is_streamed()
+                    && crate::outside::kind_of(&i.track) == crate::outside::StreamKind::Link
+                    && !crate::catalogue::is_catalogue_track(&i.track)
+            }) {
                 crate::sources::prefetch(&after.track);
             }
         }
     }
     fn close(&mut self) {
         self.finish_listen();
+        self.stop_outside();
         self.release();
         self.queue.clear_playing();
         self.playing = false;
@@ -1394,6 +1707,7 @@ impl Worker {
     /// Keeps `items` as a paused queue at `position` with no output open.
     /// Toggle resumes from there.
     fn suspend(&mut self, items: Vec<QueueItem>, position: f64) {
+        self.stop_outside();
         self.release();
         self.queue.hold(items);
         self.resume_position = position;
@@ -1486,10 +1800,20 @@ impl Worker {
         Ok(())
     }
     fn play(&mut self, items: Vec<QueueItem>) -> Result<()> {
+        crate::video::clear_picture_state_of(items.iter().map(|i| i.track.id.as_str()));
         self.close();
         self.loading = None;
         self.queue.load(items);
         if self.queue.pending.is_empty() {
+            return Ok(());
+        }
+        // A song an outside player plays: no output of Needle's own is opened for it.
+        if let Some(item) = self.queue.pending.front().cloned()
+            && let Some(stream) = crate::outside::direct(&item.track)
+        {
+            self.playing = true;
+            self.state.lock().unwrap().error = None;
+            self.start_outside(item, stream, None);
             return Ok(());
         }
         if let Err(error) = self.open() {
@@ -1503,11 +1827,33 @@ impl Worker {
         self.fill()?;
         Ok(())
     }
+    /// Plays `items` of the list playing now (Previous, Next under Repeat One, a tap in Up
+    /// next): Repeat All's list stays the whole list, not the songs from here on.
+    fn play_keeping_list(&mut self, items: Vec<QueueItem>) -> Result<()> {
+        let cycle = self.queue.cycle.clone();
+        let played = self.play(items);
+        if !cycle.is_empty() {
+            self.queue.cycle = cycle;
+        }
+        played
+    }
+    /// Plays song `index` of Up next (a tap there).
+    fn jump(&mut self, index: usize) -> Result<()> {
+        let Some(items) = self.queue.jump(index) else {
+            bail!(NOT_UP_NEXT)
+        };
+        self.loop_range = None;
+        self.play_keeping_list(items)
+    }
     /// Plays `items` from `position` in the given play/pause state, keeping the
     /// current listening session. If no output opens, the queue is kept paused.
     fn restart(&mut self, items: Vec<QueueItem>, position: f64, playing: bool) -> Result<()> {
         let listen = self.listen.take();
-        if let Err(error) = self.play(items.clone()) {
+        // An outside song that starts at once starts there, playing or paused.
+        self.outside.resume = Some((position, playing));
+        let played = self.play(items.clone());
+        self.outside.resume = None;
+        if let Err(error) = played {
             self.listen = listen;
             self.suspend(items, position);
             return Err(error);
@@ -1527,6 +1873,13 @@ impl Worker {
     /// Seeks without trusting the device: a dead stream never acknowledges
     /// Rodio's seek, so give up after a timeout and treat the output as lost.
     fn seek(&mut self, position: f64) -> Result<()> {
+        // A seek is no listening.
+        self.heard_at = None;
+        self.lyrics.sought = true;
+        // A switched-to version of a length not known before keeps the place only when it fits.
+        let position = self.placed(position);
+        self.clock.dirty = true;
+        self.switch_seek(position);
         let Some(sink) = self.sink.clone() else {
             return Ok(());
         };
@@ -1578,22 +1931,56 @@ impl Worker {
             let Some(front) = self.queue.pending.front() else {
                 break;
             };
+            // An outside song waits for the song before it to end; nothing is queued after it.
+            if self.outside.waiting.is_some() {
+                break;
+            }
+            if let Some(stream) = crate::outside::direct(&front.track) {
+                let item = front.clone();
+                self.outside_ready(item, stream, None);
+                break;
+            }
+            // Opened ahead of its turn and failed: it waits for its turn.
+            if self.waits_for_its_turn(front) {
+                break;
+            }
             // A song on a server and not kept here yet: connecting can take a while (half a
             // minute, when the server does not answer), so it opens on a helper thread, and
             // the worker goes on answering Play, Pause, and Next. It stays first in line
             // until it is in, so the queue shows it and any change to the queue drops it.
             if front.track.is_streamed() && !crate::sources::is_cached(&front.track) {
                 let item = front.clone();
-                if self.sink.as_ref().unwrap().empty() {
+                // Nothing plays: the listener waits for it. Else it opens ahead of its turn.
+                let why = if self.sink.as_ref().unwrap().empty() {
                     self.show_loading(&item);
-                }
+                    // Its stream's link is the listener's call: it goes first.
+                    if crate::catalogue::is_catalogue_track(&item.track) {
+                        crate::plugin_calls::listener_soon();
+                    }
+                    crate::plugin_calls::Why::Listener
+                } else {
+                    crate::plugin_calls::Why::Ahead
+                };
                 self.opening = Some(Opening {
                     epoch: self.epoch,
                     id: item.track.id.clone(),
                     seek: None,
                 });
                 let (epoch, tx) = (self.epoch, self.opened_tx.clone());
+                #[cfg(test)]
+                let opener = self.stream_opener.clone();
                 std::thread::spawn(move || {
+                    crate::plugin_calls::set_why(why);
+                    #[cfg(test)]
+                    if let Some(open) = opener {
+                        let source = open(&item.track);
+                        let _ = tx.send(Opened {
+                            epoch,
+                            id: item.track.id,
+                            source,
+                        });
+                        return;
+                    }
                     let source = crate::audio_file::decode_track(&item.track);
                     let _ = tx.send(Opened {
                         epoch,
@@ -1617,7 +2004,13 @@ impl Worker {
             };
             match decoded {
                 Ok(source) => self.append(item, source),
-                Err(error) => self.cannot_decode(&item, error),
+                Err(error) => {
+                    self.open_failed(item, error, true);
+                    // The playback stopped at that song.
+                    if self.sink.is_none() {
+                        break;
+                    }
+                }
             }
         }
         #[cfg(windows)]
@@ -1634,16 +2027,23 @@ impl Worker {
         let mut state = self.state.lock().unwrap();
         state.current = Some(item.clone());
         state.position = 0.;
-        state.error = None;
+        // A run of songs that fail keeps its one message.
+        if self.outside.failures == 0 {
+            state.error = None;
+        }
         state.loading = true;
     }
     fn cannot_decode(&mut self, item: &QueueItem, error: anyhow::Error) {
         self.loading = None;
         self.queue.touch();
-        self.fail(anyhow::anyhow!(
-            "Cannot decode {}: {error}",
-            item.track.title
-        ));
+        let text = format!("Cannot decode {}: {error:#}", item.track.title);
+        crate::logfile::error(format!("Playback: {text}"));
+        let kind = if item.track.is_streamed() {
+            ErrorKind::Playback
+        } else {
+            ErrorKind::File
+        };
+        self.set_error(text, kind);
     }
     /// Takes in a song opened on a helper thread, if it is still the one wanted: the same
     /// output, and still first in line. Then the queue fills on.
@@ -1667,6 +2067,25 @@ impl Worker {
                 }
                 continue;
             }
+            // Its source says an outside player plays it.
+            if let Err(error) = &opened.source
+                && let Some(stream) = crate::sources::outside_player(error).cloned()
+            {
+                let item = self.queue.pending.front().cloned().unwrap();
+                self.outside_ready(item, stream, opening.seek);
+                continue;
+            }
+            // A catalogue source's song that failed: its own rules (see `links`).
+            if opened.source.is_err() {
+                let item = self.queue.pending.front().cloned().unwrap();
+                if crate::catalogue::is_catalogue_track(&item.track) {
+                    let Err(error) = opened.source else {
+                        unreachable!()
+                    };
+                    self.open_failed(item, error, false);
+                    continue;
+                }
+            }
             let item = self.queue.pending.pop_front().unwrap();
             match opened.source {
                 Ok(source) => {
@@ -1682,21 +2101,23 @@ impl Worker {
     }
     /// Puts a decoded song on the output, with its gain, sound tools, and crossfade.
     fn append(&mut self, item: QueueItem, source: Box<dyn Source + Send>) {
+        let mut item = item;
+        self.note_chip(&mut item);
+        self.note_length(&mut item, &*source);
         // The app's own output stays bit-exact: no ReplayGain (DoP would be broken by it).
         let gain = if self.platform.is_some() {
             1.0
         } else {
             replay_gain_factor(&item.track, &self.settings)
         };
+        // A song with another version can switch to it smoothly (see `switch_run`).
+        let (amplified, switch) = self.switchable(&item, Box::new(source.amplify(gain as f32)));
         // Exclusive output stays bit-exact; the sound tools only apply to shared output.
         let processed: Box<dyn Source + Send> =
             if self.exclusive() || self.settings.dsp.is_transparent() && !self.settings.dsp.eq {
-                Box::new(source.amplify(gain as f32))
+                amplified
             } else {
-                Box::new(crate::dsp::Processed::new(
-                    source.amplify(gain as f32),
-                    self.dsp.clone(),
-                ))
+                Box::new(crate::dsp::Processed::new(amplified, self.dsp.clone()))
             };
         let processed = self.crossfade(&item.track, processed);
         // Speed and pitch, after the crossfade (which works in the songs' own time).
@@ -1719,6 +2140,9 @@ impl Worker {
                 .store(serial, std::sync::atomic::Ordering::Relaxed);
         }
         self.staged_serials.push_back((serial, album));
+        if let Some(control) = switch {
+            self.switch.staged(serial, &item.track.id, control);
+        }
         let marked = Marked::new(
             processed,
             item.clone(),
@@ -1727,6 +2151,10 @@ impl Worker {
             self.gate.clone(),
             serial,
         );
+        // A video's start may wait for its picture's first frame (see `video_run`).
+        if self.begins_held(&item) {
+            self.sink.as_ref().unwrap().pause();
+        }
         self.queue.staged.push_back(item);
         self.sink.as_ref().unwrap().append(marked);
     }
@@ -1839,6 +2267,7 @@ impl Worker {
         if let Some(output) = self.platform_output() {
             output.set_volume(volume);
         }
+        self.outside_apply_volume();
     }
     /// The sleep timer has stopped the music (or found it stopped).
     fn sleep_done(&mut self) {
@@ -1884,12 +2313,21 @@ impl Worker {
                 if let Some(sink) = &self.sink {
                     sink.pause();
                 }
+                self.pause_outside();
                 self.playing = false;
             }
             self.sleep_done();
             return;
         }
-        let fade = if sleep.fade && remaining < SLEEP_FADE {
+        // A song whose length is not known has no "time left" to fade over.
+        let known = sleep.deadline.is_some()
+            || self
+                .queue
+                .active
+                .as_ref()
+                .or(self.loading.as_ref())
+                .is_some_and(|i| i.track.duration > 0.);
+        let fade = if sleep.fade && known && remaining < SLEEP_FADE {
             ((remaining / SLEEP_FADE).clamp(0., 1.) as f32).powi(2)
         } else {
             1.
@@ -1900,6 +2338,20 @@ impl Worker {
         }
     }
     fn handle(&mut self, command: Command) -> Result<bool> {
+        // A time of the lyrics' clock is a place of the playing item (DESIGN part 20).
+        let command = match command {
+            Command::SeekLyrics(seconds) => Command::Seek(self.lyrics_place(seconds)),
+            command => command,
+        };
+        // While an outside player plays, it takes what is its to do.
+        let command = if self.outside.run.is_some() {
+            match self.outside_command(command)? {
+                Some(command) => command,
+                None => return Ok(true),
+            }
+        } else {
+            command
+        };
         match command {
             Command::Persist => {
                 // Paused: what was heard counts now (the app may not come back to finish it).
@@ -1910,7 +2362,13 @@ impl Worker {
                 self.save_session()?;
             }
             Command::Shutdown => {
+                crate::sources::set_playing(Arc::as_ptr(&self.state) as usize, None);
                 self.save_session()?;
+                // The play goes on after a restart when the same song resumes (one play, one
+                // scrobble): kept, not recorded yet.
+                if let (Some(listen), Some(_)) = (self.listen.take(), &self.queue.active) {
+                    let _ = self.library.set_json(PLAY_KEPT, &listen);
+                }
                 self.close();
                 return Ok(false);
             }
@@ -1962,7 +2420,7 @@ impl Worker {
                 if self.sink.is_none() && self.queue.active.is_none() {
                     self.play(items)?
                 } else if let Edit::Rebuild(tail) = self.queue.insert_next(items) {
-                    self.rebuild_tail(tail)?
+                    self.replace_tail(tail)?
                 } else {
                     self.fill()?
                 }
@@ -1974,23 +2432,10 @@ impl Worker {
                 } else {
                     upcoming.iter().position(|q| q.track.id == id)
                 };
-                if let Some(index) = at {
-                    let cycle = self.queue.cycle.clone();
-                    if let Some(items) = self.queue.jump(index) {
-                        self.loop_range = None;
-                        self.play(items)?;
-                        self.queue.cycle = cycle;
-                    }
-                }
+                let Some(index) = at else { bail!(NOT_UP_NEXT) };
+                self.jump(index)?;
             }
-            Command::Jump(index) => {
-                let cycle = self.queue.cycle.clone();
-                if let Some(items) = self.queue.jump(index) {
-                    self.loop_range = None;
-                    self.play(items)?;
-                    self.queue.cycle = cycle;
-                }
-            }
+            Command::Jump(index) => self.jump(index)?,
             // Paused while the seek bar is held: it stays paused when the bar is let go.
             Command::Toggle if std::mem::take(&mut self.scrub_resume) => {}
             Command::Toggle => {
@@ -2051,7 +2496,7 @@ impl Worker {
                         self.suspend(next, 0.);
                     }
                 } else if let Some(next) = self.queue.next_held() {
-                    self.play(vec![next])?;
+                    self.play_keeping_list(vec![next])?;
                 } else if let Some(sink) = &self.sink {
                     // A song held for the sleep timer is let through: Next asked for it.
                     self.gate
@@ -2086,7 +2531,7 @@ impl Worker {
                 } else if self.sink.is_some() && !finished && self.position() > RESTART_AFTER {
                     self.seek(0.0)?;
                 } else if let Some(items) = self.queue.back() {
-                    self.play(items)?;
+                    self.play_keeping_list(items)?;
                 }
             }
             Command::Scrub(held) => {
@@ -2104,13 +2549,23 @@ impl Worker {
                 }
             }
             Command::Seek(seconds) => {
+                // The song the seek is for: playing, or (just after a change that opened it
+                // again, or while it connects) about to start. A length not known yet (0)
+                // does not hold the seek back.
                 let duration = self
                     .queue
                     .active
                     .as_ref()
+                    .or(self.loading.as_ref())
+                    .or(self.queue.staged.front())
+                    .or(self.queue.pending.front())
                     .map(|i| i.track.duration)
                     .unwrap_or(0.0);
-                let seconds = seconds.max(0.0).min(duration);
+                let seconds = if duration > 0. {
+                    seconds.max(0.0).min(duration)
+                } else {
+                    seconds.max(0.0)
+                };
                 if self.sink.is_some() {
                     self.seek(seconds)?;
                 } else {
@@ -2281,6 +2736,8 @@ impl Worker {
                     })?;
                 }
             }
+            // Made a `Seek` above.
+            Command::SeekLyrics(_) => {}
             Command::ReopenOutput => {
                 // Played to the end: Play starts the song again on a new output anyway.
                 let finished = self.sink.as_ref().is_some_and(|sink| sink.empty())
@@ -2301,6 +2758,11 @@ impl Worker {
                     self.suspend(items, position);
                 }
             }
+            Command::SwitchVersion => {
+                crate::plugin_calls::switch_pressed();
+                self.switch_version()?
+            }
+            Command::ReadyOther => self.ready_other(),
             Command::Rated(id, stars) => {
                 if let Some(item) = self.loading.as_mut().filter(|i| i.track.id == id) {
                     item.track.rating = stars;
@@ -2311,16 +2773,16 @@ impl Worker {
                 self.queue.repeat_tail.clear();
                 self.queue.pending.clear();
                 self.queue.touch();
-                self.rebuild_tail(vec![])?;
+                self.replace_tail(vec![])?;
             }
             Command::Remove(index) => {
                 if let Edit::Rebuild(queue) = self.queue.remove(index) {
-                    self.rebuild_tail(queue)?;
+                    self.replace_tail(queue)?;
                 }
             }
             Command::Move(from, to) => {
                 if let Edit::Rebuild(queue) = self.queue.move_item(from, to) {
-                    self.rebuild_tail(queue)?;
+                    self.replace_tail(queue)?;
                 }
             }
             Command::Shuffle => {
@@ -2382,18 +2844,31 @@ impl Worker {
         Ok(true)
     }
     /// Up next becomes `queue`, and the song playing goes on as it is: the songs queued on the
-    /// output after it are taken back. A bit-perfect output (a USB DAC) is not opened again,
-    /// so the music does not stop for a moment. Rebuilds the output as before when they
-    /// cannot be taken back: nothing plays yet, or a crossfade holds the end of the playing
-    /// song inside the next one.
+    /// output after it are taken back (Play next, a move, a removal, a shuffle, Repeat). The
+    /// output is not opened again and the playing song is not decoded again, so the music
+    /// does not stop for a moment. With crossfade, the next song gives the playing song's
+    /// last seconds back to it, and the new next song may take them. Rebuilds the output as
+    /// before only when nothing plays yet, or in the last moment of a crossfade, when the
+    /// next song already plays the end of this one.
     fn replace_tail(&mut self, queue: Vec<QueueItem>) -> Result<()> {
-        let crossfading = self.active_ending.is_some() || !self.endings.is_empty();
         let Some(active) = self.queue.active.clone() else {
             return self.rebuild_tail(queue);
         };
-        if self.sink.is_none() || crossfading {
+        if self.sink.is_none() {
             return self.rebuild_tail(queue);
         }
+        if !self.staged_serials.is_empty()
+            && self.active_ending.as_ref().is_some_and(|e| !e.give_back())
+        {
+            return self.rebuild_tail(queue);
+        }
+        // The endings of the songs taken back go with them; the next one may blend over the
+        // playing song's.
+        self.endings.clear();
+        self.ending = self
+            .active_ending
+            .clone()
+            .map(|ending| (active.track.clone(), ending));
         if let Some(&(first, _)) = self.staged_serials.front() {
             use std::sync::atomic::Ordering::SeqCst;
             // The end first, so the output never sees a start without it. Songs taken back
@@ -2417,6 +2892,13 @@ impl Worker {
         self.fill()
     }
     fn rebuild_tail(&mut self, queue: Vec<QueueItem>) -> Result<()> {
+        // An outside song plays on; only what comes after it changes.
+        if self.outside.run.is_some() {
+            self.queue.staged.clear();
+            self.queue.pending = queue.into();
+            self.queue.touch();
+            return Ok(());
+        }
         let position = self.sink.as_ref().map_or(0., |s| self.sink_position(s));
         let mut items = vec![];
         items.extend(self.queue.active.clone());
@@ -2509,10 +2991,23 @@ impl Worker {
         // The place the song had reached at the last look (the output may have gone on to the
         // next song since).
         let position = self.state.lock().unwrap().position;
+        let catalogue = crate::catalogue::is_catalogue_track(&active.track);
+        let line = Self::cut_short_line(&active.track);
         let mut items = vec![active];
         items.extend(self.queue.tail());
         self.finish_listen();
         self.suspend(items, position);
+        // The network is away (DESIGN part 18): the song waits at its second, and goes on by
+        // itself when the network is back.
+        if self.network_away() {
+            self.wait_for_network();
+            return;
+        }
+        // A catalogue source's song names its source, as the listener knows it.
+        if catalogue {
+            self.set_error(line, ErrorKind::Source);
+            return;
+        }
         self.state.lock().unwrap().error = Some(
             "The music server stopped answering, so the song paused here. Press Play to try again."
                 .into(),
@@ -2539,11 +3034,14 @@ impl Worker {
     /// The playing song waits for a part of its stream that has not come yet. That may also
     /// be the song just put on the output and not started yet (Play after a pause opens it
     /// again, and its first seek waits for the stream).
+    /// Also the other version a switch blends in (its sound is what the output reads then): a
+    /// late part of it is a wait, not a stuck device (which would load the item anew).
     fn stream_waiting(&self) -> bool {
         self.queue
             .active
             .iter()
             .chain(self.queue.staged.front())
+            .chain(self.switch.switching.as_ref().map(|s| &s.other))
             .any(|item| item.track.is_streamed() && crate::sources::waiting(&item.track))
     }
     fn default_changed(&mut self) -> Option<String> {
@@ -2635,7 +3133,19 @@ impl Worker {
         }
         self.watch_output();
         self.pause_cut_short();
+        self.network_tick();
+        // The stream of the item that plays downloads whole (with "Low data mode" off): its
+        // shape is whole at once (see `sources::set_playing`).
+        let playing = self
+            .queue
+            .active
+            .as_ref()
+            .or(self.loading.as_ref())
+            .map(|i| &i.track)
+            .filter(|t| t.is_streamed());
+        crate::sources::set_playing(Arc::as_ptr(&self.state) as usize, playing);
         self.settle_pending_seek();
+        self.note_nothing_playing();
         let elapsed = elapsed.min(0.25);
         self.last_tick = Instant::now();
         let speed = if self.exclusive() {
@@ -2643,10 +3153,33 @@ impl Worker {
         } else {
             self.tempo.get().speed as f64
         };
-        if self.playing
-            && let Some(listen) = &mut self.listen
-        {
-            listen.listened_seconds += elapsed * speed;
+        // What was heard is how far the song's place moved while it played (not the clock: a
+        // stream waiting for data, a picture's first frame, a stall count nothing; a seek
+        // counts nothing). An outside song counts what its player reports (see `outside_run`).
+        if self.outside.run.is_none() {
+            let now = self
+                .queue
+                .active
+                .as_ref()
+                .map(|i| (i.track.id.clone(), self.position()));
+            if self.playing
+                && self.loading.is_none()
+                && let (Some((id, at)), Some((was, then))) = (&now, &self.heard_at)
+                && id == was
+                && let Some(listen) = &mut self.listen
+            {
+                let moved = at - then;
+                if moved > 0. {
+                    // Never more than the clock allows (a jump is not listening). The tests'
+                    // fake output plays 20 times as fast as the clock.
+                    #[cfg(test)]
+                    const PACE: f64 = 40.;
+                    #[cfg(not(test))]
+                    const PACE: f64 = 1.;
+                    listen.listened_seconds += moved.min(elapsed * speed.max(1.) * PACE + 0.5);
+                }
+            }
+            self.heard_at = now;
         }
         self.take_started();
         self.sleep_tick();
@@ -2666,38 +3199,14 @@ impl Worker {
             }
             let sink = self.sink.as_ref().unwrap();
             if sink.empty() && self.queue.pending.is_empty() && self.queue.staged.is_empty() {
-                self.finish_listen();
-                let next = self.queue.after_end();
-                if self.playing && self.sleep.as_ref().is_some_and(|s| s.deadline.is_none()) {
-                    // The sleep timer was waiting for this end: no Repeat, no Autoplay.
-                    self.playing = false;
-                    if !next.is_empty() {
-                        self.suspend(next, 0.);
-                    }
-                    self.sleep_done();
-                } else if !next.is_empty() {
-                    self.play(next)?;
-                } else if self.playing {
-                    self.playing = false;
-                    if !self.settings.autoplay_query.trim().is_empty() {
-                        let tracks = self.library.search(&self.settings.autoplay_query)?;
-                        let items = tracks
-                            .into_iter()
-                            .filter(|t| !t.missing)
-                            .take(100)
-                            .map(|track| QueueItem {
-                                track,
-                                reason: format!("Autoplay: {}", self.settings.autoplay_query),
-                            })
-                            .collect::<Vec<_>>();
-                        if !items.is_empty() {
-                            self.play(items)?;
-                        }
-                    }
-                }
+                self.played_to_end()?;
             }
         }
         self.take_opened()?;
+        self.take_pairs();
+        self.switch_tick();
+        self.lyrics_tick();
+        self.outside_tick()?;
         if self.last_session_save.elapsed() > Duration::from_secs(10) {
             self.save_session()?;
             self.last_session_save = Instant::now();
@@ -2714,10 +3223,44 @@ impl Worker {
         } else {
             (self.position() - lag).max(0.)
         };
+        // Never a clock past the total: a song that plays on past every length known grows its
+        // length with it (and its listen's, which counts by it).
+        // (Only as it plays on: a place that jumped past the end never changes the total.)
+        if self.loading.is_none()
+            && let Some(active) = self.queue.active.as_mut()
+            && active.track.duration > 0.
+            && position > active.track.duration
+            && position < active.track.duration + 1.
+        {
+            active.track.duration = position;
+            let key = crate::video::listen_key(&active.track);
+            if let Some(listen) = self.listen.as_mut().filter(|l| l.track_id == key) {
+                listen.duration = position;
+            }
+        }
+        let switch = self.switch_now();
         let mut state = self.state.lock().unwrap();
         state.output_device = self.settings.output_device.clone();
-        state.current = self.loading.clone().or_else(|| self.queue.active.clone());
-        state.loading = self.loading.is_some();
+        // Always the item on its way while nothing has started yet: one opening, else one put on
+        // the output and not started (a stream already here opens at once; a video's start may
+        // wait for its picture). Never none in between: an app would take the player away.
+        state.current = self
+            .loading
+            .clone()
+            .or_else(|| self.queue.active.clone())
+            .or_else(|| self.queue.staged.front().cloned());
+        state.loading = self.loading.is_some() || self.outside_loading();
+        state.outside = self.outside_now();
+        state.bitrate = state
+            .current
+            .as_ref()
+            .and_then(|c| playing_bitrate(&c.track, state.outside.is_some()));
+        state.error_kind = self.error_kind(state.error.as_deref());
+        state.abilities = state
+            .current
+            .as_ref()
+            .map(|c| crate::outside::abilities(&c.track))
+            .unwrap_or_default();
         if let Some(queue) = queue {
             state.queue = queue;
             state.queue_version = self.queue.version;
@@ -2733,6 +3276,18 @@ impl Worker {
         state.loop_range = self.loop_range;
         state.exclusive = self.exclusive();
         state.network_output = self.network().is_some();
+        let lyrics = self.lyrics_now(state.current.as_ref(), position);
+        (state.lyrics_shift, state.lyrics_timed) = lyrics;
+        state.waiting_for_network = self.links.network_wait.is_some()
+            || state
+                .current
+                .as_ref()
+                .is_some_and(|c| c.track.is_streamed() && crate::sources::retrying(&c.track));
+        state.sound_loading = !state.waiting_for_network
+            && state
+                .current
+                .as_ref()
+                .is_some_and(|c| c.track.is_streamed() && crate::sources::sound_loading(&c.track));
         state.stems = self.stems.as_ref().map(|(id, _)| id.clone());
         state.sleep = self.sleep.as_ref().map(|s| SleepState {
             kind: s.kind,
@@ -2743,6 +3298,43 @@ impl Worker {
         state.tempo = self.tempo.get();
         state.tempo_song_only = self.tempo_song.is_some();
         state.tempo_available = !self.exclusive();
+        state.switch = switch.0;
+        state.switch_other = switch.1;
+        drop(state);
+        self.publish_clock(position);
+        Ok(())
+    }
+    /// Everything has played: Repeat, the sleep timer that waited for this end, or Autoplay.
+    fn played_to_end(&mut self) -> Result<()> {
+        self.finish_listen();
+        let next = self.queue.after_end();
+        if self.playing && self.sleep.as_ref().is_some_and(|s| s.deadline.is_none()) {
+            // The sleep timer was waiting for this end: no Repeat, no Autoplay.
+            self.playing = false;
+            if !next.is_empty() {
+                self.suspend(next, 0.);
+            }
+            self.sleep_done();
+        } else if !next.is_empty() {
+            self.play(next)?;
+        } else if self.playing {
+            self.playing = false;
+            if !self.settings.autoplay_query.trim().is_empty() {
+                let tracks = self.library.search(&self.settings.autoplay_query)?;
+                let items = tracks
+                    .into_iter()
+                    .filter(|t| !t.missing)
+                    .take(100)
+                    .map(|track| QueueItem {
+                        track,
+                        reason: format!("Autoplay: {}", self.settings.autoplay_query),
+                    })
+                    .collect::<Vec<_>>();
+                if !items.is_empty() {
+                    self.play(items)?;
+                }
+            }
+        }
         Ok(())
     }
     fn run(mut self, rx: Receiver<Command>) {
@@ -2878,7 +3470,7 @@ mod tests {
         sync::atomic::{AtomicBool, Ordering},
     };
 
-    fn item(id: &str) -> QueueItem {
+    pub(super) fn item(id: &str) -> QueueItem {
         QueueItem {
             track: Track {
                 id: id.into(),
@@ -2892,7 +3484,7 @@ mod tests {
     fn items(ids: &[&str]) -> Vec<QueueItem> {
         ids.iter().map(|id| item(id)).collect()
     }
-    fn ids<'a>(items: impl IntoIterator<Item = &'a QueueItem>) -> Vec<String> {
+    pub(super) fn ids<'a>(items: impl IntoIterator<Item = &'a QueueItem>) -> Vec<String> {
         items.into_iter().map(|i| i.track.id.clone()).collect()
     }
     fn queue(active: &str, staged: &[&str], pending: &[&str]) -> Queue {
@@ -3170,13 +3762,89 @@ mod tests {
         let mut q = queue("a", &["b"], &["c", "d"]);
         assert!(q.jump(3).is_none());
         assert_eq!(ids(&q.jump(1).unwrap()), ["c", "d"]);
-        assert_eq!(ids(&q.previous), ["a"]);
+        // The skipped song is kept, after the one that played.
+        assert_eq!(ids(&q.previous), ["a", "b"]);
         assert!(q.active.is_none());
         let mut q = queue("a", &[], &[]);
         q.repeat = Repeat::One;
         q.repeat_tail = items(&["b", "c", "d"]);
         assert_eq!(ids(&q.jump(1).unwrap()), ["c"]);
         assert_eq!(ids(&q.repeat_tail), ["d"]);
+        assert_eq!(ids(&q.previous), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_jump_keeps_the_skipped_songs_for_previous_in_order() {
+        let mut q = queue("a", &["b"], &["c", "d", "e", "f"]);
+        // Up next is b c d e f; tap e.
+        assert_eq!(ids(&q.jump(3).unwrap()), ["e", "f"]);
+        assert_eq!(ids(&q.previous), ["a", "b", "c", "d"]);
+        // As the player does: the output closes, and the tapped song plays with what follows.
+        q.clear_playing();
+        q.load(items(&["e", "f"]));
+        let e = q.pending.pop_front().unwrap();
+        q.started(e);
+        // Previous, again and again: d, c, b, a, each with the rest after it.
+        let mut heard = vec![];
+        while let Some(back) = q.back() {
+            heard.push(back[0].track.id.clone());
+            assert_eq!(ids(&back[1..]).last().map(String::as_str), Some("f"));
+            q.clear_playing();
+            q.hold(back);
+        }
+        assert_eq!(heard, ["d", "c", "b", "a"]);
+        // The way back gave the whole list again, in its order.
+        assert_eq!(ids(&q.active), ["a"]);
+        assert_eq!(ids(&q.tail()), ["b", "c", "d", "e", "f"]);
+    }
+
+    #[test]
+    fn the_playing_bitrate_comes_from_the_header_the_size_or_the_source() {
+        let file = |bitrate: i64, size: i64, duration: f64| Track {
+            id: "f".into(),
+            path: "/music/a.flac".into(),
+            bitrate,
+            file_size: size,
+            duration,
+            ..Default::default()
+        };
+        // The header's (lossless too), else size over length, else nothing.
+        assert_eq!(playing_bitrate(&file(1411, 0, 0.), false), Some(1411));
+        assert_eq!(
+            playing_bitrate(&file(0, 40_000_000, 200.), false),
+            Some(1600)
+        );
+        assert_eq!(playing_bitrate(&file(0, 0, 200.), false), None);
+        assert_eq!(playing_bitrate(&file(0, 40_000_000, 0.), false), None);
+        // DSD64 stereo as the scan sets it: its rate times its channels.
+        assert_eq!(playing_bitrate(&file(5644, 0, 0.), false), Some(5644));
+        // A Subsonic server's `bitRate`, on the song.
+        let mut served = file(320, 0, 0.);
+        served.id = "served".into();
+        served.path = crate::sources::path_for("subsonic", "7");
+        assert_eq!(playing_bitrate(&served, false), Some(320));
+        // A source's song says nothing and its file size is no guide: nothing.
+        served.bitrate = 0;
+        served.file_size = 9_000_000;
+        served.duration = 100.;
+        assert_eq!(playing_bitrate(&served, false), None);
+        // An outside player's song (Apple Music): never one.
+        assert_eq!(playing_bitrate(&file(256, 0, 0.), true), None);
+    }
+
+    #[test]
+    fn a_jump_under_repeat_one_keeps_the_skipped_songs() {
+        let mut q = queue("a", &[], &[]);
+        q.repeat = Repeat::One;
+        q.repeat_tail = items(&["b", "c", "d", "e"]);
+        assert_eq!(ids(&q.jump(2).unwrap()), ["d"]);
+        assert_eq!(ids(&q.repeat_tail), ["e"]);
+        assert_eq!(ids(&q.previous), ["a", "b", "c"]);
+        // The last one held: nothing is left held, and nothing is lost.
+        assert_eq!(ids(&q.jump(0).unwrap()), ["e"]);
+        assert!(q.repeat_tail.is_empty());
+        assert_eq!(ids(&q.previous), ["a", "b", "c"]);
+        assert!(q.jump(0).is_none());
     }
 
     // A fake output device: a thread pulls samples from a Rodio sink at 20x
@@ -3193,7 +3861,7 @@ mod tests {
         devices: Vec<FakeDevice>,
     }
     #[derive(Clone, Default)]
-    struct FakeOpener(Arc<Mutex<Hardware>>);
+    pub(super) struct FakeOpener(Arc<Mutex<Hardware>>);
     struct Running(Arc<AtomicBool>);
     impl Drop for Running {
         fn drop(&mut self) {
@@ -3240,6 +3908,7 @@ mod tests {
                 failure,
                 _stream: Box::new(Running(running)),
                 network: None,
+                latency: 0.,
             }))
         }
         fn default_name(&mut self) -> Option<String> {
@@ -3247,7 +3916,7 @@ mod tests {
         }
     }
     impl FakeOpener {
-        fn with(names: &[&str], default: Option<&str>) -> Self {
+        pub(super) fn with(names: &[&str], default: Option<&str>) -> Self {
             let opener = Self::default();
             opener.set(names, default);
             opener
@@ -3290,12 +3959,12 @@ mod tests {
         assert!(library.settings().unwrap().eq_presets.is_empty());
     }
 
-    struct Rig {
-        worker: Worker,
+    pub(super) struct Rig {
+        pub(super) worker: Worker,
         _dir: tempfile::TempDir,
         fixture: String,
     }
-    fn rig(opener: FakeOpener, settings: Settings) -> Rig {
+    pub(super) fn rig(opener: FakeOpener, settings: Settings) -> Rig {
         let dir = tempfile::tempdir().unwrap();
         let library = Library::open(dir.path().join("library")).unwrap();
         let fixture = dir.path().join("tone.wav");
@@ -3331,7 +4000,7 @@ mod tests {
         }
     }
     impl Rig {
-        fn items(&self, ids: &[&str]) -> Vec<QueueItem> {
+        pub(super) fn items(&self, ids: &[&str]) -> Vec<QueueItem> {
             items(ids)
                 .into_iter()
                 .map(|mut i| {
@@ -3340,11 +4009,11 @@ mod tests {
                 })
                 .collect()
         }
-        fn run(&mut self, command: Command) {
+        pub(super) fn run(&mut self, command: Command) {
             self.worker.handle(command).unwrap();
             self.worker.tick().unwrap();
         }
-        fn until(&mut self, what: &str, done: impl Fn(&Worker) -> bool) {
+        pub(super) fn until(&mut self, what: &str, done: impl Fn(&Worker) -> bool) {
             let start = Instant::now();
             while !done(&self.worker) {
                 assert!(
@@ -3355,15 +4024,15 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(2));
             }
         }
-        fn until_active(&mut self, id: &str) {
+        pub(super) fn until_active(&mut self, id: &str) {
             self.until(id, |w| {
                 w.queue.active.as_ref().is_some_and(|i| i.track.id == id)
             });
         }
-        fn state(&self) -> PlaybackState {
+        pub(super) fn state(&self) -> PlaybackState {
             self.worker.state.lock().unwrap().clone()
         }
-        fn active(&self) -> Option<String> {
+        pub(super) fn active(&self) -> Option<String> {
             self.worker
                 .queue
                 .active
@@ -3419,11 +4088,51 @@ mod tests {
         rig.run(Command::Jump(2));
         rig.until_active("e");
         assert!(rig.state().queue.is_empty());
-        assert_eq!(ids(&rig.worker.queue.previous), ["b", "c"]);
+        // The songs jumped over are kept, in order, for Previous.
+        assert_eq!(ids(&rig.worker.queue.previous), ["b", "c", "x", "d"]);
         rig.run(Command::Previous);
-        rig.until_active("c");
+        rig.until_active("d");
         assert_eq!(ids(rig.state().queue.iter()), ["e"]);
+        rig.run(Command::Previous);
+        rig.until_active("x");
+        assert_eq!(ids(rig.state().queue.iter()), ["d", "e"]);
         assert!(rig.worker.handle(Command::PlayAt(vec![], 0)).is_err());
+    }
+
+    #[test]
+    fn a_jump_keeps_repeat_all_s_list_and_the_shuffled_order() {
+        let opener = FakeOpener::with(&["Speakers"], Some("Speakers"));
+        let mut rig = rig(opener, Settings::default());
+        let list = rig.items(&["a", "b", "c", "d", "e"]);
+        rig.run(Command::Repeat(Repeat::All));
+        rig.run(Command::PlayAt(list, 0));
+        rig.until_active("a");
+        rig.run(Command::Jump(2));
+        rig.until_active("d");
+        assert_eq!(ids(&rig.worker.queue.previous), ["a", "b", "c"]);
+        assert_eq!(ids(&rig.worker.queue.cycle), ["a", "b", "c", "d", "e"]);
+        assert_eq!(
+            ids(&rig.worker.queue.after_end()),
+            ["a", "b", "c", "d", "e"]
+        );
+        // With shuffle on: the skipped songs go back in the order they were shuffled into.
+        let names: Vec<String> = (0..12).map(|n| format!("s{n:02}")).collect();
+        let list = rig.items(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        rig.run(Command::Repeat(Repeat::Off));
+        rig.run(Command::PlayAt(list, 0));
+        rig.until_active("s00");
+        rig.run(Command::Shuffle);
+        let shuffled = ids(rig.state().queue.iter());
+        rig.run(Command::Jump(3));
+        rig.until_active(&shuffled[3]);
+        let previous = ids(&rig.worker.queue.previous);
+        let mut expected = vec!["s00".to_string()];
+        expected.extend_from_slice(&shuffled[..3]);
+        assert_eq!(previous[previous.len() - 4..], expected[..]);
+        assert_eq!(ids(rig.state().queue.iter()), shuffled[4..]);
+        assert_eq!(rig.worker.queue.list().len(), 12);
+        rig.run(Command::Previous);
+        rig.until_active(&shuffled[2]);
     }
 
     #[test]
@@ -3439,8 +4148,12 @@ mod tests {
         assert_eq!(ids(rig.state().queue.iter()), ["x", "b", "c", "d"]);
         rig.run(Command::JumpTo("d".into(), 2));
         rig.until_active("d");
-        // A song no longer up next does nothing.
-        rig.run(Command::JumpTo("gone".into(), 0));
+        // A song no longer up next says so, and the song playing goes on.
+        assert!(
+            rig.worker
+                .handle(Command::JumpTo("gone".into(), 0))
+                .is_err()
+        );
         assert_eq!(rig.active().as_deref(), Some("d"));
     }
 
@@ -3752,6 +4465,33 @@ mod tests {
         assert_eq!(rig.state().output, "USB DAC");
         assert!(rig.worker.position() >= position - 0.01);
         rig.until_active("a");
+    }
+
+    /// The output cannot open again at a song change (Android said no device, or gave no format:
+    /// the patched sound library's answer for what used to crash): an error, never a crash; the
+    /// request is kept paused, and Play tries again once an output is there.
+    #[test]
+    fn an_output_that_cannot_open_at_a_song_change_is_an_error_and_play_tries_again() {
+        let opener = FakeOpener::with(&["Speakers"], Some("Speakers"));
+        let mut rig = rig(opener.clone(), Settings::default());
+        let list = rig.items(&["a", "b"]);
+        rig.run(Command::Play(list));
+        rig.until("playing", |w| w.position() > 0.5);
+        // The next song opens a new output, and none can open.
+        opener.set(&[], None);
+        let next = rig.items(&["c"]);
+        let error = rig
+            .worker
+            .handle(Command::PlayAt(next, 0))
+            .expect_err("no output can open");
+        assert!(error.to_string().contains("No audio output"), "{error}");
+        assert!(!rig.worker.playing, "not playing with no output");
+        assert!(rig.worker.sink.is_none());
+        // Back: Play tries the kept request again and it plays.
+        opener.set(&["Speakers"], Some("Speakers"));
+        rig.run(Command::Toggle);
+        assert!(rig.worker.playing);
+        rig.until_active("c");
     }
 
     #[test]
@@ -4205,5 +4945,323 @@ mod tests {
             .append(tone.take_duration(Duration::from_millis(300)));
         output.sink.sleep_until_end();
         assert!(output.failure.lock().unwrap().is_none());
+    }
+
+    /// What a clocked output heard: 10 ms blocks pulled on time, as a sound card does.
+    #[derive(Default)]
+    pub(super) struct Heard {
+        /// Counting starts once the song plays.
+        pub(super) counting: bool,
+        pub(super) blocks: u64,
+        /// Blocks with no sound in them (the output had nothing to play).
+        pub(super) silent: u64,
+        /// Blocks that took longer to make than they last.
+        pub(super) late: u64,
+        /// Blocks never asked for: the output was closed and opened again.
+        pub(super) missed: u64,
+        last: Option<Instant>,
+        /// With `stamping`: each block's first frame (both sides, `None` for silence) and when
+        /// it left (the newest 400).
+        pub(super) stamping: bool,
+        pub(super) stamps: std::collections::VecDeque<(Instant, f32, Option<f32>)>,
+    }
+    /// Tests with a real-time output share a few places (all of them at once starve the
+    /// outputs' threads); a test that measures the output takes every place.
+    pub(super) struct RealTime(usize);
+    const REAL_TIME_PLACES: usize = 2;
+    static PLACES: (Mutex<usize>, std::sync::Condvar) =
+        (Mutex::new(REAL_TIME_PLACES), std::sync::Condvar::new());
+    fn take_places(n: usize) -> RealTime {
+        let mut free = PLACES.0.lock().unwrap_or_else(|e| e.into_inner());
+        while *free < n {
+            free = PLACES.1.wait(free).unwrap_or_else(|e| e.into_inner());
+        }
+        *free -= n;
+        RealTime(n)
+    }
+    impl Drop for RealTime {
+        fn drop(&mut self) {
+            *PLACES.0.lock().unwrap_or_else(|e| e.into_inner()) += self.0;
+            PLACES.1.notify_all();
+        }
+    }
+    /// One place, for a test with a real-time output.
+    pub(super) fn real_time_place() -> RealTime {
+        take_places(1)
+    }
+    /// Every place: a test that measures a real-time output runs alone among them.
+    pub(super) fn real_time_turn() -> RealTime {
+        take_places(REAL_TIME_PLACES)
+    }
+    /// A fake output that pulls in real time, 10 ms at a time, and opens in 30 ms as a real
+    /// device about does. No sound goes anywhere.
+    #[derive(Clone, Default)]
+    pub(super) struct ClockedOpener {
+        pub(super) heard: Arc<Mutex<Heard>>,
+        pub(super) opened: Arc<std::sync::atomic::AtomicUsize>,
+    }
+    impl OutputOpener for ClockedOpener {
+        fn open(&mut self, _device: Option<&str>) -> Result<Option<OpenOutput>> {
+            std::thread::sleep(Duration::from_millis(30));
+            self.opened.fetch_add(1, Ordering::SeqCst);
+            let (sink, queue) = Sink::new();
+            // As a device's mixer reads it: whole frames, at the device's rate.
+            let mut source = rodio::source::UniformSourceIterator::new(queue, 2, 48000);
+            let running = Arc::new(AtomicBool::new(true));
+            let (alive, heard) = (running.clone(), self.heard.clone());
+            std::thread::spawn(move || {
+                const BLOCK: Duration = Duration::from_millis(10);
+                let mut due = Instant::now();
+                while alive.load(Ordering::Relaxed) {
+                    let start = Instant::now();
+                    let n = source.sample_rate() as usize * source.channels() as usize / 100;
+                    let mut sound = false;
+                    let (mut first, mut second) = (None, None);
+                    for i in 0..n {
+                        let sample = source.next();
+                        if i == 0 {
+                            first = sample;
+                        } else if i == 1 {
+                            second = sample;
+                        }
+                        sound |= sample.is_some_and(|x| x.abs() > 1e-4);
+                    }
+                    let took = start.elapsed();
+                    {
+                        let mut heard = heard.lock().unwrap();
+                        if heard.counting {
+                            if let Some(last) = heard.last {
+                                let gap = start.saturating_duration_since(last);
+                                heard.missed += (gap.as_millis() as u64 / 10).saturating_sub(1);
+                            }
+                            heard.blocks += 1;
+                            heard.silent += u64::from(!sound);
+                            heard.late += u64::from(took > BLOCK);
+                        }
+                        if heard.stamping
+                            && let Some(first) = first
+                        {
+                            if heard.stamps.len() >= 400 {
+                                heard.stamps.pop_front();
+                            }
+                            heard.stamps.push_back((start, first, second));
+                        }
+                        heard.last = Some(Instant::now());
+                    }
+                    due += BLOCK;
+                    match due.checked_duration_since(Instant::now()) {
+                        Some(wait) => std::thread::sleep(wait),
+                        None => due = Instant::now(),
+                    }
+                }
+            });
+            Ok(Some(OpenOutput {
+                sink: Arc::new(sink),
+                name: "Clocked".into(),
+                rate: 48000,
+                channels: 2,
+                failure: Arc::new(Mutex::new(None)),
+                _stream: Box::new(Running(running)),
+                network: None,
+                latency: 0.,
+            }))
+        }
+        fn default_name(&mut self) -> Option<String> {
+            Some("Clocked".into())
+        }
+    }
+
+    /// The tester's report: adding a large album as Play next, or moving a song to be the
+    /// very next one, made the music stutter. Twenty times: a 300-song album as Play next,
+    /// then a song moved to be next, with the worker ticking as it does in the app. The
+    /// playing song must not miss a block, and the output must not be opened again.
+    fn stutter_count(crossfade: f32) -> (u64, u64, u64, usize) {
+        let _turn = real_time_turn();
+        let clocked = ClockedOpener::default();
+        let settings = Settings {
+            volume: 1.0,
+            crossfade,
+            ..Settings::default()
+        };
+        let mut rig = rig(FakeOpener::default(), settings);
+        rig.worker.opener = Box::new(clocked.clone());
+        let list = rig.items(&["a", "b", "c", "d", "e"]);
+        rig.run(Command::PlayAt(list, 0));
+        rig.until_active("a");
+        rig.until("the next song prepared", |w| !w.queue.staged.is_empty());
+        let tick = |rig: &mut Rig, ms: u64| {
+            let until = Instant::now() + Duration::from_millis(ms);
+            while Instant::now() < until {
+                rig.worker.tick().unwrap();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        tick(&mut rig, 100);
+        let opened = clocked.opened.load(Ordering::SeqCst);
+        clocked.heard.lock().unwrap().counting = true;
+        for round in 0..20 {
+            let album: Vec<String> = (0..300).map(|n| format!("r{round}-{n:03}")).collect();
+            let album = rig.items(&album.iter().map(String::as_str).collect::<Vec<_>>());
+            rig.worker.handle(Command::PlayNext(album)).unwrap();
+            tick(&mut rig, 60);
+            rig.worker.handle(Command::Move(10, 0)).unwrap();
+            tick(&mut rig, 60);
+        }
+        let heard = std::mem::take(&mut *clocked.heard.lock().unwrap());
+        assert_eq!(rig.active().as_deref(), Some("a"), "the song kept playing");
+        assert!(heard.blocks > 100, "{} blocks", heard.blocks);
+        if crossfade > 0. {
+            // The new next song blends over the playing song's ending, as before the changes.
+            assert!(
+                rig.worker
+                    .active_ending
+                    .as_ref()
+                    .is_some_and(|e| e.claimed())
+            );
+        }
+        let reopened = clocked.opened.load(Ordering::SeqCst) - opened;
+        eprintln!(
+            "crossfade {crossfade}: {} blocks, {} silent, {} late, {} missed, output opened again {reopened} times",
+            heard.blocks, heard.silent, heard.late, heard.missed
+        );
+        (heard.silent, heard.late, heard.missed, reopened)
+    }
+
+    #[test]
+    fn play_next_and_moves_never_stutter_the_playing_song() {
+        assert_eq!(stutter_count(0.), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn play_next_and_moves_never_stutter_the_playing_song_with_crossfade() {
+        assert_eq!(stutter_count(5.), (0, 0, 0, 0));
+    }
+}
+
+#[cfg(test)]
+mod seek_race_tests {
+    use super::tests::{FakeOpener, rig};
+    use super::*;
+
+    /// A seek and a setting that rebuilds the playing song, sent together: the song goes on
+    /// from the seek, not from where it was before.
+    #[test]
+    fn a_seek_sent_with_a_rebuild_is_kept() {
+        for order in [true, false] {
+            let opener = FakeOpener::with(&["Speakers"], Some("Speakers"));
+            let mut rig = rig(opener, Settings::default());
+            let list = rig.items(&["a", "b"]);
+            rig.run(Command::PlayAt(list, 0));
+            rig.until_active("a");
+            rig.until("playing a little", |w| w.position() > 0.5);
+            let mut crossfade = rig.worker.settings.clone();
+            crossfade.crossfade = 4.;
+            let commands = if order {
+                vec![Command::Seek(40.), Command::Configure(Box::new(crossfade))]
+            } else {
+                vec![Command::Configure(Box::new(crossfade)), Command::Seek(40.)]
+            };
+            for command in commands {
+                rig.worker.handle(command).unwrap();
+            }
+            for _ in 0..20 {
+                rig.worker.tick().unwrap();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let at = rig.state().position;
+            assert!(at >= 39.5, "seek first: {order}; at {at}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod length_tests {
+    use super::tests::{FakeOpener, ids, rig};
+    use super::*;
+
+    /// Songs that come with no length (0): the opened stream's length goes on the song, its
+    /// queue copy and an empty library row; the listen counts by it, the scrobble is queued,
+    /// and crossfade runs into the next song.
+    #[test]
+    fn a_song_with_no_length_gets_its_real_one() {
+        let opener = FakeOpener::with(&["Speakers"], Some("Speakers"));
+        let settings = Settings {
+            crossfade: 3.,
+            lastfm_enabled: true,
+            ..Default::default()
+        };
+        let mut rig = rig(opener, settings);
+        let library = rig.worker.library.clone();
+        let mut settings = library.settings().unwrap();
+        settings.lastfm_enabled = true;
+        library.save_settings(&settings).unwrap();
+        let mut list = rig.items(&["a", "b"]);
+        for item in &mut list {
+            item.track.duration = 0.;
+        }
+        library.upsert(&list[0].track).unwrap();
+        rig.run(Command::PlayAt(list, 0));
+        rig.until_active("a");
+        rig.worker.tick().unwrap();
+        let length = rig.state().current.unwrap().track.duration;
+        assert!((length - 60.).abs() < 0.1, "{length}");
+        let row = library.track("a").unwrap().unwrap();
+        assert!((row.duration - 60.).abs() < 0.1, "an empty row gets it");
+        let listen = rig.worker.listen.as_mut().unwrap();
+        assert!(
+            (listen.duration - 60.).abs() < 0.1,
+            "the listen has the length"
+        );
+        // The fake device plays 20 times faster than real time: count 40 s as heard.
+        listen.listened_seconds = 40.;
+        // The song plays to its end (60 s at the fake device's 20 times speed) into the next.
+        rig.until_active("b");
+        rig.worker.tick().unwrap();
+        assert!(ids(&rig.worker.queue.previous).contains(&"a".to_string()));
+        let (qualified, duration): (bool, f64) = library
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT qualified, json_extract(data, '$.duration') FROM listens WHERE track_id='a'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert!(qualified, "counted as played");
+        assert!((duration - 60.).abs() < 0.1);
+        let scrobbles: i64 = library
+            .connection()
+            .unwrap()
+            .query_row("SELECT count(*) FROM scrobbles", [], |r| r.get(0))
+            .unwrap();
+        assert!(scrobbles >= 1, "the scrobble is queued");
+    }
+
+    /// When even the stream does not know the length: the listen counts after four minutes
+    /// only, and the sleep timer "at the end of the song" does not fade the music to nothing.
+    #[test]
+    fn an_unknown_length_upsets_nothing() {
+        assert!(!qualifies(100., 0.));
+        assert!(qualifies(240., 0.));
+        assert!(qualifies(30., 60.));
+        let opener = FakeOpener::with(&["Speakers"], Some("Speakers"));
+        let mut rig = rig(opener, Settings::default());
+        let list = rig.items(&["a", "b"]);
+        rig.run(Command::PlayAt(list, 0));
+        rig.until_active("a");
+        if let Some(active) = &mut rig.worker.queue.active {
+            active.track.duration = 0.;
+        }
+        rig.run(Command::Sleep(Some(SleepTimer {
+            kind: SleepKind::EndOfSong,
+            fade: true,
+        })));
+        for _ in 0..10 {
+            rig.worker.tick().unwrap();
+        }
+        assert_eq!(rig.worker.fade, 1., "no fade without a time left");
+        // A seek is not held at 0 by the unknown length.
+        rig.run(Command::Seek(20.));
+        rig.until("the seek", |w| w.position() > 19.);
     }
 }

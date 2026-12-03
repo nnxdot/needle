@@ -1,7 +1,7 @@
 //! The big player's looks (Settings: `big_look`): the cover with the lyrics beside it, the
 //! cover as a turning record, only the words very large, or the visualizer filling the space.
 //! The Look button in the big player's bar steps through them.
-use super::{AppView, lyrics::LyricsKind, pal, widgets::icon_button};
+use super::{AppView, lyrics::LyricsKind, pal};
 use gpui::{prelude::*, *};
 use needle_core::model::{BIG_LOOKS, Track};
 
@@ -9,9 +9,24 @@ use needle_core::model::{BIG_LOOKS, Track};
 const DEGREES_A_SECOND: f32 = 30.;
 
 impl AppView {
-    /// The look the big player shows now: the chosen one, or the cover when it cannot show
-    /// (no lyrics for the Lyrics look; Reduce motion for the visualizer).
+    /// The look the big player shows now: Video while a music video's picture shows (unless
+    /// the listener chose another look for it), else the chosen one, or the cover when it
+    /// cannot show (no lyrics for the Lyrics look; Reduce motion for the visualizer). The Video
+    /// look never changes the setting: a song after a video has the listener's own look.
+    /// The look the listener chose (not the Video look a video stands in with): what decides
+    /// the parts round the picture, the same for a song and its video (PORT-1123 P1).
+    pub(super) fn chosen_look(&self) -> &'static str {
+        BIG_LOOKS
+            .iter()
+            .copied()
+            .find(|l| *l == self.settings.big_look)
+            .unwrap_or("cover")
+    }
+
     pub(super) fn big_look(&self) -> &'static str {
+        if self.video_look() {
+            return "video";
+        }
         let chosen = BIG_LOOKS
             .iter()
             .copied()
@@ -47,8 +62,12 @@ impl AppView {
         };
         let (i, line) = line;
         let end = lyrics.lines.get(i + 1).map_or(line.time + 6., |l| l.time);
-        let position = self.playback.position + 0.1;
-        !line.words.is_empty() && position < end && line.word_at(position, end).is_some()
+        // The lyrics' clock (DESIGN part 20); no lit word while it is not known.
+        let position = self.lyrics_place() + self.playback.lyrics_shift;
+        self.playback.lyrics_timed
+            && !line.words.is_empty()
+            && position < end
+            && line.word_at(position, end).is_some()
     }
 
     pub(super) fn motion_allowed(&self) -> bool {
@@ -222,30 +241,5 @@ impl AppView {
             .child(arm("record-arm", cream.into(), 0.))
             .child(arm("record-arm-dot", rgb(0x1B1816).into(), 0.))
             .into_any_element()
-    }
-
-    /// The Look button: the look's icon; it steps to the next look.
-    pub(super) fn look_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let now = self.settings.big_look.as_str();
-        let (icon, name) = match now {
-            "record" => ("logo", "Record"),
-            "lyrics" => ("lyrics", "Lyrics"),
-            "visualizer" => ("wave", "Visualizer"),
-            _ => ("albums", "Cover"),
-        };
-        icon_button(
-            "big-look",
-            icon,
-            format!("Look: {name}. Click for the next look."),
-        )
-        .on_click(cx.listener(|this, _, _, cx| {
-            let at = BIG_LOOKS
-                .iter()
-                .position(|l| *l == this.settings.big_look)
-                .unwrap_or(0);
-            this.settings.big_look = BIG_LOOKS[(at + 1) % BIG_LOOKS.len()].into();
-            this.persist_settings();
-            cx.notify();
-        }))
     }
 }

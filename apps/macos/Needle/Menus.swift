@@ -12,6 +12,16 @@ struct SongMenu: View {
     var playing = false
 
     var body: some View {
+        // A source's songs not in the library: the source's menu (Add to Library, Open in …).
+        if let first = tracks.first, Streaming.shared.isSourceOnly(first) {
+            SourceSongMenu(tracks: tracks, route: route, playing: playing)
+        } else {
+            libraryMenu
+        }
+    }
+
+    @ViewBuilder
+    private var libraryMenu: some View {
         let many = tracks.count > 1
         let ids = tracks.map(\.id)
         if let first = tracks.first {
@@ -34,7 +44,7 @@ struct SongMenu: View {
                     playlist.trackIds = ids
                     store.editor = playlist
                 }
-                let lists = store.playlists.filter { !$0.smart && !$0.readOnly }
+                let lists = store.playlists.filter { !$0.smart && !$0.readOnly && $0.canAddSongs }
                 if !lists.isEmpty { Divider() }
                 ForEach(lists, id: \.id) { list in
                     Button(list.name) { store.addToPlaylist(list, ids) }
@@ -58,18 +68,20 @@ struct SongMenu: View {
                     }
                 }
             }
-            let streamed = tracks.filter(\.streamed)
+            // Never for a stream-only source's songs (Apple Music, a plugin that says so).
+            let streamed = tracks.filter { $0.streamed && Streaming.shared.mayKeep($0) }
             if !streamed.isEmpty {
                 Divider()
                 let kept = streamed.allSatisfy { store.core.keptState(id: $0.id).first == true }
-                Button(kept ? "Stop Keeping on This Computer" : "Keep on This Computer") { keep(streamed.map(\.id), !kept) }
-                Button(streamed.count == 1 ? "Save to My Music" : "Save \(streamed.count) to My Music") { save(streamed.map(\.id)) }
+                Button(kept ? "Stop Keeping on This Computer" : "Keep on This Computer") { Self.keep(streamed.map(\.id), !kept) }
+                Button(streamed.count == 1 ? "Save to My Music" : "Save \(streamed.count) to My Music") { Self.save(streamed.map(\.id)) }
             }
             if !many {
                 Divider()
                 Button("Go to Album") { store.navigate(first.albumRoute) }
                 Button("Go to Artist") { store.navigate(.artist(first.artist)) }
                 Button("Start Radio") { store.startRadio(first) }
+                OpenInSourceButton(track: first)
                 if !first.streamed {
                     Button("Edit Tags…") { store.tagging = ids }
                     Button("Split into Stems") {
@@ -91,7 +103,9 @@ struct SongMenu: View {
         }
     }
 
-    private func keep(_ ids: [String], _ on: Bool) {
+    /// Keeps server songs on this computer, or stops (here and in the big player's More).
+    static func keep(_ ids: [String], _ on: Bool) {
+        let store = Store.shared
         Task {
             if let n = await store.ask({ try $0.keepOffline(ids: ids, keep: on) }) {
                 store.notify(on ? "Keeping \(count(Int(n), "song")) on this computer." : "Stopped keeping \(count(Int(n), "song")).")
@@ -100,7 +114,8 @@ struct SongMenu: View {
     }
 
     /// Saves songs from a music server as files in the first music folder.
-    private func save(_ ids: [String]) {
+    static func save(_ ids: [String]) {
+        let store = Store.shared
         guard let folder = (try? store.core.folders())?.first else {
             store.fail("Add a music folder in Settings › Library first, so Needle knows where to save songs.")
             return
@@ -121,6 +136,16 @@ struct GroupMenu: View {
     let title: String
 
     var body: some View {
+        // A source's album, artist or playlist: the source's menu.
+        if route.sourceRef != nil {
+            SourceGroupMenu(route: route)
+        } else {
+            libraryMenu
+        }
+    }
+
+    @ViewBuilder
+    private var libraryMenu: some View {
         Button("Play") { play(shuffle: false) }
         Button("Shuffle") { play(shuffle: true) }
         Button("Play Next") { queue(next: true) }
@@ -142,6 +167,7 @@ struct GroupMenu: View {
         case .artist(let name):
             Button("Open Artist") { store.navigate(route) }
             Button("Artist Radio") { store.artistRadio(name) }
+            ArtistCreditRows(name: name)
         default: EmptyView()
         }
     }
@@ -166,6 +192,36 @@ struct GroupMenu: View {
         Task {
             guard let ids = await ids() else { return }
             next ? store.playNext(ids) : store.enqueue(ids)
+        }
+    }
+}
+
+/// An artist's menu, for a joined name ("Simon & Garfunkel", "A, B & C"): split it into
+/// separate artists, keep it one artist, or let Needle decide (the core keeps the choice and
+/// decides how names split). Only for a name that is, or could be, several.
+struct ArtistCreditRows: View {
+    private var store: Store { .shared }
+    let name: String
+
+    var body: some View {
+        let choice = store.core.artistCreditChoice(name: name)
+        let joined = choice != "" || store.core.artistNames(artist: name).count > 1
+            || name.range(of: #"\s(&|and|x|×|feat\.?|ft\.?|with)\s|,|/|;"#, options: [.regularExpression, .caseInsensitive]) != nil
+        if joined {
+            Divider()
+            Button("Split into Separate Artists", systemImage: choice == "separate" ? "checkmark" : "person.2") { set("separate") }
+            Button("This Is One Artist: \(name)", systemImage: choice == "one" ? "checkmark" : "person") { set("one") }
+            Button("Let Needle Decide", systemImage: choice.isEmpty ? "checkmark" : "wand.and.stars") { set("") }
+        }
+    }
+
+    private func set(_ choice: String) {
+        let name = name
+        Task {
+            if await store.ask({ try $0.setArtistCreditChoice(name: name, choice: choice) }) != nil {
+                // The artists are read again: the lists, the pages, the links.
+                store.libraryChanged()
+            }
         }
     }
 }

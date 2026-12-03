@@ -93,8 +93,25 @@ impl AppView {
         cx.notify();
     }
 
+    /// The choices of the playing video's quality (the big player's More › Video quality).
+    pub(super) fn open_quality_menu(
+        &mut self,
+        track: needle_core::model::Track,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_playing_menu(track, position, cx);
+        if let Some(menu) = self.menu.as_mut() {
+            menu.sub = Some("video-quality");
+        }
+    }
+
     /// Entries for the playing song: what makes sense for one song that is already playing.
     fn playing_entries(&self, track: needle_core::model::Track, sub: Option<&str>) -> Vec<Entry> {
+        // The big player's More › Video quality (DESIGN part 19).
+        if sub == Some("video-quality") {
+            return self.quality_entries(&track);
+        }
         if sub == Some("playlists") {
             return self
                 .playlists
@@ -139,8 +156,8 @@ impl AppView {
                 key: "playlists",
             });
         }
-        let album = super::album_page(&track);
-        let artist = Page::Artist(track.artist.clone());
+        let album = self.album_target(&track);
+        let artist = self.artist_target(&track);
         let seed = track.clone();
         entries.extend([
             Entry::Separator,
@@ -150,12 +167,19 @@ impl AppView {
             Entry::item("artists", "Go to artist", None, move |this, window, cx| {
                 this.navigate(artist.clone(), window, cx)
             }),
+        ]);
+        entries.extend(super::catalogue_ui::open_in_entry(
+            super::catalogue_ui::track_page(&track),
+        ));
+        entries.extend([
             Entry::item("radio", "Start radio", None, move |this, _, _| {
                 this.start_radio(seed.clone())
             }),
             Entry::Separator,
         ]);
-        if track.is_streamed() {
+        if needle_core::sources::is_stream_only(&track) {
+            // A stream-only source's song (Apple Music, some plugins): nothing to keep or save.
+        } else if track.is_streamed() {
             let id = track.id.clone();
             let kept = needle_core::sources::is_kept(&track);
             let keep_id = id.clone();
@@ -253,7 +277,11 @@ impl AppView {
                 }
                 entries.extend(playlists.into_iter().map(|playlist| {
                     let id = playlist.id.clone();
-                    Entry::item("playlist", playlist.name, None, move |this, _, _| {
+                    // A playlist on a server or a service shows its source's mark.
+                    let icon = super::marks::playlist_source(&playlist)
+                        .map(|s| super::marks::mark_icon(&s))
+                        .unwrap_or("playlist");
+                    Entry::item(icon, playlist.name, None, move |this, _, _| {
                         let selected = this.selected_tracks();
                         this.add_to_playlist(&id, selected);
                     })
@@ -273,6 +301,18 @@ impl AppView {
                     })
                 })
                 .collect(),
+            // A source's album or playlist: its songs are not in the library yet.
+            _ if matches!(self.page, Page::Catalogue { .. })
+                || (!selected.is_empty()
+                    && self
+                        .catalogue_songs_of(
+                            &selected.iter().map(|t| t.id.clone()).collect::<Vec<_>>(),
+                        )
+                        .len()
+                        == selected.len()) =>
+            {
+                self.catalogue_menu(index, &selected)
+            }
             _ => {
                 let favorite = selected.iter().all(|t| t.rating >= 4);
                 let mut entries = vec![
@@ -360,9 +400,11 @@ impl AppView {
                         key: "plugins",
                     });
                 }
+                // Songs a stream-only source plays (Apple Music) cannot be kept or saved: the
+                // rows are left out, not greyed.
                 let streamed: Vec<String> = selected
                     .iter()
-                    .filter(|t| t.is_streamed())
+                    .filter(|t| t.is_streamed() && !needle_core::sources::is_stream_only(t))
                     .map(|t| t.id.clone())
                     .collect();
                 if !streamed.is_empty() {
@@ -373,7 +415,7 @@ impl AppView {
                     };
                     let all_kept = selected
                         .iter()
-                        .filter(|t| t.is_streamed())
+                        .filter(|t| t.is_streamed() && !needle_core::sources::is_stream_only(t))
                         .all(needle_core::sources::is_kept);
                     let keep_ids = streamed.clone();
                     entries.extend([
@@ -395,8 +437,8 @@ impl AppView {
                 }
                 if !many && track.is_streamed() {
                     // A song on a music server: no file here to edit, split, or show.
-                    let album = super::album_page(&track);
-                    let artist = Page::Artist(track.artist.clone());
+                    let album = self.album_target(&track);
+                    let artist = self.artist_target(&track);
                     entries.extend([
                         Entry::Separator,
                         Entry::item("albums", "Go to album", None, move |this, window, cx| {
@@ -405,14 +447,28 @@ impl AppView {
                         Entry::item("artists", "Go to artist", None, move |this, window, cx| {
                             this.navigate(artist.clone(), window, cx)
                         }),
-                        Entry::item("radio", "Start radio", None, {
-                            let seed = track.clone();
-                            move |this, _, _| this.start_radio(seed.clone())
-                        }),
+                    ]);
+                    entries.extend(super::catalogue_ui::open_in_entry(
+                        super::catalogue_ui::track_page(&track),
+                    ));
+                    entries.extend([
+                        match track.source().filter(|(s, _)| self.source_has_radio(s)) {
+                            // A catalogue source's song: the source's own radio.
+                            Some((source, id)) => {
+                                let (source, name) = (source.to_string(), track.title.clone());
+                                Entry::item("radio", "Start radio", None, move |this, _, _| {
+                                    this.catalogue_radio(source.clone(), id.clone(), name.clone())
+                                })
+                            }
+                            None => Entry::item("radio", "Start radio", None, {
+                                let seed = track.clone();
+                                move |this, _, _| this.start_radio(seed.clone())
+                            }),
+                        },
                     ]);
                 } else if !many {
-                    let album = super::album_page(&track);
-                    let artist = Page::Artist(track.artist.clone());
+                    let album = self.album_target(&track);
+                    let artist = self.artist_target(&track);
                     let stem_track = track.clone();
                     let path = track.file_path().trim_start_matches("\\\\?\\").to_string();
                     let copy = path.clone();
@@ -708,8 +764,26 @@ impl AppView {
     ) {
         let library = self.library.clone();
         let sender = self.sender.clone();
+        let host = self.plugins.clone();
+        // An account playlist whose songs wait: busy (its page says "Loading songs…") while
+        // the core reads them first.
+        let waiting = playlist.server.as_ref().is_some_and(|s| s.songs_waiting);
+        if waiting {
+            if !self.playlists_reading.insert(playlist.id.clone()) {
+                return;
+            }
+            self.notify(format!("Loading the songs of “{}”…", playlist.name));
+        }
         std::thread::spawn(move || {
-            let event = match library.playlist_tracks(&playlist) {
+            // The core's one way to play a Needle playlist: it reads a waiting one first.
+            let read = host.playlist_tracks_now(&library, &playlist.id);
+            if waiting {
+                let _ = sender.send(super::Event::PlaylistRead(
+                    playlist.id.clone(),
+                    read.as_ref().map(|_| ()).map_err(|e| format!("{e:#}")),
+                ));
+            }
+            let event = match read {
                 Ok(mut tracks) => {
                     if shuffle {
                         use rand::seq::SliceRandom;
@@ -718,7 +792,6 @@ impl AppView {
                     let reason = format!("From the playlist {}", playlist.name);
                     let items: Vec<_> = tracks
                         .into_iter()
-                        .filter(|t| !t.missing)
                         .map(|track| needle_core::audio::QueueItem {
                             track,
                             reason: reason.clone(),
@@ -747,7 +820,12 @@ impl AppView {
             return vec![];
         };
         let smart = playlist.query.is_some();
-        let read_only = super::playlist_saves::read_only(&playlist);
+        // Its service lets nothing but adding songs (Apple Music): as a read-only one here.
+        let locked = super::playlist_saves::refuses(
+            &playlist,
+            needle_core::catalogue::Change::RenamePlaylist,
+        );
+        let read_only = super::playlist_saves::read_only(&playlist) || locked.is_some();
         let (play, shuffle, queue, open, export, delete) = (
             playlist.clone(),
             playlist.clone(),
@@ -772,6 +850,9 @@ impl AppView {
         // Read-only on its server: it is not renamed, changed, or deleted here.
         if read_only {
             entries.push(Entry::Separator);
+            if let Some(line) = locked.clone() {
+                entries.push(Entry::Label(line.into()));
+            }
             entries.push(Entry::item(
                 "external",
                 "Export as M3U8…",
@@ -915,6 +996,8 @@ pub struct GroupMenu {
     pub serial: usize,
     /// The list of playlists to add to shows instead.
     pub playlists: bool,
+    /// An artist's: the joined credit they are a part of, as the artist list splits it.
+    pub joined: Option<String>,
 }
 
 impl AppView {
@@ -925,17 +1008,22 @@ impl AppView {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        if !matches!(page, Page::Album { .. } | Page::Artist(_)) {
+        if !matches!(page, Page::Album { .. } | Page::Artist(_) | Page::Folder(_)) {
             return;
         }
         self.menu = None;
         self.playlist_menu = None;
         self.menu_serial += 1;
+        let joined = match &page {
+            Page::Artist(name) => self.joined_credit_of(name),
+            _ => None,
+        };
         self.group_menu = Some(GroupMenu {
             position,
             page,
             serial: self.menu_serial,
             playlists: false,
+            joined,
         });
         cx.notify();
     }
@@ -953,6 +1041,35 @@ impl AppView {
             return vec![];
         };
         let page = menu.page.clone();
+        // A folder: every song in it and its own folders, into one playlist (the core's rules).
+        if let (Page::Folder(path), true) = (&page, menu.playlists) {
+            let mut entries: Vec<Entry> = self
+                .playlists
+                .iter()
+                .filter(|p| super::playlist_saves::takes_songs(p))
+                .cloned()
+                .map(|playlist| {
+                    let path = path.clone();
+                    Entry::item(
+                        "playlist",
+                        playlist.name.clone(),
+                        None,
+                        move |this, _, _| {
+                            this.add_folder_to_playlist(&path, &playlist.id, &playlist.name)
+                        },
+                    )
+                })
+                .collect();
+            let path = path.clone();
+            entries.push(Entry::Separator);
+            entries.push(Entry::item(
+                "plus",
+                "New playlist…",
+                None,
+                move |this, window, cx| this.open_folder_playlist_editor(&path, window, cx),
+            ));
+            return entries;
+        }
         if menu.playlists {
             return self
                 .playlists
@@ -971,6 +1088,7 @@ impl AppView {
         let reason = match &page {
             Page::Album { album, .. } => format!("From the album {album}"),
             Page::Artist(name) => format!("From {name}"),
+            Page::Folder(path) => format!("From the folder {}", super::folders::name_of(path)),
             _ => "From your library".into(),
         };
         let (play, shuffle, next, queue) = (page.clone(), page.clone(), page.clone(), page.clone());
@@ -995,10 +1113,11 @@ impl AppView {
                 this.enqueue(tracks);
             }),
         ];
-        if self
-            .playlists
-            .iter()
-            .any(super::playlist_saves::takes_songs)
+        if matches!(page, Page::Folder(_))
+            || self
+                .playlists
+                .iter()
+                .any(super::playlist_saves::takes_songs)
         {
             entries.push(Entry::item_keep(
                 "playlist",
@@ -1013,6 +1132,23 @@ impl AppView {
                     }
                 },
             ));
+        }
+        if let Page::Folder(path) = &page {
+            let (path, open) = (path.clone(), page.clone());
+            entries.push(Entry::item(
+                "plus",
+                "New playlist from this folder",
+                None,
+                move |this, window, cx| this.open_folder_playlist_editor(&path, window, cx),
+            ));
+            entries.push(Entry::Separator);
+            entries.push(Entry::item(
+                "folder",
+                "Open folder",
+                None,
+                move |this, window, cx| this.navigate(open.clone(), window, cx),
+            ));
+            return entries;
         }
         entries.push(Entry::Separator);
         let open = page.clone();
@@ -1035,7 +1171,66 @@ impl AppView {
                 move |this, window, cx| this.navigate(open.clone(), window, cx),
             )),
         }
+        if let Page::Artist(name) = &page {
+            entries.extend(self.credit_entries(name, menu.joined.as_deref()));
+        }
         entries
+    }
+
+    /// The one row (and its way back) that says how a joined credit counts: "Split into
+    /// separate artists" for a name of several kept as one, "This is one artist: <name>" for
+    /// a part of a split one, "Let Needle decide" to take a choice back. None elsewhere.
+    fn credit_entries(&self, name: &str, joined: Option<&str>) -> Vec<Entry> {
+        use needle_core::artists::CreditChoice;
+        let set = |who: String, choice: Option<CreditChoice>| {
+            move |this: &mut AppView, _: &mut Window, cx: &mut Context<AppView>| match this
+                .library
+                .set_artist_credit_choice(&who, choice)
+            {
+                Ok(()) => this.refresh(cx),
+                Err(error) => this.fail(format!("{error:#}")),
+            }
+        };
+        let mut rows = vec![];
+        if let Some(joined) = joined {
+            let chosen = self.library.artist_credit_choice(joined);
+            rows.push(Entry::item(
+                "artists",
+                format!("This is one artist: {joined}"),
+                None,
+                set(joined.to_string(), Some(CreditChoice::One)),
+            ));
+            if chosen.is_some() {
+                rows.push(Entry::item(
+                    "undo",
+                    "Let Needle decide",
+                    None,
+                    set(joined.to_string(), None),
+                ));
+            }
+        } else if super::lists::looks_joined(name) {
+            let chosen = self.library.artist_credit_choice(name);
+            rows.push(Entry::item(
+                "blend",
+                "Split into separate artists",
+                None,
+                set(name.to_string(), Some(CreditChoice::Separate)),
+            ));
+            if chosen.is_some() {
+                rows.push(Entry::item(
+                    "undo",
+                    "Let Needle decide",
+                    None,
+                    set(name.to_string(), None),
+                ));
+            }
+        }
+        if rows.is_empty() {
+            return rows;
+        }
+        let mut out = vec![Entry::Separator];
+        out.extend(rows);
+        out
     }
 
     pub(super) fn group_menu_view(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {

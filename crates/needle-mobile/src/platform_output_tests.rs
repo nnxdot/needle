@@ -33,6 +33,8 @@ impl PlatformOutput for Fake {
 
     fn render(&self, feed: &mut Feed) -> Result<()> {
         self.rendering.store(true, Ordering::SeqCst);
+        // As Needle's USB DAC driver does: it says the music it holds in flight.
+        needle_core::platform_output::set_latency(0.032);
         let mut buf = vec![0f32; 48_000];
         // Keeps time as a DAC's clock does: each read waits until the music before it has played.
         let mut clock: Option<(Instant, f64)> = None;
@@ -98,7 +100,7 @@ fn wav(path: &std::path::Path, rate: u32, seconds: u32) {
 }
 
 /// The platform output is one global: the tests that set it take turns.
-static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(crate) static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Whether this machine has no sound output at all (a build server, a container): there,
 /// handing back to the system's output fails with an error instead of a notice.
@@ -147,6 +149,12 @@ fn a_platform_output_plays_pauses_seeks_follows_the_rate_and_hands_back() {
         fake.frames.load(Ordering::SeqCst) > 20_000
     });
     assert!(needle.playback().playing, "the player says it plays");
+    // The output's own delay is on the clock, over the number the app gives.
+    needle.set_output_latency(0.016);
+    wait("the output's own delay", Duration::from_secs(5), || {
+        (needle.playback_clock().output_latency - 0.032).abs() < 1e-6
+    });
+    needle.set_output_latency(-1.);
     assert_eq!(
         fake.formats
             .lock()

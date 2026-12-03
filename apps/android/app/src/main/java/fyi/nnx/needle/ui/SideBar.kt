@@ -1,5 +1,7 @@
 package fyi.nnx.needle.ui
 
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.layout
 import androidx.compose.foundation.layout.heightIn
 
 import androidx.compose.animation.animateColorAsState
@@ -120,16 +122,22 @@ fun SideBar(tab: Tab, page: Route, onTab: (Tab) -> Unit, open: (Route) -> Unit, 
     val reduce = reduceMotion()
     // On a TV it opens with the remote, often: quickly. The words show in the last part of its
     // opening, once there is room for them, and go first as it folds.
+    // About 250 ms with no bounce. Reduce motion: the width changes at once, the words fade in
+    // (150 ms).
     val width by animateDpAsState(
         if (unfolded) Open else Folded,
-        when {
-            reduce -> snap()
-            tv -> spring(dampingRatio = 1f, stiffness = Spring.StiffnessMedium)
-            else -> spring(stiffness = Spring.StiffnessMediumLow)
-        },
+        if (reduce) snap() else spring(dampingRatio = 1f, stiffness = Spring.StiffnessMedium),
         label = "side bar",
     )
-    val words = ((width - Folded) / (Open - Folded) - 0.6f).div(0.4f).coerceIn(0f, 1f)
+    val fade by androidx.compose.animation.core.animateFloatAsState(if (unfolded) 1f else 0f, tween(if (reduce) 150 else 0), label = "side bar words")
+    val words = if (reduce) fade else ((width - Folded) / (Open - Folded) - 0.6f).div(0.4f).coerceIn(0f, 1f)
+    // The room the bar takes beside the page changes ONCE, never at each frame of its motion
+    // (each frame laid the whole page out again: the first frames came so late that the bar was
+    // folded for nine frames and then open in one, the tester's "no animation"). Opening, the bar
+    // grows over the page's left edge and the page takes its new width at the end; folding, the
+    // page takes its width at once, under the bar that still covers it, so no empty strip shows.
+    // A TV's bar always opens over the page (its room stays folded).
+    val room = if (!tv && unfolded && width >= Open - 0.5.dp) Open else Folded
     val playlists by rememberLoaded { playlists() }
     val serverMark = NeedleApp.instance.app.collectAsState().value.serverMark
     val inSettings = page == Route.Settings || page is Route.SettingsPage
@@ -137,7 +145,7 @@ fun SideBar(tab: Tab, page: Route, onTab: (Tab) -> Unit, open: (Route) -> Unit, 
     // A place in the library opens as the Library tab's page; one open already is left be.
     val library: (Route) -> Unit = { r -> if (page != r) show(Tab.Library, r) }
 
-    OverPage(tv) {
+    OverPage(room) {
     Column(
         Modifier
             .fillMaxHeight()
@@ -160,14 +168,39 @@ fun SideBar(tab: Tab, page: Route, onTab: (Tab) -> Unit, open: (Route) -> Unit, 
         // The search field (folded: its icon), and the fold button on a tablet.
         Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             SearchField(tab == Tab.Search, words, Modifier.weight(1f)) { onTab(Tab.Search) }
-            if (!tv && words > 0.5f) {
-                SmallButton(Icons.AutoMirrored.Rounded.ViewSidebar, "Fold the side bar") { chosenOpen = false }
+            // The fold button grows in with the bar's second half (never in one frame).
+            val fold = ((words - 0.5f) * 2f).coerceIn(0f, 1f)
+            if (!tv && fold > 0f) {
+                Box(Modifier.width(48.dp * fold).clipToBounds().graphicsLayer { alpha = fold }) {
+                    SmallButton(Icons.AutoMirrored.Rounded.ViewSidebar, "Fold the side bar") { chosenOpen = false }
+                }
             }
         }
-        if (!tv && words < 0.5f) {
-            SideRow("Open the side bar", Icons.AutoMirrored.Rounded.ViewSidebar, false, words) { chosenOpen = true }
+        // The open button: an icon (its name for TalkBack only), which shrinks away with the
+        // bar's first half: the rows under it glide up, never by a row in one frame.
+        val openButton = 1f - (words * 2f).coerceIn(0f, 1f)
+        if (!tv && openButton > 0f) {
+            Box(Modifier.grow(openButton)) {
+                SideRow("Open the side bar", Icons.AutoMirrored.Rounded.ViewSidebar, false, 0f) { chosenOpen = true }
+            }
         }
         val list = rememberLazyListState()
+        // The Playlists heading reads where the list is cut: while it would be under the list's
+        // foot (below it, or in its fade), it stays under the list as its own row, and the list's
+        // copy waits; scrolled up into full view, it is the list's again. The list's foot is then
+        // above it, so the pinned heading is never faded nor drawn over rows.
+        val fadePx = with(androidx.compose.ui.platform.LocalDensity.current) { FadeCut.toPx() }
+        val pinPlaylists by remember {
+            androidx.compose.runtime.derivedStateOf {
+                val info = list.layoutInfo
+                val label = info.visibleItemsInfo.firstOrNull { it.key == PlaylistsLabel }
+                when {
+                    label == null -> info.visibleItemsInfo.isNotEmpty() && info.visibleItemsInfo.last().index < PlaylistsLabelAt
+                    else -> list.canScrollForward && label.offset + label.size > info.viewportEndOffset - fadePx
+                }
+            }
+        }
+        val pinned = pinPlaylists && words > 0f
         LazyColumn(Modifier.weight(1f).fadeCut(list.canScrollBackward, list.canScrollForward), list) {
             item { SideRow("Home", Icons.Outlined.Home, tab == Tab.Home && page == Route.Home, words) { show(Tab.Home, Route.Home) } }
             // The iPhone's Radio tab: your station and quick mixes.
@@ -180,15 +213,19 @@ fun SideBar(tab: Tab, page: Route, onTab: (Tab) -> Unit, open: (Route) -> Unit, 
             item { SideRow("Favorites", Icons.Outlined.FavoriteBorder, page == Route.Favorites, words) { library(Route.Favorites) } }
             item { SideRow("Recently added", Icons.Outlined.Schedule, page == Route.RecentlyAdded, words) { library(Route.RecentlyAdded) } }
             item { SideRow("Listening history", Icons.Outlined.BarChart, page == Route.History, words) { library(Route.History) } }
-            item { SideLabel("Playlists", words) { Ui.sheet.value = Sheet.NewPlaylist(emptyList()) } }
+            item(key = PlaylistsLabel) {
+                Box(Modifier.graphicsLayer { alpha = if (pinned) 0f else 1f }) {
+                    SideLabel("Playlists", words) { Ui.sheet.value = Sheet.NewPlaylist(emptyList()) }
+                }
+            }
             val mine = playlists.orEmpty()
-            if (playlists != null && mine.isEmpty() && words > 0.5f) {
+            if (playlists != null && mine.isEmpty() && words > 0f) {
                 item {
                     Text(
                         "Make one with the +, or from a song's menu.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 6.dp).graphicsLayer { alpha = words },
+                        modifier = Modifier.grow(words).padding(start = 10.dp, end = 10.dp, bottom = 6.dp),
                     )
                 }
             }
@@ -207,6 +244,7 @@ fun SideBar(tab: Tab, page: Route, onTab: (Tab) -> Unit, open: (Route) -> Unit, 
                 }
             }
         }
+        if (pinned) SideLabel("Playlists", words) { Ui.sheet.value = Sheet.NewPlaylist(emptyList()) }
         // The library's tools and Settings, at the foot.
         Column(Modifier.padding(top = 6.dp, bottom = 8.dp)) {
             SideRow("Add music folder", Icons.Outlined.CreateNewFolder, false, words) { show(tab, Route.SettingsPage(SettingsSection.Library)) }
@@ -226,17 +264,25 @@ fun SideBar(tab: Tab, page: Route, onTab: (Tab) -> Unit, open: (Route) -> Unit, 
  * could not be reached with a remote.
  */
 @Composable
-private fun OverPage(tv: Boolean, bar: @Composable () -> Unit) {
-    if (!tv) return bar()
-    Box(Modifier.fillMaxHeight().width(Folded).wrapContentWidth(Alignment.Start, unbounded = true)) { bar() }
+private fun OverPage(room: androidx.compose.ui.unit.Dp, bar: @Composable () -> Unit) {
+    // The bar in a box of `room`: wider than it, it is drawn over the page beside it (the box
+    // sits over the page in Root.kt), and the page is laid out only when `room` changes.
+    Box(Modifier.fillMaxHeight().width(room).wrapContentWidth(Alignment.Start, unbounded = true)) { bar() }
 }
+
+/** How tall the list's faded edges are. */
+private val FadeCut = 28.dp
+
+/** The Playlists heading's key in the side bar's list, and its place there (the rows above it). */
+private const val PlaylistsLabel = "playlists-label"
+private const val PlaylistsLabelAt = 10
 
 /** The list's edges fade where rows go on past them, so a row cut in half looks soft (a short TV). */
 private fun Modifier.fadeCut(above: Boolean, below: Boolean): Modifier = this
     .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
     .drawWithContent {
         drawContent()
-        val fade = 28.dp.toPx()
+        val fade = FadeCut.toPx()
         if (above) {
             drawRect(Brush.verticalGradient(0f to Color.Transparent, 1f to Color.Black, endY = fade), size = Size(size.width, fade), blendMode = BlendMode.DstIn)
         }
@@ -381,11 +427,9 @@ private fun SideRow(
 /** A small grey label over a part of the side bar, with a + where something can be added. */
 @Composable
 private fun SideLabel(title: String, words: Float, onAdd: (() -> Unit)? = null) {
-    if (words < 0.5f) {
-        Spacer(Modifier.height(14.dp))
-        return
-    }
-    Row(
+    // Folded, a 14 dp gap; open, the label's 44 dp: its room grows with the words (no jump).
+    Box(Modifier.fillMaxWidth().height(14.dp + 30.dp * words).clipToBounds()) {
+    if (words > 0f) Row(
         Modifier.fillMaxWidth().padding(start = 12.dp, top = 14.dp, bottom = 2.dp).height(28.dp).graphicsLayer { alpha = words },
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -401,6 +445,7 @@ private fun SideLabel(title: String, words: Float, onAdd: (() -> Unit)? = null) 
         // In a short label row: no taller than the row.
         if (onAdd != null) SmallButton(Icons.Rounded.Add, "New playlist", touch = 36.dp, onClick = onAdd)
     }
+    }
 }
 
 /** A remote's focus: a ring in the text colour inside the row, on the soft highlight's corners. */
@@ -414,3 +459,12 @@ private fun Modifier.softRing(interaction: androidx.compose.foundation.interacti
         drawRoundRect(ring, Offset(w / 2, w / 2), Size(size.width - w, size.height - w), CornerRadius(corner.toPx()), style = Stroke(w))
     }
 }
+
+/** Grows with `f` (0 to 1): laid out at that share of its height, clipped, and faded with it. */
+private fun Modifier.grow(f: Float): Modifier = this
+    .clipToBounds()
+    .layout { measurable, constraints ->
+        val placeable = measurable.measure(constraints.copy(minHeight = 0))
+        layout(placeable.width, (placeable.height * f.coerceIn(0f, 1f)).toInt()) { placeable.place(0, 0) }
+    }
+    .graphicsLayer { alpha = f.coerceIn(0f, 1f) }

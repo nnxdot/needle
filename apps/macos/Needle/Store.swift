@@ -135,13 +135,27 @@ final class Store {
     var focused: Track?
     var panel: Panel = .details
     /// The big player is open: the window is the player's, not a page's colours.
-    var big = false { didSet { if big != oldValue, pageTint != nil { refreshLook() } } }
-    var bigSide: BigSide = .lyrics
+    var big = false {
+        didSet {
+            if big != oldValue, pageTint != nil { refreshLook() }
+            // A video's picture plays only while the big player shows it.
+            if big != oldValue { VideoShow.shared.playerShown(big) }
+        }
+    }
+    /// The big player's side pane: the tab it shows, or none (closed). Kept for the next time,
+    /// as the phone keeps it.
+    var bigPane: BigSide? = BigSide(rawValue: UserDefaults.standard.string(forKey: "big-pane") ?? "") {
+        didSet { UserDefaults.standard.set(bigPane?.rawValue ?? "", forKey: "big-pane") }
+    }
+    /// The big player's More is open: from its round button at the top, or from the pill.
+    var bigMore: BigMoreFrom?
     var immersive = false
     var palette = false
     var toast: Toast?
     var question: Question?
     var editor: PlaylistModel?
+    /// The folder the open new-playlist dialog makes its playlist from (`FolderWork`), if any.
+    var editorFolder: String?
     /// The playlist whose "Add songs" window is open.
     var addingTo: PlaylistModel?
     /// Songs whose tags are being edited.
@@ -159,6 +173,15 @@ final class Store {
 
     enum Panel: String, CaseIterable { case details = "Details", queue = "Queue", lyrics = "Lyrics" }
     enum BigSide: String, CaseIterable { case lyrics = "Lyrics", queue = "Up next", stems = "Stems" }
+    enum BigMoreFrom { case top, pill }
+
+    /// The big player's pane on this tab, or closed when it shows this tab already. From a click
+    /// it opens and closes in 0.25 s (at once with Reduce motion); from a key at once.
+    func toggleBigPane(_ side: BigSide, animated: Bool) {
+        withAnimation(animated && motion ? .smooth(duration: 0.25) : nil) {
+            bigPane = bigPane == side ? nil : side
+        }
+    }
 
     struct Toast: Identifiable, Equatable {
         let id = UUID()
@@ -187,10 +210,28 @@ final class Store {
     @ObservationIgnored let nowPlaying = NowPlaying()
     @ObservationIgnored private let metered = NWPathMonitor()
 
+    /// A test copy of the app (its bundle id ends in ".test", e.g. "Needle Test.app"): a library
+    /// folder of its own beside the real one's, named by the bundle id, so it shares no library,
+    /// settings or sign-ins with the real Needle. On its first start the folder gets an empty
+    /// `secrets.json`, so its secrets stay in that file and the Keychain (the real app's sign-ins)
+    /// is never read. Nil for the real app.
+    private static func testCopyFolder() -> String? {
+        guard let id = Bundle.main.bundleIdentifier, id.hasSuffix(".test") else { return nil }
+        let real = URL(fileURLWithPath: defaultDataDirectory())
+        let own = real.deletingLastPathComponent().appendingPathComponent(id)
+        let secrets = own.appendingPathComponent("secrets.json")
+        try? FileManager.default.createDirectory(at: own, withIntermediateDirectories: true)
+        if !FileManager.default.fileExists(atPath: secrets.path) {
+            try? Data("{}".utf8).write(to: secrets)
+        }
+        return own.path
+    }
+
     init() {
         // `--data-dir <folder>` opens another library, as on the desktop (for tests).
         let arguments = CommandLine.arguments
         let folder = arguments.firstIndex(of: "--data-dir").flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
+            ?? Self.testCopyFolder()
             ?? defaultDataDirectory()
         do {
             core = try Needle(dataDir: folder)
@@ -420,10 +461,24 @@ final class Store {
     }
 
     private func follow(_ now: MacPlayback) {
+        // A switch between a song and its video: the core keeps an item all through it (7c9d6678);
+        // should a read still have none while a switch runs, the last song is held (the big
+        // player never flashes "Nothing playing").
+        if now.current == nil, playback?.current != nil, VideoShow.shared.switching { VideoShow.shared.follow(now); return }
+        // A source's song with no cover file: its cover link, everywhere a cover shows.
+        var now = now
+        if now.artwork == nil, !now.coverUrl.isEmpty { now.artwork = Covers.largest(now.coverUrl) }
+        // A music video of a song shows (and gives the system) its song's title.
+        if !now.shownTitle.isEmpty { now.title = now.shownTitle }
+        VideoShow.shared.follow(now)
         let before = playback
         if now.position != playhead.position { playhead.position = now.position }
+        // The lyrics' clock (DESIGN part 20): its shift can change at every state (in a scene the
+        // song does not have), so it moves with the place, not with `playback`.
+        if now.lyricsShift != playhead.lyricsShift { playhead.lyricsShift = now.lyricsShift }
+        if now.lyricsTimed != playhead.lyricsTimed { playhead.lyricsTimed = now.lyricsTimed }
         // Only a change other than the place in the song tells the views reading `playback`.
-        let moved = before.map { var same = $0; same.position = now.position; return same != now } ?? true
+        let moved = before.map { var same = $0; same.position = now.position; same.lyricsShift = now.lyricsShift; return same != now } ?? true
         if moved { playback = now }
         if now.current != playingID { playingID = now.current }
         if now.playing != isPlaying { isPlaying = now.playing }
@@ -437,13 +492,23 @@ final class Store {
             lastNotice = now.outputNotice
             if let notice = now.outputNotice { notify(notice) }
         }
+        // DESIGN part 18: while the sound waits for the network, one quiet line that stays.
+        if now.waitingForNetwork != waitingNetwork {
+            waitingNetwork = now.waitingForNetwork
+            networkLine(waitingNetwork)
+        }
         if now.current != before?.current || now.artwork != before?.artwork || now.rating != before?.rating {
             reloadCurrent(started: now.current != before?.current)
         }
         if now.queueVersion != queueVersion {
             let first = queueVersion == .max
             queueVersion = now.queueVersion
-            let next = core.queueEntries(offset: 0, limit: 400)
+            let next = core.queueEntries(offset: 0, limit: 400).map { entry in
+                var e = entry
+                if e.artwork == nil, !e.coverUrl.isEmpty { e.artwork = Covers.largest(e.coverUrl) }
+                if !e.shownTitle.isEmpty { e.title = e.shownTitle }
+                return e
+            }
             // Rows slide into place only after a click in the queue panel (Remove, Move Up,
             // Clear); a skipped song, ⌘→, or songs added elsewhere change the list at once. Never
             // with Reduce motion, nor the first time.
@@ -455,13 +520,25 @@ final class Store {
             tintFor = now.artwork
             findTint(now.artwork)
         }
-        followLyrics(now.position)
+        followLyrics(now)
         nowPlaying.update(now, speed: tempo.available ? Double(tempo.speed) : 1)
     }
 
-    private func followLyrics(_ position: Double) {
-        let line = lyrics.flatMap { lyrics in lyrics.lines.lastIndex { $0.time <= position + 0.15 } }
+    /// The lyric line being sung, on the lyrics' clock (`position + lyrics_shift`, the newest
+    /// shift each time); none while the place on that clock is not known (`lyrics_timed` false:
+    /// a video's start until its song's place is found), so no line is lit then. Every view that
+    /// lights a line reads this (the Lyrics panel, the big player's lyrics and its line, the
+    /// strip under the player).
+    private func followLyrics(_ now: MacPlayback) {
+        let clock = now.position + now.lyricsShift
+        let line = now.lyricsTimed ? lyrics.flatMap { lyrics in lyrics.lines.lastIndex { $0.time <= clock + 0.15 } } : nil
         if line != lyricLine { lyricLine = line }
+    }
+
+    /// A click on a lyric line: to that time of the lyrics' clock (on a video, the line's place
+    /// in the video, DESIGN part 20).
+    func seekLyrics(_ seconds: Double) {
+        core.seekLyrics(seconds: max(0, seconds))
     }
 
     private func reloadCurrent(started: Bool) {
@@ -478,7 +555,8 @@ final class Store {
         lyricsLooking = true
         let core = core
         let online = settings.onlineMedia
-        let needsCover = online && current?.artwork == nil && !coverFetched.contains(id)
+        // A library row only (a source's song has its source's cover).
+        let needsCover = online && current != nil && current?.artwork == nil && !coverFetched.contains(id)
         Task {
             let found = await Task.detached { try? core.lyrics(id: id) }.value
             guard playback?.current == id else { return }
@@ -504,6 +582,7 @@ final class Store {
     /// again, once for changes that come together (an import sends many).
     func libraryChanged() {
         core.refreshPlaying()
+        Streaming.shared.libraryChanged()
         libraryTask?.cancel()
         libraryTask = Task {
             try? await Task.sleep(for: .milliseconds(200))
@@ -521,13 +600,37 @@ final class Store {
 
     /// Loads the playlists away from the window (a smart playlist's count runs its search).
     func reloadPlaylists() {
-        Task {
-            if let next = await load({ try $0.playlists() }) { playlists = next }
-        }
+        Task { await reloadPlaylistsNow() }
+    }
+
+    /// The playlists again, waited for (an account playlist that was just read).
+    func reloadPlaylistsNow() async {
+        if let next = await load({ try $0.playlists() }) { playlists = next }
     }
 
     func reloadPlugins() {
-        plugins = core.plugins()
+        let next = core.plugins()
+        // A plugin added, turned on or off, or updated: the catalogue sources again.
+        if Self.pluginsKey(next) != Self.pluginsKey(plugins) { Streaming.shared.refresh() }
+        if next != plugins { plugins = next }
+    }
+
+    private static func pluginsKey(_ list: [PluginItem]) -> [String] {
+        list.map { "\($0.id)|\($0.enabled)|\($0.version)|\($0.error ?? "")" }
+    }
+
+    /// After a change sent to the plugins (add, on or off, update): the core's plugin thread
+    /// publishes the new list when it is done, which may take long (big scripts, a link's
+    /// check). The list is read until it changed, for at most 10 s, and the sources are then
+    /// watched again (`Streaming.watch`): no fixed wait decides what the app knows.
+    func reloadPluginsUntilChanged() async {
+        let before = Self.pluginsKey(plugins)
+        for _ in 0..<40 {
+            try? await Task.sleep(for: .milliseconds(250))
+            reloadPlugins()
+            if Self.pluginsKey(plugins) != before { break }
+        }
+        Streaming.shared.refresh()
     }
 
     func reloadThemes() {
@@ -565,6 +668,22 @@ final class Store {
         toastTask = Task {
             try? await Task.sleep(for: .seconds(next.error ? 14 : 6))
             if !Task.isCancelled, toast?.id == next.id { closeToast() }
+        }
+    }
+
+    @ObservationIgnored private var waitingNetwork = false
+    static let noConnection = "No connection. Needle tries again when it is back."
+
+    /// The sound waits for the network (on), or plays again (off): the quiet line (not an
+    /// error's colour) stays while it waits, and goes when it plays.
+    private func networkLine(_ on: Bool) {
+        if on {
+            let next = Toast(text: Self.noConnection, error: false)
+            withAnimation(toast != nil ? nil : motion ? .smooth(duration: 0.3) : .easeInOut(duration: 0.2)) { toast = next }
+            // No time limit: it stays until the sound plays again.
+            toastTask?.cancel()
+        } else if toast?.text == Self.noConnection {
+            closeToast()
         }
     }
 
@@ -798,6 +917,9 @@ final class Store {
     // MARK: - Pages
 
     func navigate(_ to: Route) {
+        // The artist or album of a source's song that plays and is not in the library: the
+        // source's page.
+        let to = Streaming.shared.redirect(to)
         if to == route {
             if !search.isEmpty { search = "" }
             return
@@ -896,6 +1018,7 @@ final class Store {
 
     /// The playlist a page shows, when it shows one.
     var pagePlaylist: Playlist? {
+        if case .sourcePlaylist(let ref, let title) = route { return Streaming.shared.playlistRecord(ref, title: title) }
         guard case .playlist(let id) = route else { return nil }
         return playlists.first { $0.id == id }
     }
@@ -954,12 +1077,53 @@ final class Store {
 
     /// Plays everything the page shows, from its song `start`, or all of it shuffled.
     func playPage(rule: String, playlist: String?, start: Int = 0, shuffle: Bool = false) {
+        // A source's album or playlist page: its songs through the source.
+        if Streaming.shared.playPage(rule: rule, start: start, shuffle: shuffle) { return }
         let filter = playlist == nil ? "" : search.trimmingCharacters(in: .whitespaces)
+        // A playlist of picked songs, not narrowed by a search: the core's own play (it reads
+        // an account playlist that waits first).
+        if let id = playlist, filter.isEmpty {
+            playPlaylist(id, start: start, shuffle: shuffle)
+            return
+        }
         let reason = reason
         Task {
             guard let n = await ask({ try $0.playView(query: rule, playlist: playlist, filter: filter, start: UInt32(start), shuffle: shuffle, reason: reason) }) else { return }
             if n == 0 { notify("Nothing here can be played. The files may be unavailable.") }
             else if n >= 50_000 { notify("Playing the first 50,000 matching tracks.") }
+        }
+    }
+
+    /// Plays a Needle playlist of picked songs from anywhere (its page, the side bar, Home,
+    /// Shortcuts): `play_playlist`, which reads an account playlist that waits first (up to a
+    /// minute, off the main thread; "Loading songs…" meanwhile). An error: the core's line.
+    func playPlaylist(_ id: String, start: Int = 0, shuffle: Bool = false) {
+        let waiting = playlists.first(where: { $0.id == id })?.songsWaiting == true
+        if waiting { notify("Loading songs…") }
+        Task {
+            switch await read({ try $0.playPlaylist(id: id, start: UInt32(max(0, start)), shuffle: shuffle) }) {
+            case .success(let n):
+                if n == 0 { notify("Nothing here can be played. The files may be unavailable.") }
+                if waiting { await reloadPlaylistsNow(); libraryChanged() }
+            case .failure(let failure):
+                notify(failure.message.isEmpty ? "Its songs could not be read now. Try again in a moment." : failure.message)
+            }
+        }
+    }
+
+    /// "Play Next" (`next`) or "Add to Queue" for a whole Needle playlist (`queue_playlist`: a
+    /// waiting account playlist is read first).
+    func queuePlaylist(_ id: String, next: Bool) {
+        let waiting = playlists.first(where: { $0.id == id })?.songsWaiting == true
+        if waiting { notify("Loading songs…") }
+        Task {
+            switch await read({ try $0.queuePlaylist(id: id, next: next) }) {
+            case .success(let n):
+                notify(n == 0 ? "Nothing here can be played." : next ? "\(count(Int(n), "track")) play next." : "Added \(count(Int(n), "track")) to the queue.")
+                if waiting { await reloadPlaylistsNow(); libraryChanged() }
+            case .failure(let failure):
+                notify(failure.message.isEmpty ? "Its songs could not be read now. Try again in a moment." : failure.message)
+            }
         }
     }
 
@@ -1077,17 +1241,21 @@ final class Store {
     }
 
     func play(_ tracks: [Track], from start: Int = 0, reason: String? = nil) {
+        // A source's songs not in the library play through the source.
+        if Streaming.shared.play(tracks, from: start) { return }
         let ids = tracks.map(\.id)
         let reason = reason ?? self.reason
         run { _ = try $0.playSongs(ids: ids, start: UInt32(start), reason: reason) }
     }
 
     func playNext(_ ids: [String]) {
+        if Streaming.shared.queue(ids, next: true) { return }
         run { _ = try $0.playNextSongs(ids: ids, reason: "Chosen to play next by you") }
         notify(ids.count == 1 ? "Playing next." : "\(ids.count) tracks play next.")
     }
 
     func enqueue(_ ids: [String]) {
+        if Streaming.shared.queue(ids, next: false) { return }
         run { _ = try $0.enqueueSongs(ids: ids, reason: "Added to the queue by you") }
         notify(ids.count == 1 ? "Added to the queue." : "Added \(ids.count) tracks to the queue.")
     }
@@ -1221,6 +1389,12 @@ final class Store {
             return
         }
         Task {
+            // Songs from another source (an Apple Music playlist takes only Apple Music's):
+            // the core's sentence, and nothing is sent.
+            if let line = await load({ $0.playlistRefuses(playlistId: id, songIds: ids) }) ?? nil {
+                notify(line)
+                return
+            }
             guard let saved = await ask({ try $0.addSongsToPlaylist(id: id, ids: ids) }) else { return }
             let added = Int(saved.changed)
             playlistSaved(saved, from: id, follow: false,
@@ -1463,4 +1637,10 @@ final class Latest<Value>: @unchecked Sendable {
 @MainActor @Observable
 final class Playhead {
     var position: Double = 0
+    /// Seconds to add to `position` for the time on the lyrics' clock, and whether that time is
+    /// known (DESIGN part 20).
+    var lyricsShift: Double = 0
+    var lyricsTimed = true
+    /// The time on the lyrics' clock now (the word being sung is picked with it).
+    var lyricsClock: Double { position + lyricsShift }
 }

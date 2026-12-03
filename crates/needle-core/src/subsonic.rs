@@ -435,6 +435,7 @@ impl crate::server_playlists::Server for Subsonic {
             unread,
             read_only: read_only(playlist, &self.text("username")),
             changed: text(&playlist["changed"]),
+            ..Default::default()
         })
     }
 
@@ -584,6 +585,10 @@ fn to_songs(
             let mut map = Map::new();
             // The album's own id on the server (its cover is asked for by it).
             map.insert("album_id".into(), json!(album));
+            // OpenSubsonic's artists one by one (`[{ id, name }]`), when the server sends them.
+            if song["artists"].as_array().is_some_and(|a| a.len() > 1) {
+                map.insert("artists".into(), song["artists"].clone());
+            }
             for (ours, theirs) in [
                 ("id", "id"),
                 ("title", "title"),

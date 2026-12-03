@@ -27,7 +27,6 @@ import android.os.Environment
 import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
@@ -66,6 +65,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DataSaverOn
+import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.WavingHand
 import androidx.compose.material.icons.rounded.Wallpaper
@@ -80,6 +81,7 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Swipe
+import androidx.compose.material.icons.rounded.SwipeUp
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.SmartDisplay
@@ -91,7 +93,6 @@ import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MotionPhotosOff
-import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.LooksTwo
 import androidx.compose.material.icons.rounded.LooksOne
 import androidx.compose.material.icons.rounded.Looks3
@@ -179,6 +180,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -211,7 +213,8 @@ enum class SettingsSection(val title: String, val summary: String, val icon: Ima
     Computer("Your computer", "Control Needle there, play its music here", Icons.Rounded.Computer, Color(0xFF9FB4E8)),
     Sync("Sync", "Move history, ratings, and playlists", Icons.Rounded.Sync, Color(0xFFE8C77F)),
     WhatsNew("What's new", "In this version of Needle", Icons.Rounded.NewReleases, Color(0xFFE89FC4)),
-    About("About", "Version, updates, and privacy", Icons.Rounded.Info, Color(0xFF9CC99A)),
+    // The Play build has no update part.
+    About("About", if (fyi.nnx.needle.BuildConfig.PLAY) "Version and privacy" else "Version, updates, and privacy", Icons.Rounded.Info, Color(0xFF9CC99A)),
 }
 
 /** Sections that are pages of their own elsewhere in the app. */
@@ -343,8 +346,9 @@ internal fun Group(title: String? = null, footer: String? = null, content: @Comp
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(RowShape)
-                .animateContentSize(),
+                .clip(RowShape),
+            // No animateContentSize here: a part that shows or hides is a Reveal, the one
+            // height animation; a second one round it lagged behind and cut rows in half.
         ) { content() }
         if (footer != null) {
             Text(
@@ -449,12 +453,25 @@ private fun background(then: () -> Unit = {}, work: () -> Unit) {
 
 // ---------- Library
 
+/** The phone's Downloads folder, by path: Needle reads it as any other (its own row, as Music's). */
+internal val downloadsPath: String
+    get() = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).path
+
 /**
  * A folder chosen in Android's picker, as a path Needle can read ("primary:Music" is the
  * phone's own Music folder; other volumes, like an SD card, have their own id).
+ *
+ * The picker's Downloads shortcut is another provider (the downloads provider), whose folders
+ * have no path in their id but "raw:" ones; its folders are in the Downloads folder, so any other
+ * of its folders is taken as the Downloads folder itself. (Android 11 and newer refuse the
+ * Downloads root in the picker: the Use the Downloads folder row adds it.)
  */
 internal fun treePath(uri: Uri): String? {
     val id = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull() ?: return null
+    if (uri.authority == "com.android.providers.downloads.documents") {
+        val raw = id.removePrefix("raw:").takeIf { id.startsWith("raw:") && File(it).isDirectory }
+        return raw ?: downloadsPath
+    }
     val volume = id.substringBefore(':')
     val rest = id.substringAfter(':', "")
     val root = if (volume == "primary") Environment.getExternalStorageDirectory().path else "/storage/$volume"
@@ -497,11 +514,20 @@ private fun LibrarySettings(open: (Route) -> Unit) {
             }
             Divider()
         }
-        LinkRow("Add a folder", "On the phone or an SD card", Icons.Rounded.CreateNewFolder) { tryOpen("file picker") { pick.launch(null) } }
+        val downloads = downloadsPath
+        val downloadsIn = folders?.contains(downloads) != false
+        LinkRow("Add a folder", if (downloadsIn) "On the phone or an SD card" else "On the phone or an SD card; Downloads has its own row", Icons.Rounded.CreateNewFolder) { tryOpen("file picker") { pick.launch(null) } }
         if (folders?.contains(music) == false) {
             Divider()
             LinkRow("Use the Music folder", "The usual place for music files", Icons.Rounded.LibraryMusic) {
                 background(then = { NeedleApp.instance.libraryChanged() }) { core.addFolder(music) }
+            }
+        }
+        // Android's picker cannot choose the Downloads folder itself (since Android 11): its own row.
+        if (!downloadsIn) {
+            Divider()
+            LinkRow("Use the Downloads folder", "Music you downloaded", Icons.Rounded.Download) {
+                background(then = { NeedleApp.instance.libraryChanged() }) { core.addFolder(downloads) }
             }
         }
     }
@@ -557,7 +583,7 @@ private fun LibrarySettings(open: (Route) -> Unit) {
         }
     }
     Group("Tools") {
-        LinkRow("Fix my library", "Duplicates, covers, tags, tidy files", Icons.Rounded.Build) { open(Route.FixLibrary) }
+        LinkRow("Fix my library", if (!fyi.nnx.needle.BuildConfig.PLAY) "Duplicates, covers, tags, tidy files" else if (filesChangeable) "Duplicates, covers, tags" else "Duplicates and covers", Icons.Rounded.Build) { open(Route.FixLibrary) }
         Divider()
         LinkRow("Import", "Plays, stars, and playlists from elsewhere", Icons.Rounded.Download) { open(Route.Import) }
         Divider()
@@ -576,7 +602,7 @@ private fun LibrarySettings(open: (Route) -> Unit) {
             ExpandRow(Icons.Rounded.Info, "What is sent", "Only what a lookup needs") {
                 MoreText("When a song has no lyrics of its own, Needle asks LRCLIB for them with the song's title, artist, album, and length. For an artist's page, Needle asks MusicBrainz for the artist's ID by name, and sends fanart.tv only that ID. Nothing else is sent.")
             }
-            if (p.onlineMedia) {
+            Reveal(p.onlineMedia) {
                 Divider()
                 ArtistPicturesRow()
                 Divider()
@@ -614,6 +640,17 @@ private fun PlaybackSettingsPage() {
     }
     // Shown as off, and kept: they apply again when Needle's USB driver lets go.
     val off = soundToolsOff()
+    // DESIGN part 19, "Low data mode" (QUALITY-APPS.md, changed again 2026-11-23): Settings
+    // only, the FIRST row of the page, above the first group: a plain row with no heading (a row
+    // is not a new group); the next group's own space stands under it. Only where this device
+    // shows a video's picture (a TV plays it as its sound).
+    if (fyi.nnx.needle.video.VideoClock.offered()) Group {
+        var lowData by remember { mutableStateOf(runCatching { core.videoQuality().lowData }.getOrDefault(false)) }
+        SwitchRow("Low data mode", "Smaller video pictures, to use less data.", lowData, icon = Icons.Rounded.DataSaverOn) { on ->
+            runCatching { core.setLowDataMode(on) }
+            lowData = runCatching { core.videoQuality().lowData }.getOrDefault(on)
+        }
+    }
     Group("Between songs") {
         var fade by remember { mutableStateOf(s.crossfade) }
         SliderRow(
@@ -628,13 +665,13 @@ private fun PlaybackSettingsPage() {
             onChange = { fade = it },
             onDone = { save(s.copy(crossfade = fade)) },
         )
+        // The playing song cannot have it (an Apple Music song): the setting stays as it is.
+        RestNote(Tool.Crossfade)
         // Smart mixes: only while there is a crossfade to time (SETTINGS-STYLE.md, a dependent row).
-        if (fade >= 0.5f) {
-            val more by NeedleApp.instance.more.collectAsState()
-            DependentRow {
-                SwitchRow("Smart mixes", if (off) OffWithUsb else "Fades where the music ends, in whole bars", more.smartMix && !off, enabled = !off, icon = Icons.Rounded.AutoAwesome) { on ->
-                    NeedleApp.instance.updateMore { it.copy(smartMix = on) }
-                }
+        val mixes by NeedleApp.instance.more.collectAsState()
+        DependentRow(fade >= 0.5f) {
+            SwitchRow("Smart mixes", if (off) OffWithUsb else "Fades where the music ends, in whole bars", mixes.smartMix && !off, enabled = !off, icon = Icons.Rounded.AutoAwesome) { on ->
+                NeedleApp.instance.updateMore { it.copy(smartMix = on) }
             }
         }
         Divider()
@@ -763,7 +800,10 @@ private fun SoundSettingsPage() {
     val off = soundToolsOff()
     Group("Equalizer", footer = if (s.eq && !off && s.mode == "parametric") "Loads AutoEq (ParametricEQ.txt) or Equalizer APO files." else null) {
         SwitchRow("Equalizer", if (off) OffWithUsb else "Shape the sound", s.eq && !off, enabled = !off, icon = Icons.Rounded.Equalizer) { save(s.copy(eq = it)) }
-        AnimatedVisibility(s.eq && !off) {
+        RestNote(Tool.Eq)
+        // A Reveal, not a bare AnimatedVisibility: in a Group (no Column scope) that grew from a
+        // corner, cutting the panel from the left as well as the foot.
+        Reveal(s.eq && !off) {
             Column {
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                     listOf("graphic" to "Ten bands", "parametric" to "Parametric").forEachIndexed { i, (mode, label) ->
@@ -1018,52 +1058,87 @@ private fun AppearanceSettings(open: (Route) -> Unit) {
     Group("Look") {
         LookCards(BuiltInLooks + themes.map(::lookCard), app.theme) { id -> update { it.copy(theme = id) } }
         Divider()
+        // Glass or Material, with any theme (material/MaterialChrome.kt).
+        StyleRow(app.uiStyle) { id -> update { it.copy(uiStyle = id) } }
+        Divider()
         LinkRow("New theme", "Your own colors", Icons.Rounded.Add) { open(Route.ThemeEditor(null)) }
         Divider()
         LinkRow("Add a theme file", "From the desktop or needle.nnx.fyi/themes", Icons.Rounded.FileOpen) { tryOpen("file picker") { importTheme.launch(arrayOf("*/*")) } }
-        if (themes.any { it.id == app.theme }) {
+        Reveal(themes.any { it.id == app.theme }) {
             Divider()
             LinkRow("Edit this theme", themes.firstOrNull { it.id == app.theme }?.name, Icons.Rounded.Edit) { open(Route.ThemeEditor(app.theme)) }
         }
     }
-    // A theme of your own sets its accent itself, so these would do nothing while it is on.
+    // A theme of your own sets its accent itself: the row stays, greyed, and says so.
     val ownTheme = app.theme !in listOf("night", "midnight", "day", "light")
     Group("Accent") {
-        if (ownTheme) {
-            SettingRow(Icons.Rounded.Palette, "Set by your theme", "Choose Night, Midnight, or Day to pick one")
-        } else {
-            SettingRow(Icons.Rounded.Palette, "Accent", "Where no cover gives the color")
-            val swatches = listOf(
-                "" to Color(0xFFE2B46C), "#E5484D" to Color(0xFFE5484D), "#E93D82" to Color(0xFFE93D82),
-                "#8E4EC6" to Color(0xFF8E4EC6), "#3E63DD" to Color(0xFF3E63DD), "#0090FF" to Color(0xFF0090FF),
-                "#12A594" to Color(0xFF12A594), "#46A758" to Color(0xFF46A758), "#F76B15" to Color(0xFFF76B15),
-            )
-            // What TalkBack calls each one.
-            val names = listOf("Amber", "Red", "Pink", "Purple", "Blue", "Sky blue", "Teal", "Green", "Orange")
-            // Each a full finger's width to tap, onto a second line where the screen is narrow.
-            androidx.compose.foundation.layout.FlowRow(
-                Modifier.fillMaxWidth().padding(start = 60.dp, end = 12.dp, bottom = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+        // The wallpaper's colours are one of the accents (Android 12 and newer), first in the row:
+        // a chosen accent always won over the old "Colors from your wallpaper" switch, so the two
+        // can no longer fight. The saved switch is kept: the Wallpaper swatch sets it, any other
+        // colour clears it, so a choice made before still shows as chosen.
+        val wallpaperOffered = Build.VERSION.SDK_INT >= 31
+        val wallpaperChosen = wallpaperOffered && app.wallpaperColors && app.accentColor.isBlank()
+        SettingRow(
+            Icons.Rounded.Palette,
+            "Accent",
+            when {
+                ownTheme -> "Set by your theme. Choose Night, Midnight, or Day to pick one"
+                app.ambientColors -> "While a song plays, the song's colors are used"
+                else -> "Where no cover gives the color"
+            },
+            enabled = !ownTheme,
+        )
+        val swatches = listOf(
+            "" to Color(0xFFE2B46C), "#E5484D" to Color(0xFFE5484D), "#E93D82" to Color(0xFFE93D82),
+            "#8E4EC6" to Color(0xFF8E4EC6), "#3E63DD" to Color(0xFF3E63DD), "#0090FF" to Color(0xFF0090FF),
+            "#12A594" to Color(0xFF12A594), "#46A758" to Color(0xFF46A758), "#F76B15" to Color(0xFFF76B15),
+        )
+        // What TalkBack calls each one.
+        val names = listOf("Gold, Needle's own", "Red", "Pink", "Purple", "Blue", "Sky blue", "Teal", "Green", "Orange")
+        val light = MaterialTheme.colorScheme.background.luminance() > 0.5f
+        val wallpaper = if (wallpaperOffered) {
+            remember(light) {
+                if (Build.VERSION.SDK_INT >= 31) {
+                    (if (light) androidx.compose.material3.dynamicLightColorScheme(context) else androidx.compose.material3.dynamicDarkColorScheme(context)).primary
+                } else Color.Gray
+            }
+        } else null
+        @Composable
+        fun Swatch(color: Color, chosen: Boolean, name: String, mark: ImageVector?, onChoose: () -> Unit) {
+            Box(
+                Modifier
+                    .size(46.dp)
+                    .clip(CircleShape)
+                    .selectable(chosen, enabled = !ownTheme, role = Role.RadioButton, onClick = onChoose)
+                    .semantics { contentDescription = name },
+                contentAlignment = Alignment.Center,
             ) {
-                swatches.forEachIndexed { n, (id, color) ->
-                    val chosen = app.accentColor.equals(id, ignoreCase = true)
-                    Box(
-                        Modifier
-                            .size(46.dp)
-                            .clip(CircleShape)
-                            .selectable(chosen, role = Role.RadioButton) { update { it.copy(accentColor = id) } }
-                            .semantics { contentDescription = names[n] },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Box(
-                            Modifier.size(30.dp).clip(CircleShape).background(color)
-                                .border(if (chosen) 2.dp else 0.dp, MaterialTheme.colorScheme.onSurface, CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (chosen) Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                        }
+                Box(
+                    Modifier.size(30.dp).clip(CircleShape).background(color)
+                        .border(if (chosen) 2.dp else 0.dp, MaterialTheme.colorScheme.onSurface, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    when {
+                        chosen -> Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        mark != null -> Icon(mark, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                     }
                 }
+            }
+        }
+        // Each a full finger's width to tap, onto a second line where the screen is narrow.
+        // Greyed with a theme of your own, which sets the accent.
+        androidx.compose.foundation.layout.FlowRow(
+            Modifier.fillMaxWidth().padding(start = 60.dp, end = 12.dp, bottom = 10.dp).alpha(if (ownTheme) 0.38f else 1f),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            if (wallpaper != null) {
+                Swatch(wallpaper, wallpaperChosen, "Wallpaper", Icons.Rounded.Wallpaper) {
+                    update { it.copy(accentColor = "", wallpaperColors = true) }
+                }
+            }
+            swatches.forEachIndexed { n, (id, color) ->
+                val chosen = app.accentColor.equals(id, ignoreCase = true) && !(id.isEmpty() && wallpaperChosen)
+                Swatch(color, chosen, names[n], null) { update { it.copy(accentColor = id, wallpaperColors = false) } }
             }
         }
     }
@@ -1072,17 +1147,22 @@ private fun AppearanceSettings(open: (Route) -> Unit) {
         Divider()
         SwitchRow("Colors from the music", "The whole app takes the song's colors", app.ambientColors, icon = Icons.Rounded.AutoAwesome) { on -> update { it.copy(ambientColors = on) } }
         Divider()
+        // Not greyed while Colors from the music is on: it still gives the dock's glass the
+        // song's colour from the left (playingGlassCover), which the music's colours do not.
         SwitchRow("Mini player in the song's color", "Otherwise it matches the page", app.miniPlayerColored, icon = Icons.Rounded.SmartDisplay) { on -> update { it.copy(miniPlayerColored = on) } }
-        if (Build.VERSION.SDK_INT >= 31) {
-            Divider()
-            SwitchRow("Colors from your wallpaper", "In place of Needle's amber", app.wallpaperColors, icon = Icons.Rounded.Wallpaper) { on -> update { it.copy(wallpaperColors = on) } }
-        }
     }
     Group("Player") {
         val more by NeedleApp.instance.more.collectAsState()
         val chosen = chosenButtons(more.playerButtons)
         ExpandRow(Icons.Rounded.Tune, "Player buttons", "Which buttons the player shows", value = count(chosen.count { it in MainRowPlayerButtons }, "button")) {
-            PlayerButtonsEditor(chosen) { list -> NeedleApp.instance.updateMore { it.copy(playerButtons = list) } }
+            PlayerButtonsEditor(
+                chosen,
+                { list -> NeedleApp.instance.updateMore { it.copy(playerButtons = list) } },
+                more.playerTools,
+                { list -> NeedleApp.instance.updateMore { it.copy(playerTools = list) } },
+                more.playerHeart,
+                { on -> NeedleApp.instance.updateMore { it.copy(playerHeart = on) } },
+            )
         }
         Divider()
         SketchRow(Icons.Rounded.Album, "Cover", "Its shape in the player", listOf(
@@ -1140,12 +1220,21 @@ private fun AppearanceSettings(open: (Route) -> Unit) {
         Divider()
         SwitchRow("Immersive cover", "Fills the top of the player, edge to edge", app.immersiveCover, icon = Icons.Rounded.Fullscreen) { on -> update { it.copy(immersiveCover = on) } }
         Divider()
-        SwitchRow("Moving covers", "cover.mp4, .webp, or .gif beside the songs", app.animatedCovers, icon = Icons.Rounded.Movie) { on -> update { it.copy(animatedCovers = on) } }
+        // Where the files beside the songs are not seen (folderPicturesHidden), a music server's
+        // moving covers are the only ones.
+        SwitchRow("Moving covers", if (folderPicturesHidden) "From your music server, where it has them" else "cover.mp4, .webp, or .gif beside the songs", app.animatedCovers, icon = Icons.Rounded.Movie) { on -> update { it.copy(animatedCovers = on) } }
         // Depends on Moving covers: shown only while it is on, under it. Not on a TV (no mobile data).
-        if (app.animatedCovers && !isTv()) {
-            DependentRow {
+        if (!isTv()) {
+            DependentRow(app.animatedCovers) {
                 SwitchRow("On mobile data", "Downloads moving covers without Wi-Fi.", app.movingCoversOnMobileData) { on -> update { it.copy(movingCoversOnMobileData = on) } }
             }
+        }
+        // Settings › Appearance › Player › Video glow (P4, the Windows words), on at the start;
+        // only where this device shows videos. Kept in the app's own choices.
+        if (fyi.nnx.needle.video.VideoClock.offered()) {
+            Divider()
+            val glow by VideoUi.glow.collectAsState()
+            SwitchRow("Video glow", "The playing video, blurred, behind the player.", glow, icon = Icons.Rounded.BlurOn) { on -> VideoUi.setGlow(on) }
         }
         Divider()
         SwitchRow("Volume slider", "A slider under the buttons", app.volumeSlider, icon = Icons.Rounded.VolumeUp) { on ->
@@ -1160,8 +1249,23 @@ private fun AppearanceSettings(open: (Route) -> Unit) {
             update { it.copy(swipeCover = on) }
         }
         Divider()
-        SwitchRow("Keep the screen on", "While the player shows, lyrics or not", app.keepScreenOnPlayer, icon = Icons.Rounded.LightMode) { on ->
-            update { it.copy(keepScreenOnPlayer = on) }
+        // Kept on the phone (SwipeUpQueue), not in the core's settings: only the phones swipe.
+        val swipeUp by SwipeUpQueue.on.collectAsState()
+        SwitchRow("Swipe up for Up next", "Swipe down still closes the player", swipeUp, icon = Icons.Rounded.SwipeUp) { on -> SwipeUpQueue.set(on) }
+        Divider()
+        // One setting for both saved values (SETTINGS-STYLE.md, a dependent row): on is either;
+        // "While the player shows" is keepScreenOnPlayer, "Only with lyrics" keepScreenOnLyrics
+        // alone, as the two separate rows saved them, so no one's choice changes.
+        val screenOn = app.keepScreenOnPlayer || app.keepScreenOnLyrics
+        SwitchRow("Keep the screen on", if (!screenOn || app.keepScreenOnPlayer) "While the player shows" else "While the lyrics show", screenOn, icon = Icons.Rounded.LightMode) { on ->
+            update { it.copy(keepScreenOnPlayer = on, keepScreenOnLyrics = false) }
+        }
+        DependentRow(screenOn) {
+            Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
+                Segments(listOf(true to "While the player shows", false to "Only with lyrics"), app.keepScreenOnPlayer || !screenOn) { whole ->
+                    update { it.copy(keepScreenOnPlayer = whole, keepScreenOnLyrics = !whole) }
+                }
+            }
         }
     }
     Group("Backdrop") {
@@ -1187,6 +1291,18 @@ private fun AppearanceSettings(open: (Route) -> Unit) {
             onChange = { grain = it },
             onDone = { update { it.copy(grain = if (grain < 0.05f) 0f else grain) } },
         )
+        // The owner's comparison of the glass (GLASS-TRIAL.md): test builds only, no row in a
+        // release build (there the true glass is always on, from Android 13).
+        if (fyi.nnx.needle.BuildConfig.TEST_LOG) {
+            Divider()
+            val trueOn by TrueGlass.on.collectAsState()
+            SwitchRow(
+                "Glass trial",
+                if (TrueGlass.full) "On: the new glass. Off: the glass of before" else "Needs Android 13: the glass of before here",
+                trueOn,
+                icon = Icons.Rounded.BlurOn,
+            ) { on -> TrueGlass.set(on) }
+        }
     }
     Group("Song lists") {
         SketchRow(Icons.Rounded.ViewHeadline, "Rows", "How close songs sit", listOf("compact" to "Compact", "comfortable" to "Comfortable", "spacious" to "Spacious").map { (id, label) ->
@@ -1202,7 +1318,7 @@ private fun AppearanceSettings(open: (Route) -> Unit) {
             }
         }, app.density) { id -> update { it.copy(density = id) } }
         Divider()
-        SwitchRow("Mark server songs", "A small server icon beside the artist", app.serverMark, icon = Icons.Rounded.Dns) { on -> update { it.copy(serverMark = on) } }
+        SwitchRow("Mark where songs are from", "A small mark beside a song from a music server, Apple Music, or a plugin.", app.serverMark, icon = Icons.Rounded.Dns) { on -> update { it.copy(serverMark = on) } }
     }
     Group("Text and motion") {
         val fonts by NeedleApp.instance.more.collectAsState()
@@ -1231,9 +1347,7 @@ private fun AppearanceSettings(open: (Route) -> Unit) {
         SwitchRow("Vibration", "A light tap on play, pause, and long presses", app.haptics, icon = Icons.Rounded.Vibration) { on -> update { it.copy(haptics = on) } }
     }
     Group("Lyrics") {
-        SwitchRow("Live lyrics", "The line playing is lit and in view", app.liveLyrics, icon = Icons.Rounded.Lyrics) { on -> update { it.copy(liveLyrics = on) } }
-        Divider()
-        SwitchRow("Keep the screen on", "While the lyrics show", app.keepScreenOnLyrics, icon = Icons.Rounded.LightMode) { on -> update { it.copy(keepScreenOnLyrics = on) } }
+        SwitchRow("Live lyrics", "The line playing is lit and in view", app.liveLyrics, icon = LyricsIcon) { on -> update { it.copy(liveLyrics = on) } }
         Divider()
         SwitchRow("Lyrics in the mini player", "Mid-bar on a tablet, under it on a phone", app.miniPlayerLyrics, icon = Icons.Rounded.Subtitles) { on -> update { it.copy(miniPlayerLyrics = on) } }
     }
@@ -1269,7 +1383,7 @@ private fun ArtistPicturesRow() {
                 NeedleApp.instance.updateMore { it.copy(artistPictures = on) }
                 NeedleApp.instance.artistPicturesAllowed()
             }
-            if (more.artistPictures && (p == null || p.done < p.total)) {
+            Reveal(more.artistPictures && (p == null || p.done < p.total)) {
                 TextButton(
                     onClick = {
                         background { core.checkAllArtistPictures() }
@@ -1278,7 +1392,7 @@ private fun ArtistPicturesRow() {
                     modifier = Modifier.padding(start = 60.dp, bottom = 6.dp),
                 ) { Text("Check all now") }
             }
-            if (more.artistPictures) {
+            Reveal(more.artistPictures) {
                 SwitchRow("Fewer lookups on mobile data", "The search for pictures waits for Wi-Fi on mobile data or a hotspot", more.fewerLookupsOnMetered, icon = Icons.Rounded.DataSaverOn) { on ->
                     NeedleApp.instance.updateMore { it.copy(fewerLookupsOnMetered = on) }
                     NeedleApp.instance.artistPicturesAllowed()
@@ -1466,7 +1580,7 @@ private fun ScrobblingSettings() {
                     }) { Text("Connect") }
                 }
             }
-            AnimatedVisibility(waitingForBrowser || connectingLastfm) {
+            Reveal(waitingForBrowser || connectingLastfm) {
                 Column(Modifier.fillMaxWidth().padding(start = 68.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (waitingForBrowser) {
                         val page = qrPage
@@ -1510,7 +1624,7 @@ private fun ScrobblingSettings() {
                 if (connectingLb) TextButton(onClick = { connectingLb = false }) { Text("Cancel") }
                 else FilledTonalButton(enabled = !busy, onClick = { connectingLb = true }) { Text("Connect") }
             }
-            AnimatedVisibility(connectingLb) {
+            Reveal(connectingLb) {
                 var token by remember { mutableStateOf("") }
                 Column(Modifier.fillMaxWidth().padding(start = 68.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
@@ -1649,7 +1763,8 @@ private fun AboutPage(open: (Route) -> Unit) {
     }
     var playback by remember { mutableStateOf<PlaybackSettings?>(null) }
     LaunchedEffect(Unit) { playback = withContext(Dispatchers.IO) { runCatching { core.playbackSettings() }.getOrNull() } }
-    Group("Updates") {
+    // The Play build has no update part: Google Play updates Needle.
+    if (!fyi.nnx.needle.BuildConfig.PLAY) Group("Updates") {
         UpdatesRow()
         playback?.let { p ->
             Divider()
@@ -1812,7 +1927,7 @@ private fun ScrobbleProblems(service: String, refresh: Int) {
         android.text.format.DateUtils.getRelativeTimeSpanString(seconds * 1000, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS).toString()
     Column(Modifier.fillMaxWidth().padding(start = 56.dp, end = 16.dp, bottom = 8.dp)) {
         TextButton(onClick = { open = !open }) { Text(if (open) "Hide why listens were not sent" else "Why some listens were not sent") }
-        AnimatedVisibility(open) {
+        Reveal(open) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (i in 0 until reasons.length()) {
                     val r = reasons.getJSONObject(i)

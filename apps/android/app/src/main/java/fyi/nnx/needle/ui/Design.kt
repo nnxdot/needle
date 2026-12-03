@@ -32,7 +32,6 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Extension
-import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.QueuePlayNext
 import androidx.compose.material.icons.rounded.Radio
@@ -67,6 +66,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -100,6 +101,13 @@ val LocalAlbumHere = androidx.compose.runtime.compositionLocalOf<fyi.nnx.needle.
 /** The shape for artists: a circle, on every screen (DESIGN.md). */
 @Composable
 fun artistShape(): androidx.compose.ui.graphics.Shape = androidx.compose.foundation.shape.CircleShape
+
+/**
+ * Where a round artist picture is cut (A11): a wide picture to a square round its upper middle,
+ * where a face is. The picture is always the artist's largest kept one, decoded at the tile's
+ * own pixel size (Coil sizes it to the tile), never a small copy scaled up.
+ */
+val ArtistFace: Alignment = androidx.compose.ui.BiasAlignment(0f, -0.4f)
 
 /**
  * Where a row sits in its list (see [segment]): its place, how many rows there are, and the id of
@@ -164,8 +172,47 @@ fun Modifier.softLine(start: androidx.compose.ui.unit.Dp = 0.dp, end: androidx.c
 fun groupColor(): Color = Color.Transparent
 
 /**
+ * How far a page's list has run up under its top (0 at its top, 1 a little way in), for a page
+ * whose list sits under a part of its own that stays (`Page(pinned = true)`): see [pinnedFade].
+ */
+val LocalPageUnder = androidx.compose.runtime.staticCompositionLocalOf<() -> Float> { { 0f } }
+
+/**
+ * The top of a list that runs under a pinned part of its page (Search's field and kinds, the
+ * Library's bar of words): once it has scrolled, what goes up fades out into the page over its
+ * first 20 dp, edge to edge, rather than being cut at a hard line under the pinned part.
+ */
+fun Modifier.pinnedFade(): Modifier = composed {
+    // The Material style: the list goes under the pinned part plainly (material/Style.kt).
+    if (materialStyle()) return@composed this
+    val under = LocalPageUnder.current
+    this
+        .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+        .drawWithContent {
+            drawContent()
+            val a = under().coerceIn(0f, 1f)
+            if (a > 0f) {
+                val h = 20.dp.toPx()
+                drawRect(
+                    androidx.compose.ui.graphics.Brush.verticalGradient(
+                        0f to Color.Black.copy(alpha = 1f - a),
+                        0.5f to Color.Black.copy(alpha = 1f - a * 0.4f),
+                        1f to Color.Black,
+                        startY = 0f,
+                        endY = h,
+                    ),
+                    size = androidx.compose.ui.geometry.Size(size.width, h),
+                    blendMode = androidx.compose.ui.graphics.BlendMode.DstIn,
+                )
+            }
+        }
+}
+
+/**
  * A page: its bold title shrinks into a bar as the content scrolls, on the page's own colour.
- * `content` gets the padding and the scroll to hand to its list.
+ * `content` gets the padding and the scroll to hand to its list. `pinned`: the page keeps a part
+ * of its own at the top (a field, a bar of words) over its list: no fade under the title bar,
+ * which would lie on that part; the list fades under it instead ([pinnedFade]).
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -174,6 +221,7 @@ fun Page(
     subtitle: String? = null,
     actions: @Composable RowScope.() -> Unit = {},
     navigation: @Composable () -> Unit = {},
+    pinned: Boolean = false,
     content: @Composable (padding: PaddingValues, scroll: Modifier) -> Unit,
 ) {
     val behavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -193,12 +241,17 @@ fun Page(
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.background,
                     // No band once scrolled: one quiet background, no lines between the parts.
-                    scrolledContainerColor = MaterialTheme.colorScheme.background,
+                    // The Material style: Material's raised bar once scrolled, and no fade.
+                    scrolledContainerColor = if (materialStyle()) materialScrolledBar() else MaterialTheme.colorScheme.background,
                 ),
             )
         },
     ) { padding ->
-        content(padding, Modifier.nestedScroll(behavior.nestedScrollConnection))
+        val under = remember(behavior) { { behavior.state.overlappedFraction } }
+        androidx.compose.runtime.CompositionLocalProvider(LocalPageUnder provides under) {
+            content(padding, Modifier.nestedScroll(behavior.nestedScrollConnection))
+        }
+        if (pinned || materialStyle()) return@Scaffold
         // Once the list runs under the bar, it fades into it rather than stopping at a hard line
         // (the soft scroll edge, as under the status bar: Root.kt). Read only as it is drawn, so
         // scrolling does not compose the page again.
@@ -235,17 +288,24 @@ fun SongSheet(song: Song, open: ((Route) -> Unit)?, remove: (() -> Unit)?, onDis
         if (!then) work()
         scope.launch { state.hide() }.invokeOnCompletion { onDismiss(); if (then) work() }
     }
-    GlassSheet(onDismissRequest = onDismiss, sheetState = state, art = song.artwork) {
+    GlassSheet(onDismissRequest = onDismiss, sheetState = state, art = song.shownCover) {
         // Scrolled where it is taller than the screen (a phone on its side, a TV, large text).
         Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 16.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(horizontal = 4.dp)) {
-                Cover(song.artwork, Modifier.size(56.dp), SmallCoverShape)
+                Cover(song.shownCover, Modifier.size(56.dp), SmallCoverShape)
                 Column(Modifier.weight(1f)) {
                     Text(song.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(song.artist, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            SongMenuRows(song, open, remove) { then, work -> act(then, work) }
+            // A source's song that is not in the library has the source's menu.
+            // Also the playing song or a queued one from a source that is not a library row.
+            val video = SourceVideoRows.of(song.id)
+            val fromSource = if (video != null) null else if (song.isSourceRow()) SourceSongs.of(song.id) else if (rememberNotInLibrary(song)) song.asCatalogueSong() else null
+            // A source's video row (a playlist's): play it, or add it to a playlist.
+            if (video != null) SourceVideoMenuRows(video) { then, work -> act(then, work) }
+            else if (fromSource != null) SourceSongMenuRows(fromSource, open) { then, work -> act(then, work) }
+            else SongMenuRows(song, open, remove) { then, work -> act(then, work) }
         }
     }
 }
@@ -276,7 +336,7 @@ fun ColumnScope.SongMenuRows(song: Song, open: ((Route) -> Unit)?, remove: (() -
         MenuGroup {
             if (LocalAlbumHere.current?.title != song.album) MenuRow(Icons.Rounded.Album, "Go to album") { act { open(Route.AlbumOf(song.album, song.id)) } }
             MenuRow(Icons.Rounded.Person, "Go to artist") { act { open(Route.Artist(song.artist)) } }
-            MenuRow(Icons.Rounded.Lyrics, "Time the lyrics") { act { open(Route.Timing(song.id)) } }
+            MenuRow(LyricsIcon, "Time the lyrics") { act { open(Route.Timing(song.id)) } }
         }
     }
     // The song playing: how it plays, and when the music stops.
@@ -350,11 +410,16 @@ fun SongFileRows(song: Song, act: (Boolean, () -> Unit) -> Unit, row: @Composabl
         val kept by androidx.compose.runtime.produceState<Boolean?>(null, song.id) {
             value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { core.isKept(song.id) }.getOrDefault(false) }
         }
+        // A stream-only source's song may not be kept or saved: the core says so, and the rows
+        // are not offered (none of Needle's own rule).
+        val (keep, save) = keepAndSave(song.id) ?: (false to false)
         kept?.let { k ->
-            row(Icons.Rounded.DownloadForOffline, if (k) "Stop keeping on this phone" else "Keep on this phone") { act(false) { keepOffline(listOf(song.id), !k) } }
+            fileRows(keep, save, k).forEach { label ->
+                if (label == "Save to my music") row(Icons.Rounded.SaveAlt, label) { act(false) { saveToMusic(listOf(song.id)) } }
+                else row(Icons.Rounded.DownloadForOffline, label) { act(false) { keepOffline(listOf(song.id), !k) } }
+            }
         }
-        row(Icons.Rounded.SaveAlt, "Save to my music") { act(false) { saveToMusic(listOf(song.id)) } }
-    } else {
+    } else if (filesChangeable) {
         row(Icons.Rounded.Edit, "Edit tags") { act(true) { Ui.sheet.value = Sheet.EditTags(listOf(song.id)) } }
     }
 }
@@ -503,15 +568,16 @@ fun PlaylistSheet(
     val ids = detail.songs.map { it.id }
     val kind = if (detail.rule != null) "Smart playlist" else count(ids.size, "song")
     ActionSheet(art, detail.name, if (detail.readOnly) "Read-only on the server · $kind" else kind, onDismiss) { act ->
-        if (ids.isNotEmpty()) {
+        // By the core: a waiting account playlist is read first (its songs are not here yet).
+        if (ids.isNotEmpty() || detail.server) {
             MenuGroup {
-                MenuRow(Icons.Rounded.QueuePlayNext, "Play next") { act { addToQueue(next = true) { ids } } }
-                MenuRow(Icons.AutoMirrored.Rounded.QueueMusic, "Add to queue") { act { addToQueue(next = false) { ids } } }
+                MenuRow(Icons.Rounded.QueuePlayNext, "Play next") { act { queuePlaylist(detail.id, next = true) } }
+                MenuRow(Icons.AutoMirrored.Rounded.QueueMusic, "Add to queue") { act { queuePlaylist(detail.id, next = false) } }
             }
         }
         // One the server lets you only read keeps its name and songs: no Edit, order, or Delete.
-        if (!detail.readOnly) MenuGroup {
-            MenuRow(Icons.Rounded.Edit, "Edit") { act.after { Ui.sheet.value = Sheet.EditPlaylist(detail.id) } }
+        if (!detail.readOnly && (detail.canRename || onArrange != null)) MenuGroup {
+            if (detail.canRename) MenuRow(Icons.Rounded.Edit, "Edit") { act.after { Ui.sheet.value = Sheet.EditPlaylist(detail.id) } }
             if (onArrange != null) MenuRow(Icons.Rounded.SwapVert, "Put in order") { act(onArrange) }
         }
         MenuGroup {
@@ -519,7 +585,7 @@ fun PlaylistSheet(
             MenuRow(Icons.Rounded.GridView, "Use its songs' covers") { act(onCovers) }
             MenuRow(Icons.Rounded.IosShare, "Export as a playlist file") { act(onExport) }
         }
-        if (!detail.readOnly) MenuGroup {
+        if (!detail.readOnly && detail.canDelete) MenuGroup {
             MenuRow(Icons.Rounded.Delete, "Delete playlist", tint = MaterialTheme.colorScheme.error) { act(onDelete) }
         }
     }

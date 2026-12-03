@@ -1,154 +1,217 @@
 use super::{
-    AppView, Page, album_page, motion, pal,
-    widgets::{artwork, faint, glyph, icon_button, meta, quality},
+    AppView, motion, pal,
+    widgets::{artwork, faint, meta},
 };
 use gpui::{prelude::*, *};
-use gpui_component::{Sizable, slider::Slider};
-use needle_core::{
-    audio::{Command, Repeat},
-    model::format_duration,
-};
+use needle_core::audio::Command;
 
-/// The immersive cover, as the Mac's and Apple Music's: the cover fills the window's left side
-/// from top to foot and fades, to its right and at its foot, into a tone of its own colour.
-/// `foot` is how tall the words and controls over its foot are: the tone is solid behind all of
-/// them, so no cover makes them hard to read, and the cover fades in above.
-/// With a pane beside it (`alone` false), the cover is the window's left side, at most `widest`
-/// wide. Alone, it spans the window, and grows and shrinks with it; in a window much wider
-/// than tall it stops at 1.4 times the height, in the middle, fading into the tone each side.
-/// Gives the layer, how wide it is (the room for the words and controls over its foot), and
-/// the tone (which the rest of the player takes).
-#[allow(clippy::too_many_arguments)]
-pub(super) fn immersive_cover(
+/// The immersive cover across the top (Settings › Appearance › Immersive cover): the whole
+/// square, sharp, as large as the free area (`w` wide, `h` tall at most) lets it be and never
+/// above 1.25 times its own pixels; at the top, centred, melting into the player's soft
+/// backdrop at its foot and, when it is narrower than the area, at its sides (the backdrop
+/// fills the room beside it and under the pane). GPUI cannot fade a picture with a mask, so
+/// the cover is drawn as nested copies of itself, the outer ones more see-through. A moving
+/// cover is one picture, its foot and sides under a veil of the page's colour.
+fn top_cover(
     path: &str,
     moving: bool,
-    look: Option<&super::ambient::Look>,
+    veil: Hsla,
     w: f32,
+    full: f32,
     h: f32,
-    widest: f32,
-    foot: f32,
-    dark: bool,
-    alone: bool,
-) -> (AnyElement, f32, Hsla) {
-    let (side, cover_w) = if alone {
-        (w.max(1.), w.min(h * 1.4).max(1.))
-    } else {
-        let side = h.min(w * 0.62).min(widest).max(1.);
-        (side, side)
-    };
-    let left = (side - cover_w) / 2.;
-    let fade = cover_w * 0.25;
-    let tone = match look.map(|l| l.vivid) {
-        Some(c) if dark => hsla(c.h, (c.s * 0.8).min(0.5), 0.15, 1.),
-        Some(c) => hsla(c.h, (c.s * 0.7).min(0.45), 0.88, 1.),
-        None if dark => hsla(0., 0., 0.1, 1.),
-        None => hsla(0., 0., 0.92, 1.),
-    };
-    // A square cover fills its box, so it is drawn as large as the box's longer edge. A
-    // moving picture is drawn as it is (a smaller copy would be a still one).
-    // A moving cover as prepared to fit in memory (see `moving`); until it is, or for a
-    // still cover, a copy of the picture at the size it is drawn.
-    let file: ImageSource = match moving
-        .then(|| super::moving::image(std::path::Path::new(path)))
+    scale: f32,
+) -> AnyElement {
+    /// Nested copies, from the edge in.
+    const LAYERS: usize = 64;
+    // On whole screen pixels, so the copies' edges and pictures line up exactly.
+    let snap = |v: f32| (v * scale).round() / scale.max(0.5);
+    let most = (!moving)
+        .then(|| cover_pixels(path))
         .flatten()
-    {
-        Some(frames) => frames.into(),
-        None => super::thumbs::for_size(path, cover_w.max(h))
-            .unwrap_or_else(|| path.into())
-            .into(),
-    };
-    let edge_fade = |at: f32, into_tone: bool| {
-        div()
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .left(px(at))
-            .w(px(fade))
-            .bg(linear_gradient(
-                90.,
-                linear_color_stop(tone.opacity(if into_tone { 0. } else { 1. }), 0.),
-                linear_color_stop(tone.opacity(if into_tone { 1. } else { 0. }), 1.),
-            ))
-    };
-    let layer = div()
+        .map_or(f32::MAX, |px| px as f32 * 1.25 / scale.max(0.5));
+    let side_len = snap(w.min(h).min(most).max(1.));
+    let x0 = snap((w - side_len) / 2.);
+    let narrower = side_len < w - 1.;
+    let frames = moving
+        .then(|| super::moving::image(std::path::Path::new(path)))
+        .flatten();
+    // As wide as the window (`full`): the darker strip at its top runs under the pane too.
+    let mut layer = div()
         .absolute()
-        .left_0()
         .top_0()
-        .w(px(side))
-        .h(px(h))
-        .overflow_hidden()
-        .bg(tone)
-        .child(
-            img(file)
-                // GPUI steps through a moving picture's frames only for an image with an id.
-                .id("immersive-cover")
-                .absolute()
-                .top_0()
-                .left(px(left))
-                .w(px(cover_w))
-                .h(px(h))
-                .object_fit(ObjectFit::Cover),
-        )
-        // Beside a pane: into the tone to its right. Alone and narrower than the window: into
-        // the tone on both sides.
-        .when(!alone, |el| {
-            el.child(
-                div()
+        .left_0()
+        .w(px(full.max(w)))
+        .h(px(side_len))
+        .overflow_hidden();
+    if let Some(frames) = frames {
+        let veil_edge = |angle: f32| {
+            linear_gradient(
+                angle,
+                linear_color_stop(veil.opacity(0.), 0.),
+                linear_color_stop(veil, 1.),
+            )
+        };
+        let edge = side_len * 0.18;
+        layer = layer
+            .child(
+                img(frames)
+                    // GPUI steps through a moving picture's frames only for an image with an id.
+                    .id("immersive-cover")
                     .absolute()
                     .top_0()
-                    .bottom_0()
-                    .right_0()
-                    .w(px(side * 0.45))
-                    .bg(linear_gradient(
-                        90.,
-                        linear_color_stop(tone.opacity(0.), 0.),
-                        linear_color_stop(tone, 1.),
-                    )),
+                    .left(px(x0))
+                    .size(px(side_len))
+                    .object_fit(ObjectFit::Cover),
             )
-        })
-        .when(alone && cover_w < side, |el| {
-            el.child(edge_fade(left, false))
-                .child(edge_fade(left + cover_w - fade, true))
-        })
-        // ...and solid behind the words and controls at its foot.
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .h(px(foot.min(h)))
-                .bg(tone),
-        )
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom(px(foot.min(h) - 1.))
-                .h(px((h * 0.42).max(200.)))
-                .bg(linear_gradient(
-                    180.,
-                    linear_color_stop(tone.opacity(0.), 0.),
-                    linear_color_stop(tone, 1.),
-                )),
-        )
-        // At its top, so the buttons over it read.
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(side_len * 0.5))
+                    .bg(veil_edge(180.)),
+            )
+            .when(narrower, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(px(x0))
+                        .w(px(edge))
+                        .bg(veil_edge(270.)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(px(x0 + side_len - edge))
+                        .w(px(edge))
+                        .bg(veil_edge(90.)),
+                )
+            });
+    } else {
+        // The largest copy kept for this size (never one smaller than it is drawn).
+        let still: ImageSource = super::thumbs::for_size(path, side_len)
+            .unwrap_or_else(|| path.into())
+            .into();
+        // Nested copies of the cover, each a little smaller (in from the sides, up from the
+        // foot): their strengths stack to a smooth ramp, and no two copies meet edge to edge,
+        // so there is no seam. Over the blurred copy of the same picture the steps vanish.
+        let side = if narrower { side_len * 0.18 } else { 0. };
+        let foot = side_len * 0.45;
+        let mut shown = 0f32;
+        for k in 0..LAYERS {
+            let t = (k + 1) as f32 / LAYERS as f32;
+            let target = t * t * (3. - 2. * t);
+            // The opacity that brings what is shown so far up to the target.
+            let alpha = if shown >= 1. {
+                0.
+            } else {
+                1. - (1. - target) / (1. - shown)
+            };
+            shown = target;
+            let inset = snap(side * k as f32 / LAYERS as f32);
+            let lift = snap(foot * k as f32 / LAYERS as f32);
+            let (x, cw, ch) = (x0 + inset, side_len - 2. * inset, side_len - lift);
+            layer = layer.child(
+                div()
+                    .absolute()
+                    .left(px(x))
+                    .top_0()
+                    .w(px(cw))
+                    .h(px(ch))
+                    .overflow_hidden()
+                    .opacity(alpha.clamp(0., 1.))
+                    .child(
+                        img(still.clone())
+                            .absolute()
+                            .left(px(x0 - x))
+                            .top_0()
+                            .size(px(side_len))
+                            .object_fit(ObjectFit::Cover),
+                    ),
+            );
+        }
+    }
+    // At its top, a little darker, so the round buttons read.
+    layer
         .child(
             div()
                 .absolute()
                 .left_0()
                 .right_0()
                 .top_0()
-                .h(px(140.))
+                .h(px(120.))
                 .bg(linear_gradient(
                     180.,
-                    linear_color_stop(tone.opacity(0.8), 0.),
-                    linear_color_stop(tone.opacity(0.), 1.),
+                    linear_color_stop(veil.opacity(0.45), 0.),
+                    linear_color_stop(veil.opacity(0.), 1.),
                 )),
         )
-        .into_any_element();
-    (layer, side, tone)
+        .into_any_element()
+}
+
+/// A cover file's own size in pixels (its longer side), read from its header once.
+fn cover_pixels(path: &str) -> Option<u32> {
+    use std::{collections::HashMap, sync::Mutex};
+    static KNOWN: Mutex<Option<HashMap<String, Option<u32>>>> = Mutex::new(None);
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let known = known.get_or_insert_with(HashMap::new);
+    if let Some(found) = known.get(path) {
+        return *found;
+    }
+    let found = image::ImageReader::open(path)
+        .ok()
+        .and_then(|r| r.with_guessed_format().ok())
+        .and_then(|r| r.into_dimensions().ok())
+        .map(|(w, h)| w.max(h));
+    if known.len() > 500 {
+        known.clear();
+    }
+    known.insert(path.to_string(), found);
+    found
+}
+
+/// A larger copy of a source's cover for the immersive cover, when its link names its size
+/// (YouTube Music's `…=w544-h544-…`): the same link at 1200 pixels, from the covers' own
+/// loader (asked once; `None` until it is here, then the small one shows meanwhile).
+fn larger_cover(track: &needle_core::model::Track) -> Option<String> {
+    let link = &track.catalogue.as_ref()?.picture;
+    let at = link.rfind("=w")?;
+    let rest = &link[at + 2..];
+    let w_end = rest.find(|c: char| !c.is_ascii_digit())?;
+    let after_w = &rest[w_end..];
+    let h_digits = after_w.strip_prefix("-h")?;
+    let h_end = h_digits
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(h_digits.len());
+    if w_end == 0 || h_end == 0 || rest[..w_end].parse::<u32>().ok()? >= 1200 {
+        return None;
+    }
+    let larger = format!("{}=w1200-h1200{}", &link[..at], &h_digits[h_end..]);
+    super::catalogue_ui::cover_path(&larger)
+}
+
+/// One part of the big player's column, with (test builds) its place noted for the check that
+/// Song and Video put every part at the same place (`e2e::BIG_PLACES`). The wrapper takes its
+/// part's own size, so nothing moves.
+fn placed(name: &'static str, part: impl IntoElement) -> Div {
+    let el = div().flex_shrink_0().relative().child(part);
+    #[cfg(debug_assertions)]
+    let el = el.child(
+        canvas(
+            move |bounds, _, _| super::e2e::note_big_place(name, bounds),
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full(),
+    );
+    #[cfg(not(debug_assertions))]
+    let _ = name;
+    el
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -255,19 +318,26 @@ impl AppView {
     }
 
     pub(super) fn big_player(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let liquid = super::glass::liquid_on(cx);
+        use super::big_card::{COLUMN, PANE};
+        #[cfg(debug_assertions)]
+        let _part = super::e2e::Part::new("big player");
+        self.load_big_options();
         let p = pal(cx);
+        #[cfg(debug_assertions)]
+        let look_part = super::e2e::Part::new("colours (now_look)");
         let look = self.now_look();
-        let tint = look.as_ref().map(|l| l.vivid);
+        #[cfg(debug_assertions)]
+        drop(look_part);
         let size = super::widgets::content_size(window);
         let (w, h) = (f32::from(size.width), f32::from(size.height));
         let big_look = self.big_look();
-        // The Lyrics look shows the words itself: no lyrics beside them too.
-        let side = match (w < 1000., self.big_side) {
-            (true, _) => Side::None,
-            (_, Side::Lyrics) if big_look == "lyrics" => Side::None,
-            (_, side) => side,
-        };
+        // The Video look takes nothing from the song's cover: a plain backdrop (or the Video
+        // glow), so the words read on any video.
+        let look = look.filter(|_| big_look != "video");
+        let tint = look.as_ref().map(|l| l.vivid);
+        // The pane's tab changes the pane's content only: an open pane keeps its room on every
+        // tab (with the Lyrics look, its Lyrics tab says the words are in the player).
+        let side = self.big_side;
         let angle = self.record_angle();
         // The record turns while the music plays; the Lyrics look lights its words as they
         // are sung. Neither needs frames otherwise: the line changes come with playback.
@@ -277,37 +347,64 @@ impl AppView {
             window.request_animation_frame();
         }
         let current = self.shown_item();
-        let playing = self.playback.playing;
-        let repeat = self.playback.repeat;
-        let left_w = if side == Side::None { w } else { w - 440. };
-        let art = (h - 440.).min(left_w - 120.).clamp(140., 520.);
-        // Settings > Appearance > Immersive cover, for a song with a cover of its own.
+        let title_h = self.title_height(window);
+        // The pane beside the column when the window has room for both; else it takes the
+        // picture's place.
+        let pane_beside = side != Side::None && w >= 1000.;
+        let area_w = if pane_beside { w - PANE - 36. } else { w };
+        let col = (area_w - 64.).clamp(260., COLUMN);
+        let switch = self.version_switch("big-version", cx);
+        let lyric = self.big_lyric_line(col, side, cx);
+        // What sits under the picture: Song | Video, the title, the lyric line, the seek bar,
+        // the buttons, the pill of tools and the gaps between them.
+        let below = 58.
+            + if lyric.is_some() { 36. } else { 0. }
+            + 64.
+            + 72.
+            + 52.
+            + 26.
+            + if switch.is_some() { 46. } else { 0. }
+            + 5. * 18.;
+        let art = (h - title_h - below - 16.)
+            .min(area_w - 96.)
+            .clamp(120., 640.);
+        // Settings › Appearance › Immersive cover: the cover sharp at the top, edge to edge,
+        // melting into its own colour below; the parts start under it.
         let moving = current.as_ref().and_then(|c| self.moving_cover(&c.track));
+        let imm_h = (h * 0.7).max(240.);
+        let tone_of = |c: Option<Hsla>| match c {
+            Some(c) if p.dark => hsla(c.h, (c.s * 0.8).min(0.5), 0.15, 1.),
+            Some(c) => hsla(c.h, (c.s * 0.7).min(0.45), 0.88, 1.),
+            None if p.dark => hsla(0., 0., 0.1, 1.),
+            None => hsla(0., 0., 0.92, 1.),
+        };
         let immersive = (self.settings.immersive_cover && big_look == "cover")
             .then(|| {
-                moving
-                    .clone()
-                    .or_else(|| current.as_ref().and_then(|c| c.track.artwork.clone()))
+                moving.clone().or_else(|| {
+                    // The largest cover the app has or can get for it.
+                    current
+                        .as_ref()
+                        .and_then(|c| larger_cover(&c.track).or_else(|| c.track.artwork.clone()))
+                })
             })
             .flatten()
             .map(|path| {
-                immersive_cover(
-                    &path,
-                    moving.is_some(),
-                    look.as_ref(),
-                    w,
-                    h,
-                    left_w - 40.,
-                    340.,
-                    p.dark,
-                    side == Side::None,
+                #[cfg(debug_assertions)]
+                let _part = super::e2e::Part::new("immersive cover");
+                (
+                    top_cover(
+                        &path,
+                        moving.is_some(),
+                        p.canvas,
+                        area_w,
+                        w,
+                        imm_h,
+                        window.scale_factor(),
+                    ),
+                    tone_of(tint),
                 )
             });
-        let column = immersive
-            .as_ref()
-            .map_or(art.max(420.), |(_, side, _)| (side - 96.).clamp(300., 480.));
         let top = match tint {
-            _ if let Some((_, _, tone)) = &immersive => *tone,
             Some(c) if p.dark => hsla(c.h, (c.s * 0.8).min(0.45), 0.2, 1.),
             Some(c) => hsla(c.h, (c.s * 0.7).min(0.4), 0.86, 1.),
             None => p.raised,
@@ -327,12 +424,22 @@ impl AppView {
         } else {
             look.as_ref().map_or(1., |l| l.strength(p.dark))
         };
-        let cover_side = immersive.as_ref().map(|(_, side, _)| *side);
-        let (cover_layer, plain) = match immersive {
-            Some((layer, _, _)) => (Some(layer), false),
-            None => (None, true),
+        let plain = immersive.is_none();
+        // Into the song: the video's last frame fades out over the cover (or over the top
+        // cover).
+        let fade_out = (big_look == "cover")
+            .then(|| match plain {
+                false => self.fade_out_frame(area_w, imm_h, 0., window, cx),
+                true => self.fade_out_frame(art, art, 12., window, cx),
+            })
+            .flatten();
+        let (fade_over_top, fade_out) = if plain {
+            (None, fade_out)
+        } else {
+            (fade_out, None)
         };
-        let backdrop = look.and_then(|l| l.blur).filter(|_| plain).map(|blur| {
+        // The backdrop: the blurred cover, under an immersive cover too (it melts into it).
+        let backdrop = look.and_then(|l| l.blur).map(|blur| {
             img(blur)
                 .absolute()
                 .top(px(-h * 0.1))
@@ -352,18 +459,236 @@ impl AppView {
                     } * fit,
                 )
         });
+        // Settings › Appearance › Video glow: the playing video far out of focus, in the
+        // backdrop's place, under the same veil.
+        let backdrop_opacity = if p.dark { 0.85 } else { 0.55 };
+        #[cfg(debug_assertions)]
+        let glow_part = super::e2e::Part::new("video glow");
+        let glow = plain
+            .then(|| self.video_glow_layer(w, h, backdrop_opacity, window, cx))
+            .flatten();
+        #[cfg(debug_assertions)]
+        drop(glow_part);
+        let backdrop = match &glow {
+            Some((_, true)) => None,
+            _ => backdrop,
+        };
+        // The picture's place: the pane (a window too narrow for both), the video, the look's
+        // stage, the card; on an immersive cover, room (the cover is behind).
+        let pane_in_picture = side != Side::None && !pane_beside;
+        // The Video look (DESIGN part 17; PORT-1123 P1: Song <-> Video moves no part): the same
+        // column as the song's, every part at the same place; only the picture changes. The
+        // whole frame, never cut, in the room the cover takes.
+        let video_here = big_look == "video" && !pane_in_picture;
+        // Settings › Appearance › Immersive cover on a video: edge to edge from the top edge,
+        // behind the parts as the immersive cover is, melting at its foot, only when the whole
+        // frame fills the free area's width above the parts; else a card, in the cover's room.
+        let melt_room_h = (h - below - 16.).max(150.);
+        let melt_video = self.settings.immersive_cover
+            && video_here
+            && melt_room_h * self.video_aspect() >= area_w - 1.;
+        // The small line at the top lies on the frame there: it hides.
+        self.big_opts.video_edge.set(melt_video);
+        #[cfg(debug_assertions)]
+        let picture_part = super::e2e::Part::new("picture");
+        let picture: AnyElement = if pane_in_picture {
+            // The picture's room, as wide as the column.
+            let room = (h - title_h - below - 16.).max(150.);
+            self.big_pane(side, col, room, cx)
+        } else if video_here && melt_video {
+            // Edge to edge: the video is a layer from the top edge (`video_top`); its room here
+            // stays empty, as an immersive cover's does.
+            div().into_any_element()
+        } else if video_here {
+            // A card: the cover's room keeps its height (the parts stay still); the whole frame
+            // takes that height and the width its shape gives, wider than the cover's square
+            // and the column too, within the player's side margins (the cover's own limit);
+            // when the width limits it, less high, centred in the room.
+            self.video_stage((area_w - 96.).max(260.), art, 13., false, window, cx)
+        } else if !plain {
+            div().into_any_element()
+        } else if big_look == "lyrics" {
+            // The Lyrics look: the cover and the title small at the top, the words under them.
+            let stage = self.look_stage(
+                big_look,
+                // Room for the small cover and title above the words.
+                (art - 64.).max(100.),
+                area_w,
+                angle,
+                current.as_ref().map(|c| &c.track),
+                cx,
+            );
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_4()
+                .children(current.as_ref().map(|c| {
+                    let track = &c.track;
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .rounded(px(8.))
+                                .overflow_hidden()
+                                .shadow_md()
+                                .child(artwork(Some(track), 44., cx)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .text_size(px(15.))
+                                        .font_weight(FontWeight::BOLD)
+                                        .child(needle_core::video::shown_title(track)),
+                                )
+                                .child(faint(track.display_artist().to_string(), cx)),
+                        )
+                }))
+                .child(stage)
+                .into_any_element()
+        } else if big_look != "cover" {
+            self.look_stage(
+                big_look,
+                art,
+                area_w,
+                angle,
+                current.as_ref().map(|c| &c.track),
+                cx,
+            )
+        } else {
+            div()
+                .relative()
+                .rounded(px(13.))
+                .map(|el| {
+                    // The visualizer: a glow that breathes with the music.
+                    if self.visualizer {
+                        el.shadow(self.visualizer_glow(cx))
+                    } else {
+                        el.shadow(vec![BoxShadow {
+                            color: gpui::black().opacity(if p.dark { 0.5 } else { 0.16 }),
+                            offset: point(px(0.), px(18.)),
+                            blur_radius: px(48.),
+                            spread_radius: px(-6.),
+                        }])
+                    }
+                })
+                .child(
+                    div().rounded(px(13.)).overflow_hidden().child(
+                        // Settings › Appearance › Moving covers: the cover moves here too.
+                        moving
+                            .as_deref()
+                            .and_then(|path| super::widgets::moving_cover("big-cover", path, art))
+                            .unwrap_or_else(|| {
+                                artwork(current.as_ref().map(|i| &i.track), art, cx)
+                            }),
+                    ),
+                )
+                .children(fade_out)
+                .into_any_element()
+        };
+        // Edge to edge: from the top edge, the whole width, behind the parts.
+        let video_top = (video_here && melt_video)
+            .then(|| self.video_stage(area_w, melt_room_h, 0., true, window, cx));
+        #[cfg(debug_assertions)]
+        drop(picture_part);
+        #[cfg(debug_assertions)]
+        let column_part = super::e2e::Part::new("column");
+        let shift = self.column_shift(pane_beside, area_w / 2., window, cx);
+        let parts = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(18.))
+            .children(switch.map(|chip| {
+                placed(
+                    "chip",
+                    div().w(px(col)).h(px(44.)).mb(px(-10.)).flex().child(chip),
+                )
+            }))
+            .child(placed(
+                "title",
+                self.big_title(col, if h < 700. { 26. } else { 32. }, cx),
+            ))
+            .children(lyric.map(|l| placed("lyric", l)))
+            .child(placed("seek", self.big_seek(col, cx)))
+            .child(placed("buttons", self.big_buttons(col, cx)))
+            .child(placed("tools", self.big_tools(cx)));
+        let column = div()
+            .relative()
+            .left(px(shift))
+            .w(px(area_w))
+            .h_full()
+            .flex_shrink_0()
+            .flex();
+        let column = column
+            .flex_col()
+            .items_center()
+            .gap(px(18.))
+            .pb(px(18.))
+            .children(video_top.map(|video| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w(px(area_w))
+                    .flex()
+                    .justify_center()
+                    .child(placed("picture-top", video))
+            }))
+            .child(div().h(px(title_h - 18.)).flex_shrink_0())
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    // Nothing here clips: a clip cuts the card's and the pane's soft shadows
+                    // into bands (the pane keeps its own content in).
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(placed("picture", picture)),
+            )
+            .when(self.visualizer && big_look != "visualizer" && plain, |el| {
+                el.child(self.visualizer_strip(art, 40., cx))
+            })
+            .child(parts);
+        #[cfg(debug_assertions)]
+        drop(column_part);
+        #[cfg(debug_assertions)]
+        let _pane_part = super::e2e::Part::new("pane");
+        let pane = pane_beside.then(|| {
+            motion::fade(
+                div()
+                    // Clear of the round buttons at the window's top.
+                    .pt(px(title_h + 8.))
+                    .pb(px(18.))
+                    .pr(px(18.))
+                    .pl(px(18.))
+                    .h_full()
+                    .flex_shrink_0()
+                    .child(self.big_pane(side, PANE, h - title_h - 26., cx)),
+                ("big-pane-in", side as usize),
+                220,
+                cx,
+                |el, f, m| el.opacity(f).ml(px(16. * (1. - m))),
+            )
+        });
         let player = div()
             .id("big-player")
             .size_full()
             .relative()
             .overflow_hidden()
             .flex()
-            .flex_col()
             .children(backdrop)
-            .children(cover_layer)
+            .children(glow.map(|(layer, _)| layer))
             // Vignette: darken toward the edges and fade into the page at the bottom, so the
             // controls always sit on a calm surface.
-            .when(plain, |el| {
+            .map(|el| {
                 el.child(div().absolute().inset_0().bg(linear_gradient(
                     180.,
                     linear_color_stop(p.canvas.opacity(0.25), 0.),
@@ -380,448 +705,26 @@ impl AppView {
                     linear_color_stop(p.canvas.opacity(0.), 0.3),
                 )))
             })
-            // It runs under the title bar (which carries its buttons once it is open): room for
-            // that.
-            .child(div().h(px(self.title_height(window))).flex_shrink_0())
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap_5()
-                            .pb_8()
-                            // Immersive: the cover is the window's side itself, and the words
-                            // and controls sit over its foot.
-                            .map(|el| match cover_side {
-                                Some(side) => el.w(px(side)).flex_shrink_0().justify_end().pb_12(),
-                                None => el.flex_1().justify_center().px_12(),
-                            })
-                            .when(cover_side.is_none() && big_look != "cover", |el| {
-                                el.child(self.look_stage(
-                                    big_look,
-                                    art,
-                                    left_w,
-                                    angle,
-                                    current.as_ref().map(|c| &c.track),
-                                    cx,
-                                ))
-                            })
-                            .when(cover_side.is_none() && big_look == "cover", |el| {
-                                el.child(
-                                    div()
-                                        .rounded(px(10.))
-                                        .map(|el| {
-                                            // The visualizer: a glow that breathes with the music.
-                                            if self.visualizer {
-                                                el.shadow(self.visualizer_glow(cx))
-                                            } else {
-                                                el.shadow(vec![BoxShadow {
-                                                    color: gpui::black().opacity(if p.dark {
-                                                        0.55
-                                                    } else {
-                                                        // Softer on light backgrounds, where the
-                                                        // shadow's steps would show.
-                                                        0.14
-                                                    }),
-                                                    offset: point(px(0.), px(18.)),
-                                                    blur_radius: px(48.),
-                                                    spread_radius: px(-6.),
-                                                }])
-                                            }
-                                        })
-                                        // Settings › Appearance › Moving covers: the cover
-                                        // moves here too with Immersive cover off.
-                                        .child(
-                                            moving
-                                                .as_deref()
-                                                .and_then(|path| {
-                                                    super::widgets::moving_cover(
-                                                        "big-cover",
-                                                        path,
-                                                        art,
-                                                    )
-                                                })
-                                                .unwrap_or_else(|| {
-                                                    artwork(
-                                                        current.as_ref().map(|i| &i.track),
-                                                        art,
-                                                        cx,
-                                                    )
-                                                }),
-                                        ),
-                                )
-                            })
-                            .when(self.visualizer && big_look != "visualizer", |el| {
-                                el.child(self.visualizer_strip(art, 56., cx))
-                            })
-                            .child(match &current {
-                                None => div()
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(super::widgets::display("Nothing playing", 28.))
-                                    .child(meta("Pick something from your library.", cx)),
-                                Some(item) => {
-                                    let track = item.track.clone();
-                                    let (artist, album) =
-                                        (Page::Artist(track.artist.clone()), album_page(&track));
-                                    div()
-                                        .w(px(column))
-                                        .flex()
-                                        .flex_col()
-                                        .items_center()
-                                        .gap_1()
-                                        .child(
-                                            super::widgets::display(track.title.clone(), 32.)
-                                                .max_w_full()
-                                                .truncate(),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .gap_2()
-                                                .text_size(px(15.))
-                                                .child(
-                                                    div()
-                                                        .id("big-artist")
-                                                        .cursor_pointer()
-                                                        .hover(|s| s.underline())
-                                                        .child(track.display_artist().to_string())
-                                                        .on_click(cx.listener(
-                                                            move |this, _, window, cx| {
-                                                                this.big = false;
-                                                                this.navigate(
-                                                                    artist.clone(),
-                                                                    window,
-                                                                    cx,
-                                                                );
-                                                            },
-                                                        )),
-                                                )
-                                                .child(div().text_color(p.ink_3).child("·"))
-                                                .child(
-                                                    div()
-                                                        .id("big-album")
-                                                        .text_color(p.ink_2)
-                                                        .cursor_pointer()
-                                                        .hover(|s| s.underline())
-                                                        .child(track.display_album().to_string())
-                                                        .on_click(cx.listener(
-                                                            move |this, _, window, cx| {
-                                                                this.big = false;
-                                                                this.navigate(
-                                                                    album.clone(),
-                                                                    window,
-                                                                    cx,
-                                                                );
-                                                            },
-                                                        )),
-                                                ),
-                                        )
-                                        .child(faint(quality(&track), cx))
-                                }
-                            })
-                            .child(
-                                div()
-                                    .w(px(column))
-                                    .flex()
-                                    .items_center()
-                                    .gap_3()
-                                    .child(
-                                        faint(
-                                            format_duration(if current.is_some() {
-                                                self.playback.position
-                                            } else {
-                                                0.
-                                            }),
-                                            cx,
-                                        )
-                                        .w(px(40.))
-                                        .text_right(),
-                                    )
-                                    .child(self.wave_seek_bar(
-                                        "big-seek",
-                                        current.is_none(),
-                                        34.,
-                                        cx,
-                                    ))
-                                    .child(
-                                        faint(
-                                            current
-                                                .as_ref()
-                                                .map(|i| format_duration(i.track.duration))
-                                                .unwrap_or_else(|| "0:00".into()),
-                                            cx,
-                                        )
-                                        .w(px(40.)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_4()
-                                    // macOS Liquid Glass: the controls on a capsule of glass.
-                                    .when(liquid, |el| {
-                                        el.px(px(20.)).py(px(8.)).map(|el| {
-                                            super::glass::pane(
-                                                el,
-                                                0.,
-                                                30.,
-                                                gpui::transparent_black(),
-                                                cx,
-                                            )
-                                        })
-                                    })
-                                    .child(self.shuffle_button("big-shuffle", cx))
-                                    .child(
-                                        icon_button("big-previous", "previous", "Previous")
-                                            .large()
-                                            .on_click(cx.listener(|this, _, _, _| {
-                                                this.player.send(Command::Previous)
-                                            })),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("big-play")
-                                            .size(px(60.))
-                                            .rounded_full()
-                                            .bg(p.ink)
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .cursor_pointer()
-                                            .hover(|s| s.opacity(0.88))
-                                            .active(|s| super::glass::press_round(s, 60.))
-                                            .child(
-                                                glyph(if playing { "pause" } else { "play" })
-                                                    .size(px(26.))
-                                                    .text_color(p.canvas),
-                                            )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.toggle_playback(cx)
-                                            })),
-                                    )
-                                    .child(
-                                        icon_button("big-next", "next", "Next").large().on_click(
-                                            cx.listener(|this, _, _, _| {
-                                                this.player.send(Command::Next)
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        icon_button(
-                                            "big-repeat",
-                                            if repeat == Repeat::One {
-                                                "repeat-one"
-                                            } else {
-                                                "repeat"
-                                            },
-                                            "Repeat",
-                                        )
-                                        .when(repeat != Repeat::Off, |b| b.text_color(p.accent))
-                                        .on_click(
-                                            cx.listener(|this, _, _, _| {
-                                                let next = match this.playback.repeat {
-                                                    Repeat::Off => Repeat::All,
-                                                    Repeat::All => Repeat::One,
-                                                    Repeat::One => Repeat::Off,
-                                                };
-                                                this.player.send(Command::Repeat(next));
-                                            }),
-                                        ),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .w(px(220.))
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(glyph("volume-low").size(px(16.)).text_color(p.ink_2))
-                                    .child(
-                                        Slider::new(&self.volume)
-                                            .flex_1()
-                                            .disabled(self.playback.exclusive),
-                                    )
-                                    .child(glyph("volume").size(px(16.)).text_color(p.ink_2)),
-                            ),
-                    )
-                    // The tone beside the cover, up to the side panel.
-                    .when(cover_side.is_some(), |el| el.child(div().flex_1()))
-                    .when(side != Side::None, |el| {
-                        el.child(
-                            div()
-                                .w(px(420.))
-                                .flex_shrink_0()
-                                .h_full()
-                                .flex()
-                                .flex_col()
-                                .when(!liquid, |el| el.pr_6().pb_6())
-                                // macOS Liquid Glass: lyrics, up next, and stems on a pane.
-                                .when(liquid, |el| {
-                                    el.mr_6().mb_6().p_4().map(|el| {
-                                        super::glass::pane(
-                                            el,
-                                            0.,
-                                            24.,
-                                            gpui::transparent_black(),
-                                            cx,
-                                        )
-                                    })
-                                })
-                                .child(match side {
-                                    Side::Lyrics => self
-                                        .lyrics_view(super::lyrics::LyricsKind::Big, cx)
-                                        .into_any_element(),
-                                    Side::Stems => div()
-                                        .pt_4()
-                                        .child(self.stems_view(
-                                            current.as_ref().map(|c| c.track.clone()),
-                                            true,
-                                            cx,
-                                        ))
-                                        .into_any_element(),
-                                    _ => self.up_next(cx).into_any_element(),
-                                }),
-                        )
-                    }),
-            );
+            // The immersive cover over the backdrop it melts into.
+            .children(immersive.map(|(layer, _)| layer))
+            .children(fade_over_top.map(|frame| div().absolute().top_0().left_0().child(frame)))
+            .child(column)
+            .children(pane);
         motion::animate(player, ("big-tint", tint_serial), 900, cx, move |el, t| {
             let tone = motion::mix(from, to, t);
             // Immersive: all of it the cover's tone.
             el.bg(linear_gradient(
                 180.,
                 linear_color_stop(tone, 0.),
-                linear_color_stop(if plain { canvas } else { tone }, 0.85),
+                linear_color_stop(canvas, 0.85),
             ))
         })
     }
 
-    /// The big player's own buttons, in the title bar while it is open (one bar, not two):
-    /// close, why this song plays, and the side panes, full screen, and the mini player.
+    /// The big player's own buttons, in the title bar while it is open: the round close and
+    /// More buttons (the window's own buttons are the title bar's, in their pill).
     pub(super) fn big_bar(&self, cx: &mut Context<Self>) -> Div {
-        let liquid = super::glass::liquid_on(cx);
-        let p = pal(cx);
-        // The song the big player shows (it was drawn first, and noted it).
-        let current = self
-            .playback
-            .current
-            .clone()
-            .or_else(|| self.last_item.as_ref().map(|(item, _)| item.clone()));
-        let side_button = |id: &'static str,
-                           name: &'static str,
-                           tip: &'static str,
-                           which: Side,
-                           cx: &mut Context<Self>| {
-            let active = self.big_side == which;
-            icon_button(id, name, tip)
-                .when(active, |b| b.text_color(p.accent))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.big_side = if this.big_side == which {
-                        Side::None
-                    } else {
-                        which
-                    };
-                    cx.notify();
-                }))
-        };
-        div()
-            .flex_1()
-            .h_full()
-            .pl_4()
-            .pr_2()
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    // macOS Liquid Glass: a round pane of glass.
-                    .when(liquid, |el| el.p(px(3.)).rounded_full().glass())
-                    .child(
-                        icon_button("close-big", "chevron-down", "Close the player · Esc")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.big = false;
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_center()
-                    .truncate()
-                    .text_size(px(12.))
-                    .text_color(p.ink_2)
-                    .child(
-                        current
-                            .as_ref()
-                            .map(|i| i.reason.clone())
-                            .unwrap_or_default(),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    // macOS Liquid Glass: the buttons on one capsule of glass.
-                    .when(liquid, |el| el.px(px(6.)).py(px(3.)).rounded_full().glass())
-                    .child(side_button(
-                        "big-lyrics",
-                        "lyrics",
-                        "Lyrics",
-                        Side::Lyrics,
-                        cx,
-                    ))
-                    .child(side_button(
-                        "big-queue",
-                        "queue",
-                        "Up next",
-                        Side::Queue,
-                        cx,
-                    ))
-                    .child(side_button("big-stems", "stems", "Stems", Side::Stems, cx))
-                    .child(self.look_button(cx))
-                    .child(
-                        icon_button(
-                            "big-visualizer",
-                            "wave",
-                            if self.visualizer {
-                                "Hide the visualizer"
-                            } else {
-                                "Visualizer"
-                            },
-                        )
-                        .when(self.visualizer, |b| b.text_color(p.accent))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.visualizer = !this.visualizer;
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        icon_button("big-full", "fullscreen", "Full screen · F11").on_click(
-                            cx.listener(|this, _, window, cx| this.set_immersive(true, window, cx)),
-                        ),
-                    )
-                    .child(
-                        icon_button("big-mini", "mini", "Mini player").on_click(cx.listener(
-                            |this, _, window, cx| {
-                                this.big = false;
-                                this.open_mini(window, cx);
-                            },
-                        )),
-                    ),
-            )
+        self.big_top(cx)
     }
 
     /// The upcoming queue as a simple list, shared by the big and mini players.
@@ -873,8 +776,29 @@ impl AppView {
                                                     .child(item.track.title.clone()),
                                             )
                                             .child(
-                                                meta(item.track.display_artist().to_string(), cx)
-                                                    .truncate(),
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .when(
+                                                        super::video_ui::offered()
+                                                            && needle_core::video::is_video(
+                                                                &item.track,
+                                                            ),
+                                                        |el| {
+                                                            el.child(super::video_ui::video_sign(
+                                                                cx,
+                                                            ))
+                                                        },
+                                                    )
+                                                    .child(
+                                                        meta(
+                                                            item.track.display_artist().to_string(),
+                                                            cx,
+                                                        )
+                                                        .min_w_0()
+                                                        .truncate(),
+                                                    ),
                                             ),
                                     )
                                     .on_click(cx.listener(move |this, event: &ClickEvent, _, _| {
