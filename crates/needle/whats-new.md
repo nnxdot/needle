@@ -1,5 +1,12 @@
-# 2.1.1 [windows, linux]
+# 2.1.1 [windows]
 Post-quantum encryption, signed updates, and a safer phone remote.
+- [globe] **Post-quantum encryption.** Needle's connections now offer post-quantum encryption first, so they stay private even from quantum computers to come. A server that does not offer it yet still works, with normal encryption. Settings › Online services › Connections shows which is which.
+- [check] **Signed updates.** Needle checks each update's signature before it installs it. An update without a valid signature is not installed.
+- [signal] **A safer phone remote.** Everything between your phone and Needle is now encrypted. Scan the new QR code in Settings › Playback › Phone remote once: older addresses no longer work.
+
+# 2.1.1 [linux]
+Sign in to a music service on Linux, post-quantum encryption, signed updates, and a safer phone remote.
+- **Sign in to a music service.** A plugin that asks for it can now sign in with your own account on Linux too, under Settings › Plugins. Home, your library, likes and playlists then come from that account. It needs WebKitGTK (Debian and Ubuntu: libwebkit2gtk-4.1-0; Fedora: webkit2gtk4.1). A spare account is safer.
 - [globe] **Post-quantum encryption.** Needle's connections now offer post-quantum encryption first, so they stay private even from quantum computers to come. A server that does not offer it yet still works, with normal encryption. Settings › Online services › Connections shows which is which.
 - [check] **Signed updates.** Needle checks each update's signature before it installs it. An update without a valid signature is not installed.
 - [signal] **A safer phone remote.** Everything between your phone and Needle is now encrypted. Scan the new QR code in Settings › Playback › Phone remote once: older addresses no longer work.
