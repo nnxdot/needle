@@ -1,6 +1,6 @@
 [package]
 name = "needle-am-web"
-description = "Apple Music player page host for Needle: a WebView2 that is never shown (Windows only for now)"
+description = "Apple Music player page host for Needle (a WebView2 that is never shown, Windows), and the web sign-in window (Windows: WebView2; Linux: the needle-web-sign-in helper)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -489,10 +489,10 @@ mod tests {
         ) else {
             return;
         };
-        let cert = reqwest::Certificate::from_pem(&std::fs::read(cert).unwrap()).unwrap();
+        use rustls::pki_types::{CertificateDer, pem::PemObject};
+        let cert = CertificateDer::from_pem_slice(&std::fs::read(cert).unwrap()).unwrap();
         let build = || {
-            reqwest::blocking::Client::builder()
-                .add_root_certificate(cert.clone())
+            crate::tls::client_builder_trusting(cert.clone())
                 .build()
                 .unwrap()
         };

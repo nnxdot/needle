@@ -74,6 +74,7 @@ impl Subsonic {
     pub fn about(&self) -> Value {
         json!({
             "name": NAME,
+            "address": self.text("server"),
             "fields": [
                 { "id": "server", "label": "Server address", "placeholder": "https://music.example.com" },
                 { "id": "username", "label": "User name", "placeholder": "" },

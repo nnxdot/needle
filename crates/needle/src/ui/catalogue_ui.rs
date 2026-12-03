@@ -382,7 +382,7 @@ fn cover_file(folder: &std::path::Path, url: &str) -> PathBuf {
 fn covers_client() -> Option<reqwest::blocking::Client> {
     static CLIENT: std::sync::LazyLock<Option<reqwest::blocking::Client>> =
         std::sync::LazyLock::new(|| {
-            reqwest::blocking::Client::builder()
+            needle_core::tls::client_builder()
                 .timeout(Duration::from_secs(20))
                 .build()
                 .ok()
