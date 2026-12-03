@@ -49,6 +49,15 @@
             ],
             "versions": [
                 {
+                    "version": "2.1.1",
+                    "buildVersion": "1",
+                    "date": "2026-12-03",
+                    "localizedDescription": "Needle 2.1.1: post-quantum encryption, and a safer link to your computer.\n\n- Needle's connections offer post-quantum encryption first. A server without it still works, with normal encryption.\n- Everything between your iPhone and Needle on the computer is now encrypted.",
+                    "downloadURL": "https://needle.nnx.fyi/download/Needle-2.1.1-ios.ipa",
+                    "size": 23198207,
+                    "minOSVersion": "26.0"
+                },
+                {
                     "version": "2.1.0",
                     "buildVersion": "1",
                     "date": "2026-12-01",
