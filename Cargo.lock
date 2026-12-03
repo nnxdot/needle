@@ -5110,7 +5110,7 @@ dependencies = [
 
 [[package]]
 name = "needle"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5148,7 +5148,7 @@ dependencies = [
 
 [[package]]
 name = "needle-am-web"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "raw-window-handle",
  "serde",
@@ -5160,7 +5160,7 @@ dependencies = [
 
 [[package]]
 name = "needle-core"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "aes",
  "anyhow",
@@ -5218,7 +5218,7 @@ dependencies = [
 
 [[package]]
 name = "needle-mobile"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5240,7 +5240,7 @@ dependencies = [
 
 [[package]]
 name = "needle-sign"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "fips205",
@@ -5250,7 +5250,7 @@ dependencies = [
 
 [[package]]
 name = "needle-web-sign-in"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "gtk",
  "needle-am-web",
