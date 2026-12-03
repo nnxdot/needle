@@ -10,7 +10,7 @@
 //! The crate never keeps the Music User Token. It hands it over in [`Event::Authorized`];
 //! the caller stores it (Needle's secrets) and gives it back in [`Configure::user_token`].
 //!
-//! On other systems only the protocol types are here.
+//! On other systems only the protocol types are here, and on Linux the web sign-in window.
 
 mod protocol;
 pub use protocol::*;
@@ -20,9 +20,19 @@ mod windows_host;
 #[cfg(windows)]
 pub use windows_host::{Options, Player, StartError};
 
+/// The web sign-in window's rules that every system shares (the done page, the account
+/// number, trusted popups, safe page values), and the Linux helper's messages.
+pub mod sign_in_rules;
+
 /// A service's own sign-in page in a shown window, its cookie site's cookies read at the done
 /// page (Windows; see the module notes).
 #[cfg(windows)]
+pub mod sign_in;
+
+/// A service's own sign-in page in a shown window (Linux: the `needle-web-sign-in` helper,
+/// WebKitGTK; see the module notes). The same names as the Windows `sign_in`.
+#[cfg(target_os = "linux")]
+#[path = "sign_in_linux.rs"]
 pub mod sign_in;
 
 /// The page's host name. Apple's player runs in this secure context.

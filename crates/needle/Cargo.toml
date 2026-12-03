@@ -40,6 +40,8 @@ name = "needle-desktop"
 path = "src/desktop.rs"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# The web sign-in window: the client of the `needle-web-sign-in` helper (no GTK in Needle).
+needle-am-web = { path = "../needle-am-web" }
 # MPRIS media controls over zbus: no libdbus.
 souvlaki = { version = "0.8", default-features = false, features = ["use_zbus"] }
 # The tray icon (StatusNotifierItem) over zbus: no GTK.

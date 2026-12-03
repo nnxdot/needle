@@ -1,6 +1,7 @@
 //! A catalogue plugin's sign-in on its service's own page (SIGNIN-APPS.md; the core's
 //! `needle_core::web_sign_in`): Settings › Plugins › the plugin's "Account" part, the quiet
-//! line on Home, the web window (Windows: `needle_am_web::sign_in`), and the account's changes
+//! line on Home, the web window (`needle_am_web::sign_in`: Windows a WebView2, Linux the
+//! `needle-web-sign-in` helper with WebKitGTK), and the account's changes
 //! (Home, the open source page and Search load again at once).
 //!
 //! The window's cookies go to the plugin only (`PluginEvent::SourceSignIn`): never to a log, a
@@ -18,15 +19,20 @@ use needle_core::{
 };
 use std::time::{Duration, Instant};
 
-/// The line where the app has no sign-in window (Linux).
-#[cfg_attr(windows, allow(dead_code))]
-pub const NO_WINDOW_HERE: &str = "Sign-in is not in the Linux app yet. Sign in on another device: this one keeps working without an account.";
+/// This system has a sign-in window (Windows: WebView2; Linux: the WebKitGTK helper).
+const HAS_WINDOW: bool = cfg!(any(windows, target_os = "linux"));
+/// The line where the app has no sign-in window (no system today: Windows and Linux have one).
+#[cfg_attr(any(windows, target_os = "linux"), allow(dead_code))]
+pub const NO_WINDOW_HERE: &str = "Sign-in is not in this app. Sign in on another device: this one keeps working without an account.";
+/// Linux without WebKitGTK: the sign-in window cannot open.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub const NO_WEBKIT: &str = "Sign-in needs WebKitGTK. Install it (Debian, Ubuntu: libwebkit2gtk-4.1-0; Fedora: webkit2gtk4.1), then sign in.";
 /// A Google sign-in's risk, in one quiet line.
 pub const GOOGLE_RISK: &str =
     "Google may limit an account that signs in here. A spare account is safer.";
 
 /// How long the window may take to show, and the plugin to answer.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 const OPEN_WITHIN: Duration = Duration::from_secs(60);
 const ANSWER_WITHIN: Duration = Duration::from_secs(30);
 
@@ -53,17 +59,21 @@ pub struct WebSignIns {
     /// 2 min ago · 30 playlists", "Syncing playlists…"), read again while Settings shows.
     pub sync_lines: std::collections::HashMap<String, String>,
     sync_read: Option<Instant>,
+    /// Linux: WebKitGTK is missing (the helper cannot start), as last seen; `None` not known.
+    pub web_view_missing: Option<bool>,
+    #[cfg(target_os = "linux")]
+    web_view_probe: Option<std::sync::mpsc::Receiver<bool>>,
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 struct Running {
     source: String,
     name: String,
     started: Instant,
     shown: bool,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     window: Option<needle_am_web::sign_in::SignInWindow>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     events: std::sync::mpsc::Receiver<needle_am_web::sign_in::SignInEvent>,
     /// Handed to the plugin: when, and the account changes before it.
     handed: Option<(Instant, u64)>,
@@ -124,7 +134,7 @@ impl AppView {
                 ..Default::default()
             },
         );
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             use needle_am_web::sign_in::{SignInOptions, SignInWindow};
             let (window, events) = SignInWindow::open(SignInOptions {
@@ -155,7 +165,7 @@ impl AppView {
                 handed: None,
             });
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = (web, host);
             self.finish_web_sign_in(source, Some(NO_WINDOW_HERE.to_string()));
@@ -164,10 +174,12 @@ impl AppView {
     }
 
     /// The window's news and the plugin's answer (each poll); and the accounts' changes.
-    // Linux has no window: what follows the hand-over is Windows' only.
-    #[cfg_attr(not(windows), allow(clippy::needless_return))]
+    // A system without a window: what follows the hand-over is not there.
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(clippy::needless_return))]
     pub(super) fn poll_web_sign_in(&mut self, cx: &mut Context<Self>) {
         self.follow_account_changes(cx);
+        #[cfg(target_os = "linux")]
+        self.follow_web_view_probe(cx);
         let Some(run) = self.web_sign_ins.running.as_mut() else {
             return;
         };
@@ -190,7 +202,7 @@ impl AppView {
             cx.notify();
             return;
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             use needle_am_web::sign_in::SignInEvent;
             let mut ended = None;
@@ -198,6 +210,8 @@ impl AppView {
                 match event {
                     SignInEvent::Shown => {
                         run.shown = true;
+                        // It opened: WebKitGTK is here (Linux).
+                        self.web_sign_ins.web_view_missing = Some(false);
                         if let Some(state) = self.web_sign_ins.states.get_mut(&source) {
                             state.window_open = true;
                         }
@@ -241,6 +255,11 @@ impl AppView {
                                 .to_string(),
                         );
                     }
+                    SignInEvent::NoWebView => {
+                        // Linux without WebKitGTK: the Account part says what to install.
+                        self.web_sign_ins.web_view_missing = Some(true);
+                        ended = Some(NO_WEBKIT.to_string());
+                    }
                     SignInEvent::Failed(_) => {
                         ended = Some("The sign-in window could not open. Try again.".to_string());
                     }
@@ -257,10 +276,39 @@ impl AppView {
         }
     }
 
+    /// Linux: is WebKitGTK there (the helper starts)? Asked once, off the main thread, when a
+    /// catalogue source is on, so the Account part can say what to install before a press.
+    #[cfg(target_os = "linux")]
+    fn follow_web_view_probe(&mut self, cx: &mut Context<Self>) {
+        let signs = &mut self.web_sign_ins;
+        if let Some(answer) = signs.web_view_probe.as_ref().map(|r| r.try_recv()) {
+            match answer {
+                Ok(missing) => {
+                    signs.web_view_probe = None;
+                    signs.web_view_missing = Some(missing);
+                    cx.notify();
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => signs.web_view_probe = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+            return;
+        }
+        if signs.web_view_missing.is_some() || !signs.catalogue_on {
+            return;
+        }
+        let (tell, answer) = std::sync::mpsc::channel();
+        signs.web_view_probe = Some(answer);
+        let _ = std::thread::Builder::new()
+            .name("needle-web-view-probe".into())
+            .spawn(move || {
+                let _ = tell.send(needle_am_web::sign_in::web_view_missing());
+            });
+    }
+
     /// Test builds: as the listener's press on the sign-in window's Close.
     #[cfg(debug_assertions)]
     pub(super) fn press_sign_in_close(&self) {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         if let Some(window) = self
             .web_sign_ins
             .running
@@ -425,7 +473,12 @@ impl AppView {
             .get(&id)
             .cloned()
             .unwrap_or_default();
-        let line = state.line.clone().or(account.sign_in_error.clone());
+        // The WebKitGTK line is the row's own text: not again in red.
+        let line = state
+            .line
+            .clone()
+            .or(account.sign_in_error.clone())
+            .filter(|l| l != NO_WEBKIT);
         let host = site_of(&account, &name);
         let row = |title: &str, about: String, control: AnyElement| {
             div()
@@ -490,12 +543,14 @@ impl AppView {
                         .on_click(cx.listener(move |this, _, _, cx| this.sync_now(&sync, cx))),
                 ))
             })
-        } else if cfg!(windows) {
+        } else if HAS_WINDOW {
             let (start, start_name) = (id.clone(), name.clone());
             let about = if state.window_open {
                 "Finish in the sign-in window".to_string()
             } else if state.signing_in {
                 "Signing in…".to_string()
+            } else if self.web_sign_ins.web_view_missing == Some(true) {
+                NO_WEBKIT.to_string()
             } else {
                 format!("Sign in to {host} for {name}")
             };
@@ -556,9 +611,11 @@ impl AppView {
         // A sign-in that did not work says why here too (where the listener is), not only in
         // Settings; a press tries again.
         let refused = state.line.clone().or(account.sign_in_error.clone());
-        let text = if cfg!(windows) {
+        let text = if HAS_WINDOW {
             if state.signing_in {
                 "Signing in…".to_string()
+            } else if self.web_sign_ins.web_view_missing == Some(true) {
+                NO_WEBKIT.to_string()
             } else if let Some(line) = &refused {
                 format!("{line} Sign in to {host} again.")
             } else {
@@ -579,7 +636,7 @@ impl AppView {
                 } else {
                     p.ink_2
                 })
-                .when(cfg!(windows) && !state.signing_in, |el| {
+                .when(HAS_WINDOW && !state.signing_in, |el| {
                     el.cursor_pointer().hover(|s| s.text_color(p.ink)).on_click(
                         cx.listener(move |this, _, _, cx| {
                             this.start_web_sign_in(&source, &name, cx)
@@ -636,12 +693,18 @@ impl AppView {
 pub static TEST_STAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Test builds: a quiet test copy opens the sign-in window off the screens.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn test_quiet() -> bool {
     cfg!(debug_assertions)
         && std::env::var_os("NEEDLE_TEST_QUIET").is_some()
         // The one look at a real sign-in page: that window is on the screen.
         && std::env::var_os("NEEDLE_E2E_SIGN_IN_LOOK").is_none()
+}
+
+/// Linux: the helper is tested with a local https site, not pages answered inside the app.
+#[cfg(target_os = "linux")]
+fn test_pages() -> Option<needle_am_web::sign_in::TestPages> {
+    None
 }
 
 /// Test builds: a made-up site `https://needle-sign-in.localhost` answered inside the app

@@ -1,0 +1,22 @@
+[package]
+name = "needle-web-sign-in"
+description = "Needle's web sign-in window on Linux: a service's own sign-in page in WebKitGTK, its own program because Needle's windows use no GTK"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "needle-web-sign-in"
+path = "src/main.rs"
+
+# WebKitGTK 4.1 through wry, only on Linux (elsewhere the program only says it is for Linux).
+# The packages recommend WebKitGTK but do not need it: without it this program cannot start and
+# Needle says what to install. Licences: wry MIT OR Apache-2.0, gtk-rs (gtk, glib, gio) MIT,
+# webkit2gtk-rs MIT.
+[target.'cfg(target_os = "linux")'.dependencies]
+needle-am-web = { path = "../needle-am-web" }
+serde_json = "1"
+wry = { version = "0.57.3", default-features = false, features = ["os-webview"] }
+gtk = "0.18"
+webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
