@@ -66,7 +66,7 @@ Name: needle
 Version: $version
 Release: 1
 Summary: $summary
-License: Proprietary
+License: PolyForm-Noncommercial-1.0.0
 URL: https://needle.nnx.fyi
 Recommends: (ffmpeg-free or ffmpeg)
 Recommends: xdg-desktop-portal
