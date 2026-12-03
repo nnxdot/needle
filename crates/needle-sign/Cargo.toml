@@ -1,0 +1,15 @@
+[package]
+name = "needle-sign"
+description = "Signs a release's SHA256SUMS.txt for Needle's updater (SLH-DSA, FIPS 205); see UPDATE-SIGNING.md"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+anyhow = "1"
+# The signature format and the keys Needle trusts, from the updater itself. No stems.
+needle-core = { path = "../needle-core", default-features = false }
+# Signing needs the system's random numbers (default-rng); checking (in the core) does not.
+fips205 = { version = "0.5", default-features = false, features = ["slh-dsa-sha2-256s", "default-rng"] }
+zeroize = "1"
