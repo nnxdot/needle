@@ -31,7 +31,9 @@ md5 = "0.7"
 notify = "8"
 num-bigint = "0.4"
 opus-decoder = "=0.1.1"
-ort = { version = "=2.0.0-rc.13", optional = true }
+# ONNX Runtime's own download of its library at build time goes over rustls, not OpenSSL or
+# native-tls (nothing of ort connects while Needle runs: its `fetch-models` is off).
+ort = { version = "=2.0.0-rc.13", optional = true, default-features = false, features = ["std", "ndarray", "tracing", "download-binaries", "copy-dylibs", "api-27", "tls-rustls"] }
 plist = "1"
 rand = "0.8"
 realfft = "3.5"
@@ -40,9 +42,19 @@ rubato = "0.16"
 rhai = { version = "1", features = ["serde"] }
 # JavaScript plugins: QuickJS-ng (MIT, vendored C) through rquickjs (MIT). An interpreter, no JIT.
 rquickjs = "0.14"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "http2"] }
+# Every client is built by `tls::client_builder` with Needle's own TLS setup (post-quantum key
+# exchange first); reqwest brings no crypto provider of its own.
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls-webpki-roots-no-provider", "http2"] }
 rodio = { version = "=0.21.1", features = ["symphonia-all"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# aws-lc-rs: the hybrid X25519MLKEM768 key exchange (ML-KEM, FIPS 203), offered first.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+# The same root certificates reqwest used before (Mozilla's list).
+webpki-roots = "1"
+# Signed updates: SLH-DSA-SHA2-256s (FIPS 205), a hash-based signature. Checking only: the
+# signing tool (crates/needle-sign) turns on its random numbers.
+fips205 = { version = "0.5", default-features = false, features = ["slh-dsa-sha2-256s"] }
+# The phone remote's keys from its secret.
+hkdf = "0.12"
 rusqlite = { version = "0.37", features = ["bundled", "backup", "functions"] }
 rusty-chromaprint = "0.3"
 serde = { version = "1", features = ["derive"] }

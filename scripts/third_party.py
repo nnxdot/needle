@@ -65,6 +65,7 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 - **FFmpeg** 7.1.1 (GNU LGPL 2.1 or later; Copyright the FFmpeg developers, ffmpeg.org) is shipped as `needle-ffmpeg.exe`, a separate program Needle runs to decode Dolby Digital and Dolby Digital Plus (Atmos) music. It is built with only the MP4 reader, the AC-3 and E-AC-3 decoders, and audio resampling, and with no GPL or version-3 parts, by `scripts/build-ffmpeg.sh` from the unmodified release `ffmpeg-7.1.1.tar.xz` (SHA-256 733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1, from ffmpeg.org/releases). Its license is `third-party/ffmpeg/COPYING.LGPLv2.1`; the source release is also published with each Needle release. Dolby, Dolby Atmos, and Dolby Digital Plus are trademarks of Dolby Laboratories.
 - **Title and text fonts** built into Needle 2.0, each under the SIL Open Font License 1.1, from Google Fonts (`scripts/fetch-fonts.py`): Roboto Condensed (shown as Poster), Instrument Serif, DM Serif Display, Space Grotesk, Bricolage Grotesque, Outfit, Inter, Atkinson Hyperlegible, Lexend, and IBM Plex Mono. Each family's license text, with its copyright, is in `assets/fonts/<name>-OFL.txt`.
 - **QuickJS-ng** (MIT License, Copyright the QuickJS-ng authors, Fabrice Bellard and Charlie Gordon; github.com/quickjs-ng/quickjs) is the JavaScript engine for plugins, built into Needle from the C source vendored in the `rquickjs-sys` crate. Its license text is in `third-party/licenses.txt` under rquickjs-sys.
+- **noble-ciphers** 1.3.0 and **noble-hashes** 1.8.0 (MIT License, Copyright (c) 2022 Paul Miller, paulmillr.com; noble-ciphers also Copyright (c) 2016 Thomas Pornin) are bundled into the phone remote's page for its encryption (XChaCha20-Poly1305, HKDF, SHA-256), as `crates/needle-core/src/remote_noble.js`. Their license texts are in `crates/needle-core/src/remote_noble.LICENSE` and at the end of `third-party/licenses.txt`.
 - **Online services** used only when you turn them on: MusicBrainz, the Cover Art Archive, AcoustID, LRCLIB (lyrics), Wikidata and Wikimedia Commons (artist photos; each image keeps its own Commons license), Last.fm, and ListenBrainz.
 
 | Package | License | Source release |
@@ -77,6 +78,8 @@ with open(os.path.join(root, "third-party", "licenses.txt"), "w", encoding="utf-
     f.write("".join(texts))
     with open(os.path.join(root, "crates", "needle", "fonts", "Fraunces-OFL.txt"), encoding="utf-8") as font_license:
         f.write("\n\n==== Fraunces typeface (SIL Open Font License 1.1) ====\n\n" + font_license.read())
+    with open(os.path.join(root, "crates", "needle-core", "src", "remote_noble.LICENSE"), encoding="utf-8") as noble:
+        f.write("\n\n==== noble-ciphers and noble-hashes (MIT), in the phone remote's page ====\n\n" + noble.read())
 wanted = set()
 for name, version in mpl:
     archive = crate_archive(name, version)

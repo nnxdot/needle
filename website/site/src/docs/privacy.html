@@ -13,7 +13,7 @@
       <header class="doc-head">
         <h1>Your music stays <em>yours.</em></h1>
         <p class="lede">Needle is a music player that runs on your computer and your phone. It has no account, no ads, and no tracking. This page lists everything Needle can send over the internet, and when.</p>
-        <p class="fine">Last changed 1 December 2026. Applies to Needle 2.1.0 and later.</p>
+        <p class="fine">Last changed 3 December 2026. Applies to Needle 2.1.1 and later.</p>
       </header>
 
       <section id="short">
@@ -24,13 +24,14 @@
           <li>Needle goes online only for the things listed below. Most are off until you turn them on.</li>
           <li>We (NNX, who make Needle) receive only the update check, a crash report if Needle crashes, and, if you use Apple Music, a request for a short-lived pass. You can turn off the first two; the third happens only while you use Apple Music.</li>
           <li>Apple Music and plugins that bring a music service talk to their own services, not to us. When you sign in to a plugin's service, the sign-in goes only to that service.</li>
+          <li>Needle's connections are encrypted (HTTPS) and offer post-quantum encryption first. A server that does not offer it yet gets normal encryption. <b>Settings › Online services › Connections</b> shows which servers use it. A music server address that starts with <code>http://</code> is not encrypted.</li>
         </ul>
       </section>
 
       <section id="ours">
         <h2>What reaches us</h2>
         <h3>Update checks</h3>
-        <p>Once a day, Needle downloads <code>needle.nnx.fyi/latest.json</code> to see if a newer version is out. Like any web request, this shows our server your IP address. We do not keep a list of who asked. Turn it off in <b>Settings › Online services</b>.</p>
+        <p>Once a day, Needle downloads <code>needle.nnx.fyi/latest.json</code> to see if a newer version is out. Like any web request, this shows our server your IP address. We do not keep a list of who asked. Turn it off in <b>Settings › Online services</b>. Before Needle installs an update by itself, it checks the release's signature (SLH-DSA, a post-quantum signature) and the download's checksum. An update without a valid signature is not installed.</p>
         <h3>Crash reports</h3>
         <p>If Needle crashes, it saves a report on your computer. The next time Needle starts, it sends the report to <code>needle.nnx.fyi</code>. A report holds:</p>
         <ul class="points">
@@ -76,7 +77,7 @@
         <ul class="points">
           <li><b>Speakers.</b> To find Chromecast, AirPlay, and DLNA speakers, Needle asks the devices on your network. When you play on a speaker, Needle sends it the sound, and the song's name and cover.</li>
           <li><b>AI assistants (Windows, Linux, and Mac).</b> When you turn it on, Needle answers apps on your own computer that have its address, such as Claude. It does not answer other devices or web pages. What such an app does with what it reads, such as your song names or lyrics, is up to that app and its own privacy policy, so give the address only to apps you trust. New address locks out the old one. It is off until you turn it on.</li>
-          <li><b>Phone remote.</b> When you turn it on, Needle answers devices on private networks (your own Wi-Fi, or a VPN you use) that have its address. The address holds a long secret, and <b>New address</b> locks out every phone that had the old one. It is off until you turn it on.</li>
+          <li><b>Phone remote.</b> When you turn it on, Needle answers devices on private networks (your own Wi-Fi, or a VPN you use) that have its address. The address holds a long secret after its <code>#</code>, which the phone's browser never sends over the network. Everything the phone and Needle send each other after the page itself is encrypted with keys made from that secret, and a request copied off the network cannot be sent again. The page itself comes over plain http, so someone who can change traffic on your Wi-Fi could change the page. <b>New address</b> locks out every phone that had the old one. It is off until you turn it on.</li>
         </ul>
       </section>
 

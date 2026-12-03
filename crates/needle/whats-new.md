@@ -1,3 +1,15 @@
+# 2.1.1 [windows, linux]
+Post-quantum encryption, signed updates, and a safer phone remote.
+- [globe] **Post-quantum encryption.** Needle's connections now offer post-quantum encryption first, so they stay private even from quantum computers to come. A server that does not offer it yet still works, with normal encryption. Settings › Online services › Connections shows which is which.
+- [check] **Signed updates.** Needle checks each update's signature before it installs it. An update without a valid signature is not installed.
+- [signal] **A safer phone remote.** Everything between your phone and Needle is now encrypted. Scan the new QR code in Settings › Playback › Phone remote once: older addresses no longer work.
+
+# 2.1.1 [macos]
+Post-quantum encryption, signed updates, and a safer phone remote.
+- [globe] **Post-quantum encryption.** Needle's connections now offer post-quantum encryption first, so they stay private even from quantum computers to come. A server that does not offer it yet still works, with normal encryption.
+- [check] **Signed updates.** Needle checks each update's signature before it installs it. An update without a valid signature is not installed.
+- [signal] **A safer phone remote.** Everything between your phone and Needle is now encrypted. Scan the new QR code in Settings once: older addresses no longer work.
+
 # 2.1.0 [windows]
 Apple Music, music services from plugins, music videos, and a new player.
 - **Apple Music.** Sign in under Settings › Online services › Music servers. Your Apple Music library then sits with your own music, in Songs, Albums, Artists, Playlists and on Home, with a small mark, and Search finds the rest of Apple Music. It needs an Apple Music plan. Apple plays these songs itself, so a few tools (the equaliser, stems, speed) rest while one plays, and come back by themselves.

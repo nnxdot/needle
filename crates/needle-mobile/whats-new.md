@@ -1,3 +1,9 @@
+# 2.1.1
+Post-quantum encryption, signed updates, and a safer link to your computer.
+- [globe] **Post-quantum encryption.** Needle's connections now offer post-quantum encryption first, so they stay private even from quantum computers to come. A server that does not offer it yet still works, with normal encryption.
+- [sync] **Signed updates.** Needle checks each update's signature before it installs it. An update without a valid signature is not installed.
+- [computer] **A safer link to your computer.** Everything between this phone and Needle on your computer is now encrypted. Scan the computer's new QR code once: older addresses no longer work.
+
 # 2.1.0
 Apple Music, music services from plugins, and music videos.
 ! **Apple Music.** Sign in under Settings › Music servers. Your Apple Music library then sits with your own music, in Songs, Albums, Artists and Playlists, with a small mark, and Search finds the rest of Apple Music. It needs an Apple Music plan. Apple plays these songs itself, so a few tools (the equaliser, speed, Play on) rest while one plays, and come back by themselves.

@@ -44,6 +44,7 @@ mod phone_bridge_tests;
 #[cfg(test)]
 mod platform_output_tests;
 mod plugins;
+mod security;
 mod settings;
 mod shared;
 mod tools;
