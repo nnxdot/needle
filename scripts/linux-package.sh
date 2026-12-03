@@ -17,6 +17,9 @@ root="$stage/root"
 # The files, where Linux expects them.
 install -Dm755 "$out/bin/needle-desktop" "$root/usr/bin/needle"
 install -Dm755 "$out/bin/needle" "$root/usr/bin/needle-cli"
+# The web sign-in window (WebKitGTK). Recommended, not needed: without WebKitGTK it cannot
+# start, and Needle says what to install.
+install -Dm755 "$out/bin/needle-web-sign-in" "$root/usr/libexec/needle/needle-web-sign-in"
 install -Dm644 packaging/linux/fyi.nnx.Needle.desktop "$root/usr/share/applications/fyi.nnx.Needle.desktop"
 install -Dm644 packaging/linux/fyi.nnx.Needle.metainfo.xml "$root/usr/share/metainfo/fyi.nnx.Needle.metainfo.xml"
 for icon in packaging/linux/icons/hicolor/*/apps/fyi.nnx.Needle.png; do
@@ -36,7 +39,8 @@ install -Dm644 third-party/licenses.txt "$root/usr/share/doc/needle/licenses.txt
 summary="A fast, careful player for the music you own"
 description="Needle plays the music on your computer, lossless and private: synced lyrics, smart playlists, themes, plugins, speakers, and your own music server."
 
-# ---- .deb: the libraries it needs, worked out from the program itself.
+# ---- .deb: the libraries it needs, worked out from the program itself (not from the sign-in
+# window: WebKitGTK is only recommended).
 mkdir -p "$stage/debian"
 printf 'Source: needle\n' > "$stage/debian/control"
 depends=$(cd "$stage" && dpkg-shlibdeps -O -e root/usr/bin/needle -e root/usr/bin/needle-cli 2>/dev/null | sed -n 's/^shlibs:Depends=//p')
@@ -49,7 +53,7 @@ Architecture: $arch_deb
 Maintainer: nnx <dot@nnx.fyi>
 Installed-Size: $size
 Depends: $depends
-Recommends: ffmpeg, xdg-desktop-portal, mesa-vulkan-drivers
+Recommends: ffmpeg, xdg-desktop-portal, mesa-vulkan-drivers, libwebkit2gtk-4.1-0
 Section: sound
 Priority: optional
 Homepage: https://needle.nnx.fyi
@@ -71,7 +75,10 @@ URL: https://needle.nnx.fyi
 Recommends: (ffmpeg-free or ffmpeg)
 Recommends: xdg-desktop-portal
 Recommends: mesa-vulkan-drivers
+Recommends: webkit2gtk4.1
 %global debug_package %{nil}
+# The sign-in window's libraries (WebKitGTK) are only recommended, not needed.
+%global __requires_exclude_from ^/usr/libexec/needle/.*$
 %global __strip /bin/true
 
 %description
@@ -84,6 +91,8 @@ cp -a $root/. %{buildroot}/
 %files
 /usr/bin/needle
 /usr/bin/needle-cli
+%dir /usr/libexec/needle
+/usr/libexec/needle/needle-web-sign-in
 /usr/share/applications/fyi.nnx.Needle.desktop
 /usr/share/metainfo/fyi.nnx.Needle.metainfo.xml
 /usr/share/icons/hicolor/*/apps/fyi.nnx.Needle.png
