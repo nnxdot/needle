@@ -50,7 +50,7 @@ fn dlna(wait: Duration) -> Vec<Speaker> {
         .into_iter()
         .map(|location| {
             std::thread::spawn(move || {
-                let client = reqwest::blocking::Client::builder()
+                let client = crate::tls::client_builder()
                     .timeout(Duration::from_secs(3))
                     .build()
                     .ok()?;

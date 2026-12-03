@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/needle-core", "crates/needle", "crates/needle-mobile", "crates/needle-am-web", "crates/needle-web-sign-in"]
+members = ["crates/needle-core", "crates/needle", "crates/needle-mobile", "crates/needle-am-web", "crates/needle-web-sign-in", "crates/needle-sign"]
 resolver = "2"
 
 [workspace.package]
@@ -22,6 +22,12 @@ opt-level = 3
 [profile.dev.package.wasmi_ir]
 opt-level = 3
 [profile.dev.package.wasmi_collections]
+opt-level = 3
+
+# Checking an update's SLH-DSA signature hashes thousands of times: quick only when optimized.
+[profile.dev.package.fips205]
+opt-level = 3
+[profile.dev.package.sha2]
 opt-level = 3
 
 # The same for JavaScript plugins: an unoptimized QuickJS takes over 15 s (the heavy-work limit)

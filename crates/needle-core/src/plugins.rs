@@ -191,6 +191,9 @@ pub struct SourceInfo {
     pub received: usize,
     /// What went wrong signing in or syncing.
     pub error: Option<String>,
+    /// The server's address, for Needle's own music servers ("" for a plugin's): the apps
+    /// show how its connection is encrypted (`crate::tls::line_for_url`).
+    pub address: String,
 }
 
 /// One switch a source offers, such as searching the server as you type. The plugin reads
@@ -2447,6 +2450,7 @@ fn refresh_source(plugin: &mut Loaded, library: &Library) {
         signed_in,
         songs,
         synced_at,
+        address: text(&about["address"]),
         ..previous
     });
 }
@@ -5131,7 +5135,7 @@ permissions = [\"network\"]
     /// Network errors say what happened without the link, which can carry a sign-in token.
     #[test]
     fn network_errors_leave_out_the_link() {
-        let error = reqwest::blocking::Client::new()
+        let error = crate::tls::client()
             .get("http://127.0.0.1:9/rest/ping.view?u=mei&t=secrettoken&s=salt")
             .timeout(Duration::from_secs(5))
             .send()

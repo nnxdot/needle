@@ -122,8 +122,129 @@ li button:active { background: var(--amber-soft); color: var(--amber); }
 <div class="offline" id="offline">Can't reach Needle. Is it still open?</div>
 <div class="offline" id="notice" role="status" aria-live="polite"></div>
 
+<!--needle-crypto-->
 <script>
+// Needle's remote protocol (see remote_crypto.rs). The secret is after the "#" in this page's
+// address, which a browser never sends. From it HKDF-SHA-256 makes the address's id and one
+// key each way; every request and answer is sealed with XChaCha20-Poly1305 (noble-ciphers,
+// above), and each request counts once in its session. Only symmetric crypto.
+// Its limit: this page comes over plain http, so someone who can change traffic on the Wi-Fi
+// could swap this script; reading the traffic gives them nothing.
+(function () {
+  'use strict';
+  var C = self.NeedleCrypto;
+  var enc = new TextEncoder(), dec = new TextDecoder();
+  var REQUEST = enc.encode('needle-remote/1 request'), ANSWER = enc.encode('needle-remote/1 answer');
+  function fromB64url(s) {
+    s = s.replace(/-/g, '+').replace(/_/g, '/');
+    while (s.length % 4) s += '=';
+    var bin = atob(s), out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  function toB64url(b) {
+    var s = '';
+    for (var i = 0; i < b.length; i++) s += String.fromCharCode(b[i]);
+    return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  function random(n) { var b = new Uint8Array(n); crypto.getRandomValues(b); return b; }
+  function keys(secret) {
+    var s;
+    try { s = fromB64url(secret); } catch (e) { return null; }
+    if (s.length !== 32) return null;
+    var salt = enc.encode('needle-remote/1');
+    function d(info, n) { return C.hkdf(C.sha256, s, salt, enc.encode(info), n); }
+    return { path: toB64url(d('path', 16)), up: d('to computer', 32), down: d('to phone', 32) };
+  }
+  // Frame i's nonce: the answer's base nonce with i (64-bit, big-endian) mixed into its end.
+  function frameNonce(base, i) {
+    var n = base.slice(), v = new DataView(n.buffer);
+    v.setUint32(16, v.getUint32(16) ^ Math.floor(i / 4294967296));
+    v.setUint32(20, v.getUint32(20) ^ (i >>> 0));
+    return n;
+  }
+  function frameAd(request, i, last) {
+    var ad = new Uint8Array(ANSWER.length + 24 + 9), v = new DataView(ad.buffer);
+    ad.set(ANSWER); ad.set(request, ANSWER.length);
+    v.setUint32(ANSWER.length + 24, Math.floor(i / 4294967296));
+    v.setUint32(ANSWER.length + 28, i >>> 0);
+    ad[ad.length - 1] = last ? 1 : 0;
+    return ad;
+  }
+  // A whole answer: its frames opened in order; a cut, a change or a swap throws.
+  function openAnswer(k, request, bytes) {
+    if (bytes.length < 24) throw new Error('The answer was cut short');
+    var base = bytes.slice(0, 24), at = 24, i = 0, parts = [], size = 0, last = false;
+    var v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    while (!last) {
+      if (at + 4 > bytes.length) throw new Error('The answer was cut short');
+      var word = v.getUint32(at); at += 4;
+      last = (word & 0x80000000) !== 0;
+      var length = word & 0x7fffffff;
+      if (length > 65536 + 16 || at + length > bytes.length) throw new Error('The answer is not valid');
+      var plain = C.xchacha20poly1305(k.down, frameNonce(base, i), frameAd(request, i, last)).decrypt(bytes.subarray(at, at + length));
+      at += length; i++;
+      parts.push(plain); size += plain.length;
+    }
+    var all = new Uint8Array(size), o = 0;
+    parts.forEach(function (p) { all.set(p, o); o += p.length; });
+    var headLength = new DataView(all.buffer).getUint32(0);
+    return { head: JSON.parse(dec.decode(all.subarray(4, 4 + headLength))), body: all.subarray(4 + headLength) };
+  }
+  function Remote(k, base, fetcher) { this.k = k; this.base = base; this.fetch = fetcher; this.hello = null; }
+  Remote.prototype.post = async function (ask) {
+    var nonce = random(24);
+    var sealed = C.xchacha20poly1305(this.k.up, nonce, REQUEST).encrypt(enc.encode(JSON.stringify(ask)));
+    var body = new Uint8Array(24 + sealed.length);
+    body.set(nonce); body.set(sealed, 24);
+    var response = await this.fetch(this.base + 'x', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: body, cache: 'no-store' });
+    return { status: response.status, nonce: nonce, response: response };
+  };
+  // One session at a time, made by "hello"; every request after it has the next counter.
+  Remote.prototype.session = function () {
+    var remote = this;
+    if (!this.hello) {
+      this.hello = (async function () {
+        var sent = await remote.post({ op: 'hello' });
+        if (sent.status !== 200) throw new Error('Needle answered ' + sent.status);
+        var answer = openAnswer(remote.k, sent.nonce, new Uint8Array(await sent.response.arrayBuffer()));
+        return { id: JSON.parse(dec.decode(answer.body)).session, counter: 0 };
+      })();
+      this.hello.catch(function () { remote.hello = null; });
+    }
+    return this.hello;
+  };
+  Remote.prototype.ask = async function (ask) {
+    for (var attempt = 0; attempt < 2; attempt++) {
+      var session = await this.session();
+      var sent = await this.post(Object.assign({}, ask, { s: session.id, c: ++session.counter }));
+      if (sent.status === 200) return openAnswer(this.k, sent.nonce, new Uint8Array(await sent.response.arrayBuffer()));
+      // Needle started again since: a new session, and once more.
+      if (sent.status === 410 && attempt === 0) { this.hello = null; continue; }
+      var error = new Error('Needle answered ' + sent.status);
+      error.status = sent.status;
+      throw error;
+    }
+  };
+  Remote.prototype.json = async function (ask) {
+    var answer = await this.ask(ask), body = null;
+    try { body = answer.body.length ? JSON.parse(dec.decode(answer.body)) : null; } catch (e) {}
+    return { status: answer.head.status, body: body };
+  };
+  self.NeedleRemote = {
+    // The remote at `base` (this page's address without the "#"), or null when the secret is
+    // missing or does not fit the address.
+    open: function (secret, base, fetcher) {
+      var k = keys(secret || '');
+      if (!k || base.slice(-(k.path.length + 4)) !== '/r/' + k.path + '/') return null;
+      return new Remote(k, base, fetcher || fetch.bind(self));
+    }
+  };
+})();
+</script>
+<script data-page>
 const base = location.pathname.endsWith('/') ? location.pathname : location.pathname + '/';
+const remote = NeedleRemote.open(location.hash.slice(1), base);
 const $ = id => document.getElementById(id);
 let state = null, dragging = false, volumeBusy = 0, lastCover = null;
 
@@ -142,18 +263,32 @@ function notice(text) {
   clearTimeout(noticeTimer);
   noticeTimer = setTimeout(() => box.classList.remove('show'), 3000);
 }
-async function refused(response) {
-  if (response.ok) return;
-  let text = 'Needle could not do that.';
-  try { text = (await response.json()).error || text; } catch (e) {}
-  notice(text);
+function refused(answer) {
+  if (answer.status === 200) return;
+  notice((answer.body && answer.body.error) || 'Needle could not do that.');
 }
 async function send(action, body) {
   try {
-    const response = await fetch(base + 'api/' + action, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
-    await refused(response);
+    refused(await remote.json({ op: 'act', action, body: body || {} }));
   } catch (e) { $('offline').classList.add('show'); }
   setTimeout(refresh, 150);
+}
+// Covers come encrypted too: each one opened here and shown from memory.
+let coverUrl = null, coverWanted = null;
+async function showCover(id) {
+  coverWanted = id;
+  let url = null;
+  if (id) {
+    try {
+      const answer = await remote.ask({ op: 'cover', id });
+      if (answer.head.status === 200) url = URL.createObjectURL(new Blob([answer.body], { type: answer.head.type }));
+    } catch (e) {}
+  }
+  if (coverWanted !== id) { if (url) URL.revokeObjectURL(url); return; }
+  if (coverUrl) URL.revokeObjectURL(coverUrl);
+  coverUrl = url;
+  $('cover').style.backgroundImage = url ? `url("${url}")` : '';
+  $('cover').classList.toggle('has', !!url);
 }
 // A song row: tap it to play; the optional small button does something else (play next).
 function row(title, artist, onPlay, extra) {
@@ -185,11 +320,10 @@ function draw() {
   $('title').textContent = c ? c.title : 'Nothing playing';
   $('artist').textContent = c ? [c.artist, c.album].filter(Boolean).join(' · ') : 'Choose a song below, or on the computer.';
   document.title = c ? `${c.title} · Needle` : 'Needle';
-  const cover = c && c.cover ? base + 'api/cover/' + encodeURIComponent(c.id) : null;
+  const cover = c && c.cover ? c.id : null;
   if (cover !== lastCover) {
     lastCover = cover;
-    $('cover').style.backgroundImage = cover ? `url("${cover}")` : '';
-    $('cover').classList.toggle('has', !!cover);
+    showCover(cover);
   }
   const length = c ? c.duration : 0;
   if (!dragging) {
@@ -223,9 +357,9 @@ let refreshes = 0;
 async function refresh() {
   const request = ++refreshes;
   try {
-    const response = await fetch(base + 'api/state', { cache: 'no-store' });
-    if (!response.ok) throw new Error();
-    const next = await response.json();
+    const answer = await remote.json({ op: 'state' });
+    if (answer.status !== 200) throw new Error();
+    const next = answer.body;
     if (request !== refreshes) return;
     state = next;
     $('offline').classList.remove('show');
@@ -252,8 +386,7 @@ async function sendVolume() {
   const value = volumeWanted;
   volumeWanted = null;
   try {
-    const response = await fetch(base + 'api/volume', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ value }) });
-    await refused(response);
+    refused(await remote.json({ op: 'act', action: 'volume', body: { value } }));
   } catch (e) { $('offline').classList.add('show'); }
   volumeSending = false;
   if (volumeWanted !== null) sendVolume();
@@ -327,7 +460,7 @@ $('search').oninput = () => {
     const list = $('results');
     if (!q) { list.replaceChildren(); return; }
     try {
-      const found = await (await fetch(base + 'api/search?q=' + encodeURIComponent(q))).json();
+      const found = (await remote.json({ op: 'search', q })).body || [];
       // Results for an older search arrive too late to show.
       if (version !== searchVersion) return;
       list.replaceChildren(...found.map(t => row(t.title, [t.artist, t.album].filter(Boolean).join(' · '),
@@ -341,9 +474,15 @@ $('search').oninput = () => {
   }, 250);
 };
 
-refresh();
-setInterval(() => { if (!document.hidden) refresh(); }, 1000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+if (remote) {
+  refresh();
+  setInterval(() => { if (!document.hidden) refresh(); }, 1000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+} else {
+  // An address from an older Needle, or cut off before its "#…" part.
+  $('title').textContent = 'Scan the QR code again';
+  $('artist').textContent = 'This address is not whole, or it is from an older Needle. Open Settings on the computer and scan the phone remote\'s QR code again.';
+}
 </script>
 </body>
 </html>

@@ -1,0 +1,12 @@
+# Every HTTPS client is made by needle_core::tls, so each one offers post-quantum key exchange
+# and notes what the server agreed. These would make a client with reqwest's own setup.
+disallowed-methods = [
+    { path = "reqwest::blocking::Client::new", reason = "use needle_core::tls::client()" },
+    { path = "reqwest::blocking::Client::builder", reason = "use needle_core::tls::client_builder()" },
+    { path = "reqwest::blocking::ClientBuilder::new", reason = "use needle_core::tls::client_builder()" },
+    { path = "reqwest::blocking::get", reason = "use needle_core::tls::client()" },
+    { path = "reqwest::Client::new", reason = "use needle_core::tls (post-quantum TLS)" },
+    { path = "reqwest::Client::builder", reason = "use needle_core::tls (post-quantum TLS)" },
+    { path = "reqwest::ClientBuilder::new", reason = "use needle_core::tls (post-quantum TLS)" },
+    { path = "reqwest::get", reason = "use needle_core::tls (post-quantum TLS)" },
+]

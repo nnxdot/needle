@@ -152,6 +152,37 @@ impl AppView {
             .child(meta(text, cx))
     }
 
+    /// Settings › Online services › Connections: whether the servers Needle talked to agreed
+    /// post-quantum encryption, all in one line; opened, each server on its own.
+    fn connections_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let summary = needle_core::tls::summary();
+        let seen = needle_core::tls::connections();
+        self.expander(
+            "connections",
+            "Connections",
+            &summary,
+            None,
+            move |cx| {
+                if seen.is_empty() {
+                    return meta("Needle has not made a secure connection yet.", cx).into_any_element();
+                }
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .children(seen.into_iter().map(|s| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(strong(s.host.clone()))
+                            .child(meta(s.line(), cx))
+                    }))
+                    .into_any_element()
+            },
+            cx,
+        )
+    }
+
     fn services(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
         let status = self
@@ -1146,6 +1177,7 @@ impl AppView {
                         el
                     .child(self.lead_title("Needle", "", cx))
                     .child(self.updates_view(cx))
+                    .child(self.connections_view(cx))
                     .child(self.section_title("Listening services", "Optional. Nothing is sent until you connect a service and turn it on.", cx))
                     .child(self.services(cx))
                     })

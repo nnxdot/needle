@@ -44,6 +44,10 @@ pub struct MusicSource {
     /// Covers from music servers still on their way.
     pub covers_left: u32,
     pub error: Option<String>,
+    /// How the connection to the server is encrypted, one line ("Post-quantum encrypted",
+    /// "Normal encryption: …", "Not encrypted: …"); "" for a plugin's source.
+    #[uniffi(default = "")]
+    pub connection: String,
 }
 
 #[derive(Clone, uniffi::Record)]
@@ -340,6 +344,11 @@ impl Needle {
                     received: s.received as u32,
                     covers_left: needle_core::sources::covers_left() as u32,
                     error: s.error,
+                    connection: if s.address.is_empty() {
+                        String::new()
+                    } else {
+                        needle_core::tls::line_for_url(&s.address).to_string()
+                    },
                 }),
             })
             .collect()

@@ -232,7 +232,7 @@ mod tests {
                     let url = body[start + 12..body.find("</CurrentURI>").unwrap()].to_string();
                     let counter = counter.clone();
                     std::thread::spawn(move || {
-                        let mut response = reqwest::blocking::get(url).unwrap();
+                        let mut response = crate::tls::client().get(url).send().unwrap();
                         let mut chunk = [0u8; 8192];
                         while let Ok(n) = response.read(&mut chunk) {
                             if n == 0 {

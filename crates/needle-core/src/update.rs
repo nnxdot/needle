@@ -2,6 +2,12 @@
 //! checking the download against the release's SHA-256 list. Each system takes only its own
 //! kind of download: the installer on Windows; on Linux the .deb or .rpm, for the package
 //! system that installed Needle and this computer's processor.
+//!
+//! The SHA-256 list itself must be signed (`SHA256SUMS.txt.sig`) with SLH-DSA-SHA2-256s
+//! (FIPS 205, a hash-based signature, safe against quantum computers), by a key compiled into
+//! Needle ([`UPDATE_KEYS`]). The signature covers the list's exact bytes, and the list names
+//! each file with its version, so an old signed release cannot pass for a new one. Only
+//! releases up to [`LAST_UNSIGNED`] may come without a signature. See UPDATE-SIGNING.md.
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use serde_json::Value;
@@ -27,6 +33,9 @@ pub struct Release {
     pub installer_url: String,
     /// The release's SHA256SUMS.txt, if it has one.
     pub checksums_url: Option<String>,
+    /// Its signature, `SHA256SUMS.txt.sig`, when the release lists it (else it is looked for
+    /// next to the list).
+    pub signature_url: Option<String>,
 }
 
 /// How this copy of Needle was installed, which decides what it downloads to update.
@@ -204,6 +213,10 @@ pub(crate) fn from_json(
             .iter()
             .find(|a| a["name"].as_str() == Some("SHA256SUMS.txt"))
             .and_then(url),
+        signature_url: assets
+            .iter()
+            .find(|a| a["name"].as_str() == Some(SIGNATURE_FILE))
+            .and_then(url),
     })
 }
 
@@ -252,6 +265,7 @@ fn check_iphone(current: &str) -> Result<Option<Release>> {
             installer: String::new(),
             installer_url: String::new(),
             checksums_url: None,
+            signature_url: None,
         }),
     )
 }
@@ -268,6 +282,131 @@ fn check_at(url: &str, current: &str) -> Result<Option<Release>> {
         installed_package(),
         std::env::consts::ARCH,
     ))
+}
+
+/// The public keys that sign Needle's releases: SLH-DSA-SHA2-256s, 64 bytes each, in hex.
+/// The release key goes here before the first signed release (`needle-sign public` prints the
+/// line); see UPDATE-SIGNING.md. With none, no release after [`LAST_UNSIGNED`] installs.
+pub const UPDATE_KEYS: &[&str] = &[];
+
+/// The signature's file name, next to SHA256SUMS.txt.
+pub const SIGNATURE_FILE: &str = "SHA256SUMS.txt.sig";
+/// The last version that was released without a signature: only it and older ones may still
+/// install unsigned (none newer than the running Needle is ever offered, so in practice every
+/// update from here on is signed).
+pub const LAST_UNSIGNED: &str = "2.1.0";
+/// FIPS 205's context string for these signatures, so they can never pass for a signature
+/// on anything else made with the same key.
+pub const SIGNATURE_CONTEXT: &[u8] = b"needle.nnx.fyi SHA256SUMS.txt v1";
+const SIGNATURE_HEADER: &str = "Needle update signature";
+const SIGNATURE_ALGORITHM: &str = "SLH-DSA-SHA2-256s";
+
+pub use fips205::slh_dsa_sha2_256s::{PK_LEN as UPDATE_KEY_LEN, SIG_LEN as SIGNATURE_LEN};
+
+/// A short name for a public key: the first 8 bytes of its SHA-256, in hex.
+pub fn key_id(public: &[u8]) -> String {
+    let digest = Sha256::digest(public);
+    digest[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The text of a signature file: a header, the algorithm, the key's short name, and the
+/// signature in base64.
+pub fn signature_text(public: &[u8], signature: &[u8]) -> String {
+    use base64::Engine;
+    format!(
+        "{SIGNATURE_HEADER}\nalgorithm: {SIGNATURE_ALGORITHM}\nkey: {}\nsignature: {}\n",
+        key_id(public),
+        base64::engine::general_purpose::STANDARD.encode(signature)
+    )
+}
+
+fn hex_bytes(text: &str) -> Option<Vec<u8>> {
+    let text = text.trim();
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+/// The keys in `UPDATE_KEYS` form, skipping any that are not 64 bytes of hex.
+pub fn parse_keys(keys: &[&str]) -> Vec<[u8; UPDATE_KEY_LEN]> {
+    keys.iter()
+        .filter_map(|k| hex_bytes(k)?.try_into().ok())
+        .collect()
+}
+
+/// Whether `signature` (a signature file's text) is a valid signature by one of `keys` on the
+/// exact bytes of `list`.
+pub fn verify_list(list: &[u8], signature: &[u8], keys: &[[u8; UPDATE_KEY_LEN]]) -> Result<()> {
+    use base64::Engine;
+    use fips205::traits::{SerDes, Verifier};
+    let invalid = || anyhow::anyhow!("The update's signature is not valid.");
+    let text = std::str::from_utf8(signature).map_err(|_| invalid())?;
+    let mut lines = text.lines();
+    if lines.next().map(str::trim) != Some(SIGNATURE_HEADER) {
+        return Err(invalid());
+    }
+    let (mut algorithm, mut id, mut encoded) = (None, None, None);
+    for line in lines {
+        match line.split_once(':') {
+            Some(("algorithm", v)) => algorithm = Some(v.trim()),
+            Some(("key", v)) => id = Some(v.trim()),
+            Some(("signature", v)) => encoded = Some(v.trim()),
+            _ if line.trim().is_empty() => {}
+            _ => return Err(invalid()),
+        }
+    }
+    if algorithm != Some(SIGNATURE_ALGORITHM) {
+        return Err(invalid());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded.ok_or_else(invalid)?)
+        .map_err(|_| invalid())?;
+    let bytes: [u8; SIGNATURE_LEN] = bytes.try_into().map_err(|_| invalid())?;
+    let id = id.ok_or_else(invalid)?;
+    let key = keys
+        .iter()
+        .find(|k| key_id(&k[..]) == id)
+        .context("The update is signed with a key this Needle does not know.")?;
+    let key = fips205::slh_dsa_sha2_256s::PublicKey::try_from_bytes(*key).map_err(|_| invalid())?;
+    if key.verify(list, &bytes, SIGNATURE_CONTEXT) {
+        Ok(())
+    } else {
+        Err(invalid())
+    }
+}
+
+/// Whether the list for Needle `version` may be used: a signature, when there is one, must be
+/// valid; without one, only up to [`LAST_UNSIGNED`].
+pub fn check_list(
+    version: &str,
+    list: &[u8],
+    signature: Option<&[u8]>,
+    keys: &[[u8; UPDATE_KEY_LEN]],
+) -> Result<()> {
+    match signature {
+        Some(signature) => verify_list(list, signature, keys)
+            .context("Needle will not install this update. Download it from needle.nnx.fyi instead."),
+        None if !newer(LAST_UNSIGNED, version) => Ok(()),
+        None => bail!(
+            "This update has no signature, so Needle will not install it. Download it from needle.nnx.fyi instead."
+        ),
+    }
+}
+
+/// How many `<sha256 hex>  <name>` lines a SHA256SUMS list has.
+pub fn expected_hash_count(list: &[u8]) -> usize {
+    String::from_utf8_lossy(list)
+        .lines()
+        .filter(|line| {
+            line.split_once(char::is_whitespace).is_some_and(|(hash, _)| {
+                hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+            })
+        })
+        .count()
 }
 
 /// The expected hash for `name` in a SHA256SUMS list (`<hash>  <name>` per line).
@@ -318,6 +457,15 @@ fn set_progress(stage: &str, done: u64, total: u64) {
 /// installer is never run. The folder is made fresh, with a random name, readable and
 /// writable by this user only, so no one else can swap the file before it is installed.
 pub fn download(release: &Release, directory: &Path) -> Result<PathBuf> {
+    download_checked(release, directory, &parse_keys(UPDATE_KEYS))
+}
+
+/// [`download`], with the list's signature checked against `keys`.
+fn download_checked(
+    release: &Release,
+    directory: &Path,
+    keys: &[[u8; UPDATE_KEY_LEN]],
+) -> Result<PathBuf> {
     if release.package.is_none() {
         bail!(
             "This copy of Needle cannot update itself. Download the new version from the release page."
@@ -326,13 +474,30 @@ pub fn download(release: &Release, directory: &Path) -> Result<PathBuf> {
     set_progress("list", 0, 0);
     let client = crate::integrations::client()?;
     let list_url = release.checksums_url.as_ref().context("This release has no checksum list, so Needle will not install it by itself. Download it from the release page instead.")?;
-    let list = client.get(list_url).send()?.error_for_status()?.text()?;
+    let list = client.get(list_url).send()?.error_for_status()?.bytes()?;
+    // The signature, from the release's own list or next to SHA256SUMS.txt. Not there (404)
+    // is no signature; any other failure stops the update.
+    let signature_url = release
+        .signature_url
+        .clone()
+        .unwrap_or_else(|| format!("{list_url}.sig"));
+    let answer = client.get(&signature_url).send()?;
+    let signature = if answer.status() == reqwest::StatusCode::NOT_FOUND {
+        None
+    } else {
+        Some(answer.error_for_status()?.bytes()?)
+    };
+    if let Err(error) = check_list(&release.version, &list, signature.as_deref(), keys) {
+        set_progress("", 0, 0);
+        return Err(error);
+    }
+    let list = String::from_utf8_lossy(&list);
     let expected = expected_hash(&list, &release.installer)
         .context("The checksum list does not include the installer.")?;
     let folder = private_folder(directory)?;
     let fetch = || -> Result<PathBuf> {
         let path = folder.join(&release.installer);
-        let mut response = reqwest::blocking::Client::builder()
+        let mut response = crate::tls::client_builder()
             .timeout(std::time::Duration::from_secs(600))
             .build()?
             .get(&release.installer_url)
@@ -636,6 +801,139 @@ fn swap(a: &Path, b: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A test key and lists it signed (see tests/update/README.md). Never in UPDATE_KEYS.
+    const LIST: &[u8] = include_bytes!("../tests/update/SHA256SUMS.txt");
+    const SIGNATURE: &[u8] = include_bytes!("../tests/update/SHA256SUMS.txt.sig");
+    const OTHER_SIGNATURE: &[u8] = include_bytes!("../tests/update/SHA256SUMS.txt.other.sig");
+    const INSTALLER: &[u8] = include_bytes!("../tests/update/installer.txt");
+
+    fn key(file: &str) -> [u8; UPDATE_KEY_LEN] {
+        let text = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/update").join(file),
+        )
+        .unwrap();
+        parse_keys(&[text.lines().nth(1).unwrap()])[0]
+    }
+
+    #[test]
+    fn a_good_signature_passes_and_anything_else_fails() {
+        let test = key("test-key.public");
+        let other = key("other-key.public");
+        verify_list(LIST, SIGNATURE, &[test]).unwrap();
+        // Among other keys too (a new key next to an old one).
+        verify_list(LIST, SIGNATURE, &[other, test]).unwrap();
+        // One byte of the list changed.
+        let mut changed = LIST.to_vec();
+        changed[3] ^= 1;
+        assert!(verify_list(&changed, SIGNATURE, &[test]).is_err());
+        // One more line in the list.
+        let mut longer = LIST.to_vec();
+        longer.extend_from_slice(b"00  evil.exe\n");
+        assert!(verify_list(&longer, SIGNATURE, &[test]).is_err());
+        // One character of the signature changed.
+        let text = String::from_utf8(SIGNATURE.to_vec()).unwrap();
+        let at = text.find("signature: ").unwrap() + 100;
+        let mut bad = text.clone().into_bytes();
+        bad[at] = if bad[at] == b'A' { b'B' } else { b'A' };
+        assert!(verify_list(LIST, &bad, &[test]).is_err());
+        // Cut short, or not a signature file at all.
+        assert!(verify_list(LIST, &SIGNATURE[..SIGNATURE.len() / 2], &[test]).is_err());
+        assert!(verify_list(LIST, b"hello", &[test]).is_err());
+        assert!(verify_list(LIST, &[0xff, 0xfe], &[test]).is_err());
+    }
+
+    #[test]
+    fn a_signature_by_another_key_fails() {
+        let test = key("test-key.public");
+        let other = key("other-key.public");
+        let error = verify_list(LIST, OTHER_SIGNATURE, &[test]).unwrap_err();
+        assert!(format!("{error:#}").contains("key this Needle does not know"));
+        verify_list(LIST, OTHER_SIGNATURE, &[other]).unwrap();
+        // The other key's signature with the test key's name on it.
+        let relabelled = String::from_utf8(OTHER_SIGNATURE.to_vec())
+            .unwrap()
+            .replace(&key_id(&other), &key_id(&test));
+        assert!(verify_list(LIST, relabelled.as_bytes(), &[test]).is_err());
+        // No keys at all (a build before the release key is added).
+        assert!(verify_list(LIST, SIGNATURE, &[]).is_err());
+    }
+
+    #[test]
+    fn only_old_versions_may_come_unsigned() {
+        let test = key("test-key.public");
+        // Up to 2.1.0, a release without a signature still installs (nothing breaks today).
+        check_list("2.1.0", LIST, None, &[test]).unwrap();
+        check_list("v2.0.7", LIST, None, &[test]).unwrap();
+        // From 2.1.1 on, it must be signed.
+        for version in ["2.1.1", "2.1.2", "3.0.0"] {
+            let error = check_list(version, LIST, None, &[test]).unwrap_err();
+            assert!(format!("{error:#}").contains("no signature"), "{version}");
+        }
+        check_list("2.1.2", LIST, Some(SIGNATURE), &[test]).unwrap();
+        // A signature, when there is one, must be good, for an old version too.
+        assert!(check_list("2.1.0", b"other list", Some(SIGNATURE), &[test]).is_err());
+        assert!(check_list("2.1.2", LIST, Some(OTHER_SIGNATURE), &[test]).is_err());
+    }
+
+    #[test]
+    fn the_compiled_keys_are_all_whole_keys() {
+        assert_eq!(parse_keys(UPDATE_KEYS).len(), UPDATE_KEYS.len());
+        // The test key is never one of them.
+        assert!(!parse_keys(UPDATE_KEYS).contains(&key("test-key.public")));
+        assert_eq!(expected_hash_count(LIST), 2);
+    }
+
+    /// The whole download: a signed release installs; an unsigned new one is refused and
+    /// leaves nothing; an unsigned old one still installs.
+    #[test]
+    fn a_download_needs_a_signed_list() {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                let path = line.split_whitespace().nth(1).unwrap_or_default().to_string();
+                let (status, body): (&str, &[u8]) = match path.as_str() {
+                    "/signed/SHA256SUMS.txt" | "/unsigned/SHA256SUMS.txt" => ("200 OK", LIST),
+                    "/signed/SHA256SUMS.txt.sig" => ("200 OK", SIGNATURE),
+                    p if p.ends_with("Needle-Setup-2.1.2.exe") => ("200 OK", INSTALLER),
+                    _ => ("404 Not Found", b"no"),
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(body);
+            }
+        });
+        let release = |folder: &str, version: &str| Release {
+            version: version.into(),
+            page: String::new(),
+            package: Some(Package::WindowsInstaller),
+            installer: "Needle-Setup-2.1.2.exe".into(),
+            installer_url: format!("http://127.0.0.1:{port}/{folder}/Needle-Setup-2.1.2.exe"),
+            checksums_url: Some(format!("http://127.0.0.1:{port}/{folder}/SHA256SUMS.txt")),
+            signature_url: None,
+        };
+        let test = key("test-key.public");
+        let dir = tempfile::tempdir().unwrap();
+        let file = download_checked(&release("signed", "2.1.2"), dir.path(), &[test]).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), INSTALLER);
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        // The same, signed, with a key this Needle does not trust.
+        let other = key("other-key.public");
+        assert!(download_checked(&release("signed", "2.1.2"), dir.path(), &[other]).is_err());
+        let error = download_checked(&release("unsigned", "2.1.2"), dir.path(), &[test]).unwrap_err();
+        assert!(format!("{error:#}").contains("no signature"));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "nothing left behind");
+        // An old release (the list names 2.1.2's file, but the version is what counts here).
+        download_checked(&release("unsigned", "2.1.0"), dir.path(), &[test]).unwrap();
+    }
 
     #[test]
     fn compares_versions() {

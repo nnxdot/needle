@@ -15,8 +15,10 @@ impl AppView {
             self.remote = None;
             return;
         }
-        if self.settings.remote_key.len() < 16 {
-            self.settings.remote_key = remote::new_key();
+        // A key from before 2.1.1 (in the address, not encrypted) is replaced: phones scan
+        // the new QR code once.
+        if !remote::is_secret(&self.settings.remote_key) {
+            self.settings.remote_key = remote::new_secret();
             self.persist_settings();
         }
         if self.remote.is_some() {
@@ -213,7 +215,7 @@ impl AppView {
                                         }))
                                         .child(small_button("remote-new", "New address").ghost().on_click(cx.listener(|this, _, _, cx| {
                                             // A new key: phones with the old address can no longer control Needle.
-                                            this.settings.remote_key = remote::new_key();
+                                            this.settings.remote_key = remote::new_secret();
                                             this.persist_settings();
                                             this.remote = None;
                                             this.apply_remote();

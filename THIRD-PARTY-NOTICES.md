@@ -12,6 +12,7 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 - **Title and text fonts** built into Needle 2.0, each under the SIL Open Font License 1.1, from Google Fonts (`scripts/fetch-fonts.py`): Roboto Condensed (shown as Poster), Instrument Serif, DM Serif Display, Space Grotesk, Bricolage Grotesque, Outfit, Inter, Atkinson Hyperlegible, Lexend, and IBM Plex Mono. Each family's license text, with its copyright, is in `assets/fonts/<name>-OFL.txt`.
 - **FFmpeg** 7.1.1 (GNU LGPL 2.1 or later; Copyright the FFmpeg developers, ffmpeg.org) is shipped as `needle-ffmpeg.exe`, a separate program Needle runs to decode Dolby Digital and Dolby Digital Plus (Atmos) music. It is built with only the MP4 reader, the AC-3 and E-AC-3 decoders, and audio resampling, and with no GPL or version-3 parts, by `scripts/build-ffmpeg.sh` from the unmodified release `ffmpeg-7.1.1.tar.xz` (SHA-256 733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1, from ffmpeg.org/releases). Its license is `third-party/ffmpeg/COPYING.LGPLv2.1`; the source release is also published with each Needle release. Dolby, Dolby Atmos, and Dolby Digital Plus are trademarks of Dolby Laboratories.
 - **QuickJS-ng** (MIT License, Copyright the QuickJS-ng authors, Fabrice Bellard and Charlie Gordon; github.com/quickjs-ng/quickjs) is the JavaScript engine for plugins, built into Needle from the C source vendored in the `rquickjs-sys` crate. Its license text is in `third-party/licenses.txt` under rquickjs-sys.
+- **noble-ciphers** 1.3.0 and **noble-hashes** 1.8.0 (MIT License, Copyright (c) 2022 Paul Miller, paulmillr.com; noble-ciphers also Copyright (c) 2016 Thomas Pornin) are bundled into the phone remote's page for its encryption (XChaCha20-Poly1305, HKDF, SHA-256), as `crates/needle-core/src/remote_noble.js`. Their license texts are in `crates/needle-core/src/remote_noble.LICENSE` and at the end of `third-party/licenses.txt`.
 - **Online services** used only when you turn them on: MusicBrainz, the Cover Art Archive, AcoustID, LRCLIB (lyrics), Wikidata and Wikimedia Commons (artist photos; each image keeps its own Commons license), Last.fm, and ListenBrainz.
 
 | Package | License | Source release |
@@ -57,6 +58,8 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 | av-scenechange-0.14.1 | MIT | [crates.io](https://crates.io/crates/av-scenechange/0.14.1) |
 | av1-grain-0.2.5 | BSD-2-Clause | [crates.io](https://crates.io/crates/av1-grain/0.2.5) |
 | avif-serialize-0.8.9 | BSD-3-Clause | [crates.io](https://crates.io/crates/avif-serialize/0.8.9) |
+| aws-lc-rs-1.19.0 | ISC AND (Apache-2.0 OR ISC) | [crates.io](https://crates.io/crates/aws-lc-rs/1.19.0) |
+| aws-lc-sys-0.47.0 | ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0) | [crates.io](https://crates.io/crates/aws-lc-sys/0.47.0) |
 | base62-2.2.6 | MIT | [crates.io](https://crates.io/crates/base62/2.2.6) |
 | base64-0.22.1 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/base64/0.22.1) |
 | base64-0.23.1 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/base64/0.23.1) |
@@ -97,6 +100,7 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 | clap_builder-4.6.7 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/clap_builder/4.6.7) |
 | clap_derive-4.6.7 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/clap_derive/4.6.7) |
 | clap_lex-1.1.1 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/clap_lex/1.1.1) |
+| cmake-0.1.58 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/cmake/0.1.58) |
 | codespan-reporting-0.12.0 | Apache-2.0 | [crates.io](https://crates.io/crates/codespan-reporting/0.12.0) |
 | color_quant-1.1.0 | MIT | [crates.io](https://crates.io/crates/color_quant/1.1.0) |
 | colorchoice-1.0.5 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/colorchoice/1.0.5) |
@@ -130,7 +134,6 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 | data-encoding-2.11.1 | MIT | [crates.io](https://crates.io/crates/data-encoding/2.11.1) |
 | data-url-0.3.2 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/data-url/0.3.2) |
 | deflate64-0.1.12 | MIT | [crates.io](https://crates.io/crates/deflate64/0.1.12) |
-| der-0.8.2 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/der/0.8.2) |
 | deranged-0.5.8 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/deranged/0.5.8) |
 | derive_more-0.99.20 | MIT | [crates.io](https://crates.io/crates/derive_more/0.99.20) |
 | digest-0.10.7 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/digest/0.10.7) |
@@ -171,6 +174,7 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 | fdeflate-0.3.7 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/fdeflate/0.3.7) |
 | filetime-0.2.29 | MIT/Apache-2.0 | [crates.io](https://crates.io/crates/filetime/0.2.29) |
 | find-msvc-tools-0.1.13 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/find-msvc-tools/0.1.13) |
+| fips205-0.5.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/fips205/0.5.0) |
 | flate2-1.1.10 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/flate2/1.1.10) |
 | float-cmp-0.9.0 | MIT | [crates.io](https://crates.io/crates/float-cmp/0.9.0) |
 | float_next_after-1.0.0 | MIT | [crates.io](https://crates.io/crates/float_next_after/1.0.0) |
@@ -181,6 +185,7 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 | foldhash-0.2.0 | Zlib | [crates.io](https://crates.io/crates/foldhash/0.2.0) |
 | fontdb-0.23.0 | MIT | [crates.io](https://crates.io/crates/fontdb/0.23.0) |
 | form_urlencoded-1.2.2 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/form_urlencoded/1.2.2) |
+| fs_extra-1.3.0 | MIT | [crates.io](https://crates.io/crates/fs_extra/1.3.0) |
 | futf-0.1.5 | MIT / Apache-2.0 | [crates.io](https://crates.io/crates/futf/0.1.5) |
 | futures-0.3.34 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/futures/0.3.34) |
 | futures-channel-0.3.34 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/futures-channel/0.3.34) |
@@ -264,6 +269,7 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 | itertools-0.14.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/itertools/0.14.0) |
 | itoa-1.0.18 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/itoa/1.0.18) |
 | jobserver-0.1.35 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/jobserver/0.1.35) |
+| keccak-0.1.6 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/keccak/0.1.6) |
 | keyring-3.6.3 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/keyring/3.6.3) |
 | kurbo-0.11.3 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/kurbo/0.11.3) |
 | kv-log-macro-1.0.7 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/kv-log-macro/1.0.7) |
@@ -308,7 +314,6 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 | multiversion_no_op-1.0.0 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/multiversion_no_op/1.0.0) |
 | naga-25.0.1 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/naga/25.0.1) |
 | nanorand-0.7.0 | Zlib | [crates.io](https://crates.io/crates/nanorand/0.7.0) |
-| native-tls-0.2.18 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/native-tls/0.2.18) |
 | ndarray-0.17.2 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/ndarray/0.17.2) |
 | new_debug_unreachable-1.0.6 | MIT | [crates.io](https://crates.io/crates/new_debug_unreachable/1.0.6) |
 | no_std_io2-0.9.4 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/no_std_io2/0.9.4) |
@@ -343,7 +348,6 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 | password-hash-0.5.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/password-hash/0.5.0) |
 | paste-1.0.15 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/paste/1.0.15) |
 | pastey-0.1.1 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/pastey/0.1.1) |
-| pem-rfc7468-1.0.0 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/pem-rfc7468/1.0.0) |
 | percent-encoding-2.3.2 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/percent-encoding/2.3.2) |
 | phf-0.11.3 | MIT | [crates.io](https://crates.io/crates/phf/0.11.3) |
 | phf_codegen-0.11.3 | MIT | [crates.io](https://crates.io/crates/phf_codegen/0.11.3) |
@@ -467,6 +471,7 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 | sha1_smol-1.0.1 | BSD-3-Clause | [crates.io](https://crates.io/crates/sha1_smol/1.0.1) |
 | sha2-0.10.9 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/sha2/0.10.9) |
 | sha2-0.11.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/sha2/0.11.0) |
+| sha3-0.10.9 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/sha3/0.10.9) |
 | shellexpand-3.1.2 | MIT/Apache-2.0 | [crates.io](https://crates.io/crates/shellexpand/3.1.2) |
 | shlex-1.3.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/shlex/1.3.0) |
 | shlex-2.0.1 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/shlex/2.0.1) |
@@ -621,7 +626,6 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 | wasm-bindgen-macro-0.2.128 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/wasm-bindgen-macro/0.2.128) |
 | wasm-bindgen-macro-support-0.2.128 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/wasm-bindgen-macro-support/0.2.128) |
 | wasm-bindgen-shared-0.2.128 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/wasm-bindgen-shared/0.2.128) |
-| webpki-root-certs-1.0.9 | CDLA-Permissive-2.0 | [crates.io](https://crates.io/crates/webpki-root-certs/1.0.9) |
 | webpki-roots-1.0.9 | CDLA-Permissive-2.0 | [crates.io](https://crates.io/crates/webpki-roots/1.0.9) |
 | weezl-0.1.12 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/weezl/0.1.12) |
 | which-6.0.3 | MIT | [crates.io](https://crates.io/crates/which/6.0.3) |

@@ -710,7 +710,7 @@ struct Ranged {
 fn picture_client() -> Option<reqwest::blocking::Client> {
     static CLIENT: std::sync::LazyLock<Option<reqwest::blocking::Client>> =
         std::sync::LazyLock::new(|| {
-            reqwest::blocking::Client::builder()
+            needle_core::tls::client_builder()
                 .connect_timeout(Duration::from_secs(15) / TIME_SCALE)
                 .timeout(Duration::from_secs(20) / TIME_SCALE)
                 .build()

@@ -1,0 +1,4 @@
+Needle update signing key: PRIVATE. Never share it, never commit it.
+algorithm: SLH-DSA-SHA2-256s
+key: 82e426149ed32123
+private: fba96cfa3d008da4e7ef5e6fabf40f0bd2dfbcaf24d9095cd5b2516b53487df89cd6f36f078d701c83fe9b9ef7dfcbfc728473bf28e56fbcfec5d19630c972643e675f724c512ee323130a618a498dfc246d7680d073ff2aa80c81bf3e50126eac43ef1502144d5dce2d241f419a91feb536befa1b3e21fbedbd136acd2fde16
