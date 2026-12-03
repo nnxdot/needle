@@ -4,25 +4,9 @@ A fast, private music player for the songs you own, and the ones you stream. Nee
 look on **Windows, macOS, Linux, Android, iPhone, and iPad**. Each system has its own native app,
 and all of them share one core written in Rust.
 
-**Version 2.1.1** · Free, with no account · [Download](https://needle.nnx.fyi/#download) ·
+Free, with no account · [Download](https://needle.nnx.fyi/#download) ·
 [Help](https://needle.nnx.fyi/help) · [Privacy](https://needle.nnx.fyi/privacy) ·
-[Changes](https://github.com/nnxdot/needle/releases)
-
-## What's new in 2.1.1
-
-- **Post-quantum connections.** Every HTTPS connection that Needle makes itself offers a hybrid
-  key exchange (X25519 with ML-KEM-768) first. A server without it still connects with normal
-  encryption. On Windows and Linux, Settings › Online services › Connections shows which kind
-  each server uses.
-- **Signed updates.** The list of download checksums is signed with SLH-DSA (FIPS 205), a
-  post-quantum signature. Needle checks the signature before it installs an update.
-- **Encrypted phone remote.** The phone remote page now encrypts what it sends. Its key stays in
-  the part of the address that never goes over the network.
-- **Plugin sign-in on Linux.** A plugin that needs a web sign-in now works on Linux too. It needs
-  WebKitGTK 4.1, which most desktops already have.
-
-2.1 also brought Apple Music, plugins that bring a music service, and music videos. See the
-[release notes](https://github.com/nnxdot/needle/releases) for each version.
+[Releases](https://github.com/nnxdot/needle/releases)
 
 ## Get Needle
 
@@ -47,7 +31,8 @@ account.
   Apple Music (not on Linux), and music services from plugins sit in the same pages. A small mark
   shows where each song comes from. Mix them in one queue and one playlist.
 - **Plugins.** Add a plugin from a link, and it keeps itself up to date. A plugin can search a
-  service, open its albums and artists, and sign in with your own account.
+  service, open its albums and artists, and sign in with your own account. On Linux, sign-in
+  needs WebKitGTK 4.1, which most desktops already have.
 - **Music videos.** A song with a video gets a Song | Video switch. The sound blends over and
   your place stays.
 - **Lyrics.** Timed lyrics from your files or LRCLIB, word by word, with a translation under each
@@ -76,8 +61,14 @@ command line, backups, and moving a library.
 - Needle changes a file only when you ask, and keeps a backup first.
 - Apple Music and plugins talk to their own services only after you sign in or turn them on.
 - Once a day, Needle asks whether a new version is out. You can turn that off.
-- Connections use post-quantum encryption where the server has it. Updates are checked against a
-  post-quantum signature.
+- **Post-quantum connections.** Every HTTPS connection that Needle makes itself offers a hybrid
+  key exchange (X25519 with ML-KEM-768) first. A server without it still connects with normal
+  encryption. On Windows and Linux, Settings › Online services › Connections shows which kind
+  each server uses.
+- **Signed updates.** The list of download checksums is signed with SLH-DSA (FIPS 205), a
+  post-quantum signature. Needle checks the signature before it installs an update.
+- **Encrypted phone remote.** The phone remote page encrypts what it sends. Its key stays in the
+  part of the address that never goes over the network.
 
 Some parts are not in Needle's control and cannot be post-quantum yet: app signing by Apple,
 Google, and Microsoft, Apple Music, the system's own web views, and speakers such as AirPlay and
