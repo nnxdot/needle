@@ -35,10 +35,10 @@ class StoryData(
     val seconds: Double,
     val plays: Int,
     val newSongs: Int,
-    /** One per day of the year, 0..1 against the busiest day. */
+    /** One per day from 1 January to 30 November (334 or 335), 0..1 against the busiest day. */
     val days: List<Float>,
     val daysWithMusic: Int,
-    /** Twelve entries, in seconds. */
+    /** January to November (11 entries), in seconds. */
     val months: List<Double>,
     /** 0 is January. */
     val topMonth: Int,
@@ -115,12 +115,12 @@ private val DemoPalettes = listOf(
 fun demoStory(year: Int): StoryData {
     var s = 7L
     fun r(): Double { s = (s * 16807) % 2147483647; return s.toDouble() / 2147483647 }
-    val days = (0 until 365).map { d ->
+    val days = (0 until 334).map { d ->
         if (r() < .93) { var v = .25 + .75 * r(); if (d in 212..242) v = minOf(1.0, v + .35); v.toFloat() } else 0f
     }
-    val monthShare = listOf(22, 30, 26, 35, 41, 38, 47, 100, 58, 44, 37, 52)
+    val monthShare = listOf(22, 30, 26, 35, 41, 38, 47, 100, 58, 44, 37)
     return StoryData(
-        year = year, seconds = 412 * 3600.0 + 1200, plays = 3218, newSongs = 846, days = days, daysWithMusic = 341,
+        year = year, seconds = 412 * 3600.0 + 1200, plays = 3218, newSongs = 846, days = days, daysWithMusic = 312,
         months = monthShare.map { it * 54 * 36.0 }, topMonth = 7,
         topArtist = StoryArtist("Mara Quinn", 41 * 3600.0, 612, null),
         topSongs = listOf(
@@ -136,8 +136,8 @@ fun demoStory(year: Int): StoryData {
 
 /** The drawing's "Worst case": a 60-letter artist, a 70-letter song, 1 hour, 1 song, 1 genre, one day. */
 fun worstStory(year: Int): StoryData = StoryData(
-    year = year, seconds = 3600.0, plays = 3, newSongs = 0, days = List(365) { if (it == 30) 1f else 0f }, daysWithMusic = 1,
-    months = List(12) { if (it == 0) 3600.0 else 0.0 }, topMonth = 0,
+    year = year, seconds = 3600.0, plays = 3, newSongs = 0, days = List(334) { if (it == 30) 1f else 0f }, daysWithMusic = 1,
+    months = List(11) { if (it == 0) 3600.0 else 0.0 }, topMonth = 0,
     topArtist = StoryArtist("Orquesta Sinfónica Nacional de Radio y Televisión Española", 3600.0, 3, null),
     topSongs = listOf(StorySong("demo-w", "Piano Concerto No. 2 in C minor, Op. 18: II. Adagio sostenuto", "Orquesta Sinfónica Nacional de Radio y Televisión Española", 3, null)),
     genres = listOf(StoryGenre("Classical", 1f)),
@@ -145,12 +145,31 @@ fun worstStory(year: Int): StoryData = StoryData(
     covers = emptyList(), palettes = DemoPalettes, demo = true,
 )
 
-/** The year to show: from December to January the current year (January shows last year). */
-fun storyYear(home: Boolean): Int? = runCatching {
-    // Test builds: a file named story-demo in the app's files shows the card with no listening.
-    if (BuildConfig.DEBUG && File(NeedleApp.instance.filesDir, "story-demo").exists()) return@runCatching java.time.Year.now().value
-    if (home) core.homeReviewYear() else core.listeningYears().firstOrNull()?.let { core.reviewYear() }
+/** Which card shows, and for which year. */
+class StoryCard(val year: Int, val big: Boolean)
+
+/**
+ * The card (YEAR-STORY.md, "Which dates and which card"). December: the big card for this year
+ * on Home and History. 1 January to 30 November: no card on Home; History has the small replay
+ * card for last year. Nothing while there is no listening.
+ */
+fun storyCard(home: Boolean): StoryCard? = runCatching {
+    val files = NeedleApp.instance.filesDir
+    // Test builds: story-small in the app's files shows the small card in December too;
+    // story-demo shows a card with no listening.
+    val big = core.yearCardBig() && !(BuildConfig.DEBUG && File(files, "story-small").exists())
+    if (home && !big) return@runCatching null
+    if (BuildConfig.DEBUG && File(files, "story-demo").exists()) return@runCatching StoryCard(java.time.Year.now().value - if (big) 0 else 1, big)
+    val year = when {
+        core.listeningYears().isEmpty() -> null
+        big -> core.homeReviewYear() ?: core.reviewYear()
+        else -> core.reviewYear()
+    }
+    year?.let { StoryCard(it, big) }
 }.getOrNull()
+
+/** The year History's card shows: the Library's "Your year" tile opens the same. */
+fun storyYear(): Int? = storyCard(false)?.year
 
 /**
  * The year's songs under the story, only when nothing plays: music already playing is left
