@@ -563,7 +563,8 @@ internal fun ArtistPage(s: StoryScene) {
     Box(Modifier.fillMaxSize()) {
         Text("Your top artist", style = display(22f), modifier = Modifier.inner().rise(s, 0f))
         if (artist == null) return@Box
-        Column(Modifier.fillMaxWidth().padding(top = sdp(96f)), horizontalAlignment = Alignment.CenterHorizontally) {
+        // Low enough that the turning words clear the title, with room to spare.
+        Column(Modifier.fillMaxWidth().padding(top = sdp(132f)), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(Modifier.size(sdp(220f)), contentAlignment = Alignment.Center) {
                 val ring = "TOP ARTIST ${s.story.year} • ".repeat(3)
                 val typeface = remember { runCatching { ResourcesCompat.getFont(context, R.font.inter_700) }.getOrNull() }

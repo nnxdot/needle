@@ -54,6 +54,8 @@ class StoryData(
     val covers: List<String>,
     /** Seven pages, three colours each. */
     val palettes: List<List<Color>>,
+    /** The year's 50 most played songs: Play top 50 and Make a playlist. */
+    val topSongIds: List<String> = emptyList(),
     /** Made-up data: nothing to play, no picture to make. */
     val demo: Boolean = false,
 ) {
@@ -87,6 +89,7 @@ private fun fyi.nnx.needle.core.YearStory.toUi() = StoryData(
     topMonth = topMonth.toInt(),
     topArtist = topArtist?.let { StoryArtist(it.name, it.seconds, it.plays.toInt(), it.image) },
     topSongs = topSongs.map { StorySong(it.id, it.title, it.artist, it.plays.toInt(), it.artwork) },
+    topSongIds = topSongIds,
     genres = genres.map { StoryGenre(it.name, it.share) },
     soundLine = soundLine,
     soundAccent = soundAccent,
@@ -157,21 +160,22 @@ fun playUnderStory(story: StoryData) {
     if (story.demo || story.topSongs.isEmpty()) return
     if (NeedleApp.instance.playback.value?.playing == true) return
     NeedleApp.instance.scope.launch(Dispatchers.IO) {
-        runCatching { core.play(story.topSongs.map { it.id }, 0u) }
+        runCatching { core.play(story.topSongIds.ifEmpty { story.topSongs.map { it.id } }, 0u) }
     }
 }
 
 /** Play top 50, as the old year page did: the year's 50 most played songs, the player opening. */
-fun playYearTop(year: Int) {
-    NeedleApp.instance.scope.launch(Dispatchers.Main) {
-        val ids = withContext(Dispatchers.IO) { runCatching { core.yearInReview(year).topSongs.map { it.song.id } }.getOrDefault(emptyList()) }
-        if (ids.isEmpty()) showMessage("Nothing to play yet") else playSongs(ids)
-    }
+fun playYearTop(story: StoryData) {
+    if (story.demo || story.topSongIds.isEmpty()) showMessage("Nothing to play yet") else playSongs(story.topSongIds)
 }
 
-/** Make a playlist: "Top songs of 2026". */
-fun saveYearPlaylist(year: Int) {
-    libraryWrite({ core.saveYearPlaylist(year) }) { showMessage("Saved as \"Top songs of $year\"") }
+/** Make a playlist: "Top songs of 2026", the year's 50 most played songs. */
+fun saveYearPlaylist(story: StoryData) {
+    if (story.demo || story.topSongIds.isEmpty()) return showMessage("Nothing to play yet")
+    val year = story.year
+    libraryWrite({ core.createPlaylist("Top songs of $year", "Your most played songs of $year.", story.topSongIds, null) }) {
+        showMessage("Saved as \"Top songs of $year\"")
+    }
 }
 
 /**

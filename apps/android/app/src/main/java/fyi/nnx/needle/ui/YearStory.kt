@@ -322,7 +322,9 @@ private fun StoryOverlay(request: StoryRequest, gone: () -> Unit) {
             ?: Rect(frame.center, 0f).inflate(frame.width / 3)
         val cardCorner = with(density) { 18.dp.toPx() }
         val restCorner = with(density) { if (column) 24.dp.toPx() else 0f }
-        val unit = (with(density) { frame.width.toDp().value } / 282f).coerceIn(0.8f, 1.45f)
+        // As wide as the drawing's 282 allows, and as tall as its 602 allows (a short phone).
+        val bars = if (column) 0 else WindowInsets.statusBars.getTop(density) + WindowInsets.navigationBars.getBottom(density)
+        val unit = with(density) { minOf(frame.width.toDp().value / 282f, (frame.height - bars).toDp().value / 602f) }.coerceIn(0.7f, 1.45f)
 
         // Behind: the page dims (a phone), or a dark scrim in the page's colours (a column).
         Box(
