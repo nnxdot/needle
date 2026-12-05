@@ -117,7 +117,7 @@ struct YearStoryCard: View {
     private var menu: some View {
         Button { YearActions.playTop(year, store: store) } label: { Label("Play top 50", systemImage: "play.fill") }
         Button { YearActions.makePlaylist(year, store: store) } label: { Label("Make a playlist", systemImage: "music.note.list") }
-        Button { YearActions.save(YearActions.picture(story, images: images), store: store) } label: {
+        Button { YearActions.savePicture(story, images: images, made: nil, store: store) } label: {
             Label("Save picture", systemImage: "square.and.arrow.down")
         }
         let others = years.filter { $0 != year }

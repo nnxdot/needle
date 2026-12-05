@@ -264,7 +264,7 @@ struct YearStoryView: View {
         .task {
             // After the opening move, so it stays smooth.
             try? await Task.sleep(for: .seconds(0.6))
-            picture = YearActions.picture(story, images: images)
+            picture = await YearActions.picture(story, images: images, store: store)
         }
     }
 
@@ -480,7 +480,7 @@ struct YearStoryView: View {
                     label("Share", u: u, solid: true).opacity(0.6)
                 }
             }
-            Button { YearActions.save(picture ?? YearActions.picture(story, images: images), store: store) } label: {
+            Button { YearActions.savePicture(story, images: images, made: picture, store: store) } label: {
                 label("Save picture", u: u, solid: false)
             }
         }

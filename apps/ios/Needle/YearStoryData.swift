@@ -56,7 +56,10 @@ struct StoryData: Equatable {
     /// "412 hours", "1 hour".
     var hoursLine: String { Self.hours(hours) }
     static func hours(_ n: Int) -> String { n == 1 ? "1 hour" : "\(n.formatted()) hours" }
-    var daysInYear: Int { Calendar.current.range(of: .day, in: .year, for: DateComponents(calendar: .current, year: year).date ?? .now)?.count ?? 365 }
+    var daysInYear: Int {
+        if days.count == 365 || days.count == 366 { return days.count }
+        return Calendar.current.range(of: .day, in: .year, for: DateComponents(calendar: .current, year: year).date ?? .now)?.count ?? 365
+    }
 
     /// Every picture the story and the share picture draw.
     var pictures: [(Picture, Int)] {
@@ -76,12 +79,34 @@ struct StoryData: Equatable {
 // MARK: - Loading
 
 extension StoryData {
-    /// The year's story. Until the core's `year_story` is here, the drawing's demo data (with
-    /// `-year-worst`, its worst case) stands in for every year.
+    /// The year's story, from the core's `year_story`. Test builds: `-year-demo` shows the
+    /// drawing's demo year instead, and `-year-worst` its worst case.
     static func load(year: Int32, store: Store) async -> StoryData? {
-        var story = CommandLine.arguments.contains("-year-worst") ? worst : demo
-        story.year = Int(year)
-        return story
+        #if DEBUG
+        let args = CommandLine.arguments
+        if args.contains("-year-demo") || args.contains("-year-worst") {
+            var story = args.contains("-year-worst") ? worst : demo
+            story.year = Int(year)
+            return story
+        }
+        #endif
+        guard let story = await store.load({ try $0.yearStory(year: year) }) else { return nil }
+        return StoryData(story)
+    }
+
+    init(_ s: YearStory) {
+        let songs = s.topSongs.map { song in
+            Song(id: song.id, title: song.title, artist: song.artist, plays: Int(song.plays),
+                 artwork: Picture(path: song.artwork, seed: song.title + song.artist))
+        }
+        self.init(
+            year: Int(s.year), seconds: s.seconds, plays: Int(s.plays), newSongs: Int(s.newSongs),
+            days: s.days.map { Double($0) }, daysWithMusic: Int(s.daysWithMusic), months: s.months, topMonth: Int(s.topMonth),
+            artist: s.topArtist.map { Artist(name: $0.name, seconds: $0.seconds, plays: Int($0.plays), image: Picture(path: $0.image, seed: $0.name)) },
+            songs: songs, genres: s.genres.map { Genre(name: $0.name, share: Double($0.share)) },
+            soundLine: s.soundLine, soundAccent: s.soundAccent, soundFoot: s.soundFoot,
+            covers: s.covers.isEmpty ? songs.map(\.artwork) : s.covers.map { Picture(path: $0, seed: $0) },
+            palettes: s.palettes.map { $0.colors.map(Self.hex) }.filter { $0.count == 3 })
     }
 
     /// The covers and photos, read before the story opens, so nothing pops in while it plays
@@ -197,15 +222,22 @@ enum YearActions {
         }
     }
 
-    /// The 1080 x 1920 share picture as a PNG file. Until the core's `year_story_picture` is
-    /// here, drawn from the same view as the last page's card.
-    static func picture(_ story: StoryData, images: [String: UIImage]) -> URL? {
+    /// The 1080 x 1920 share picture as a PNG file: the core's (`year_story_picture`), so every
+    /// app shares the same one; drawn here from the last page's card when the core has none.
+    static func picture(_ story: StoryData, images: [String: UIImage], store: Store) async -> URL? {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Needle \(story.year) in music.png")
+        if !story.demo, let written = await store.load({ try $0.yearStoryPicture(year: Int32(story.year), path: url.path) }) {
+            return URL(fileURLWithPath: written)
+        }
+        return render(story, images: images, to: url)
+    }
+
+    private static func render(_ story: StoryData, images: [String: UIImage], to url: URL) -> URL? {
         let renderer = ImageRenderer(content: SharePicture(story: story, images: images)
             .frame(width: 270, height: 480)
             .environment(\.colorScheme, .dark))
         renderer.scale = 4
         guard let data = renderer.uiImage?.pngData() else { return nil }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Needle \(story.year) in music.png")
         do {
             try data.write(to: url, options: .atomic)
             return url
@@ -214,10 +246,12 @@ enum YearActions {
         }
     }
 
-    /// Saves the picture to Photos (asking first, the first time).
-    static func save(_ url: URL?, store: Store) {
-        guard let url else { store.message = "Could not make the picture"; return }
+    /// Saves the year's picture to Photos (asking first, the first time).
+    static func savePicture(_ story: StoryData, images: [String: UIImage], made: URL?, store: Store) {
         Task {
+            var file = made
+            if file == nil { file = await picture(story, images: images, store: store) }
+            guard let url = file else { store.message = "Could not make the picture"; return }
             let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
             guard status == .authorized || status == .limited else {
                 store.message = "Needle may not add pictures. Allow it in Settings › Needle › Photos."
