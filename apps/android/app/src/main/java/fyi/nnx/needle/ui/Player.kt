@@ -3259,7 +3259,8 @@ private fun LyricsPanel(song: Song, position: () -> Double, compact: Boolean = f
         }
         else -> Column(Modifier.fillMaxSize()) {
           // Each line in the phone's own language under it, translated on the phone.
-          var translate by androidx.compose.runtime.saveable.rememberSaveable(song.id) { mutableStateOf(false) }
+          // Kept outside this view (TranslateLyrics): a new look builds it anew.
+          val translate by TranslateLyrics.on.collectAsState()
           val translated = rememberTranslation(song, lines.map { it.text }, translate)
           var card by remember(song.id) { mutableStateOf<String?>(null) }
           val context = androidx.compose.ui.platform.LocalContext.current
@@ -3277,7 +3278,7 @@ private fun LyricsPanel(song: Song, position: () -> Double, compact: Boolean = f
           }
           Row(verticalAlignment = Alignment.CenterVertically) {
               androidx.compose.material3.TextButton(
-                  onClick = { translate = !translate },
+                  onClick = { TranslateLyrics.set(!translate) },
                   colors = androidx.compose.material3.ButtonDefaults.textButtonColors(contentColor = if (translate) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.75f)),
               ) {
                   Icon(Icons.Rounded.Translate, contentDescription = null, modifier = Modifier.size(18.dp))

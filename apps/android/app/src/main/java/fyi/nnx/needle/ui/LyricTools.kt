@@ -194,6 +194,22 @@ sealed interface Translated {
     data class Failed(val why: String) : Translated
 }
 
+/**
+ * The lyrics' Translate switch, kept on the phone (as the iPhone's and the Mac's
+ * `translateLyrics`): on, every song's timed lyrics show their translation under each line. Kept
+ * here, not in the lyrics view, so a change of the player's look (which builds the view anew), a
+ * tablet's pane changing tab, and a new start all leave it as it was.
+ */
+object TranslateLyrics {
+    private val prefs get() = NeedleApp.instance.getSharedPreferences("player", Context.MODE_PRIVATE)
+    val on = kotlinx.coroutines.flow.MutableStateFlow(runCatching { prefs.getBoolean("translate_lyrics", false) }.getOrDefault(false))
+
+    fun set(value: Boolean) {
+        on.value = value
+        runCatching { prefs.edit().putBoolean("translate_lyrics", value).apply() }
+    }
+}
+
 /** Lines translated before, by song, while Needle runs. */
 private val translations = HashMap<String, List<String>>()
 
