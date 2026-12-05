@@ -82,7 +82,7 @@ struct StoryPageView: View {
         let tile = 54 * u, gap = 8 * u
         let period = CGFloat(max(covers.count, 1)) * (tile + gap)
         let width = 282 * u + 240 * u
-        let count = Int(ceil((width + period) / (tile + gap))) + 1
+        let count = min(60, Int(ceil((width + period) / max(tile + gap, 1))) + 1)
         return VStack(alignment: .leading, spacing: gap) {
             ForEach(0..<3) { row in
                 let travel = beat.reduced ? 0 : CGFloat(beat.t) * 30 * u
@@ -321,6 +321,8 @@ struct StoryPageView: View {
             .accessibilityHidden(true)
             inset { title(soundLine).rise(beat, 0, u: u) }
                 .allowsHitTesting(false)
+                // The bubbles stay under the title, however many lines it takes.
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { engine.bubbles.top = max(150, $0 / u + 14) }
             Text(story.soundFoot)
                 .font(StoryType.text(13, u)).foregroundStyle(StoryData.paper.opacity(0.8))
                 .frame(width: 238 * u, alignment: .leading)

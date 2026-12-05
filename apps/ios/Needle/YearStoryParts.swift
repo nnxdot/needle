@@ -372,6 +372,8 @@ final class BubbleSim {
     static let tints: [UInt32] = [0xe2b46c, 0xf3f1ee, 0x9fc6e8, 0xe49ab3, 0xb9d8b0, 0xf0c89a]
 
     private(set) var bubbles: [Bubble] = []
+    /// The highest a bubble goes: under the page's title (at least 150).
+    var top: CGFloat = 150
     private(set) var dragged: Int?
     private var grab = CGPoint.zero
     private var samples: [(CGPoint, Date)] = []
@@ -439,13 +441,14 @@ final class BubbleSim {
 
     private func step(_ s: CGFloat) {
         let w = Self.size.width, h = Self.size.height
-        let top: CGFloat = 150, bottom = h - 70
+        let bottom = h - 70
+        let rest = max(h * 0.58, (top + bottom) / 2)
         for i in bubbles.indices {
             var b = bubbles[i]
             b.s += ((i == dragged ? 1.08 : 1) - b.s) * min(1, 0.25 * s)
             if i != dragged {
                 b.vx += (w / 2 - b.x) * 0.0016 * s
-                b.vy += (h * 0.58 - b.y) * 0.0016 * s
+                b.vy += (rest - b.y) * 0.0016 * s
                 let f = pow(0.965, s)
                 b.vx *= f; b.vy *= f
                 b.x += b.vx * s; b.y += b.vy * s
