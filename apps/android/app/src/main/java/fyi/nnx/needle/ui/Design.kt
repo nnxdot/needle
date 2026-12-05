@@ -130,6 +130,15 @@ fun List<fyi.nnx.needle.core.Song>.place(index: Int, count: Int = size): Place =
 val RowShape = RoundedCornerShape(10.dp)
 
 /**
+ * The gap between a bar of words' pill (the Library's and Search's bars, Browse's Genres |
+ * Decades) and the light on its chosen word, the same all round: the light is the bar's height
+ * less this above and below, and sits this far from the bar's ends, so the two pills are
+ * concentric (the light's corner is the bar's less the gap) and the gap at the ends is the gap
+ * at the top.
+ */
+val WordBarInset = 4.dp
+
+/**
  * Room under what floats at the foot, above Android's own bar: the dock, the floating player,
  * and the full player's bar of buttons, so they all end at one height. The dock floats as far
  * from the foot as from the sides.

@@ -221,12 +221,15 @@ internal fun <T : Any> WordBar(
         }
     }
     val light = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f)
+    // The bar to see in its 48 dp place, and the light on the chosen word inside it, concentric.
+    val barHeight = 40.dp
+    val lightHeight = barHeight - WordBarInset * 2
     Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(48.dp), contentAlignment = Alignment.Center) {
-        // The bar to see: the page's raised tone with a faint edge, 40 dp of the 48 dp place.
+        // The bar to see: the page's raised tone with a faint edge.
         Box(
             Modifier
                 .fillMaxWidth()
-                .height(40.dp)
+                .height(barHeight)
                 .clip(CircleShape)
                 .background(MaterialTheme.colorScheme.surfaceContainerLow)
                 .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f), CircleShape),
@@ -237,11 +240,11 @@ internal fun <T : Any> WordBar(
                 .fadeSides(scroll)
                 .horizontalScroll(scroll)
                 .selectableGroup()
-                .padding(horizontal = 4.dp)
+                .padding(horizontal = WordBarInset)
                 // Read only where it is drawn: the slide does not compose the words again.
                 .drawBehind {
                     if (!placed) return@drawBehind
-                    val h = 32.dp.toPx()
+                    val h = lightHeight.toPx()
                     drawRoundRect(
                         light,
                         topLeft = Offset(left.value, (size.height - h) / 2),
@@ -256,6 +259,7 @@ internal fun <T : Any> WordBar(
                     label(f),
                     chosen = f == filter,
                     count = count(f),
+                    light = lightHeight,
                     modifier = Modifier.onPlaced { c ->
                         val spot = Spot(c.positionInParent().x, c.size.width.toFloat())
                         if (spots[f] != spot) spots[f] = spot
@@ -266,9 +270,9 @@ internal fun <T : Any> WordBar(
     }
 }
 
-/** One word of the bar: 48 dp to touch, its ripple and focus ring on the light's 32 dp pill. */
+/** One word of the bar: 48 dp to touch, its ripple and focus ring on the light's pill (`light` high). */
 @Composable
-private fun FilterWord(label: String, chosen: Boolean, modifier: Modifier, count: Int? = null, onClick: () -> Unit) {
+private fun FilterWord(label: String, chosen: Boolean, light: androidx.compose.ui.unit.Dp, modifier: Modifier, count: Int? = null, onClick: () -> Unit) {
     val enabled = count != 0
     val interaction = remember { MutableInteractionSource() }
     val bring = remember { BringIntoViewRequester() }
@@ -286,7 +290,7 @@ private fun FilterWord(label: String, chosen: Boolean, modifier: Modifier, count
     ) {
         Box(
             Modifier
-                .height(32.dp)
+                .height(light)
                 .clip(CircleShape)
                 .indication(interaction, LocalIndication.current)
                 .padding(horizontal = 13.dp),
