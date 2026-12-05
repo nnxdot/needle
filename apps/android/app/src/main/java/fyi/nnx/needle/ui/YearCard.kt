@@ -117,8 +117,8 @@ fun YearCard(from: String, home: Boolean = false) {
             }
         }
         GlassMenu(expanded = menu, onDismissRequest = { menu = false }, offset = androidx.compose.ui.unit.DpOffset(16.dp, 0.dp)) {
-            DropdownMenuItem(text = { Text("Play top 50") }, onClick = { menu = false; playYearTop(y) })
-            DropdownMenuItem(text = { Text("Make a playlist") }, onClick = { menu = false; saveYearPlaylist(y) })
+            DropdownMenuItem(text = { Text("Play top 50") }, onClick = { menu = false; story?.let(::playYearTop) })
+            DropdownMenuItem(text = { Text("Make a playlist") }, onClick = { menu = false; story?.let(::saveYearPlaylist) })
             DropdownMenuItem(text = { Text("Save picture") }, onClick = { menu = false; save(y) })
             if (years.orEmpty().any { it != y }) DropdownMenuItem(text = { Text("Other years") }, onClick = { menu = false; others = true })
         }

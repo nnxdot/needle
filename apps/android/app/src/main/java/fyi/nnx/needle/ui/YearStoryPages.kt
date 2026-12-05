@@ -563,7 +563,8 @@ internal fun ArtistPage(s: StoryScene) {
     Box(Modifier.fillMaxSize()) {
         Text("Your top artist", style = display(22f), modifier = Modifier.inner().rise(s, 0f))
         if (artist == null) return@Box
-        Column(Modifier.fillMaxWidth().padding(top = sdp(96f)), horizontalAlignment = Alignment.CenterHorizontally) {
+        // Low enough that the turning words clear the title, with room to spare.
+        Column(Modifier.fillMaxWidth().padding(top = sdp(132f)), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(Modifier.size(sdp(220f)), contentAlignment = Alignment.Center) {
                 val ring = "TOP ARTIST ${s.story.year} • ".repeat(3)
                 val typeface = remember { runCatching { ResourcesCompat.getFont(context, R.font.inter_700) }.getOrNull() }
@@ -764,6 +765,8 @@ internal fun SoundPage(s: StoryScene) {
             }
         }
         var held by remember { mutableStateOf<GenreBubble?>(null) }
+        // A thrown bubble flies at once, while the story still waits its 1.2 s.
+        var thrown by remember { mutableStateOf(false) }
         var frame by remember { mutableIntStateOf(0) }
         // Under the sound line, however many lines it takes.
         var titleFoot by remember { mutableFloatStateOf(150 * d) }
@@ -812,7 +815,7 @@ internal fun SoundPage(s: StoryScene) {
                 last = now
                 // Time-based, so the same speed at 60 and 120 Hz; still while paused, but a
                 // bubble in hand still moves the others.
-                if ((!s.reduce && !s.clock.paused) || held != null) sim(k)
+                if ((!s.reduce && !s.clock.paused) || held != null || thrown) sim(k)
                 frame++
             }
         }
@@ -830,6 +833,7 @@ internal fun SoundPage(s: StoryScene) {
                             val b = bubbles.lastOrNull { hypot(it.x - p.x, it.y - p.y) < it.r + 8 * d } ?: return@awaitEachGesture
                             down.consume()
                             release?.cancel()
+                            thrown = false
                             s.clock.quiet = true
                             held = b
                             val offX = b.x - p.x
@@ -864,7 +868,8 @@ internal fun SoundPage(s: StoryScene) {
                             b.vx = vx * k * 16.67f
                             b.vy = vy * k * 16.67f
                             held = null
-                            release = scope.launch { delay(1200); s.clock.quiet = false }
+                            thrown = true
+                            release = scope.launch { delay(1200); thrown = false; s.clock.quiet = false }
                         }
                     },
                 ),
