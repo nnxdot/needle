@@ -118,6 +118,8 @@ fun worstStory(year: Int): StoryData = StoryData(
 
 /** The year to show: from December to January the current year (January shows last year). */
 fun storyYear(home: Boolean): Int? = runCatching {
+    // Test builds: a file named story-demo in the app's files shows the card with no listening.
+    if (BuildConfig.DEBUG && File(NeedleApp.instance.filesDir, "story-demo").exists()) return@runCatching java.time.Year.now().value
     if (home) core.homeReviewYear() else core.listeningYears().firstOrNull()?.let { core.reviewYear() }
 }.getOrNull()
 

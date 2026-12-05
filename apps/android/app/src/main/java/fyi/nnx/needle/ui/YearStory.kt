@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
@@ -380,7 +381,8 @@ private fun StoryOverlay(request: StoryRequest, gone: () -> Unit) {
                     val s = story
                     if (s != null) {
                         val top = if (column) 0.dp else with(density) { WindowInsets.statusBars.getTop(this).toDp() }
-                        StoryPages(s, clock, reduce, tv, Modifier.fillMaxSize().padding(top = top), { shareStory(context, s.year) }, { savePicture(s.year) })
+                        val foot = if (column) 0.dp else with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
+                        StoryPages(s, clock, reduce, tv, Modifier.fillMaxSize().padding(top = top, bottom = foot), { shareStory(context, s.year) }, { savePicture(s.year) })
                         StoryChrome(clock, Modifier.padding(top = top), ::close)
                     }
                 }
@@ -533,9 +535,9 @@ private fun StoryChrome(clock: StoryClock, modifier: Modifier, close: () -> Unit
         Row(
             Modifier.fillMaxWidth().padding(start = sdp(12f), end = sdp(6f), top = sdp(24f)),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            NowPlayingPill(clock, Modifier.weight(1f, fill = false))
-            Spacer(Modifier.weight(1f))
+            NowPlayingPill(clock, Modifier.weight(1f, fill = false).padding(end = 8.dp))
             Box(
                 Modifier
                     .size(44.dp)
@@ -565,7 +567,7 @@ private fun NowPlayingPill(clock: StoryClock, modifier: Modifier) {
     val reduce = reduceMotion()
     Box(
         modifier
-            .height(30.dp)
+            .height(sdp(30f))
             .clip(RoundedCornerShape(50))
             .background(StoryInk.copy(alpha = .55f))
             .drawBehind {
@@ -584,14 +586,14 @@ private fun NowPlayingPill(clock: StoryClock, modifier: Modifier) {
             Row(Modifier.padding(start = 3.dp, end = 10.dp).fillMaxHeight(), verticalAlignment = Alignment.CenterVertically) {
                 Cover(
                     song.shownCover,
-                    Modifier.size(24.dp).graphicsLayer { if (!reduce) rotationZ = (clock.all / 6000f * 360f) % 360f },
+                    Modifier.size(sdp(24f)).graphicsLayer { if (!reduce) rotationZ = (clock.all / 6000f * 360f) % 360f },
                     CircleShape,
                     seed = song.album + song.artist,
                 )
                 Spacer(Modifier.size(7.dp))
-                Text(song.title, color = StoryPaper, fontFamily = StoryText, fontWeight = FontWeight.SemiBold, fontSize = ssp(11f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = sdp(132f)))
+                Text(song.title, color = StoryPaper, fontFamily = StoryText, fontWeight = FontWeight.SemiBold, fontSize = ssp(11f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = sdp(120f)))
                 Spacer(Modifier.size(7.dp))
-                Text(song.artist, color = StoryPaper.copy(alpha = .65f), fontFamily = StoryText, fontWeight = FontWeight.Medium, fontSize = ssp(11f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = sdp(84f)))
+                Text(song.artist, color = StoryPaper.copy(alpha = .65f), fontFamily = StoryText, fontWeight = FontWeight.Medium, fontSize = ssp(11f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = sdp(80f)))
             }
         }
     }

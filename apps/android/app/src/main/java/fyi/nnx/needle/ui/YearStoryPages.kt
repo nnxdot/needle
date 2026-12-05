@@ -78,7 +78,9 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -763,7 +765,9 @@ internal fun SoundPage(s: StoryScene) {
         }
         var held by remember { mutableStateOf<GenreBubble?>(null) }
         var frame by remember { mutableIntStateOf(0) }
-        val top = 150 * d
+        // Under the sound line, however many lines it takes.
+        var titleFoot by remember { mutableFloatStateOf(150 * d) }
+        fun top() = max(150 * d, titleFoot + 12 * d)
         val bottom = h - 70 * d
         fun sim(k: Float) {
             for (b in bubbles) {
@@ -778,7 +782,7 @@ internal fun SoundPage(s: StoryScene) {
                 b.y += b.vy * k
                 if (b.x < b.r) { b.x = b.r; b.vx *= -.6f }
                 if (b.x > w - b.r) { b.x = w - b.r; b.vx *= -.6f }
-                if (b.y < top + b.r) { b.y = top + b.r; b.vy *= -.6f }
+                if (b.y < top() + b.r) { b.y = top() + b.r; b.vy *= -.6f }
                 if (b.y > bottom - b.r && b.vy > 0 && b.y < h + 20 * d) { b.y = bottom - b.r; b.vy *= -.6f }
             }
             for (i in bubbles.indices) for (j in i + 1 until bubbles.size) {
@@ -897,7 +901,7 @@ internal fun SoundPage(s: StoryScene) {
                 }
             },
             style = display(30f),
-            modifier = Modifier.inner().rise(s, 0f),
+            modifier = Modifier.inner().onGloballyPositioned { titleFoot = it.boundsInParent().bottom - 24 * d }.rise(s, 0f),
         )
         Text(
             story.soundFoot,
@@ -1116,9 +1120,14 @@ private fun StoryPicture(story: StoryData, width: Dp) {
                 StoryCover(c(4).first, c(4).second, Modifier.weight(1f).fillMaxHeight(), RoundedCornerShape(0.dp))
             }
         }
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.material3.LocalTextStyle provides androidx.compose.material3.LocalTextStyle.current.copy(
+                lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.Both),
+            ),
+        ) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             Column(Modifier.padding(start = px(16f), end = px(16f)).offset(y = maxHeight * .38f)) {
-                Text("${story.year}", fontFamily = StoryDisplay, fontWeight = FontWeight.ExtraBold, fontSize = sp(58f), lineHeight = sp(52f), letterSpacing = (-.05).em, color = StoryPaper)
+                Text("${story.year}", fontFamily = StoryDisplay, fontWeight = FontWeight.ExtraBold, fontSize = sp(58f), lineHeight = sp(52f), maxLines = 1, letterSpacing = (-.05).em, color = StoryPaper)
                 Row(Modifier.padding(top = px(10f)), verticalAlignment = Alignment.Bottom) {
                     Text(number(story.hours.toLong()), fontFamily = StoryDisplay, fontWeight = FontWeight.ExtraBold, fontSize = sp(22f), lineHeight = sp(22f), color = StoryAmber)
                     Text(
@@ -1134,6 +1143,7 @@ private fun StoryPicture(story: StoryData, width: Dp) {
                 }
             }
         }
+        }
         if (story.genres.size >= 3) {
             Canvas(Modifier.align(Alignment.BottomEnd).padding(end = px(14f), bottom = px(52f)).size(px(52f))) { radar(story.genres) }
         }
@@ -1148,7 +1158,7 @@ private fun StoryPicture(story: StoryData, width: Dp) {
 @Composable
 private fun Fact(title: String, value: String, sp: (Float) -> androidx.compose.ui.unit.TextUnit) {
     Column {
-        Text(title, fontFamily = StoryText, fontWeight = FontWeight.SemiBold, fontSize = sp(9f), color = StoryPaper.copy(alpha = .6f), maxLines = 1)
+        Text(title, fontFamily = StoryText, fontWeight = FontWeight.SemiBold, fontSize = sp(9f), lineHeight = sp(11f), color = StoryPaper.copy(alpha = .6f), maxLines = 1)
         Text(value, fontFamily = StoryDisplay, fontWeight = FontWeight.Bold, fontSize = sp(14f), lineHeight = sp(16f), color = StoryPaper, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
