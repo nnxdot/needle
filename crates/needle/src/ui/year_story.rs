@@ -32,6 +32,9 @@ pub fn bind_keys(cx: &mut App) {
 /// How far the top song's record slides out of its cover (the drawing's 24, less on the
 /// column so the title keeps room).
 const PEEK: f32 = 16.;
+/// Where the top artist's ring starts: far enough under "Your top artist" that the turning
+/// words never come near it (the drawing's 96 left them almost touching).
+const PORTRAIT_TOP: f32 = 120.;
 /// How long each page shows, in ms. The last one stays until closed.
 const PAGE_MS: [f32; 7] = [3600., 4600., 4400., 4600., 4800., 6500., 7000.];
 const PAGES: usize = 7;
@@ -1228,7 +1231,7 @@ impl AppView {
         let turn = if still { 0. } else { t / 14000. * std::f32::consts::TAU };
         let portrait = div()
             .absolute()
-            .top(px(96. * k))
+            .top(px(PORTRAIT_TOP * k))
             .left(px((UW / 2. - 110.) * k))
             .size(px(220. * k))
             .children(art::ring(d.year).map(|ring| {
@@ -1279,7 +1282,7 @@ impl AppView {
         let mut index = 0;
         let name = div()
             .absolute()
-            .top(px(330. * k))
+            .top(px((PORTRAIT_TOP + 234.) * k))
             .left(px(20. * k))
             .right(px(20. * k))
             .flex()
@@ -1309,7 +1312,7 @@ impl AppView {
             hours_words(artist.seconds),
             plural(artist.plays, "play", "plays")
         );
-        let stat_top = 330. * k + lines.len() as f32 * line + 12. * k;
+        let stat_top = (PORTRAIT_TOP + 234.) * k + lines.len() as f32 * line + 12. * k;
         page = page.child(portrait).child(name).child(
             div()
                 .absolute()
