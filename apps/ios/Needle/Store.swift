@@ -18,20 +18,32 @@ final class SongClock {
     private(set) var position: Double = 0
     /// When `position` was read.
     @ObservationIgnored private(set) var at = Date()
-    /// Seconds of song a second: the speed while it plays, 0 while paused.
+    /// Seconds of song a second: the core's own rate while it plays (the speed; 1 on
+    /// bit-perfect output or in Apple's player), 0 while paused.
     @ObservationIgnored private(set) var rate: Double = 0
+    /// Real seconds the output still holds (Bluetooth's delay and the like).
+    @ObservationIgnored private(set) var latency: Double = 0
 
-    func set(_ position: Double, rate: Double) {
+    func set(_ position: Double, rate: Double, latency: Double = 0) {
         at = Date()
         self.rate = rate
+        self.latency = latency
         if position != self.position { self.position = position }
     }
 
-    /// Where the song is at `date`, between the core's reports: for word-by-word lyrics, which
-    /// are drawn each frame.
+    /// The song as the ear hears it at the last report: less what the output still holds, which
+    /// is `latency × rate` seconds of the song (at 2× twice as much).
+    var heard: Double { max(0, position - latency * rate) }
+
+    /// Where the song is heard at `date`, between the core's reports: for word-by-word lyrics,
+    /// which are drawn each frame.
     func estimate(at date: Date) -> Double {
-        position + max(0, min(date.timeIntervalSince(at), 1)) * rate
+        heard + max(0, min(date.timeIntervalSince(at), 1)) * rate
     }
+
+    /// How far ahead a lyric line lights so it lights as it is heard: 0.2 real seconds, which
+    /// is twice as much of the song at 2×.
+    var lineLead: Double { 0.2 * (rate > 0 ? rate : 1) }
 }
 
 /// Holds Needle's core for the whole app: the screens, the lock screen, Control Center, the
@@ -59,7 +71,7 @@ final class Store {
     /// place that lights a lyric line or word reads this.
     var lyricsPosition: Double? {
         guard playback?.lyricsTimed ?? true else { return nil }
-        return clock.position + (playback?.lyricsShift ?? 0)
+        return clock.heard + (playback?.lyricsShift ?? 0)
     }
 
     /// The same between the core's reports, for word-by-word lyrics drawn each frame.
@@ -462,7 +474,8 @@ final class Store {
         if !Self.same(next, playback) { playback = next }
         // The picture follows what plays (only this phone's: the computer's has none here).
         VideoShow.shared.follow(shown ? nil : now)
-        clock.set(next.position, rate: next.playing ? (shown ? 1 : Double(tempo.speed)) : 0)
+        // The core's own rate (the speed it plays at now), and the output's delay, for the lyrics.
+        clock.set(next.position, rate: next.playing ? (shown ? 1 : next.rate) : 0, latency: shown ? 0 : next.outputLatency)
         WatchLink.shared.update(next, speed: shown ? 1 : Double(tempo.speed))
         if next.current?.id != playingID { playingID = next.current?.id }
         // An outside song (Apple Music) plays in MusicKit's player, not Needle's engine: Needle's
@@ -875,6 +888,30 @@ final class Store {
             core.toggle()
         }
     }
+    /// The Record look's arm (DJ mode): put on the record the song plays, spinning up; lifted,
+    /// the record and its sound slow to a stop, then it pauses. Plain play and pause where the
+    /// record cannot be scratched (the computer's song, Apple Music, a video).
+    func setArm(_ down: Bool) {
+        guard !onComputer, local?.canScratch == true else {
+            if down != isPlaying { toggle() }
+            return
+        }
+        if down { activateAudio() }
+        core.setArm(down: down)
+    }
+
+    /// The hand on the Record look's record (DJ mode): the sound follows it.
+    func scratch(_ phase: ScratchPhase) {
+        guard !onComputer else { return }
+        switch phase {
+        case .began:
+            activateAudio()
+            core.scratchBegin()
+        case .moved(let seconds): core.scratchTo(seconds: seconds)
+        case .ended: core.scratchEnd()
+        }
+    }
+
     func next() {
         #if DEBUG
         if Self.stubbed { stubPresses.append("next"); return }
