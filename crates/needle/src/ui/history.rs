@@ -307,7 +307,12 @@ impl AppView {
             .child(self.top_list("Top tracks", &stats.top_tracks, 2, cx))
     }
 
-    pub(super) fn history_view(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn history_view(
+        &self,
+        width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let p = pal(cx);
         let weak = cx.entity().downgrade();
         let stats = self.history_stats.clone();
@@ -470,13 +475,6 @@ impl AppView {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.navigate(super::Page::MoodMap, window, cx)
                             })),
-                    )
-                    .child(
-                        super::widgets::small_button("open-wrapped", "Your year in music")
-                            .ghost()
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_wrapped(window, cx)),
-                            ),
                     );
                 // The app's capsule: the pill slides to the chosen range; the numbers change
                 // under it, the rest of the page stays as it is.
@@ -525,6 +523,11 @@ impl AppView {
                         .child(div().flex().child(range))
                 }
             })
+            // Your year in music: the card that opens the year story.
+            .children(
+                self.year_card("history-year", width - 48., window, cx)
+                    .map(|card| div().px_6().pb_4().flex_none().child(card)),
+            )
             .child(if self.history.is_empty() && !self.history_loading {
                 div()
                     .flex_1()

@@ -526,9 +526,10 @@ impl AppView {
                         window,
                         cx,
                     ),
+                    // History, with the year story opened over it once its numbers are in.
                     _ if page == "year" => {
-                        use chrono::Datelike;
-                        open(v, Page::Wrapped(chrono::Local::now().year()), window, cx)
+                        open(v, Page::History, window, cx);
+                        v.open_year_story(None, window, cx)
                     }
                     _ => open(v, Page::Songs, window, cx),
                 });

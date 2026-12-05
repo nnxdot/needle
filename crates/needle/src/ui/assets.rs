@@ -1,6 +1,25 @@
 use anyhow::Result;
 use gpui::{AssetSource, SharedString};
 use std::borrow::Cow;
+use std::collections::HashMap;
+use std::sync::{LazyLock, RwLock};
+
+/// Shapes made while Needle runs (the year story's outlined year, its ring of words), served
+/// at `needle/made/<name>.svg`. Each name is drawn once and kept: GPUI keeps its own copy.
+static MADE: LazyLock<RwLock<HashMap<String, Vec<u8>>>> = LazyLock::new(Default::default);
+
+/// Keep `svg` (a whole document) under `name`; returns its asset path.
+pub fn put_made(name: &str, svg: String) -> SharedString {
+    if let Ok(mut made) = MADE.write() {
+        made.entry(name.to_string()).or_insert_with(|| svg.into_bytes());
+    }
+    format!("needle/made/{name}.svg").into()
+}
+
+/// Whether a shape is kept under `name` already.
+pub fn has_made(name: &str) -> bool {
+    MADE.read().is_ok_and(|made| made.contains_key(name))
+}
 
 /// Needle's own icon set: 24px grid, 1.7px round strokes. Filled glyphs opt in with `fill`.
 pub struct Assets;
@@ -112,6 +131,16 @@ fn shape(name: &str) -> Option<String> {
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if let Some(name) = path
+            .strip_prefix("needle/made/")
+            .and_then(|p| p.strip_suffix(".svg"))
+        {
+            return Ok(MADE
+                .read()
+                .ok()
+                .and_then(|made| made.get(name).cloned())
+                .map(Cow::Owned));
+        }
         if path == "needle/settings.svg" {
             return gpui_component_assets::Assets.load("icons/settings.svg");
         }
