@@ -305,19 +305,41 @@ fun NeedleRoot() {
     val backScope = androidx.compose.runtime.rememberCoroutineScope()
     var swiping by remember { mutableStateOf(false) }
     LaunchedEffect(pageTarget) { if (!swiping) pageMotion.animateTo(pageTarget) }
+    // A cancelled swipe settling back (see below): stopped if a new swipe catches the page.
+    val settling = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
     androidx.activity.compose.PredictiveBackHandler(enabled = !playerOver && choosing.isEmpty() && stack.size > 1 && !(wide && isSide(tab, stack))) { progress ->
         val from = tab to stack
         val behind = tab to stack.dropLast(1)
+        // A new swipe while the last one settles back: that settle stops, and this swipe leads.
+        settling[0]?.cancel()
+        var at = 0f
         try {
             swiping = true
-            progress.collect { event -> pageMotion.seekTo(event.progress, behind) }
+            progress.collect { event ->
+                at = event.progress.coerceIn(0f, 1f)
+                pageMotion.seekTo(at, behind)
+            }
             swiping = false
             // The page behind is the page now: the effect above plays the rest of the motion.
             stacks[tab] = behind.second
         } catch (e: kotlin.coroutines.cancellation.CancellationException) {
-            // Let go before it went: the page slides back where it was.
-            swiping = false
-            backScope.launch { pageMotion.animateTo(from) }
+            // Let go before it went (or moved back to the edge): the same slide runs back to where
+            // it began, from where the finger left it, and only then is the page at rest. Asking
+            // the transition for the page it started on made a step from the page to itself,
+            // which has no motion: the page snapped and jittered instead of settling (FIXES-2.1.2
+            // item 8).
+            // Stopped by a new swipe, it leaves `swiping` to that swipe.
+            settling[0] = backScope.launch {
+                if (at > 0f) {
+                    // No bounce: the page is put back, not thrown.
+                    val back = androidx.compose.animation.core.Animatable(at)
+                    val follow = launch { androidx.compose.runtime.snapshotFlow { back.value }.collect { pageMotion.seekTo(it, behind) } }
+                    back.animateTo(0f, androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 700f, visibilityThreshold = 0.001f))
+                    follow.cancel()
+                }
+                pageMotion.snapTo(from)
+                swiping = false
+            }
             throw e
         }
     }

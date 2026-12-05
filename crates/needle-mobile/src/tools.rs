@@ -211,8 +211,10 @@ impl Needle {
     }
     // ---------- Tags
 
+    /// A song's tags: a library song's, or the playing (or queued) streamed song's, which has
+    /// no library row (Time the lyrics reads them for any song that plays).
     pub fn song_tags(&self, id: String) -> Result<SongTags> {
-        let t = self.song_track(&id)?;
+        let t = self.track(&id)?;
         Ok(SongTags {
             title: t.title,
             artist: t.artist,

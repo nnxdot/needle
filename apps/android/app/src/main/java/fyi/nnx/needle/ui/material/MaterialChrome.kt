@@ -89,15 +89,18 @@ internal fun MaterialSheet(
     onDismissRequest: () -> Unit,
     sheetState: SheetState,
     maxWidth: Dp,
+    atOnce: Boolean,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val density = LocalDensity.current
+    // Opening where its stand-in stood (GlassSheet's `atOnce`): no slide, no fade.
+    val opening = sheetOpening(atOnce, sheetState)
     val screen = with(density) { androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.height.toDp() }
     val topBars = with(density) { WindowInsets.safeDrawing.getTop(density).toDp() }
     val footBars = with(density) { WindowInsets.safeDrawing.getBottom(density).toDp() }
     // The screen less the status bar, a small gap, the handle (48 dp), and the foot's bars.
     val tallest = (screen - topBars - 8.dp - 48.dp - footBars).coerceAtLeast(120.dp)
-    StillSheetMotion(reduceMotion()) {
+    StillSheetMotion(reduceMotion() || opening, shade = opening) {
         ModalBottomSheet(
             onDismissRequest = onDismissRequest,
             sheetState = sheetState,

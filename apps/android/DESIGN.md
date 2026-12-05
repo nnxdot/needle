@@ -193,6 +193,9 @@ The big player (`FullPlayer` in Player.kt) on a phone, a tablet, and an open fol
 - **Rows:** plain, on the page. A soft line under each row but the last, from where the row's
   words start (`segment`, `softLine`). The playing song's row: its title in the accent and a
   faint tint; chosen rows: a soft accent tint. A row lit has 10 dp corners (`RowShape`).
+- **Chips:** laid out at their drawn 32 dp, 8 dp apart across and between lines (`ChipFlow`,
+  `TightChips` in Design.kt), not in Material's 48 dp box each; still 48 dp to touch, as Compose
+  widens a small control's touch area by itself.
 - **Lists:** 60 dp rows; cover 48 dp; title and one grey line; the row's menu at the right.
   Long press opens the same menu. Settings › Appearance › Density makes them 48 or 76 dp.
 - **Home** is the Mac's Home: a greeting, "Start fast", then shelves of covers ("Jump back in",
@@ -213,8 +216,10 @@ The big player (`FullPlayer` in Player.kt) on a phone, a tablet, and an open fol
   - It is there whether music plays or not; while it is read, six quiet tiles hold its place.
 - **Library** is one page with one bar of words at the top (All, Playlists, Albums, Artists,
   Songs, Genres, Folders); every kind shows in place under it.
-  - The bar: one quiet pill in the page's raised tone with a faint 1 dp edge, 40 dp high (each
-    word 48 dp to touch), the words scrolling sideways where they do not fit, their cut edges
+  - The bar: one quiet pill in the page's raised tone with a faint 1 dp edge, 36 dp high (each
+    word 48 dp to touch; `WordBarHeight`, the same for every bar of words: Search's, Browse's
+    Genres | Decades, the Genre map's views), the chosen word's light 4 dp in from its top, foot,
+    and ends, so the two pills are concentric (`WordBarInset`), the words scrolling sideways where they do not fit, their cut edges
     fading. The chosen word in the accent, semibold, on a soft light (the text colour at about
     9 %) that slides from word to word, as the dock's tab light. No word goes away, no ✕.
   - Under it, once a kind is chosen, one small line: the count in grey at the left; at the right
@@ -372,17 +377,22 @@ The big player (`FullPlayer` in Player.kt) on a phone, a tablet, and an open fol
   Motion.kt): let go past a quarter of the way, or thrown faster than 900 dp a second, the thing
   goes on at the finger's speed on a spring with no bounce; otherwise it springs back. A skipped
   song's cover leaves the way it was thrown and the new one comes in from the other side; at the
-  end of the list it springs back. Pulled up, the player stays and an Up next card (the sheet's
-  top: its handle, "Up next", the count) rises under the finger from its foot, the same way:
-  let go past a quarter of its height or thrown up, the Up next sheet opens over it; otherwise
-  it goes back down. The card fades under the sheet once the sheet is open, and goes at once if
-  the sheet leaves first: closing the sheet (down, a tap outside, back) shows only the player. A wide player (Up next is its pane) stretches like a rubber band and turns
+  end of the list it springs back. Pulled up, the player stays and the Up next sheet's twin rises under the finger
+  from its foot, the same way: the sheet's glass (`sheetStandIn`), its handle, its heading with
+  the songs and their length, Shuffle and Add songs, and the songs, with the sheet's shade over
+  the player as deep as it is up. Let go past a quarter of its height or thrown up, it goes on
+  to the sheet's height, and there the Up next sheet opens in its place at once, with no slide
+  and no fade (`GlassSheet(atOnce)`): one drawer, never a second one coming up after it;
+  otherwise it goes back down. The card fades under the sheet once the sheet is open, and goes
+  at once if the sheet leaves first: closing the sheet (down, a tap outside, back) shows only
+  the player. A wide player (Up next is its pane) stretches like a rubber band and turns
   its pane to Up next. Reduce motion: nothing follows; the sheet opens when the swipe ends.
   Settings › Appearance › Player › Swipe up for Up next (on; kept on the phone) turns it off,
   and the player stretches as before.
 - Back: the back swipe shows the page behind as the page slides off to the right, under the
-  thumb (no easing while it is held), and goes there on release (predictive back); let go early,
-  the page slides back.
+  thumb (no easing while it is held), and goes there on release (predictive back); let go early
+  (or with the thumb moved back to the edge), the same slide runs back from where the thumb left
+  it on a spring with no bounce, and only then is the page at rest.
 - Rows in the queue and in playlists slide to their new places when a song is taken out or moved
   (not after a drag, whose rows are in place already). While a row is dragged by its handle, it
   lifts, the rows it passes slide aside, and the list scrolls when it is held near the list's top
