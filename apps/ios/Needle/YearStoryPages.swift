@@ -82,7 +82,7 @@ struct StoryPageView: View {
         let tile = 54 * u, gap = 8 * u
         let period = CGFloat(max(covers.count, 1)) * (tile + gap)
         let width = 282 * u + 240 * u
-        let count = Int(ceil((width + period) / (tile + gap))) + 1
+        let count = min(60, Int(ceil((width + period) / max(tile + gap, 1))) + 1)
         return VStack(alignment: .leading, spacing: gap) {
             ForEach(0..<3) { row in
                 let travel = beat.reduced ? 0 : CGFloat(beat.t) * 30 * u

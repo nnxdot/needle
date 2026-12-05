@@ -195,7 +195,8 @@ struct StoryLayout {
     init(size: CGSize, insets: EdgeInsets) {
         self.size = size
         let height = max(1, size.height - insets.top - insets.bottom)
-        u = min(size.width / 282, height / 602)
+        // Never 0: the first layout can come with no size.
+        u = max(0.01, min(size.width / 282, height / 602))
         canvas = CGRect(x: (size.width - 282 * u) / 2, y: insets.top + (height - 602 * u) / 2, width: 282 * u, height: 602 * u)
     }
 
@@ -270,9 +271,9 @@ struct YearStoryView: View {
 
     /// The column in a wide window: the window's height less 64 (at most 900), 9:19.5.
     static func column(in size: CGSize) -> CGRect {
-        var height = min(size.height - 64, 900)
+        var height = max(1, min(size.height - 64, 900))
         var width = height * 9 / 19.5
-        let room = size.width - 2 * (44 + 32)
+        let room = max(1, size.width - 2 * (44 + 32))
         if width > room {
             width = room
             height = width * 19.5 / 9
