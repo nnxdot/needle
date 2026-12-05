@@ -257,11 +257,10 @@ private fun MiniPlayerBody(playing: Boolean, song: Song, onOpen: () -> Unit, col
         // bar, in the room between the song and the buttons; on a narrow one, in one line under.
         val read = if (lyrics) miniLyricLines(song) else emptyList()
         val lines = read.orEmpty()
-        // While the next song's lyrics are read, its line keeps the room the last one had ("♪"):
-        // the dock does not shrink and grow again at each new song, nor the page under it move.
-        var hadLines by remember { mutableStateOf(false) }
-        androidx.compose.runtime.SideEffect { if (read != null) hadLines = read.isNotEmpty() }
-        val showsLine = read?.isNotEmpty() ?: hadLines
+        // The line's room is kept whenever the setting is on: while a song's lyrics are read, and
+        // for a song without timed lyrics, it shows "♪". So the dock never grows when lyrics
+        // finish loading, nor shrinks at a song without them, and the page under it never moves.
+        val showsLine = lyrics
         val wide = isWide()
         val inBar = wide && showsLine
         val under = !wide && showsLine
@@ -2941,7 +2940,9 @@ private fun PlayerCover(song: Song, playing: Boolean, haptics: (Boolean) -> Unit
             song.shownCover,
             Modifier
                 .size(face)
-                .sharedCover("now-${song.id}")
+                // The Record look's label does not fly from the mini player: alone, without its
+                // record, it crossed the page before the player was there (FIXES-2.1.2 item 5a).
+                .then(if (record) Modifier else Modifier.sharedCover("now-${song.id}"))
                 .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
