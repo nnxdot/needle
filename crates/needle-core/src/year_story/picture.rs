@@ -1,10 +1,15 @@
 //! The year story's share picture: 1080 x 1920, drawn as SVG and rendered with resvg in
-//! Needle's own fonts (no system fonts), so every app shares the same picture. The layout is
+//! Needle's own fonts, so every app shares the same picture. Letters those fonts lack (Japanese,
+//! Korean, Chinese, and so on) come from the system's fonts. The layout is
 //! the drawing's "picture you share" (design/year-story.html, `.pic`, 230 px wide) times 4.7.
 use super::YearStory;
 use anyhow::{Context as _, Result};
 use base64::Engine as _;
-use std::{fmt::Write as _, path::Path, sync::Arc};
+use std::{
+    fmt::Write as _,
+    path::Path,
+    sync::{Arc, OnceLock},
+};
 
 pub const WIDTH: u32 = 1080;
 pub const HEIGHT: u32 = 1920;
@@ -27,11 +32,8 @@ const LINE_WIDTH: f32 = WIDTH as f32 - 2. * SIDE - 263.;
 /// The share picture as PNG bytes.
 pub fn picture_png(story: &YearStory) -> Result<Vec<u8>> {
     let svg = svg(story);
-    let mut fonts = usvg::fontdb::Database::new();
-    fonts.load_font_data(DISPLAY.to_vec());
-    fonts.load_font_data(TEXT.to_vec());
     let options = usvg::Options {
-        fontdb: Arc::new(fonts),
+        fontdb: font_database(),
         font_family: TEXT_FAMILY.into(),
         ..Default::default()
     };
@@ -67,20 +69,52 @@ fn escape(text: &str) -> String {
 }
 
 /// How wide `text` is in `font` at `size` px, with `spacing` px between letters. A letter the
-/// font lacks counts as 0.6 em.
+/// font lacks counts as 0.6 em, or 1 em for East Asian letters.
 fn text_width(font: &[u8], text: &str, size: f32, spacing: f32) -> f32 {
     let Ok(face) = ttf_parser::Face::parse(font, 0) else {
-        return text.chars().count() as f32 * size * 0.6;
+        return text
+            .chars()
+            .map(|c| if wide(c) { size } else { size * 0.6 })
+            .sum();
     };
     let em = face.units_per_em() as f32;
     text.chars()
         .map(|c| {
             face.glyph_index(c)
                 .and_then(|g| face.glyph_hor_advance(g))
-                .map_or(size * 0.6, |a| a as f32 / em * size)
+                .map_or(if wide(c) { size } else { size * 0.6 }, |a| {
+                    a as f32 / em * size
+                })
                 + spacing
         })
         .sum()
+}
+
+/// Needle's two fonts first, then the system's fonts for the letters they lack (usvg falls back
+/// letter by letter). Loaded once: reading the system's font list takes a moment.
+fn font_database() -> Arc<usvg::fontdb::Database> {
+    static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
+    FONTS
+        .get_or_init(|| {
+            let mut fonts = usvg::fontdb::Database::new();
+            fonts.load_font_data(DISPLAY.to_vec());
+            fonts.load_font_data(TEXT.to_vec());
+            #[cfg(target_os = "android")]
+            fonts.load_fonts_dir("/system/fonts");
+            #[cfg(target_os = "ios")]
+            fonts.load_fonts_dir("/System/Library/Fonts");
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            fonts.load_system_fonts();
+            Arc::new(fonts)
+        })
+        .clone()
+}
+
+/// East Asian letters are about 1 em wide, wider than the 0.6 em guess for other letters.
+fn wide(c: char) -> bool {
+    matches!(c as u32,
+        0x1100..=0x11FF | 0x2E80..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 | 0x20000..=0x3FFFF)
 }
 
 /// `text` cut to fit `width`, ending with an ellipsis when cut.
@@ -382,6 +416,16 @@ mod tests {
         assert!(cut.ends_with('…'), "{cut}");
         assert!(text_width(DISPLAY, &cut, 66., 0.) <= LINE_WIDTH);
         assert_eq!(fit(DISPLAY, "Mara Quinn", 66., LINE_WIDTH), "Mara Quinn");
+    }
+
+    #[test]
+    fn east_asian_names_are_cut_by_their_real_width() {
+        // Bricolage has no Japanese letters; each counts as 1 em, so 20 of them at 66 px
+        // (1320 px) cannot fit the line and get cut.
+        let name = "地獄の業火に焼かれ続けた少年の物語と終わらない夜";
+        let cut = fit(DISPLAY, name, 66., LINE_WIDTH);
+        assert!(cut.ends_with('…'), "{cut}");
+        assert!(text_width(DISPLAY, &cut, 66., 0.) <= LINE_WIDTH);
     }
 
     #[test]
