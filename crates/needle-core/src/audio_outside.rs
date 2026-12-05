@@ -82,6 +82,10 @@ pub(super) struct Run {
 }
 
 impl Run {
+    /// The speed last sent to the player (1 when none was).
+    pub(super) fn rate(&self) -> f64 {
+        self.rate.unwrap_or(1.) as f64
+    }
     fn duration(&self) -> f64 {
         if self.duration > 0. {
             self.duration

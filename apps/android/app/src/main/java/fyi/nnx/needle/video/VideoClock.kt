@@ -64,7 +64,11 @@ object VideoClock : ClockListener {
     fun at(c: PlaybackClock, now: Long = System.nanoTime()): Double = clockAt(c, now)
 
     /** Where the sound is now, as heard: the frame of this time shows. */
-    fun heard(): Double = clock.let { at(it) - it.outputLatency }
+    fun heard(): Double = clock.let { c ->
+        // The output's delay is in real seconds: at 2× it holds twice as much of the song.
+        val moving = c.playing && !c.waiting
+        (at(c) - c.outputLatency * (if (moving) c.rate else 0.0)).coerceAtLeast(0.0)
+    }
 
     fun follow(f: (PlaybackClock) -> Unit): () -> Unit {
         followers += f

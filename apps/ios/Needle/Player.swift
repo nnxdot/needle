@@ -125,7 +125,7 @@ struct MiniLyricLine: View {
 
     var body: some View {
         // The lyrics' clock (DESIGN part 20); no lit line while it is not known.
-        let index = store.lyricsPosition.map { t in lines.lastIndex(where: { $0.time <= t + 0.2 }) ?? -1 } ?? -1
+        let index = store.lyricsPosition.map { t in lines.lastIndex(where: { $0.time <= t + store.clock.lineLead }) ?? -1 } ?? -1
         let text = index >= 0 ? lines[index].text.trimmingCharacters(in: .whitespaces) : ""
         ZStack(alignment: .leading) {
             Text(text.isEmpty ? "♪" : text)
@@ -1107,7 +1107,7 @@ private struct TimedLyrics: View {
         // The lyrics' clock (DESIGN part 20). Not known yet (a video's start): plain lyrics, no
         // lit line, every line readable, the list where it is.
         let plain = store.lyricsPosition == nil
-        let current = store.lyricsPosition.map { t in lines.lastIndex { $0.time <= t + 0.2 } ?? -1 } ?? -1
+        let current = store.lyricsPosition.map { t in lines.lastIndex { $0.time <= t + store.clock.lineLead } ?? -1 } ?? -1
         let anchor = UnitPoint(x: stage ? 0.5 : 0, y: stage ? 0.4 : 0.25)
         return ScrollViewReader { reader in
             ScrollView(showsIndicators: false) {
@@ -1170,7 +1170,7 @@ private struct TimedLyrics: View {
                 guard !Task.isCancelled else { return }
                 userScrolled = nil
                 guard let t = store.lyricsPosition else { return }
-                let now = lines.lastIndex { $0.time <= t + 0.2 } ?? -1
+                let now = lines.lastIndex { $0.time <= t + store.clock.lineLead } ?? -1
                 guard now >= 0 else { return }
                 withMotion(.spring(response: 0.6, dampingFraction: 0.9)) { reader.scrollTo(now, anchor: anchor) }
             }

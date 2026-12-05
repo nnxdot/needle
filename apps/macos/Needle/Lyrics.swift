@@ -260,7 +260,7 @@ struct SungLine: View {
 
     var body: some View {
         // The lyrics' clock (DESIGN part 20): the place moved by the newest shift.
-        let position = store.playhead.lyricsClock + 0.15
+        let position = store.playhead.lyricsClock + store.playhead.lineLead
         var text = AttributedString()
         for (i, w) in line.words.enumerated() {
             let end = i + 1 < line.words.count ? line.words[i + 1].time : (next ?? w.time + 0.6)

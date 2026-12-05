@@ -43,14 +43,16 @@ final class VideoClock: ClockListener, @unchecked Sendable {
     /// Where the sound is as the ear hears it at host time `now`: the frame of this time shows.
     func heard(_ now: UInt64 = hostNowNs()) -> Double {
         let c = clock
-        return Self.at(c, now) - c.outputLatency
+        // The output's delay is in real seconds: at 2× it holds twice as much of the song.
+        let moving = c.playing && !c.waiting
+        return max(0, Self.at(c, now) - c.outputLatency * (moving ? c.rate : 0))
     }
 
     /// The host time at which the ear hears `place` (the clock moving), for the picture's anchor.
     func host(of place: Double) -> UInt64? {
         let c = clock
         guard c.playing, !c.waiting, c.rate > 0 else { return nil }
-        let ahead = (place + c.outputLatency - c.position) / c.rate
+        let ahead = (place - c.position) / c.rate + c.outputLatency
         let ns = Double(c.atNs) + ahead * 1e9
         return ns > 0 ? UInt64(ns) : nil
     }

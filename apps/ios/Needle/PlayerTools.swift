@@ -230,16 +230,7 @@ struct SpeedSheet: View {
                     .tint(colors.accent)
                     .accessibilityLabel("Speed")
                     .accessibilityValue(speedName(tempo.speed))
-                GlassEffectContainer(spacing: 4) {
-                    FlowLayout(spacing: 8) {
-                        ForEach(store.core.speedPresets(), id: \.self) { speed in
-                            ToolChip(label: speedName(speed), on: available && abs(tempo.speed - speed) < 0.005, enabled: available, space: chips) {
-                                change { $0.speed = speed }
-                            }
-                        }
-                    }
-                }
-                .motion(.smooth(duration: 0.22), value: tempo.speed)
+                SpeedPresetRow(speed: tempo.speed, available: available, space: chips) { speed in change { $0.speed = speed } }
                 HStack {
                     Text("Pitch").font(.needle(.body).weight(.semibold))
                     Spacer()
@@ -281,5 +272,89 @@ struct SpeedSheet: View {
         var next = store.tempo
         edit(&next)
         store.setTempo(next)
+    }
+}
+
+/// The Speed and pitch sheet's speed buttons, and at their end a small "Edit". Editing, a tap
+/// picks a button (1× stays), − and + move it a step of 0.05 past the others, Remove takes it
+/// away (2 to 6 buttons), "+" adds one; "Done" ends it. The core keeps the buttons to its rules
+/// (`setSpeedPresets`), the same on every system.
+private struct SpeedPresetRow: View {
+    @Environment(Store.self) private var store
+    let speed: Float
+    let available: Bool
+    let space: Namespace.ID
+    let pick: (Float) -> Void
+    @State private var presets: [Float] = []
+    @State private var editing = false
+    @State private var picked: Float?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            GlassEffectContainer(spacing: 4) {
+                FlowLayout(spacing: 8) {
+                    ForEach(presets, id: \.self) { value in
+                        let one = abs(value - 1) < 0.0001
+                        ToolChip(label: speedName(value),
+                                 on: editing ? picked == value : available && abs(speed - value) < 0.005,
+                                 enabled: available && !(editing && one), space: space) {
+                            if editing { picked = value } else { pick(value) }
+                        }
+                    }
+                    if editing, presets.count < 6 {
+                        ToolChip(label: "+", on: false, enabled: available, space: space) { add() }
+                            .accessibilityLabel("Add a speed")
+                    }
+                    Button(editing ? "Done" : "Edit") {
+                        editing.toggle()
+                        picked = nil
+                    }
+                    .buttonStyle(.plain)
+                    .font(.needle(.subheadline).weight(.medium))
+                    .foregroundStyle(editing ? AnyShapeStyle(ThemeColors.amber) : AnyShapeStyle(.secondary))
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: 34)
+                    .contentShape(Rectangle())
+                    .disabled(!available)
+                }
+            }
+            .motion(.smooth(duration: 0.22), value: speed)
+            if editing, let value = picked {
+                HStack(spacing: 12) {
+                    Button { nudge(value, up: false) } label: { Image(systemName: "minus").frame(width: 44, height: 44) }
+                        .accessibilityLabel("Slower")
+                    Text(speedName(value)).font(.needle(.body).monospacedDigit().weight(.semibold))
+                        .foregroundStyle(ThemeColors.amber).frame(minWidth: 52)
+                    Button { nudge(value, up: true) } label: { Image(systemName: "plus").frame(width: 44, height: 44) }
+                        .accessibilityLabel("Faster")
+                    Spacer()
+                    if presets.count > 2 {
+                        Button("Remove") { keep(presets.filter { abs($0 - value) > 0.0001 }); picked = nil }
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .buttonStyle(.plain)
+                .transition(.opacity)
+            }
+        }
+        .onAppear { presets = store.core.speedPresets() }
+    }
+
+    private func add() {
+        guard let new = store.core.speedPresetAdded(presets: presets) else { return }
+        keep(presets + [new])
+        picked = new
+    }
+
+    private func nudge(_ value: Float, up: Bool) {
+        let next = store.core.speedPresetStep(presets: presets, value: value, up: up)
+        guard next != value else { return }
+        keep(presets.map { abs($0 - value) < 0.0001 ? next : $0 })
+        picked = next
+    }
+
+    private func keep(_ list: [Float]) {
+        presets = list.sorted()
+        if let kept = try? store.core.setSpeedPresets(presets: list) { presets = kept }
     }
 }

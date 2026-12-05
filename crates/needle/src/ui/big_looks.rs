@@ -77,6 +77,10 @@ impl AppView {
     /// The record's angle now: it turns while the music plays and stops where it is when it
     /// pauses (and keeps still with Reduce motion).
     pub(super) fn record_angle(&mut self) -> f32 {
+        // Under the hand, where the hand turned it.
+        if let Some(held) = self.held_record_angle() {
+            return held;
+        }
         let turning = self.playback.playing && self.motion_allowed();
         let (base, since) = self.record_spin;
         match (turning, since) {
@@ -196,15 +200,31 @@ impl AppView {
                 .justify_center()
                 .child(el)
         };
+        // The arm turns about its pivot (drawn in the middle of its own square): on the record
+        // while it plays, swung off it while paused (DJ mode: `record_deck`).
+        let turn = self.deck_ui.arm_now;
+        let reach = size * 0.8;
+        let (pivot_x, pivot_y) = super::record_deck::PIVOT;
         let arm = |name: &'static str, color: Hsla, drop: f32| {
             div()
                 .absolute()
-                .top(px(drop))
-                .left_0()
-                .child(super::widgets::glyph(name).size(px(size)).text_color(color))
+                .top(px(size * pivot_y - reach / 2. + drop))
+                .left(px(size * pivot_x - reach / 2.))
+                .child(
+                    super::widgets::glyph(name)
+                        .size(px(reach))
+                        .text_color(color)
+                        .with_transformation(Transformation::rotate(radians(turn.to_radians()))),
+                )
         };
+        // Where the record is, for the mouse's angle round its middle.
+        let bounds = self.deck_ui.bounds.clone();
+        let place = canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {})
+            .absolute()
+            .inset_0();
         let cream = rgb(0xF2E8D6);
         div()
+            .id("record")
             .size(px(size))
             .flex_shrink_0()
             .relative()
@@ -237,9 +257,30 @@ impl AppView {
                     .rounded_full()
                     .bg(rgb(0x0F0E0D)),
             ))
-            .child(arm("record-arm", black.opacity(0.3), 6.))
-            .child(arm("record-arm", cream.into(), 0.))
-            .child(arm("record-arm-dot", rgb(0x1B1816).into(), 0.))
+            .child(arm("record-arm-pivot", black.opacity(0.3), 6.))
+            .child(arm("record-arm-pivot", cream.into(), 0.))
+            .child(arm("record-arm-pivot-dot", rgb(0x1B1816).into(), 0.))
+            .child(place)
+            .when(self.playback.scratch, |el| el.cursor_grab())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.record_down(event.position, cx);
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if event.pressed_button == Some(MouseButton::Left) {
+                    this.record_moved(event.position, cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| this.record_up(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| this.record_up(cx)),
+            )
             .into_any_element()
     }
 }

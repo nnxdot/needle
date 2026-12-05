@@ -13,6 +13,7 @@ pub mod cover_line;
 pub mod crossfade;
 pub mod cue;
 pub mod database;
+pub mod deck;
 pub mod demo;
 pub mod discord;
 pub mod doctor;

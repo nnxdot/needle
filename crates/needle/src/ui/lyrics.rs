@@ -253,10 +253,16 @@ impl AppView {
     /// frame and the next look come after it): the heard place where the app follows the
     /// core's clock (Windows with videos), else the core's place (up to a poll old).
     pub(super) fn lyrics_place(&self) -> f64 {
+        // The leads are real time: at 2× they hold twice as much of the song.
+        let rate = if self.playback.playing {
+            self.playback.clock.rate.clamp(0.25, 4.)
+        } else {
+            1.
+        };
         match super::video_ui::heard_now() {
             // Never far from the core's place (a clock not started yet, for a new item).
-            Some(heard) if (heard - self.playback.position).abs() < 1. => heard + 0.03,
-            _ => self.playback.position + 0.06,
+            Some(heard) if (heard - self.playback.position).abs() < 1. => heard + 0.03 * rate,
+            _ => self.playback.position + 0.06 * rate,
         }
     }
 

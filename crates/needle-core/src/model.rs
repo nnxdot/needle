@@ -708,6 +708,9 @@ pub struct Settings {
     pub pitch: f32,
     /// A new speed keeps the pitch (time-stretch); off, faster also sounds higher.
     pub keep_pitch: bool,
+    /// The speed buttons in the Speed and pitch sheet, as the listener set them (read them
+    /// through [`Settings::speed_presets`], which keeps them within the rules).
+    pub speed_presets: Vec<f32>,
     /// The sleep timer fades the music out over its last minute.
     pub sleep_fade: bool,
     /// When the sleep timer stops the music, the computer goes to sleep too (desktop only).
@@ -751,6 +754,10 @@ impl Settings {
             keep_pitch: self.keep_pitch,
         }
         .clamped()
+    }
+    /// The speed buttons, within the rules (see [`crate::tempo::speed_presets`]).
+    pub fn speed_presets(&self) -> Vec<f32> {
+        crate::tempo::speed_presets(&self.speed_presets)
     }
     /// The player's buttons, known ones only, each once, with Play/Pause always there.
     pub fn player_buttons(&self) -> Vec<&'static str> {
@@ -874,6 +881,7 @@ impl Default for Settings {
             speed: 1.,
             pitch: 0.,
             keep_pitch: true,
+            speed_presets: crate::tempo::SPEED_PRESETS.to_vec(),
             sleep_fade: true,
             sleep_computer: false,
             global_shortcuts: [

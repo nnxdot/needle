@@ -259,7 +259,8 @@ pub fn start(player: &Player) {
 #[cfg(windows)]
 fn heard() -> f64 {
     let clock = *CLOCK.lock().unwrap_or_else(|e| e.into_inner());
-    clock.at(video::host_now_ns()) - clock.output_latency
+    // The output's delay counts as that many seconds times the speed (see `Clock::heard`).
+    clock.heard(video::host_now_ns())
 }
 
 /// Where the sound is now, as heard (the core's clock, moved on to this moment): `None` where
