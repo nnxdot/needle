@@ -266,8 +266,12 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
+        // December only (`home_year`); the rest of the year, History has the small card.
         self.home_year?;
-        let card = self.year_card("home-year", width - 64., window, cx)?;
+        if !self.year.big() {
+            return None;
+        }
+        let card = self.year_card_big("home-year", width - 64., window, cx)?;
         Some(div().px_8().pt_6().child(card))
     }
 
