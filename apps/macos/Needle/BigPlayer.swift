@@ -255,7 +255,9 @@ struct BigPlayer: View {
                     case "record":
                         // The cover as a turning record, its arm resting on it; still while
                         // paused or with Reduce motion.
-                        RecordDisc(side: side, spinning: p.playing && store.motion) {
+                        RecordDisc(side: side, spinning: p.playing && store.motion, playing: p.playing,
+                                   canScratch: p.canScratch, motion: store.motion,
+                                   onArm: { store.setArm($0) }, onScratch: { store.scratch($0) }) {
                             Cover(path: p.artwork, seed: p.album + p.artist, side: side, corner: 0)
                                 .overlay { MovingCoverLayer(songID: store.current?.id, on: store.settings.animatedCovers && store.motion) }
                         }

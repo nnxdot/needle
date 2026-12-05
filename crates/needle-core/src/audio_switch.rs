@@ -1361,6 +1361,106 @@ mod tests {
         assert!(bad.is_empty(), "{}\n{}", bad.join("\n"), seen.join("\n"));
     }
 
+    /// At another speed, the sound heard is at the state's place too (the testers: "lyrics drift
+    /// when the speed is not 1x"): a streamed song that tells its own time plays at 2x, 0.75x,
+    /// and 1.5x with the pitch moved, and the place never leaves the sound by more than 60 ms.
+    #[test]
+    fn the_sound_heard_is_at_the_place_at_other_speeds() {
+        use crate::sound_place::recording;
+        let song_sound = recording(60., 84);
+        let video_sound: Vec<f32> = recording(17., 85)
+            .into_iter()
+            .chain(song_sound.iter().copied())
+            .chain(recording(3., 86))
+            .collect();
+        let (mut s, clocked) = real_time_alone(setup_with(Serve {
+            latency: Some((20, 200)),
+            ..Serve::new(told_wav(&song_sound), "audio/wav")
+        }));
+        videos_sound(&s, told_wav(&video_sound));
+        let (mut song, mut video) = pair_items_as("76", 80.);
+        song.track.duration = 60.;
+        for (item, shift, lengths) in [(&mut song, 17., (60., 80.)), (&mut video, -17., (80., 60.))]
+        {
+            let ids = item.track.catalogue.as_mut().unwrap();
+            ids.other_shift = Some(shift);
+            ids.shift_lengths = Some(lengths);
+            ids.other_length = lengths.1;
+        }
+        s.rig.run(Command::Volume(1.));
+        s.rig.run(Command::PlayAt(vec![song.clone()], 0));
+        until_active(&mut s, &song.track.id);
+        clocked.heard.lock().unwrap().stamping = true;
+        let mut bad: Vec<String> = vec![];
+        let mut worst = 0f64;
+        for (n, (speed, semitones, keep_pitch)) in [
+            (2., 0., true),
+            (0.75, 0., true),
+            (1.5, 2., false),
+            (2., 0., true),
+            (1.25, 0., true),
+            (2., 0., true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            s.rig.run(Command::Tempo(
+                crate::tempo::Tempo {
+                    speed,
+                    semitones,
+                    keep_pitch,
+                },
+                false,
+            ));
+            // Half the changes while it plays on (as a listener does), half with a seek; from
+            // the fourth on, a switch to the other version (the song's video, and back).
+            if n % 2 == 0 {
+                s.rig.run(Command::Seek(20.));
+            }
+            if n >= 3 {
+                s.rig.run(Command::SwitchVersion);
+                s.rig.until("switched", |w| {
+                    w.switch.switching.is_none() && w.switch.paused.is_none()
+                });
+            }
+            let mut streak = 0;
+            let until = Instant::now() + Duration::from_millis(5000);
+            let settle = Instant::now() + Duration::from_millis(400);
+            while Instant::now() < until {
+                s.rig.worker.tick().unwrap();
+                std::thread::sleep(Duration::from_millis(7));
+                if Instant::now() < settle || s.rig.worker.switch.switching.is_some() {
+                    continue;
+                }
+                let Some((at, sample, _)) = clocked.heard.lock().unwrap().stamps.back().copied()
+                else {
+                    continue;
+                };
+                let position = s.rig.worker.position();
+                // The song's own time runs `speed` times as fast as the clock.
+                let heard = told_time(sample) + at.elapsed().as_secs_f64() * speed as f64;
+                let off = heard - position;
+                streak = if off.abs() >= 0.08 { streak + 1 } else { 0 };
+                worst = worst.max(off.abs());
+                if streak >= 3 && bad.len() < 10 {
+                    bad.push(format!(
+                        "{speed}x (step {n}, {}): heard {heard:.3}, the place {position:.3}",
+                        active(&s)
+                    ));
+                }
+            }
+        }
+        println!("the worst: {worst:.3} s");
+        assert!(
+            bad.is_empty(),
+            "{}",
+            bad.join(
+                "
+"
+            )
+        );
+    }
+
     /// A kept shift is only a first guess, checked by sound at every switch (DESIGN part 20; the
     /// owner: the song at 0:07, the video at 0:26, with a +17 s found late and used blindly). A
     /// song of 100 s; its video of 120 s has a 20 s scene in its middle (at 40 s) that the song

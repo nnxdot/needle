@@ -22,7 +22,7 @@ struct HomePage: View {
                 // There whether music plays or not: it never shows and hides with the player.
                 let quick = quickStarts
                 if !quick.isEmpty { StartFast(items: quick) }
-                if let reviewYear { YearHomeCard(year: reviewYear) }
+                if let reviewYear { YearStoryCard(year: Int(reviewYear)) }
                 if let home {
                     Shelf(title: "Jump back in", detail: "Albums you played last", albums: home.recent)
                     Shelf(title: "New in your library", detail: "Added most recently", albums: home.added)

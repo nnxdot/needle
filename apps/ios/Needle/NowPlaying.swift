@@ -444,7 +444,9 @@ struct NowPlayingView: View {
     private func besideLook(_ song: Song?, seed: String, side: CGFloat) -> some View {
         switch look {
         case "record":
-            RecordDisc(side: side, spinning: store.playback?.playing == true && !reduceMotion) { Artwork(path: song?.cover, seed: seed, size: 700) }
+            RecordDisc(side: side, spinning: store.playback?.playing == true && !reduceMotion,
+                       playing: store.playback?.playing == true, canScratch: store.playback?.canScratch == true,
+                       motion: !reduceMotion, onArm: { store.setArm($0) }, onScratch: { store.scratch($0) }) { Artwork(path: song?.cover, seed: seed, size: 700) }
                 .offset(x: swipe)
                 .gesture(coverDrags ? skipDrag : nil)
         case "visualizer":
@@ -491,7 +493,9 @@ struct NowPlayingView: View {
                 Group {
                     switch look {
                     case "record":
-                        RecordDisc(side: side, spinning: store.playback?.playing == true && !reduceMotion) { Artwork(path: song?.cover, seed: seed, size: 700) }
+                        RecordDisc(side: side, spinning: store.playback?.playing == true && !reduceMotion,
+                       playing: store.playback?.playing == true, canScratch: store.playback?.canScratch == true,
+                       motion: !reduceMotion, onArm: { store.setArm($0) }, onScratch: { store.scratch($0) }) { Artwork(path: song?.cover, seed: seed, size: 700) }
                             .offset(x: swipe)
                             .gesture(coverDrags ? skipDrag : nil)
                     case "visualizer":
@@ -1484,7 +1488,7 @@ struct PlayerLyricLine: View {
 
         var body: some View {
             // The lyrics' clock (DESIGN part 20); no lit line while it is not known.
-            let index = store.lyricsPosition.map { t in lines.lastIndex(where: { $0.time <= t + 0.2 }) ?? -1 } ?? -1
+            let index = store.lyricsPosition.map { t in lines.lastIndex(where: { $0.time <= t + store.clock.lineLead }) ?? -1 } ?? -1
             let text = index >= 0 ? lines[index].text.trimmingCharacters(in: .whitespaces) : ""
             ZStack {
                 Text(text.isEmpty ? "♪" : text)

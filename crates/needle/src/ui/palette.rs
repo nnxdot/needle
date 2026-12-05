@@ -279,9 +279,9 @@ impl AppView {
                 "Go to",
                 "history",
                 "Your year in music",
-                "Your top artists, songs, and albums of the year",
+                "Your year told in seven pages: hours, top artist, top songs, and sound",
                 None,
-                |this, window, cx| this.open_wrapped(window, cx),
+                |this, window, cx| this.open_year_story(None, window, cx),
             ),
             item(
                 "Actions",

@@ -182,6 +182,10 @@ pub struct PlaybackState {
     pub tempo_song_only: bool,
     /// Speed and pitch can change: not on bit-perfect or exclusive output.
     pub tempo_available: bool,
+    /// The Record look's record can be scratched now (see `crate::deck`): a song Needle's own
+    /// engine plays on the shared output. Not a video, not an outside player's song, and not on
+    /// bit-perfect, exclusive, or the app's own (USB) output, which stay untouched.
+    pub scratch: bool,
     /// The playing song plays in an outside player (see `crate::outside`).
     pub outside: Option<OutsideNow>,
     /// What the playing song can do: the tools that cannot work for it rest for it.
@@ -264,6 +268,9 @@ mod rows_run;
 
 #[path = "audio_lyrics.rs"]
 mod lyrics_run;
+
+#[path = "audio_deck.rs"]
+mod deck_run;
 #[cfg(test)]
 #[path = "audio_queue_tests.rs"]
 mod queue_tests;
@@ -356,6 +363,14 @@ pub enum Command {
     /// video, the line's place in the video (the line's time moved back by the shift there); on
     /// a song, a plain seek.
     SeekLyrics(f64),
+    /// The Record look's record is taken by the hand (`true`) or let go (see `crate::deck`):
+    /// the place follows [`Player::scratch_to`] while it is held. Paused, the record still
+    /// sounds under the hand and comes to rest again when let go.
+    Scratch(bool),
+    /// The Record look's arm: put on the record (`true`) the song plays, spinning up; lifted,
+    /// the record slows to a stop with the pitch falling, then pauses. Where the record cannot
+    /// be scratched, plain play and pause.
+    Arm(bool),
 }
 
 #[derive(Clone)]
@@ -364,6 +379,7 @@ pub struct Player {
     clock: video_run::ClockSlot,
     stem_mix: Arc<crate::stems::StemMix>,
     effects: Arc<crate::effects::Registry>,
+    deck: Arc<crate::deck::DeckControl>,
     tx: Sender<Command>,
     state: Arc<Mutex<PlaybackState>>,
     worker: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
@@ -384,12 +400,15 @@ impl Player {
         let registry = effects.clone();
         let clock: video_run::ClockSlot = Arc::default();
         let told = clock.clone();
+        let deck = crate::deck::DeckControl::new();
+        let hand = deck.clone();
         let worker = std::thread::Builder::new()
             .name("needle-playback".into())
             .spawn(move || {
                 let mut worker =
                     Worker::new(library, worker_state, settings, Box::new(SystemOutput));
                 worker.stem_mix = mix;
+                worker.deck.control = hand;
                 worker.clock.listener = told;
                 worker.dsp = crate::dsp::DspControl::new(worker.settings.dsp.clone(), registry);
                 worker.run(rx)
@@ -399,6 +418,7 @@ impl Player {
             clock,
             stem_mix,
             effects,
+            deck,
             tx,
             state,
             worker: Arc::new(Mutex::new(Some(worker))),
@@ -411,6 +431,12 @@ impl Player {
     /// its end, a new item), from the playback thread: return quickly. `None` stops it.
     pub fn on_clock(&self, listener: Option<Arc<dyn Fn(crate::video::Clock) + Send + Sync>>) {
         *self.clock.lock().unwrap_or_else(|e| e.into_inner()) = listener;
+    }
+    /// The Record look's hand moved the record `seconds` of sound from where it was taken (one
+    /// turn is [`crate::deck::TURN_SECONDS`]; back is below 0), between `Command::Scratch(true)`
+    /// and `Command::Scratch(false)`. Straight to the output, not through the worker.
+    pub fn scratch_to(&self, seconds: f64) {
+        self.deck.hand(seconds);
     }
     /// The effects plugins offer; the plugin host fills it.
     pub fn effects(&self) -> &Arc<crate::effects::Registry> {
@@ -1286,6 +1312,8 @@ struct Worker {
     tempo: Arc<crate::tempo::TempoControl>,
     /// "Only for this song": the song (by id) the speed and pitch are for.
     tempo_song: Option<String>,
+    /// The Record look's record under the hand, and its arm (see `deck_run`).
+    deck: deck_run::DeckRun,
     sleep: Option<Sleep>,
     sleep_ended: u64,
     /// The song and its place at the last tick, for what was heard (see `tick`).
@@ -1419,6 +1447,7 @@ impl Worker {
             dsp,
             tempo,
             tempo_song: None,
+            deck: deck_run::DeckRun::default(),
             sleep: None,
             sleep_ended: 0,
             fade: 1.,
@@ -2121,11 +2150,13 @@ impl Worker {
             };
         let processed = self.crossfade(&item.track, processed);
         // Speed and pitch, after the crossfade (which works in the songs' own time).
+        // Last, the record under the hand (DJ mode), which tells the song's place.
         let processed: Box<dyn Source + Send> = if self.exclusive() {
             processed
         } else {
-            Box::new(crate::tempo::Stretched::new(
-                processed,
+            Box::new(crate::deck::Deck::new(
+                crate::tempo::Stretched::new(processed, self.tempo.clone(), &item.track.id).quiet(),
+                self.deck.control.clone(),
                 self.tempo.clone(),
                 &item.track.id,
             ))
@@ -2455,8 +2486,12 @@ impl Worker {
                     if let Some(active) = self.queue.active.clone() {
                         self.play(vec![active])?;
                     }
-                } else if let Some(sink) = &self.sink {
+                } else if self.sink.is_some() {
                     self.playing = !self.playing;
+                    if self.playing {
+                        self.deck_resumed();
+                    }
+                    let sink = self.sink.as_ref().unwrap();
                     if self.playing {
                         sink.play()
                     } else {
@@ -2738,6 +2773,8 @@ impl Worker {
             }
             // Made a `Seek` above.
             Command::SeekLyrics(_) => {}
+            Command::Scratch(held) => self.scratch(held),
+            Command::Arm(down) => self.arm(down)?,
             Command::ReopenOutput => {
                 // Played to the end: Play starts the song again on a new output anyway.
                 let finished = self.sink.as_ref().is_some_and(|sink| sink.empty())
@@ -3183,6 +3220,7 @@ impl Worker {
         }
         self.take_started();
         self.sleep_tick();
+        self.deck_tick();
         // Another song is playing (chosen, Previous, the queue begun again): its loop is not this one's.
         if self.loop_range.is_some()
             && let Some(active) = &self.queue.active
@@ -3298,6 +3336,7 @@ impl Worker {
         state.tempo = self.tempo.get();
         state.tempo_song_only = self.tempo_song.is_some();
         state.tempo_available = !self.exclusive();
+        state.scratch = self.can_scratch();
         state.switch = switch.0;
         state.switch_other = switch.1;
         drop(state);

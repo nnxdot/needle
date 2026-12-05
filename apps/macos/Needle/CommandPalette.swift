@@ -139,10 +139,14 @@ struct CommandPalette: View {
             ("Recently added", "clock", .recent), ("Listening history", "chart.line.uptrend.xyaxis", .history),
             ("Sound and equalizer", "slider.vertical.3", .sound), ("Fix my library", "wrench.and.screwdriver", .doctor),
             ("Import from other apps", "square.and.arrow.down", .importing),
-            ("Your year in music", "sparkles", .wrapped(store.reviewYear)),
         ]
         for (name, icon, route) in pages where matches(name) {
             list.append(Item(section: "Go to", title: name, detail: "", icon: icon) { store.navigate(route) })
+        }
+        // The year story, over the page that shows.
+        if matches("Your year in music") {
+            let year = store.reviewYear
+            list.append(Item(section: "Go to", title: "Your year in music", detail: "", icon: "sparkles") { YearStoryShow.shared.open(year: year) })
         }
         if matches("Settings") {
             list.append(Item(section: "Go to", title: "Settings", detail: "⌘,", icon: "gearshape") { openSettings() })

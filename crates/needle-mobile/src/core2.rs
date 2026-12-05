@@ -1171,9 +1171,65 @@ impl Needle {
         ));
     }
 
-    /// The speed chips: 0.75, 1, 1.25, 1.5, 2.
+    /// The speed buttons of the Speed and pitch sheet, slowest first (out of the box 0.75, 1,
+    /// 1.25, 1.5, 2; the listener can change them).
     pub fn speed_presets(&self) -> Vec<f32> {
-        needle_core::tempo::SPEED_PRESETS.to_vec()
+        self.library
+            .settings()
+            .map(|s| s.speed_presets())
+            .unwrap_or_else(|_| needle_core::tempo::SPEED_PRESETS.to_vec())
+    }
+
+    /// In the speed buttons' editor: `value` moved a step (0.05) up or down, past the speeds
+    /// already in `presets`; the same at the ends, and 1 never moves. Put it in the list in
+    /// place of `value`, then keep the list with `set_speed_presets`.
+    pub fn speed_preset_step(&self, presets: Vec<f32>, value: f32, up: bool) -> f32 {
+        needle_core::tempo::preset_step(&presets, value, up)
+    }
+
+    /// In the speed buttons' editor: the speed a new button starts at (`None`: 6 already).
+    pub fn speed_preset_added(&self, presets: Vec<f32>) -> Option<f32> {
+        needle_core::tempo::preset_added(&presets)
+    }
+
+    /// DJ mode on the Record look: the hand takes the record. Only while the playback says
+    /// `can_scratch`; then the place follows [`Needle::scratch_to`] until [`Needle::scratch_end`].
+    pub fn scratch_begin(&self) {
+        self.player.send(Command::Scratch(true));
+    }
+
+    /// The hand moved the record `seconds` of sound from where it took it: one turn of the
+    /// record is `scratch_turn_seconds()` (1.8 s, 33⅓ turns a minute), back is below 0. Call it
+    /// at each move of the finger or mouse; the sound follows smoothly in between.
+    pub fn scratch_to(&self, seconds: f64) {
+        self.player.scratch_to(seconds);
+    }
+
+    /// The hand lets go: the record comes back to its speed in a quarter of a second (or to
+    /// rest, when paused).
+    pub fn scratch_end(&self) {
+        self.player.send(Command::Scratch(false));
+    }
+
+    /// Seconds of sound in one turn of the record.
+    pub fn scratch_turn_seconds(&self) -> f64 {
+        needle_core::deck::TURN_SECONDS
+    }
+
+    /// The Record look's arm: put on the record (`true`) it plays, spinning up in 0.3 s;
+    /// lifted, the record and its sound slow to a stop over 0.6 s, then it pauses. The playback
+    /// says paused at once. Where the record cannot be scratched, plain play and pause.
+    pub fn set_arm(&self, down: bool) {
+        self.player.send(Command::Arm(down));
+    }
+
+    /// Keep the listener's own speed buttons: each 0.5 to 2 on a step of 0.05, 2 to 6 of
+    /// them, 1 always there (the core keeps them to these rules). Gives back the buttons kept.
+    pub fn set_speed_presets(&self, presets: Vec<f32>) -> Result<Vec<f32>> {
+        let kept = needle_core::tempo::speed_presets(&presets);
+        let list = kept.clone();
+        self.library.update_settings(|s| s.speed_presets = list)?;
+        Ok(kept)
     }
 
     /// The years with any listening, newest first.
@@ -1181,7 +1237,8 @@ impl Needle {
         Ok(self.library.listening_years()?)
     }
 
-    /// The year to open first: last year during January, else this one.
+    /// The year to open first: this one in December, else last year (when it has listening):
+    /// the year story counts January to November.
     pub fn review_year(&self) -> Result<i32> {
         let years = self.library.listening_years()?;
         Ok(needle_core::wrapped::default_year(

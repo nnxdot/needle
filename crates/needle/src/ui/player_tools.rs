@@ -10,7 +10,7 @@ use gpui::{prelude::*, *};
 use gpui_component::{ActiveTheme, Disableable, Sizable, button::ButtonVariants, switch::Switch};
 use needle_core::{
     audio::{Command, SleepKind, SleepTimer},
-    tempo::{MAX_SEMITONES, MAX_SPEED, MIN_SPEED, SPEED_PRESETS, Tempo},
+    tempo::{MAX_PRESETS, MAX_SEMITONES, MAX_SPEED, MIN_PRESETS, MIN_SPEED, Tempo},
 };
 
 /// Which tool's pane is open, where, and its number (for the opening motion).
@@ -387,32 +387,178 @@ impl AppView {
             )
     }
 
+    /// The speed buttons. With "Edit" (on the Speed line, `speed_edit_button`) each button can
+    /// be picked and moved a step (0.05) with − and +, or removed; "+" adds one (2 to 6 of
+    /// them, 1× always there).
+    fn speed_chips(&self, available: bool, cx: &mut Context<Self>) -> Div {
+        let p = pal(cx);
+        let tempo = self.playback.tempo;
+        let presets = self.settings.speed_presets();
+        let editing = self.speed_edit;
+        let mut chips: Vec<AnyElement> = presets
+            .iter()
+            .enumerate()
+            .map(|(i, speed)| {
+                let speed = *speed;
+                let on = match editing {
+                    Some(picked) => picked.is_some_and(|v| (v - speed).abs() < 1e-4),
+                    None => available && (tempo.speed - speed).abs() < 0.005,
+                };
+                self.tool_chip(("speed-choice", i), speed_name(speed), on, cx)
+                    .map(|el| match editing {
+                        // Editing: a tap picks the button (1× stays as it is).
+                        Some(_) if (speed - 1.).abs() > 1e-4 => {
+                            el.on_click(cx.listener(move |this, _, _, cx| {
+                                this.speed_edit = Some(Some(speed));
+                                cx.notify();
+                            }))
+                        }
+                        Some(_) => el.opacity(0.6),
+                        None if available => el.on_click(cx.listener(move |this, _, _, cx| {
+                            let t = this.playback.tempo;
+                            let only = this.playback.tempo_song_only;
+                            this.set_tempo(Tempo { speed, ..t }, only, cx);
+                        })),
+                        None => el,
+                    })
+                    .into_any_element()
+            })
+            .collect();
+        let text_button = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .px(px(8.))
+                .py(px(5.))
+                .rounded_full()
+                .text_size(px(13.))
+                .text_color(p.ink_3)
+                .cursor_pointer()
+                .hover(|s| s.text_color(p.ink))
+                .child(label)
+        };
+        if editing.is_some() && presets.len() < MAX_PRESETS {
+                    chips.push(
+                        self.tool_chip("speed-add", "+", false, cx)
+                            .tooltip(|window, cx| {
+                                gpui_component::tooltip::Tooltip::new("Add a speed")
+                                    .build(window, cx)
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let list = this.settings.speed_presets();
+                                if let Some(new) = needle_core::tempo::preset_added(&list) {
+                                    let mut list = list;
+                                    list.push(new);
+                                    this.keep_speed_presets(list);
+                                    this.speed_edit = Some(Some(new));
+                                }
+                                cx.notify();
+                            }))
+                            .into_any_element(),
+                    );
+        }
+        let picked = editing.flatten();
+        let nudge = |up: bool| {
+            move |this: &mut Self, cx: &mut Context<Self>| {
+                let Some(Some(value)) = this.speed_edit else {
+                    return;
+                };
+                let list = this.settings.speed_presets();
+                let next = needle_core::tempo::preset_step(&list, value, up);
+                let list = list
+                    .into_iter()
+                    .map(|v| if (v - value).abs() < 1e-4 { next } else { v })
+                    .collect();
+                this.keep_speed_presets(list);
+                this.speed_edit = Some(Some(next));
+                cx.notify();
+            }
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .pb(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.))
+                    .children(chips),
+            )
+            .when_some(picked, |el, value| {
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(self.stepper(
+                            "speed-edit-step",
+                            speed_name(value),
+                            nudge(false),
+                            nudge(true),
+                            true,
+                            cx,
+                        ))
+                        .when(presets.len() > MIN_PRESETS, |row| {
+                            row.child(text_button("speed-remove", "Remove").on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    let list: Vec<f32> = this
+                                        .settings
+                                        .speed_presets()
+                                        .into_iter()
+                                        .filter(|v| (v - value).abs() > 1e-4)
+                                        .collect();
+                                    this.keep_speed_presets(list);
+                                    this.speed_edit = Some(None);
+                                    cx.notify();
+                                },
+                            )))
+                        }),
+                )
+            })
+    }
+
+    /// "Edit" (or "Done") for the speed buttons, on the Speed line: the editor takes no room of
+    /// its own.
+    fn speed_edit_button(&self, available: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let p = pal(cx);
+        let editing = self.speed_edit.is_some();
+        div()
+            .id("speed-edit")
+            .px(px(8.))
+            .py(px(3.))
+            .rounded_full()
+            .text_size(px(12.5))
+            .text_color(if editing { p.accent } else { p.ink_3 })
+            .when(available, |el| {
+                el.cursor_pointer()
+                    .hover(|s| s.text_color(p.ink))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.speed_edit = if this.speed_edit.is_some() {
+                            None
+                        } else {
+                            Some(None)
+                        };
+                        cx.notify();
+                    }))
+            })
+            .child(if editing { "Done" } else { "Edit" })
+    }
+
+    /// Keep the listener's speed buttons (within the core's rules).
+    fn keep_speed_presets(&mut self, list: Vec<f32>) {
+        self.settings.speed_presets = needle_core::tempo::speed_presets(&list);
+        self.persist_settings();
+    }
+
     fn speed_pane(&self, cx: &mut Context<Self>) -> Div {
         let p = pal(cx);
         let tempo = self.playback.tempo;
         let song_only = self.playback.tempo_song_only;
         let resting = self.resting(super::resting::Tool::Speed);
         let available = self.playback.tempo_available && !resting;
-        let chips = SPEED_PRESETS
-            .iter()
-            .enumerate()
-            .map(|(i, speed)| {
-                let speed = *speed;
-                self.tool_chip(
-                    ("speed-choice", i),
-                    speed_name(speed),
-                    available && (tempo.speed - speed).abs() < 0.005,
-                    cx,
-                )
-                .when(available, |el| {
-                    el.on_click(cx.listener(move |this, _, _, cx| {
-                        let t = this.playback.tempo;
-                        let only = this.playback.tempo_song_only;
-                        this.set_tempo(Tempo { speed, ..t }, only, cx);
-                    }))
-                })
-            })
-            .collect::<Vec<_>>();
+        let chips = self.speed_chips(available, cx);
         let step = |delta: f32| {
             move |this: &mut Self, cx: &mut Context<Self>| {
                 let t = this.playback.tempo;
@@ -469,24 +615,22 @@ impl AppView {
             .child(self.pane_row(
                 "Speed",
                 None,
-                self.stepper(
-                    "speed-step",
-                    speed_name(tempo.speed),
-                    step(-0.05),
-                    step(0.05),
-                    available,
-                    cx,
-                ),
-                cx,
-            ))
-            .child(
                 div()
                     .flex()
-                    .flex_wrap()
-                    .gap(px(6.))
-                    .pb(px(8.))
-                    .children(chips),
-            )
+                    .items_center()
+                    .gap(px(4.))
+                    .child(self.speed_edit_button(available, cx))
+                    .child(self.stepper(
+                        "speed-step",
+                        speed_name(tempo.speed),
+                        step(-0.05),
+                        step(0.05),
+                        available,
+                        cx,
+                    )),
+                cx,
+            ))
+            .child(chips)
             .child(self.pane_row(
                 "Pitch",
                 None,

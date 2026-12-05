@@ -472,6 +472,8 @@ final class Store {
         if !now.shownTitle.isEmpty { now.title = now.shownTitle }
         VideoShow.shared.follow(now)
         let before = playback
+        playhead.rate = now.playing ? max(0.25, now.rate) : 1
+        playhead.latency = now.playing ? now.outputLatency : 0
         if now.position != playhead.position { playhead.position = now.position }
         // The lyrics' clock (DESIGN part 20): its shift can change at every state (in a scene the
         // song does not have), so it moves with the place, not with `playback`.
@@ -530,8 +532,9 @@ final class Store {
     /// lights a line reads this (the Lyrics panel, the big player's lyrics and its line, the
     /// strip under the player).
     private func followLyrics(_ now: MacPlayback) {
-        let clock = now.position + now.lyricsShift
-        let line = now.lyricsTimed ? lyrics.flatMap { lyrics in lyrics.lines.lastIndex { $0.time <= clock + 0.15 } } : nil
+        let clock = playhead.heard + now.lyricsShift
+        let lead = playhead.lineLead
+        let line = now.lyricsTimed ? lyrics.flatMap { lyrics in lyrics.lines.lastIndex { $0.time <= clock + lead } } : nil
         if line != lyricLine { lyricLine = line }
     }
 
@@ -1261,6 +1264,20 @@ final class Store {
     }
 
     func toggle() { core.toggle() }
+
+    /// The Record look's arm (DJ mode): put on the record the song plays, spinning up; lifted,
+    /// the record and its sound slow to a stop, then it pauses. Plain play and pause where the
+    /// record cannot be scratched (Apple Music, a video, bit-perfect output).
+    func setArm(_ down: Bool) { core.setArm(down: down) }
+
+    /// The mouse on the Record look's record (DJ mode): the sound follows it.
+    func scratch(_ phase: ScratchPhase) {
+        switch phase {
+        case .began: core.scratchBegin()
+        case .moved(let seconds): core.scratchTo(seconds: seconds)
+        case .ended: core.scratchEnd()
+        }
+    }
     func next() { core.next() }
     func previous() { core.previous() }
 
@@ -1641,6 +1658,16 @@ final class Playhead {
     /// known (DESIGN part 20).
     var lyricsShift: Double = 0
     var lyricsTimed = true
+    /// Seconds of the song a second while it plays (the core's own rate: the speed), and the
+    /// real seconds the output still holds (Bluetooth's delay and the like).
+    @ObservationIgnored var rate: Double = 1
+    @ObservationIgnored var latency: Double = 0
+    /// The song as the ear hears it: less what the output still holds, which is
+    /// `latency × rate` seconds of the song (at 2× twice as much).
+    var heard: Double { max(0, position - latency * rate) }
     /// The time on the lyrics' clock now (the word being sung is picked with it).
-    var lyricsClock: Double { position + lyricsShift }
+    var lyricsClock: Double { heard + lyricsShift }
+    /// How far ahead a line lights so it lights as it is heard: 0.15 real seconds, twice as
+    /// much of the song at 2×.
+    var lineLead: Double { 0.15 * rate }
 }

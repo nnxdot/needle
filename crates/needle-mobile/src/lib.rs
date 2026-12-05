@@ -50,6 +50,7 @@ mod shared;
 mod tools;
 mod usb_dac;
 mod video;
+mod year_story;
 
 /// Android's log (logcat), for crashes on the Rust side, which would otherwise go nowhere.
 #[cfg(target_os = "android")]
@@ -552,6 +553,21 @@ pub struct Playback {
     /// where the song's format shows. `None` when it is not known (Apple Music's songs).
     #[uniffi(default = None)]
     pub bitrate_kbps: Option<u32>,
+    /// Seconds of the song a second while it plays: the speed it plays at now (1 on
+    /// bit-perfect output, an outside player's own rate). Move `position` on by this between
+    /// reads, and count every lead or delay in real seconds as that many times this in the song.
+    #[uniffi(default = 1.0)]
+    pub rate: f64,
+    /// What the output still holds, in real seconds (Bluetooth's delay and the like): the song
+    /// heard is `position - output_latency × rate`.
+    #[uniffi(default = 0.0)]
+    pub output_latency: f64,
+    /// The Record look's record can be scratched now (DJ mode: `scratch_begin`): a song
+    /// Needle's own engine plays on the shared output. False for a video, an outside player's
+    /// song (Apple Music), and bit-perfect or the USB driver's output: there the record only
+    /// turns, and its arm is play and pause.
+    #[uniffi(default = false)]
+    pub can_scratch: bool,
 }
 
 #[derive(Clone, Default, uniffi::Record)]
@@ -1391,6 +1407,9 @@ impl Needle {
                 .as_ref()
                 .and_then(|c| needle_core::video::still_of(&c.track)),
             bitrate_kbps: state.bitrate,
+            rate: state.clock.rate,
+            output_latency: state.clock.output_latency,
+            can_scratch: state.scratch,
         }
     }
 

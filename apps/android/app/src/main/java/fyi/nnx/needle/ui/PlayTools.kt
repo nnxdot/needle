@@ -264,7 +264,8 @@ object SleepShake {
 // ---------- Speed and pitch
 
 /**
- * Speed and pitch (NEEDLE-2.0.md): speed 0.5× to 2× (chips 0.75, 1, 1.25, 1.5, 2), pitch −12 to
+ * Speed and pitch (NEEDLE-2.0.md): speed 0.5× to 2× (the listener's own buttons, out of the box
+ * 0.75, 1, 1.25, 1.5, 2; "Edit" at their end changes them), pitch −12 to
  * +12 semitones, Keep the pitch, Only for this song. Off with Bit-perfect USB, where nothing may
  * change the sound.
  */
@@ -274,7 +275,7 @@ fun SpeedPitchSheet(onDismiss: () -> Unit) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     var now by remember { mutableStateOf<SpeedPitch?>(null) }
     LaunchedEffect(Unit) { now = withContext(Dispatchers.IO) { runCatching { core.speedAndPitch() }.getOrNull() } }
-    val presets = remember { runCatching { core.speedPresets() }.getOrDefault(listOf(0.75f, 1f, 1.25f, 1.5f, 2f)) }
+    var presets by remember { mutableStateOf(runCatching { core.speedPresets() }.getOrDefault(listOf(0.75f, 1f, 1.25f, 1.5f, 2f))) }
     var speed by remember { mutableFloatStateOf(1f) }
     var pitch by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(now) { now?.let { speed = it.speed; pitch = it.semitones } }
@@ -303,9 +304,14 @@ fun SpeedPitchSheet(onDismiss: () -> Unit) {
                 return@Column
             }
             val enabled = v != null
-            Row(Modifier.fillMaxWidth().padding(top = 16.dp)) {
+            // "Edit" for the speed buttons sits on this line, so the editor takes no room of its own.
+            var editing by remember { mutableStateOf(false) }
+            Row(Modifier.fillMaxWidth().padding(top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Speed", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                Text("%.2f×".format(speed).replace(".00×", "×").replace("0×", "×"), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary)
+                TextButton(onClick = { editing = !editing }, enabled = enabled) {
+                    Text(if (editing) "Done" else "Edit", color = if (editing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Text(speedName(speed), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary)
             }
             Slider(
                 value = speed,
@@ -319,18 +325,9 @@ fun SpeedPitchSheet(onDismiss: () -> Unit) {
                 selectedContainerColor = MaterialTheme.colorScheme.primary,
                 selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
             )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                presets.forEach { p ->
-                    FilterChip(
-                        selected = kotlin.math.abs(speed - p) < 0.01f,
-                        onClick = { speed = p; apply { it.copy(speed = p) } },
-                        label = { Text("%.2f×".format(p).replace(".00×", "×").replace("0×", "×")) },
-                        enabled = enabled,
-                        shape = RoundedCornerShape(50),
-                        colors = pill,
-                        border = null,
-                    )
-                }
+            SpeedPresetRow(presets, speed, enabled, editing, pill, onPick = { p -> speed = p; apply { it.copy(speed = p) } }) { list ->
+                presets = list
+                scope.launch(Dispatchers.IO) { runCatching { core.setSpeedPresets(list) }.getOrNull()?.let { presets = it } }
             }
             Row(Modifier.fillMaxWidth().padding(top = 16.dp)) {
                 Text("Pitch", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))

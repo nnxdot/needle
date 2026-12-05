@@ -772,6 +772,26 @@ impl Clock {
         let since = now_ns.saturating_sub(self.at_ns) as f64 / 1e9;
         self.position + since * self.rate
     }
+
+    /// Where the sound the ear hears is at host time `now_ns`: the clock's place, less what the
+    /// output still holds. That delay is in the clock's seconds, so at another speed it holds
+    /// `output_latency × rate` seconds of the song (at 2× and Bluetooth's 0.2 s: 0.4 s).
+    pub fn heard(&self, now_ns: u64) -> f64 {
+        let moving = self.playing && !self.waiting;
+        let rate = if moving { self.rate } else { 0. };
+        (self.at(now_ns) - self.output_latency * rate).max(0.)
+    }
+
+    /// The host time at which the ear hears `place` of the song, with the clock moving (`None`
+    /// while it stands): the inverse of [`Clock::heard`].
+    pub fn host_of(&self, place: f64) -> Option<u64> {
+        if !self.playing || self.waiting || self.rate <= 0. {
+            return None;
+        }
+        let ahead = (place - self.position) / self.rate + self.output_latency;
+        let ns = self.at_ns as f64 + ahead * 1e9;
+        (ns > 0.).then_some(ns as u64)
+    }
 }
 
 /// The platform's monotonic host time, in nanoseconds:
@@ -1170,6 +1190,31 @@ mod tests {
             ..clock
         };
         assert_eq!(waiting.at(9_000_000_000), 10.);
+        // The output's delay is in the clock's seconds: at 2×, 0.2 s of it holds 0.4 s of song.
+        let fast = Clock {
+            rate: 2.,
+            output_latency: 0.2,
+            ..clock
+        };
+        assert!((fast.heard(3_000_000_000) - 13.6).abs() < 1e-9);
+        let at = fast.host_of(13.6).unwrap();
+        assert!(at.abs_diff(3_000_000_000) < 10, "{at}");
+        assert_eq!(
+            Clock {
+                playing: false,
+                ..fast
+            }
+            .heard(3_000_000_000),
+            10.
+        );
+        assert_eq!(
+            Clock {
+                playing: false,
+                ..fast
+            }
+            .host_of(12.),
+            None
+        );
         let a = host_now_ns();
         std::thread::sleep(std::time::Duration::from_millis(20));
         let b = host_now_ns();
