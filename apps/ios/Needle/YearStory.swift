@@ -486,14 +486,8 @@ struct YearStoryView: View {
 
     private func shareButtons(_ u: CGFloat) -> some View {
         HStack(spacing: 10 * u) {
-            Group {
-                if let picture {
-                    ShareLink(item: picture, preview: SharePreview("Your \(String(story.year)) in music", image: Image(systemName: "photo"))) {
-                        label("Share", u: u, solid: true)
-                    }
-                } else {
-                    label("Share", u: u, solid: true).opacity(0.6)
-                }
+            Button { YearActions.share(story, images: images, made: picture, store: store) } label: {
+                label("Share", u: u, solid: true)
             }
             Button { YearActions.savePicture(story, images: images, made: picture, store: store) } label: {
                 label("Save picture", u: u, solid: false)
