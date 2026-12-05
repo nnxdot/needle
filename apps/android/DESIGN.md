@@ -386,8 +386,9 @@ The big player (`FullPlayer` in Player.kt) on a phone, a tablet, and an open fol
   Settings › Appearance › Player › Swipe up for Up next (on; kept on the phone) turns it off,
   and the player stretches as before.
 - Back: the back swipe shows the page behind as the page slides off to the right, under the
-  thumb (no easing while it is held), and goes there on release (predictive back); let go early,
-  the page slides back.
+  thumb (no easing while it is held), and goes there on release (predictive back); let go early
+  (or with the thumb moved back to the edge), the same slide runs back from where the thumb left
+  it on a spring with no bounce, and only then is the page at rest.
 - Rows in the queue and in playlists slide to their new places when a song is taken out or moved
   (not after a drag, whose rows are in place already). While a row is dragged by its handle, it
   lifts, the rows it passes slide aside, and the list scrolls when it is held near the list's top
