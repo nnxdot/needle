@@ -925,7 +925,9 @@ internal fun SharePage(s: StoryScene, share: () -> Unit, save: () -> Unit) {
         val w = constraints.maxWidth.toFloat()
         val stageTop = sdp(76f)
         val actsBottom = sdp(26f)
-        val stageW = maxWidth - sdp(68f)
+        // A narrow column (a phone on its side) keeps more of its width for the card and buttons.
+        val side = if (maxWidth < 300.dp) sdp(14f) else sdp(34f)
+        val stageW = maxWidth - side * 2
         val stageH = maxHeight - stageTop - actsBottom - 48.dp - sdp(20f)
         val cardW = minOf(stageW, stageH * 9f / 16f)
         val cardH = cardW * 16f / 9f
@@ -1016,7 +1018,7 @@ internal fun SharePage(s: StoryScene, share: () -> Unit, save: () -> Unit) {
             ) { StoryPicture(s.story, cardW) }
         }
         Row(
-            Modifier.align(Alignment.BottomCenter).padding(start = sdp(34f), end = sdp(34f), bottom = actsBottom).fillMaxWidth(),
+            Modifier.align(Alignment.BottomCenter).padding(start = side, end = side, bottom = actsBottom).fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(sdp(10f)),
         ) {
             StoryButton("Share", true, Modifier.weight(1f), share)
@@ -1038,7 +1040,7 @@ private fun StoryButton(label: String, filled: Boolean, modifier: Modifier, onCl
             .clickable(interaction, null, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, style = body(13f, FontWeight.Bold).copy(color = if (filled) StoryInk else StoryPaper), maxLines = 1)
+        Text(label, style = body(13f, FontWeight.Bold).copy(color = if (filled) StoryInk else StoryPaper), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 8.dp))
     }
 }
 
@@ -1126,7 +1128,8 @@ private fun StoryPicture(story: StoryData, width: Dp) {
             ),
         ) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
-            Column(Modifier.padding(start = px(16f), end = px(16f)).offset(y = maxHeight * .38f)) {
+            // Its foot just above the mark, so it never runs into it (about 38 % down on a 9:16 card).
+            Column(Modifier.align(Alignment.BottomStart).padding(start = px(16f), end = px(16f), bottom = px(44f))) {
                 Text("${story.year}", fontFamily = StoryDisplay, fontWeight = FontWeight.ExtraBold, fontSize = sp(58f), lineHeight = sp(52f), maxLines = 1, letterSpacing = (-.05).em, color = StoryPaper)
                 Row(Modifier.padding(top = px(10f)), verticalAlignment = Alignment.Bottom) {
                     Text(number(story.hours.toLong()), fontFamily = StoryDisplay, fontWeight = FontWeight.ExtraBold, fontSize = sp(22f), lineHeight = sp(22f), color = StoryAmber)
