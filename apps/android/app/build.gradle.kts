@@ -15,7 +15,7 @@ val playBuild = providers.gradleProperty("needlePlayBuild").orNull?.let {
     requireNotNull(it.toIntOrNull()?.takeIf { n -> n in 1..999 }) { "needlePlayBuild must be a number from 1 to 999" }
 } ?: 1
 // The website's version code; the Play build's follows from it (2.1.1: 16 and 16001).
-val siteVersionCode = 16
+val siteVersionCode = 17
 
 val packagedAbis = providers.gradleProperty("needleAbis").orNull
     ?.split(',')?.map { it.trim() }
@@ -36,7 +36,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = if (play) siteVersionCode * 1000 + playBuild else siteVersionCode
-        versionName = "2.1.1"
+        versionName = "2.1.2"
         // The Play build: no update check, and nothing that needs "All files access".
         buildConfigField("boolean", "PLAY", play.toString())
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
