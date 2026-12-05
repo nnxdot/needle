@@ -202,7 +202,7 @@ fun HistoryScreen(open: (Route) -> Unit) {
     Column(Modifier.fillMaxSize()) {
         LargeTitle("History")
         YearReviewRow(open)
-        Row(Modifier.padding(horizontal = Edge, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ChipFlow(Modifier.padding(horizontal = Edge)) {
             listOf("Listens", "Numbers").forEach { FilterChip(selected = view == it, onClick = { view = it }, label = { Text(it) }) }
         }
         if (view == "Listens") Listens(open) else Numbers(open)

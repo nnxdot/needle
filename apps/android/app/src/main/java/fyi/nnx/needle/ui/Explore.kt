@@ -1,7 +1,6 @@
 package fyi.nnx.needle.ui
 
 import androidx.compose.runtime.collectAsState
-import androidx.compose.material3.SegmentedButton
 import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.layout.layout
@@ -12,7 +11,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -220,27 +218,11 @@ fun MoodMapScreen() {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp + LocalBottomInset.current)) {
         item { LargeTitle("Genre map") }
         item {
-            Column(Modifier.padding(horizontal = Edge, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                androidx.compose.material3.SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    listOf("map" to "Map", "cloud" to "Cloud", "bubbles" to "Bubbles").forEachIndexed { i, (key, label) ->
-                        SegmentedButton(
-                            selected = view == key,
-                            onClick = { view = key },
-                            shape = androidx.compose.material3.SegmentedButtonDefaults.itemShape(i, 3),
-                        ) { Text(label) }
-                    }
-                }
-                if (view != "map") {
-                    androidx.compose.material3.SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                        listOf(false to "By songs", true to "By plays").forEachIndexed { i, (plays, label) ->
-                            SegmentedButton(
-                                selected = byPlays == plays,
-                                onClick = { byPlays = plays },
-                                shape = androidx.compose.material3.SegmentedButtonDefaults.itemShape(i, 2),
-                            ) { Text(label) }
-                        }
-                    }
-                }
+            // The views and their order: the bar of words the Library and Search have (one 36 dp
+            // pill in a 48 dp place each), only as wide as its words.
+            Column {
+                WordBar(listOf("map", "cloud", "bubbles"), view, { mapViews.getValue(it) }, wide = false) { view = it }
+                if (view != "map") WordBar(listOf(false, true), byPlays, { if (it) "By plays" else "By songs" }, wide = false) { byPlays = it }
             }
         }
         if (view != "map") {
@@ -279,11 +261,7 @@ fun MoodMapScreen() {
         if (chips.isNotEmpty()) {
             item { ShelfTitle("More genres", null) }
             item {
-                FlowRow(
-                    Modifier.fillMaxWidth().padding(horizontal = Edge),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+                ChipFlow(Modifier.fillMaxWidth().padding(horizontal = Edge)) {
                     chips.forEach { g ->
                         androidx.compose.material3.SuggestionChip(
                             onClick = { playGenre(g.genre) },
@@ -299,6 +277,9 @@ fun MoodMapScreen() {
         }
     }
 }
+
+/** The Genre map's views, by their kept keys. */
+private val mapViews = mapOf("map" to "Map", "cloud" to "Cloud", "bubbles" to "Bubbles")
 
 /** A bubble on the map: its genre, songs, middle (x, y), and size, in dp. */
 private class Bubble(val genre: String, val songs: UInt, var x: Float, var y: Float, val size: Float)

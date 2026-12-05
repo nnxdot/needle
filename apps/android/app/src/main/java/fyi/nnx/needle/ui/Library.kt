@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -198,6 +199,10 @@ internal fun <T : Any> WordBar(
     label: (T) -> String,
     /** A number after the word (Search's counts); a word with 0 is dimmed and cannot be chosen. */
     count: (T) -> Int? = { null },
+    /** Across the page (the Library's, Search's), or only as wide as its words (the Genre map's). */
+    wide: Boolean = true,
+    /** From the page's sides. */
+    edge: androidx.compose.ui.unit.Dp = 16.dp,
     choose: (T) -> Unit,
 ) {
     val reduce = reduceMotion()
@@ -222,21 +227,20 @@ internal fun <T : Any> WordBar(
     }
     val light = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f)
     // The bar to see in its 48 dp place, and the light on the chosen word inside it, concentric.
-    val barHeight = 40.dp
-    val lightHeight = barHeight - WordBarInset * 2
-    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(48.dp), contentAlignment = Alignment.Center) {
-        // The bar to see: the page's raised tone with a faint edge.
+    val lightHeight = WordBarHeight - WordBarInset * 2
+    Box(Modifier.then(if (wide) Modifier.fillMaxWidth() else Modifier).padding(horizontal = edge).height(48.dp)) {
+        // The bar to see: the page's raised tone with a faint edge, as wide as the words' row.
         Box(
             Modifier
-                .fillMaxWidth()
-                .height(barHeight)
+                .matchParentSize()
+                .padding(vertical = (48.dp - WordBarHeight) / 2)
                 .clip(CircleShape)
                 .background(MaterialTheme.colorScheme.surfaceContainerLow)
                 .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f), CircleShape),
         )
         Row(
             Modifier
-                .fillMaxSize()
+                .then(if (wide) Modifier.fillMaxSize() else Modifier.fillMaxHeight())
                 .fadeSides(scroll)
                 .horizontalScroll(scroll)
                 .selectableGroup()

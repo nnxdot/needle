@@ -193,6 +193,9 @@ The big player (`FullPlayer` in Player.kt) on a phone, a tablet, and an open fol
 - **Rows:** plain, on the page. A soft line under each row but the last, from where the row's
   words start (`segment`, `softLine`). The playing song's row: its title in the accent and a
   faint tint; chosen rows: a soft accent tint. A row lit has 10 dp corners (`RowShape`).
+- **Chips:** laid out at their drawn 32 dp, 8 dp apart across and between lines (`ChipFlow`,
+  `TightChips` in Design.kt), not in Material's 48 dp box each; still 48 dp to touch, as Compose
+  widens a small control's touch area by itself.
 - **Lists:** 60 dp rows; cover 48 dp; title and one grey line; the row's menu at the right.
   Long press opens the same menu. Settings › Appearance › Density makes them 48 or 76 dp.
 - **Home** is the Mac's Home: a greeting, "Start fast", then shelves of covers ("Jump back in",
@@ -213,8 +216,10 @@ The big player (`FullPlayer` in Player.kt) on a phone, a tablet, and an open fol
   - It is there whether music plays or not; while it is read, six quiet tiles hold its place.
 - **Library** is one page with one bar of words at the top (All, Playlists, Albums, Artists,
   Songs, Genres, Folders); every kind shows in place under it.
-  - The bar: one quiet pill in the page's raised tone with a faint 1 dp edge, 40 dp high (each
-    word 48 dp to touch), the words scrolling sideways where they do not fit, their cut edges
+  - The bar: one quiet pill in the page's raised tone with a faint 1 dp edge, 36 dp high (each
+    word 48 dp to touch; `WordBarHeight`, the same for every bar of words: Search's, Browse's
+    Genres | Decades, the Genre map's views), the chosen word's light 4 dp in from its top, foot,
+    and ends, so the two pills are concentric (`WordBarInset`), the words scrolling sideways where they do not fit, their cut edges
     fading. The chosen word in the accent, semibold, on a soft light (the text colour at about
     9 %) that slides from word to word, as the dock's tab light. No word goes away, no ✕.
   - Under it, once a kind is chosen, one small line: the count in grey at the left; at the right

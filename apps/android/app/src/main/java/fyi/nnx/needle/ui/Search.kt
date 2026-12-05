@@ -127,7 +127,7 @@ internal fun BrowseSwitch(by: BrowseBy) {
     ) {
         // The light on the chosen word sits as far from the bar's ends as from its top and foot
         // (WordBarInset), so the two pills are concentric.
-        val barHeight = 36.dp
+        val barHeight = WordBarHeight
         Row(
             Modifier
                 .height(barHeight)

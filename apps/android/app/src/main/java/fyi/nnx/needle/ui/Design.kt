@@ -139,6 +139,43 @@ val RowShape = RoundedCornerShape(10.dp)
 val WordBarInset = 4.dp
 
 /**
+ * How high a bar of words' pill is drawn (the Library's and Search's bars, Browse's Genres |
+ * Decades, the Genre map's views), in its 48 dp place to touch. One size for every bar, so they
+ * all match, and no taller than its words need (FIXES-2.1.2 item 2: the bars were too tall).
+ */
+val WordBarHeight = 36.dp
+
+/** The gap between chips, across and between their rows (see [ChipFlow]). */
+val ChipGap = 8.dp
+
+/**
+ * Chips laid out at the size they are drawn. Material keeps a 48 dp box round each 32 dp chip, so
+ * a row of chips took 48 dp and rows of them stood 24 dp apart (FIXES-2.1.2 item 2). Inside this,
+ * a chip takes its own 32 dp. It is still 48 dp to touch: Compose widens a small control's touch
+ * area to 48 dp by itself, and where two meet the nearer one takes the touch.
+ */
+@Composable
+fun TightChips(content: @Composable () -> Unit) = androidx.compose.runtime.CompositionLocalProvider(
+    androidx.compose.material3.LocalMinimumInteractiveComponentSize provides androidx.compose.ui.unit.Dp.Unspecified,
+    content = content,
+)
+
+/**
+ * Chips in lines ([TightChips]), [ChipGap] apart each way: the Genre map's More genres, History's
+ * views and spans, and the like. 8 dp above and below hold the first and last lines' touch.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+fun ChipFlow(modifier: Modifier = Modifier, content: @Composable androidx.compose.foundation.layout.FlowRowScope.() -> Unit) = TightChips {
+    androidx.compose.foundation.layout.FlowRow(
+        modifier.padding(vertical = ChipGap),
+        horizontalArrangement = Arrangement.spacedBy(ChipGap),
+        verticalArrangement = Arrangement.spacedBy(ChipGap),
+        content = content,
+    )
+}
+
+/**
  * Room under what floats at the foot, above Android's own bar: the dock, the floating player,
  * and the full player's bar of buttons, so they all end at one height. The dock floats as far
  * from the foot as from the sides.
