@@ -85,3 +85,4 @@ pub mod video_quality;
 pub mod waveform;
 pub mod web_sign_in;
 pub mod wrapped;
+pub mod year_story;
