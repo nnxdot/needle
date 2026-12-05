@@ -14,10 +14,89 @@ use std::{
 
 pub const MIN_SPEED: f32 = 0.5;
 pub const MAX_SPEED: f32 = 2.0;
-/// The speed chips: 0.75×, 1×, 1.25×, 1.5×, 2×.
+/// The speed buttons out of the box: 0.75×, 1×, 1.25×, 1.5×, 2×.
 pub const SPEED_PRESETS: [f32; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
 /// How far the pitch goes, up or down, in semitones.
 pub const MAX_SEMITONES: f32 = 12.0;
+/// The listener's own speed buttons: at least 2 and at most 6, each on a step of 0.05.
+pub const MIN_PRESETS: usize = 2;
+pub const MAX_PRESETS: usize = 6;
+pub const PRESET_STEP: f32 = 0.05;
+
+/// A speed button's value: within the limits, on a step of 0.05.
+pub fn preset_value(speed: f32) -> f32 {
+    let speed = if speed.is_finite() { speed } else { 1. };
+    let steps = (speed.clamp(MIN_SPEED, MAX_SPEED) / PRESET_STEP).round();
+    // Two decimals, so 0.85 is 0.85 and not 0.8500001.
+    ((steps * PRESET_STEP) * 100.).round() / 100.
+}
+
+/// The speed buttons kept within the rules: each on a step of 0.05 between 0.5 and 2, no two
+/// the same, slowest first, 1× always there, at most 6 (the ones nearest 1× stay). Fewer than
+/// 2 left: the buttons out of the box.
+pub fn speed_presets(chosen: &[f32]) -> Vec<f32> {
+    let mut list: Vec<f32> = chosen.iter().map(|s| preset_value(*s)).collect();
+    list.push(1.);
+    list.sort_by(f32::total_cmp);
+    list.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+    while list.len() > MAX_PRESETS {
+        // Drop the one farthest from 1× (the slower one when two are as far).
+        let far = list
+            .iter()
+            .enumerate()
+            .rev()
+            .max_by(|(_, a), (_, b)| (*a - 1.).abs().total_cmp(&(*b - 1.).abs()))
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        list.remove(far);
+    }
+    if list.len() < MIN_PRESETS {
+        return SPEED_PRESETS.to_vec();
+    }
+    list
+}
+
+/// A speed button moved a step (0.05) up or down in the editor, past the speeds already there;
+/// as it was at the limits, and 1× never moves.
+pub fn preset_step(list: &[f32], value: f32, up: bool) -> f32 {
+    let value = preset_value(value);
+    if (value - 1.).abs() < 1e-4 {
+        return value;
+    }
+    let taken =
+        |v: f32| list.iter().any(|s| (preset_value(*s) - v).abs() < 1e-4) || (v - 1.).abs() < 1e-4;
+    let mut next = value;
+    loop {
+        next = preset_value(next + if up { PRESET_STEP } else { -PRESET_STEP });
+        if next <= MIN_SPEED - 1e-4 || next >= MAX_SPEED + 1e-4 || (next - value).abs() < 1e-4 {
+            return value;
+        }
+        if !taken(next) {
+            return next;
+        }
+        if (next - MIN_SPEED).abs() < 1e-4 || (next - MAX_SPEED).abs() < 1e-4 {
+            return value;
+        }
+    }
+}
+
+/// The speed a new button starts at: the first of the usual ones not there yet (1.25, 0.75,
+/// 1.5, …), else the nearest free step to 1×; `None` with 6 buttons already.
+pub fn preset_added(list: &[f32]) -> Option<f32> {
+    let list = speed_presets(list);
+    if list.len() >= MAX_PRESETS {
+        return None;
+    }
+    let free = |v: f32| !list.iter().any(|s| (s - v).abs() < 1e-4);
+    let usual = [1.25, 0.75, 1.5, 0.5, 1.75, 2.];
+    if let Some(v) = usual.into_iter().find(|v| free(*v)) {
+        return Some(v);
+    }
+    (1..=20)
+        .flat_map(|k| [1. + k as f32 * PRESET_STEP, 1. - k as f32 * PRESET_STEP])
+        .map(preset_value)
+        .find(|v| free(*v))
+}
 
 /// How a song plays: its speed, its pitch, and whether a new speed keeps the pitch.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -611,6 +690,42 @@ impl<S: Source> Source for Stretched<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speed_buttons_keep_to_the_rules() {
+        // Out of the box.
+        assert_eq!(speed_presets(&SPEED_PRESETS), SPEED_PRESETS);
+        // The tester's own: 0.85 and 0.9 in place of 2; sorted, steps of 0.05.
+        assert_eq!(
+            speed_presets(&[0.75, 1., 1.25, 1.5, 0.9, 0.851]),
+            [0.75, 0.85, 0.9, 1., 1.25, 1.5]
+        );
+        // 1× is always there; the same speed twice is one button.
+        assert_eq!(speed_presets(&[1.5, 1.5, 0.5]), [0.5, 1., 1.5]);
+        // Within 0.5 and 2.
+        assert_eq!(speed_presets(&[0.1, 9.]), [0.5, 1., 2.]);
+        // At most 6: the ones farthest from 1× go, the slower first.
+        assert_eq!(
+            speed_presets(&[0.5, 0.75, 0.9, 1.1, 1.25, 1.5, 2.]),
+            [0.75, 0.9, 1., 1.1, 1.25, 1.5]
+        );
+        // Fewer than 2 (only 1×, or nothing that can be read): out of the box.
+        assert_eq!(speed_presets(&[1.]), SPEED_PRESETS);
+        assert_eq!(speed_presets(&[f32::NAN]), SPEED_PRESETS);
+        // The editor's steps: past a speed already there, never onto 1×, never past the ends.
+        let list = [0.75, 0.8, 1., 1.25];
+        assert_eq!(preset_step(&list, 0.75, true), 0.85);
+        assert_eq!(preset_step(&list, 0.75, false), 0.7);
+        assert_eq!(preset_step(&list, 0.95, true), 1.05);
+        assert_eq!(preset_step(&list, 1., true), 1.);
+        assert_eq!(preset_step(&[0.5, 1.], 0.5, false), 0.5);
+        assert_eq!(preset_step(&[1., 2.], 2., true), 2.);
+        assert_eq!(preset_added(&SPEED_PRESETS), Some(0.5));
+        assert_eq!(preset_added(&[0.75, 1.]), Some(1.25));
+        assert_eq!(preset_added(&[0.5, 0.75, 1., 1.25, 1.5, 2.]), None);
+        assert_eq!(preset_value(0.87), 0.85);
+        assert_eq!(preset_value(1.33), 1.35);
+    }
     use rodio::buffer::SamplesBuffer;
 
     fn tone(frequency: f32, rate: u32, seconds: f32) -> Vec<f32> {
