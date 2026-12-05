@@ -304,9 +304,14 @@ fun SpeedPitchSheet(onDismiss: () -> Unit) {
                 return@Column
             }
             val enabled = v != null
-            Row(Modifier.fillMaxWidth().padding(top = 16.dp)) {
+            // "Edit" for the speed buttons sits on this line, so the editor takes no room of its own.
+            var editing by remember { mutableStateOf(false) }
+            Row(Modifier.fillMaxWidth().padding(top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Speed", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                Text("%.2f×".format(speed).replace(".00×", "×").replace("0×", "×"), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary)
+                TextButton(onClick = { editing = !editing }, enabled = enabled) {
+                    Text(if (editing) "Done" else "Edit", color = if (editing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Text(speedName(speed), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary)
             }
             Slider(
                 value = speed,
@@ -320,7 +325,7 @@ fun SpeedPitchSheet(onDismiss: () -> Unit) {
                 selectedContainerColor = MaterialTheme.colorScheme.primary,
                 selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
             )
-            SpeedPresetRow(presets, speed, enabled, pill, onPick = { p -> speed = p; apply { it.copy(speed = p) } }) { list ->
+            SpeedPresetRow(presets, speed, enabled, editing, pill, onPick = { p -> speed = p; apply { it.copy(speed = p) } }) { list ->
                 presets = list
                 scope.launch(Dispatchers.IO) { runCatching { core.setSpeedPresets(list) }.getOrNull()?.let { presets = it } }
             }

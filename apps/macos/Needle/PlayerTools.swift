@@ -179,6 +179,9 @@ struct SleepPane: View {
 struct SpeedPane: View {
     private var store: Store { .shared }
 
+    /// The speed buttons' editor is open (its "Edit" is on the Speed line).
+    @State private var editingSpeeds = false
+
     var body: some View {
         let colors = store.colors
         let tempo = store.tempo
@@ -192,11 +195,21 @@ struct SpeedPane: View {
                     .padding(.bottom, 6)
             }
             ToolRow(title: "Speed") {
-                stepper(speedName(tempo.speed), enabled: available,
-                        down: { change { $0.speed = (($0.speed - 0.05) * 20).rounded() / 20 } },
-                        up: { change { $0.speed = (($0.speed + 0.05) * 20).rounded() / 20 } })
+                HStack(spacing: 4) {
+                    // "Edit" for the speed buttons sits on this line: the editor takes no room of its own.
+                    Button(editingSpeeds ? "Done" : "Edit") { editingSpeeds.toggle() }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(editingSpeeds ? colors.accent : colors.ink3)
+                        .padding(.horizontal, 6)
+                        .contentShape(Rectangle())
+                        .disabled(!available)
+                    stepper(speedName(tempo.speed), enabled: available,
+                            down: { change { $0.speed = (($0.speed - 0.05) * 20).rounded() / 20 } },
+                            up: { change { $0.speed = (($0.speed + 0.05) * 20).rounded() / 20 } })
+                }
             }
-            SpeedPresetRow(speed: tempo.speed, available: available) { speed in change { $0.speed = speed } }
+            SpeedPresetRow(speed: tempo.speed, available: available, editing: editingSpeeds) { speed in change { $0.speed = speed } }
                 .padding(.bottom, 8)
             ToolRow(title: "Pitch") {
                 stepper(pitchName(tempo.semitones), enabled: available,
@@ -252,7 +265,7 @@ struct SpeedPane: View {
     }
 }
 
-/// The speed pane's buttons, and at their end a small "Edit". Editing, a click picks a button
+/// The speed pane's buttons; "Edit" is on the pane's Speed line. Editing, a click picks a button
 /// (1× stays), − and + move it a step of 0.05 past the others, Remove takes it away (2 to 6
 /// buttons), "+" adds one; "Done" ends it. The core keeps the buttons to its rules
 /// (`setSpeedPresets`), the same on every system.
@@ -260,9 +273,9 @@ private struct SpeedPresetRow: View {
     private var store: Store { .shared }
     let speed: Float
     let available: Bool
+    let editing: Bool
     let pick: (Float) -> Void
     @State private var presets: [Float] = []
-    @State private var editing = false
     @State private var picked: Float?
 
     var body: some View {
@@ -282,17 +295,6 @@ private struct SpeedPresetRow: View {
                         .help("Add a speed")
                         .accessibilityLabel("Add a speed")
                 }
-                Button(editing ? "Done" : "Edit") {
-                    editing.toggle()
-                    picked = nil
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(editing ? colors.accent : colors.ink3)
-                .padding(.horizontal, 6)
-                .frame(minHeight: 24)
-                .contentShape(Rectangle())
-                .disabled(!available)
             }
             if editing, let value = picked {
                 HStack(spacing: 6) {
@@ -312,6 +314,8 @@ private struct SpeedPresetRow: View {
             }
         }
         .onAppear { presets = store.core.speedPresets() }
+        // A new edit starts with nothing picked.
+        .onChange(of: editing) { picked = nil }
     }
 
     private func add() {

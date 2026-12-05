@@ -387,8 +387,9 @@ impl AppView {
             )
     }
 
-    /// The speed buttons, and at their end "Edit": then each button can be picked and moved a
-    /// step (0.05) with − and +, or removed; "+" adds one (2 to 6 of them, 1× always there).
+    /// The speed buttons. With "Edit" (on the Speed line, `speed_edit_button`) each button can
+    /// be picked and moved a step (0.05) with − and +, or removed; "+" adds one (2 to 6 of
+    /// them, 1× always there).
     fn speed_chips(&self, available: bool, cx: &mut Context<Self>) -> Div {
         let p = pal(cx);
         let tempo = self.playback.tempo;
@@ -435,9 +436,7 @@ impl AppView {
                 .hover(|s| s.text_color(p.ink))
                 .child(label)
         };
-        match editing {
-            Some(_) => {
-                if presets.len() < MAX_PRESETS {
+        if editing.is_some() && presets.len() < MAX_PRESETS {
                     chips.push(
                         self.tool_chip("speed-add", "+", false, cx)
                             .tooltip(|window, cx| {
@@ -456,24 +455,6 @@ impl AppView {
                             }))
                             .into_any_element(),
                     );
-                }
-                chips.push(
-                    text_button("speed-done", "Done")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.speed_edit = None;
-                            cx.notify();
-                        }))
-                        .into_any_element(),
-                );
-            }
-            None => chips.push(
-                text_button("speed-edit", "Edit")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.speed_edit = Some(None);
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            ),
         }
         let picked = editing.flatten();
         let nudge = |up: bool| {
@@ -536,6 +517,33 @@ impl AppView {
                         }),
                 )
             })
+    }
+
+    /// "Edit" (or "Done") for the speed buttons, on the Speed line: the editor takes no room of
+    /// its own.
+    fn speed_edit_button(&self, available: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let p = pal(cx);
+        let editing = self.speed_edit.is_some();
+        div()
+            .id("speed-edit")
+            .px(px(8.))
+            .py(px(3.))
+            .rounded_full()
+            .text_size(px(12.5))
+            .text_color(if editing { p.accent } else { p.ink_3 })
+            .when(available, |el| {
+                el.cursor_pointer()
+                    .hover(|s| s.text_color(p.ink))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.speed_edit = if this.speed_edit.is_some() {
+                            None
+                        } else {
+                            Some(None)
+                        };
+                        cx.notify();
+                    }))
+            })
+            .child(if editing { "Done" } else { "Edit" })
     }
 
     /// Keep the listener's speed buttons (within the core's rules).
@@ -607,14 +615,19 @@ impl AppView {
             .child(self.pane_row(
                 "Speed",
                 None,
-                self.stepper(
-                    "speed-step",
-                    speed_name(tempo.speed),
-                    step(-0.05),
-                    step(0.05),
-                    available,
-                    cx,
-                ),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(self.speed_edit_button(available, cx))
+                    .child(self.stepper(
+                        "speed-step",
+                        speed_name(tempo.speed),
+                        step(-0.05),
+                        step(0.05),
+                        available,
+                        cx,
+                    )),
                 cx,
             ))
             .child(chips)

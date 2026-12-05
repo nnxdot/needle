@@ -205,6 +205,8 @@ struct SleepSheet: View {
 struct SpeedSheet: View {
     @Environment(Store.self) private var store
     @Namespace private var chips
+    /// The speed buttons' editor is open (its "Edit" is on the Speed line).
+    @State private var editingSpeeds = false
 
     var body: some View {
         let colors = store.colors
@@ -224,13 +226,22 @@ struct SpeedSheet: View {
                 HStack {
                     Text("Speed").font(.needle(.body).weight(.semibold))
                     Spacer()
+                    // "Edit" for the speed buttons sits on this line: the editor takes no room of its own.
+                    Button(editingSpeeds ? "Done" : "Edit") { editingSpeeds.toggle() }
+                        .buttonStyle(.plain)
+                        .font(.needle(.subheadline).weight(.medium))
+                        .foregroundStyle(editingSpeeds ? AnyShapeStyle(ThemeColors.amber) : AnyShapeStyle(.secondary))
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                        .disabled(!available)
                     Text(speedName(tempo.speed)).font(.needle(.body).monospacedDigit()).foregroundStyle(ThemeColors.amber)
                 }
                 Slider(value: Binding(get: { Double(tempo.speed) }, set: { v in change { $0.speed = Float((v * 20).rounded() / 20) } }), in: 0.5...2)
                     .tint(colors.accent)
                     .accessibilityLabel("Speed")
                     .accessibilityValue(speedName(tempo.speed))
-                SpeedPresetRow(speed: tempo.speed, available: available, space: chips) { speed in change { $0.speed = speed } }
+                SpeedPresetRow(speed: tempo.speed, available: available, editing: editingSpeeds, space: chips) { speed in change { $0.speed = speed } }
                 HStack {
                     Text("Pitch").font(.needle(.body).weight(.semibold))
                     Spacer()
@@ -275,7 +286,7 @@ struct SpeedSheet: View {
     }
 }
 
-/// The Speed and pitch sheet's speed buttons, and at their end a small "Edit". Editing, a tap
+/// The Speed and pitch sheet's speed buttons; "Edit" is on the sheet's Speed line. Editing, a tap
 /// picks a button (1× stays), − and + move it a step of 0.05 past the others, Remove takes it
 /// away (2 to 6 buttons), "+" adds one; "Done" ends it. The core keeps the buttons to its rules
 /// (`setSpeedPresets`), the same on every system.
@@ -283,10 +294,10 @@ private struct SpeedPresetRow: View {
     @Environment(Store.self) private var store
     let speed: Float
     let available: Bool
+    let editing: Bool
     let space: Namespace.ID
     let pick: (Float) -> Void
     @State private var presets: [Float] = []
-    @State private var editing = false
     @State private var picked: Float?
 
     var body: some View {
@@ -305,17 +316,6 @@ private struct SpeedPresetRow: View {
                         ToolChip(label: "+", on: false, enabled: available, space: space) { add() }
                             .accessibilityLabel("Add a speed")
                     }
-                    Button(editing ? "Done" : "Edit") {
-                        editing.toggle()
-                        picked = nil
-                    }
-                    .buttonStyle(.plain)
-                    .font(.needle(.subheadline).weight(.medium))
-                    .foregroundStyle(editing ? AnyShapeStyle(ThemeColors.amber) : AnyShapeStyle(.secondary))
-                    .padding(.horizontal, 8)
-                    .frame(minHeight: 34)
-                    .contentShape(Rectangle())
-                    .disabled(!available)
                 }
             }
             .motion(.smooth(duration: 0.22), value: speed)
@@ -338,6 +338,8 @@ private struct SpeedPresetRow: View {
             }
         }
         .onAppear { presets = store.core.speedPresets() }
+        // A new edit starts with nothing picked.
+        .onChange(of: editing) { picked = nil }
     }
 
     private func add() {
