@@ -1270,8 +1270,8 @@ fun HomeScreen(open: (Route) -> Unit) {
         }
         // Start fast: there whether music plays or not, so the page never moves with the player.
         item(key = "start") { QuickStartGrid(home?.starts, open) }
-        // In December: the year in review.
-        item { YearReviewRow(open, december = true) }
+        // From December to January: the year story's card.
+        item { YearCard("home", home = true) }
         // Soft tiles hold the shelves' places while they are read.
         val h = home?.shelves ?: run {
             item { ShelfTitle("Jump back in", "Albums you played last") }

@@ -751,7 +751,8 @@ private fun PlaceBadge(icon: ImageVector, modifier: Modifier) {
     }
 }
 
-private class ExploreTile(val title: String, val detail: String, val icon: ImageVector, val route: Route)
+/** A tile of Explore; `story`: Your year, which opens the year story out of the tile once there is a year. */
+private class ExploreTile(val title: String, val detail: String, val icon: ImageVector, val route: Route, val story: Boolean = false)
 
 /**
  * The foot of All: the library's other pages, as plain tiles like the Radio page's quick mixes,
@@ -759,14 +760,14 @@ private class ExploreTile(val title: String, val detail: String, val icon: Image
  */
 @Composable
 private fun ExploreLibrary(open: (Route) -> Unit, albums: List<Album>?) {
-    val factsLoad = rememberLoaded { genres().size to wrappedYears().firstOrNull() }
+    val factsLoad = rememberLoaded { genres().size to storyYear(false) }
     val facts by factsLoad
     val picks = remember(albums) { albums.orEmpty().distinctBy { it.artwork ?: (it.title + it.artist) }.take(4) }
     val tiles = listOf(
         ExploreTile("Record crate", "Flip the covers", Icons.Rounded.Album, Route.Crate),
         ExploreTile("Genre map", facts?.let { count(it.first, "genre") } ?: "Your genres", Icons.Rounded.BubbleChart, Route.MoodMap),
         ExploreTile("In numbers", "Your library, counted", Icons.Rounded.BarChart, Route.Numbers),
-        ExploreTile("Your year", facts?.second?.toString() ?: "What you played", Icons.Rounded.AutoAwesome, Route.Wrapped(null)),
+        ExploreTile("Your year", facts?.second?.toString() ?: "What you played", Icons.Rounded.AutoAwesome, Route.History, story = true),
     )
     val columns = if (isWide()) 4 else 2
     Column(Modifier.fillMaxWidth().padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -780,7 +781,10 @@ private fun ExploreLibrary(open: (Route) -> Unit, albums: List<Album>?) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 row.forEachIndexed { c, tile ->
                     val pick = picks.getOrNull(r * columns + c)
-                    PlainTile(tile.title, tile.detail, tile.icon, pick?.artwork, pick?.let { it.title + it.artist }, Modifier.weight(1f)) { open(tile.route) }
+                    val year = facts?.second
+                    PlainTile(tile.title, tile.detail, tile.icon, pick?.artwork, pick?.let { it.title + it.artist }, Modifier.weight(1f).then(if (tile.story) Modifier.storyOrigin("library") else Modifier)) {
+                        if (tile.story && year != null) YearStoryUi.open(year, "library") else open(tile.route)
+                    }
                 }
             }
         }
