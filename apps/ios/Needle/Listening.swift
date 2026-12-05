@@ -8,8 +8,12 @@ func hoursMinutes(_ seconds: Double) -> String {
 
 /// What was played, newest first, loaded a page at a time.
 struct HistoryView: View {
+    /// Opens the year story at once (the `year` route).
+    var opensYear = false
     @Environment(Store.self) private var store
     @State private var items: [HistoryItem] = []
+    /// The year's story for the card at the top, when that year has music.
+    @State private var year: (story: StoryData, images: [String: UIImage])?
     @State private var done = false
 
     @State private var loading = false
@@ -18,9 +22,15 @@ struct HistoryView: View {
 
     var body: some View {
         List {
+            if let year {
+                Section {
+                    YearStoryCard(story: year.story, images: year.images, opensAtOnce: opensYear)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                }
+            }
             Section {
                 NavigationLink(value: Route.stats) { Label("Listening numbers", systemImage: "chart.bar") }
-                NavigationLink(value: Route.wrapped) { Label("Your year in music", systemImage: "sparkles") }
             }
             Section {
                 ForEach(Array(items.enumerated()), id: \.offset) { i, item in
@@ -53,6 +63,7 @@ struct HistoryView: View {
         .navigationTitle("Listening history")
         .themed()
         .task(id: store.libraryVersion) { generation += 1; loading = false; items = []; done = false; await more() }
+        .task(id: "year \(store.libraryVersion)") { year = await StoryData.card(year: store.reviewYear, store: store) }
     }
 
     private func more() async {
