@@ -3,8 +3,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// One year of listening, as the year story tells it (YEAR-STORY.md): the core's `year_story`,
-/// in the shapes the views draw. Until the core's call is merged, a made-up year from the
-/// drawing (`design/year-story.html`) stands in (`demo`, and `worst` with `--year-worst`).
+/// in the shapes the views draw. Test builds can show the drawing's made-up year instead
+/// (`--year-demo`, and its worst case with `--year-worst`).
 struct YearStoryModel: Equatable, Sendable {
     struct Artist: Equatable, Sendable {
         var name: String
@@ -49,7 +49,7 @@ struct YearStoryModel: Equatable, Sendable {
     var covers: [String?]
     /// 7 entries, one per page: three colours each.
     var palettes: [[Color]]
-    /// Made up (no core call yet): its songs are never played.
+    /// Made up (the drawing's year, for tests): its songs are never played.
     var madeUp = false
 
     var hours: Int { Self.wholeHours(seconds) }
@@ -107,10 +107,36 @@ enum YearLook {
 extension YearStoryModel {
     /// The year's story, or nil when the year has no listening.
     static func load(year: Int, store: Store) async -> YearStoryModel? {
-        // The core's `year_story` is not merged yet: the drawing's year stands in.
-        var model = CommandLine.arguments.contains("--year-worst") ? worst : demo
-        model.year = year
-        return model
+        #if DEBUG
+        let arguments = CommandLine.arguments
+        if arguments.contains("--year-demo") || arguments.contains("--year-worst") {
+            var model = arguments.contains("--year-worst") ? worst : demo
+            model.year = year
+            return model
+        }
+        #endif
+        let y = Int32(year)
+        guard let story = await store.load({ try $0.yearStory(year: y) }), story.plays > 0 else { return nil }
+        return YearStoryModel(story)
+    }
+
+    init(_ s: YearStory) {
+        year = Int(s.year)
+        seconds = s.seconds
+        plays = Int(s.plays)
+        newSongs = Int(s.newSongs)
+        days = s.days.map(Double.init)
+        daysWithMusic = Int(s.daysWithMusic)
+        months = s.months
+        topMonth = Int(s.topMonth)
+        topArtist = s.topArtist.map { Artist(name: $0.name, seconds: $0.seconds, plays: Int($0.plays), image: $0.image) }
+        topSongs = s.topSongs.map { Song(id: $0.id, title: $0.title, artist: $0.artist, plays: Int($0.plays), artwork: $0.artwork) }
+        genres = s.genres.map { Genre(name: $0.name, share: Double($0.share)) }
+        soundLine = s.soundLine
+        soundAccent = s.soundAccent
+        soundFoot = s.soundFoot
+        covers = s.covers.map { Optional($0) }
+        palettes = s.palettes.map { $0.colors.map(YearLook.hex) }
     }
 
     /// The drawing's "Demo data".
@@ -201,10 +227,16 @@ enum YearStoryActions {
         store.run { _ = try $0.playSongs(ids: ids, start: 0, reason: reason) }
     }
 
-    /// The 1080 x 1920 share picture, written to a file in the temporary folder.
+    /// The 1080 x 1920 share picture, written to a file in the temporary folder: the core's
+    /// (`year_story_picture`), so every app shares the same picture.
     static func picture(_ model: YearStoryModel, store: Store) async -> URL? {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("Your \(model.year) in music.png")
-        // The core's `year_story_picture` is not merged yet: the share card drawn here stands in.
+        if !model.madeUp {
+            let (y, path) = (Int32(model.year), url.path)
+            if await store.load({ try $0.yearStoryPicture(year: y, path: path) }) != nil { return url }
+        }
+        // While the core cannot make it (and for the made-up test year): the card the story
+        // shows, at the picture's size.
         let images = await YearSharePicture.images(for: model)
         let renderer = ImageRenderer(content: YearSharePicture(model: model, images: images)
             .frame(width: 1080, height: 1920)
