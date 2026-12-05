@@ -27,8 +27,6 @@ enum Route: Hashable {
     case importing
     /// The lyric timing editor for the song playing.
     case timing
-    /// A year of listening, told back.
-    case wrapped(Int)
     /// Fix my library.
     case doctor
     /// The songs of a music server a plugin connects to.
@@ -61,7 +59,6 @@ enum Route: Hashable {
         case .sound: "Sound"
         case .importing: "Import"
         case .timing: "Time the lyrics"
-        case .wrapped(let year): "\(year) in music"
         case .doctor: "Fix my library"
         case .source(_, let name): name
         case .album(let album, _, _): album.isEmpty ? "Unknown album" : album

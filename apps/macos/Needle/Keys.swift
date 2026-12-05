@@ -46,6 +46,8 @@ enum Keys {
             let plain = event.modifierFlags.intersection([.command, .control, .option]).isEmpty
             let covered = store.big || store.immersive
             guard plain else { return event }
+            // The year story over the window takes ← →, Space, and Esc (the palette over it first).
+            if !store.palette, YearStoryShow.shared.key(event.keyCode) { return nil }
             switch event.keyCode {
             case 49 where !typing: // Space
                 if store.playback?.hasSong == true { store.toggle() } else { return event }
