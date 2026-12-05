@@ -25,9 +25,15 @@ struct YearStoryCard: View {
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @State private var years: [Int32] = []
     @State private var frame: CGRect = .zero
-    @State private var shown: (story: StoryData, images: [String: UIImage])?
-    @State private var presented = false
+    /// The story open now. The cover takes it as its item, so it never opens empty.
+    @State private var shown: Opened?
     @State private var openedAtOnce = false
+
+    struct Opened: Identifiable {
+        let id = UUID()
+        let story: StoryData
+        let images: [String: UIImage]
+    }
 
     private var year: Int32 { Int32(story.year) }
 
@@ -47,12 +53,10 @@ struct YearStoryCard: View {
                 try? await Task.sleep(for: .seconds(0.6))
                 show(story, images)
             }
-            .fullScreenCover(isPresented: $presented) {
-                if let shown {
-                    YearStoryView(story: shown.story, images: shown.images, origin: frame,
-                                  reduced: systemReduceMotion || store.app.reduceMotion) { hide() }
-                        .presentationBackground(.clear)
-                }
+            .fullScreenCover(item: $shown) { shown in
+                YearStoryView(story: shown.story, images: shown.images, origin: frame,
+                              reduced: systemReduceMotion || store.app.reduceMotion) { hide() }
+                    .presentationBackground(.clear)
             }
     }
 
@@ -184,18 +188,16 @@ struct YearStoryCard: View {
 
     /// The story comes up with no system move: it grows out of the card itself.
     private func show(_ story: StoryData, _ images: [String: UIImage]) {
-        guard !presented else { return }
-        shown = (story, images)
+        guard shown == nil else { return }
         var transaction = Transaction()
         transaction.disablesAnimations = true
-        withTransaction(transaction) { presented = true }
+        withTransaction(transaction) { shown = Opened(story: story, images: images) }
     }
 
     private func hide() {
         var transaction = Transaction()
         transaction.disablesAnimations = true
-        withTransaction(transaction) { presented = false }
-        shown = nil
+        withTransaction(transaction) { shown = nil }
     }
 }
 

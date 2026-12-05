@@ -147,8 +147,9 @@ extension StoryData {
                                               ("Neon Quarry", "The Long Halls", 71), ("Static Bloom", "Vela Park", 64),
                                               ("Glasshouse", "Mara Quinn", 59)]
         let genres: [(String, Double)] = [("Hardcore", 31), ("Dream pop", 18), ("Jazz", 12), ("Ambient", 9), ("Folk", 6), ("Breakcore", 5)]
+        let days = demoDays()
         return StoryData(
-            year: 2026, seconds: 412 * 3600, plays: 3218, newSongs: 846, days: demoDays(), daysWithMusic: 341,
+            year: 2026, seconds: 412 * 3600, plays: 3218, newSongs: 846, days: days, daysWithMusic: days.filter { $0 > 0 }.count,
             months: monthShares.map { $0 / 100 * 54 * 3600 }, topMonth: 7,
             artist: Artist(name: "Mara Quinn", seconds: 41 * 3600, plays: 612, image: Picture(path: nil, seed: "Mara Quinn artist")),
             songs: songs.enumerated().map { i, s in Song(id: "demo-\(i)", title: s.0, artist: s.1, plays: s.2, artwork: Picture(path: nil, seed: seeds[i])) },
@@ -238,6 +239,25 @@ enum YearActions {
             return url
         } catch {
             return nil
+        }
+    }
+
+    /// The system share sheet with the year's picture, over the story.
+    static func share(_ story: StoryData, images: [String: UIImage], made: URL?, store: Store) {
+        Task {
+            var file = made
+            if file == nil { file = await picture(story, images: images, store: store) }
+            guard let url = file else { store.message = "Could not make the picture"; return }
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+            guard var top = scene?.keyWindow?.rootViewController else { return }
+            while let next = top.presentedViewController { top = next }
+            let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+            if let popover = sheet.popoverPresentationController {
+                popover.sourceView = top.view
+                popover.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.maxY - 90, width: 1, height: 1)
+            }
+            top.present(sheet, animated: true)
         }
     }
 
