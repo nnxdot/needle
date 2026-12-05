@@ -1943,7 +1943,10 @@ fn page_hours(d: &YearStory, t: f32, k: f32, still: bool, window: &Window) -> An
 /// Page 3: the month you listened most, and twelve bars revealed from the foot, the top month
 /// last, then its tag.
 fn page_months(d: &YearStory, t: f32, k: f32, still: bool) -> AnyElement {
-    let top = (d.top_month as usize).min(11);
+    // One bar per month the story counts (January to November: the story stays the same
+    // all December).
+    let months = d.months.len().clamp(1, 12);
+    let top = (d.top_month as usize).min(months - 1);
     let most = d.months.iter().cloned().fold(0., f64::max).max(1.);
     let heading = {
         let month = MONTHS[top];
@@ -1969,13 +1972,13 @@ fn page_months(d: &YearStory, t: f32, k: f32, still: bool) -> AnyElement {
         .flex()
         .items_end()
         .gap(px(6. * k))
-        .children((0..12).map(|i| {
+        .children((0..months).map(|i| {
             let value = d.months.get(i).copied().unwrap_or(0.);
             let h = (value / most * 100.).max(2.) as f32 / 100. * bar_room * k;
             let delay = if i == top {
                 620.
             } else {
-                spread(i, 12, 500.) + 100.
+                spread(i, months, 500.) + 100.
             };
             let shown = if still { 1. } else { OUT.at(phase(t, delay, 700.)) };
             let fade = if still {
@@ -2014,7 +2017,7 @@ fn page_months(d: &YearStory, t: f32, k: f32, still: bool) -> AnyElement {
                 )
         }));
     // The tag over the top month: it pops in after the bars.
-    let tag_x = 22. + (top as f32 + 0.5) / 12. * (UW - 44.);
+    let tag_x = 22. + (top as f32 + 0.5) / months as f32 * (UW - 44.);
     let pop = if still {
         OUT.at(phase(t, 0., STILL_MS))
     } else {

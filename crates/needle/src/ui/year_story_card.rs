@@ -77,6 +77,17 @@ impl YearState {
         })
     }
 
+    /// The big card (December, for this year's new story), or the small replay card (the
+    /// rest of the year, for last year's). Test builds: NEEDLE_TEST_SMALL_YEAR_CARD shows the
+    /// small card in December too.
+    pub fn big(&self) -> bool {
+        #[cfg(debug_assertions)]
+        if std::env::var_os("NEEDLE_TEST_SMALL_YEAR_CARD").is_some() {
+            return false;
+        }
+        needle_core::wrapped::year_card_big(chrono::Local::now().date_naive())
+    }
+
     /// Film grain over the story (6%), in tiles.
     pub fn grain_layer(&self, w: f32, h: f32) -> Option<Div> {
         let path = self.grain.clone().flatten()?;
@@ -309,9 +320,156 @@ impl AppView {
             .or_else(|| self.year.stories.get(&self.year.year()).cloned())
     }
 
-    /// The card, for History (`width` is the room it has) or Home. `None` with no listening
-    /// in the year.
+    /// The card for History (`width` is the room it has): the big one in December, else the
+    /// small replay card. `None` with no listening in the year.
     pub(super) fn year_card(
+        &self,
+        id: &'static str,
+        width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.year.big() {
+            self.year_card_big(id, width, window, cx)
+        } else {
+            self.year_card_small(id, width, cx)
+        }
+    }
+
+    /// The small replay card (1 January to 30 November, for last year's story): one row with
+    /// the 2x2 cover mosaic, the title, the hours, and a round replay button. Nothing loops.
+    fn year_card_small(
+        &self,
+        id: &'static str,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let story = self.year.stories.get(&self.year.year())?.clone();
+        if story.plays == 0 {
+            return None;
+        }
+        let covers = story_covers(&story);
+        let tile = 23.;
+        let mosaic = div()
+            .size(px(48.))
+            .flex_none()
+            .rounded(px(10.))
+            .overflow_hidden()
+            .flex()
+            .flex_wrap()
+            .gap(px(2.))
+            .children((0..4).map(|i| {
+                let (path, seed) = covers.get(i % covers.len().max(1)).cloned().unwrap_or_default();
+                super::widgets::cover_rounded(path.as_deref(), &seed, tile, 0., cx)
+            }));
+        let colors = story
+            .palettes
+            .first()
+            .copied()
+            .unwrap_or(needle_core::year_story::FALLBACK_PALETTES[0]);
+        let colors = [hex(colors[0]), hex(colors[1]), hex(colors[2])];
+        let frame = self.year.frame.clone();
+        let frame_no = self.year.frames.get();
+        let replay = div()
+            .id((id, 2usize))
+            .size(px(36.))
+            .flex_none()
+            .rounded_full()
+            .bg(hex(PAPER))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .active(|s| s.opacity(0.88))
+            .child(
+                super::widgets::glyph("loop")
+                    .size(px(18.))
+                    .text_color(hex(INK)),
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.open_year_story(None, window, cx)
+            }));
+        let card = div()
+            .id(id)
+            .relative()
+            .w(px(width))
+            .h(px(64.))
+            .flex_none()
+            .rounded(px(16.))
+            .overflow_hidden()
+            .bg(hex(INK))
+            .border_1()
+            .border_color(rgb_a(AMBER, 0.22))
+            .hover(|s| s.border_color(rgb_a(AMBER, 0.4)))
+            .text_color(hex(PAPER))
+            .cursor_pointer()
+            .child(
+                canvas(
+                    move |bounds, _, _| frame.set(Some((bounds, frame_no))),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .child(super::year_story::aurora(
+                super::year_story::Colors::one(colors),
+                width,
+                64.,
+                0.5,
+                true,
+            ))
+            .children(self.year.grain_layer(width, 64.))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .pl(px(8.))
+                    .pr(px(14.))
+                    .flex()
+                    .items_center()
+                    .gap(px(14.))
+                    .child(mosaic)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .font_family("Bricolage Grotesque")
+                                    .font_weight(FontWeight::EXTRA_BOLD)
+                                    .text_size(px(18.))
+                                    .line_height(px(20.))
+                                    .truncate()
+                                    .child(format!("Your {} in music", story.year)),
+                            )
+                            .child(
+                                div()
+                                    .font_family("Inter")
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_size(px(12.))
+                                    .text_color(rgb_a(PAPER, 0.7))
+                                    .child(hours_words(story.seconds)),
+                            ),
+                    )
+                    .child(replay),
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.open_year_story(None, window, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                    this.menu_serial += 1;
+                    this.year.menu = Some((e.position, this.menu_serial));
+                    cx.notify();
+                }),
+            );
+        Some(card.into_any_element())
+    }
+
+    /// The big card (December): the aurora, the outlined year, the fanned covers, the light.
+    pub(super) fn year_card_big(
         &self,
         id: &'static str,
         width: f32,
