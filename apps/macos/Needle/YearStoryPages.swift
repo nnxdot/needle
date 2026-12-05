@@ -151,7 +151,7 @@ private struct StoryHoursPage: View {
             }
             .padding(.top, 18 * s)
             dayGrid.padding(.top, 22 * s)
-            Text("Music on \(model.daysWithMusic) of \(max(model.days.count, 365)) days")
+            Text("Music on \(model.daysWithMusic) of \(model.days.count) days")
                 .font(YearLook.text(11 * s))
                 .foregroundStyle(YearLook.paper.opacity(0.6))
                 .padding(.top, 6 * s)
@@ -197,11 +197,13 @@ private struct StoryHoursPage: View {
         }
     }
 
-    /// Every day of the year as a small square, amber by how much music played; lit week by week.
+    /// Every day the story counts (1 January to 30 November) as a small square, amber by how
+    /// much music played; lit week by week.
     private var dayGrid: some View {
         let cell = 3.5 * s, gap = 1 * s
+        let columns = max(1, (model.days.count + 6) / 7)
         return Canvas { context, _ in
-            for d in 0..<371 {
+            for d in 0..<(columns * 7) {
                 let column = d / 7, row = d % 7
                 let rect = CGRect(x: CGFloat(column) * (cell + gap), y: CGFloat(row) * (cell + gap), width: cell, height: cell)
                 let v = d < model.days.count ? model.days[d] : 0
@@ -214,7 +216,7 @@ private struct StoryHoursPage: View {
                 }
             }
         }
-        .frame(width: 53 * (cell + gap) - gap, height: 7 * (cell + gap) - gap)
+        .frame(width: CGFloat(columns) * (cell + gap) - gap, height: 7 * (cell + gap) - gap)
     }
 }
 
@@ -231,7 +233,9 @@ private struct StoryMonthsPage: View {
                                 "October", "November", "December"]
 
     var body: some View {
-        let top = min(max(model.topMonth, 0), 11)
+        // One bar per month the story counts (January to November).
+        let count = min(max(model.months.count, 1), 12)
+        let top = min(max(model.topMonth, 0), count - 1)
         let most = max(model.months.max() ?? 0, 1)
         let designHeight = size.height / s
         ZStack(alignment: .topLeading) {
@@ -239,12 +243,12 @@ private struct StoryMonthsPage: View {
                 heading(Text("You listened most\nin ") + Text(Self.names[top]).foregroundStyle(YearLook.amber) + Text("."), s: s)
                     .storyRise(t, scale: s, still: still)
             }
-            // Twelve bars, the real values (no overshoot): each shows from the foot up.
+            // The real values (no overshoot): each bar shows from the foot up.
             HStack(alignment: .bottom, spacing: 6 * s) {
-                ForEach(0..<12, id: \.self) { i in
+                ForEach(0..<count, id: \.self) { i in
                     let value = i < model.months.count ? model.months[i] : 0
                     let share = max(value / most, 0.02)
-                    let delay = i == top ? 0.62 : storyStagger(i, 12, 500) + 0.1
+                    let delay = i == top ? 0.62 : storyStagger(i, count, 500) + 0.1
                     let shown = still ? storyRamp(t, 0, 0.2, .linear) : storyRamp(t, delay, 0.7)
                     VStack(spacing: 6 * s) {
                         let bar = UnevenRoundedRectangle(topLeadingRadius: 6 * s, bottomLeadingRadius: 2 * s,
@@ -275,7 +279,7 @@ private struct StoryMonthsPage: View {
 
     /// "54 hours" over the top month, which drops in once the bars stand.
     private func tag(top: Int, designHeight: CGFloat) -> some View {
-        let x = 22 + (CGFloat(top) + 0.5) / 12 * 238
+        let x = 22 + (CGFloat(top) + 0.5) / CGFloat(max(model.months.count, 1)) * 238
         let p = still ? storyRamp(t, 0, 0.2, .linear) : storyRamp(t, 1.2, 0.5, .bezier(startControlPoint: UnitPoint(x: 0.2, y: 1.5), endControlPoint: UnitPoint(x: 0.3, y: 1)))
         let label = Text(YearStoryModel.hoursWord(model.monthHours))
             .font(YearLook.text(12 * s, .bold))

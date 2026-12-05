@@ -254,7 +254,7 @@ struct YearStoryOverlay: View {
         let expanded = show.expanded
         let pull = show.pull
         let down = pull > 0 ? pull : -24 * log1p(-pull / 24)
-        let corner = expanded ? 24 + 4 * min(1, max(pull, 0) / 120) : 20
+        let corner = expanded ? 24 + 4 * min(1, max(pull, 0) / 120) : (card.map { $0.height < 100 } == true ? YearSmallCardFace.corner : 20)
         return ZStack {
             YearLook.ink
             Aurora(colors: palette, time: still ? nil : show.storyTime(date)).opacity(0.7)
@@ -267,7 +267,13 @@ struct YearStoryOverlay: View {
             .allowsHitTesting(false)
             // The card's face, fading as it grows (and back as it shrinks).
             if let card {
-                YearCardFace(model: model, hover: false, spot: nil, beam: nil, sheen: nil, auroraTime: nil)
+                Group {
+                    if card.height < 100 {
+                        YearSmallCardFace(model: model)
+                    } else {
+                        YearCardFace(model: model, hover: false, spot: nil, beam: nil, sheen: nil, auroraTime: nil)
+                    }
+                }
                     .frame(width: card.width, height: card.height)
                     .opacity(expanded ? 0 : 1)
                     .animation(expanded ? .easeOut(duration: 0.15) : .easeIn(duration: 0.2).delay(0.16), value: expanded)

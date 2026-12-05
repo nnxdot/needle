@@ -26,7 +26,7 @@ import SwiftUI
 ///   `--test-sandbox-play <path>` when given (or what came through Open), then writes what
 ///   plays, once a second for 10 seconds. `<file>` is in the app's container when relative.
 /// - `--render-year <folder>`: the year story's card and its pages (the drawing's made-up year,
-///   and its worst case), drawn at chosen moments, as 4 pictures; then quits.
+///   and its worst case), drawn at chosen moments, and the small replay card, as 5 pictures; then quits.
 /// - `--headless`: no window on screen and no Dock icon (pictures are drawn offscreen).
 /// - `--test-scan <folder>`: the volume to 0, that music folder read, then quits.
 /// - `--test-206 <folder>`: round 2 of 2.0.6, silent: shortcuts everywhere, theme export,
@@ -540,6 +540,11 @@ enum TestRenders {
             .background(YearLook.hex(0x181514))
         }
         render(strip(demo, [(0, 3), (1, 3.5), (2, 2.5), (3, 3)]), to: "\(folder)/2-pages-1-4.png")
+        // The small replay card (January to November), on History's width.
+        render(YearSmallCardFace(model: demo, replay: {})
+            .frame(width: 900)
+            .padding(24)
+            .background(Store.shared.colors.canvas), to: "\(folder)/5-small-card.png")
         YearStoryShow.shared.bubbles = BubbleSim(model: demo, still: true)
         render(strip(demo, [(4, 3), (5, 3), (6, 1.6)]), to: "\(folder)/3-pages-5-7.png")
         YearStoryShow.shared.bubbles = BubbleSim(model: worst, still: true)

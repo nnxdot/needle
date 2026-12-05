@@ -1,10 +1,12 @@
 import AppKit
 import SwiftUI
 
-/// "Your 2026 in music" at the top of History (and of Home in December): a wide card with the
-/// year outlined at the right and three covers fanned in the middle. A thin amber light runs
-/// round its edge once when it first shows in a session, and again when the pointer comes in;
-/// after that only its aurora drifts. A click opens the year story, which grows out of it.
+/// "Your 2026 in music" at the top of History (and of Home in December). In December
+/// (`year_card_big`) a wide card with the year outlined at the right and three covers fanned in
+/// the middle: a thin amber light runs round its edge once when it first shows in a session,
+/// and again when the pointer comes in; after that only its aurora drifts. From January to
+/// November a small replay card for last year's story, with nothing moving. A click opens the
+/// year story, which grows out of the card.
 struct YearStoryCard: View {
     private var store: Store { .shared }
     let year: Int
@@ -16,6 +18,7 @@ struct YearStoryCard: View {
     /// When the light round the edge started, while it runs.
     @State private var lightStart: Date?
     @State private var onScreen = false
+    @State private var big = true
     @Environment(\.controlActiveState) private var active
 
     /// The years whose card has shown its light this session.
@@ -29,29 +32,49 @@ struct YearStoryCard: View {
             }
         }
         .task(id: year) {
+            big = Self.isBig(store)
             model = await YearStoryModel.load(year: year, store: store)
             years = (await store.load { try $0.listeningYears() } ?? []).map(Int.init)
-            if model != nil, !Self.lit.contains(year) {
+            if model != nil, big, !Self.lit.contains(year) {
                 Self.lit.insert(year)
                 light()
             }
         }
     }
 
+    /// The big card in December, the small replay card the rest of the year.
+    static func isBig(_ store: Store) -> Bool {
+        #if DEBUG
+        // Test builds: `--year-small` shows the small card in December too.
+        if CommandLine.arguments.contains("--year-small") { return false }
+        #endif
+        return store.core.yearCardBig()
+    }
+
+    @ViewBuilder
+    private func face(_ model: YearStoryModel) -> some View {
+        if big {
+            let moving = onScreen && active != .inactive && store.mainVisible && (store.motion || lightStart != nil)
+            TimelineView(.animation(minimumInterval: lightStart == nil ? 1.0 / 30 : nil, paused: !moving)) { context in
+                let light = lightStart.map { context.date.timeIntervalSince($0) }
+                YearCardFace(model: model, hover: hover, spot: spot,
+                             beam: light.map { min(1, $0 / 1.6) }, sheen: light.map { min(1, $0 / 1.4) },
+                             auroraTime: store.motion ? context.date.timeIntervalSinceReferenceDate : nil,
+                             play: { open() })
+            }
+        } else {
+            YearSmallCardFace(model: model, replay: { open() })
+        }
+    }
+
     private func card(_ model: YearStoryModel) -> some View {
         let show = YearStoryShow.shared
-        let moving = onScreen && active != .inactive && store.mainVisible && (store.motion || lightStart != nil)
-        return TimelineView(.animation(minimumInterval: lightStart == nil ? 1.0 / 30 : nil, paused: !moving)) { context in
-            let light = lightStart.map { context.date.timeIntervalSince($0) }
-            YearCardFace(model: model, hover: hover, spot: spot,
-                         beam: light.map { min(1, $0 / 1.6) }, sheen: light.map { min(1, $0 / 1.4) },
-                         auroraTime: store.motion ? context.date.timeIntervalSinceReferenceDate : nil,
-                         play: { open() })
-        }
-        .frame(height: Self.height)
-        .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        return face(model)
+        .frame(height: big ? Self.height : YearSmallCardFace.height)
+        .contentShape(RoundedRectangle(cornerRadius: big ? 20 : YearSmallCardFace.corner, style: .continuous))
         .onTapGesture { open() }
         .onContinuousHover { phase in
+            guard big else { return }
             switch phase {
             case .active(let point):
                 if !hover {
@@ -271,5 +294,64 @@ struct YearCardFace: View {
             path.closeSubpath()
             return path
         }
+    }
+}
+
+/// The small replay card (January to November): one row with four covers, the year's title and
+/// hours, and a round replay button. Nothing on it moves.
+struct YearSmallCardFace: View {
+    static let height: CGFloat = 64
+    static let corner: CGFloat = 16
+    let model: YearStoryModel
+    var replay: (() -> Void)?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack(spacing: 2) {
+                ForEach(0..<2, id: \.self) { row in
+                    HStack(spacing: 2) {
+                        ForEach(0..<2, id: \.self) { col in
+                            let cover = model.cover(row * 2 + col)
+                            Artwork(path: cover.path, seed: cover.seed, size: 96).frame(width: 21, height: 21)
+                        }
+                    }
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Your \(String(model.year)) in music")
+                    .font(YearLook.display(17))
+                    .tracking(-0.17)
+                    .foregroundStyle(YearLook.paper)
+                Text(YearStoryModel.hoursWord(model.hours))
+                    .font(YearLook.text(12))
+                    .foregroundStyle(YearLook.paper.opacity(0.7))
+            }
+            .lineLimit(1)
+            Spacer(minLength: 8)
+            let button = Image(systemName: "arrow.counterclockwise")
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(YearLook.ink)
+                .frame(width: 36, height: 36)
+                .background(YearLook.paper, in: Circle())
+                .contentShape(Circle())
+            if let replay {
+                Button(action: replay) { button }.buttonStyle(StoryPress()).accessibilityLabel("Replay your year")
+            } else {
+                button
+            }
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 14)
+        .frame(height: Self.height)
+        .frame(maxWidth: .infinity)
+        .background {
+            ZStack {
+                YearLook.ink
+                Aurora(colors: model.palette(0), time: nil).opacity(0.5)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: Self.corner, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Self.corner, style: .continuous).strokeBorder(YearLook.amber.opacity(0.22), lineWidth: 1))
     }
 }

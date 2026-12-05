@@ -147,12 +147,13 @@ extension YearStoryModel {
         var days: [Double] = []
         var s: UInt64 = 7
         func r() -> Double { s = (s * 16807) % 2_147_483_647; return Double(s) / 2_147_483_647 }
-        for d in 0..<365 {
+        // 1 January to 30 November.
+        for d in 0..<334 {
             var v = 0.0
             if r() < 0.93 { v = 0.25 + 0.75 * r(); if (212..<243).contains(d) { v = min(1, v + 0.35) } }
             days.append(v)
         }
-        let monthHours: [Double] = [22, 30, 26, 35, 41, 38, 47, 100, 58, 44, 37, 52].map { $0 * 0.54 }
+        let monthHours: [Double] = [22, 30, 26, 35, 41, 38, 47, 100, 58, 44, 37].map { $0 * 0.54 }
         let songs = [("Harbor Lights", "Mara Quinn", 96), ("Last Crossing", "Oda Lind", 88), ("Neon Quarry", "The Long Halls", 71),
                      ("Static Bloom", "Vela Park", 64), ("Glasshouse", "Mara Quinn", 59)]
         return YearStoryModel(
@@ -180,9 +181,9 @@ extension YearStoryModel {
         model.seconds = 3600
         model.plays = 3
         model.newSongs = 0
-        model.days = (0..<365).map { $0 == 30 ? 1 : 0 }
+        model.days = (0..<334).map { $0 == 30 ? 1 : 0 }
         model.daysWithMusic = 1
-        model.months = [3600] + Array(repeating: 0, count: 11)
+        model.months = [3600] + Array(repeating: 0, count: 10)
         model.topMonth = 0
         model.topArtist = Artist(name: name, seconds: 3600, plays: 3, image: nil)
         model.topSongs = [Song(id: "worst-0", title: "Piano Concerto No. 2 in C minor, Op. 18: II. Adagio sostenuto",
