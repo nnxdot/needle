@@ -6,7 +6,7 @@
 //! design/year-story.html (the drawing wins for looks and motion).
 use super::{
     AppView, motion,
-    widgets::{content_size, count, cover_rounded, glyph},
+    widgets::{content_size, count, glyph},
     year_story_art::{
         self as art, AMBER, Bubbles, Confetti, Curve, DRAWER, DROP, INK, LAND, ODO, OUT, PAPER,
         SLIDE, SPRING, hex, phase, rgb_a, spread,
@@ -29,6 +29,9 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// How far the top song's record slides out of its cover (the drawing's 24, less on the
+/// column so the title keeps room).
+const PEEK: f32 = 16.;
 /// How long each page shows, in ms. The last one stays until closed.
 const PAGE_MS: [f32; 7] = [3600., 4600., 4400., 4600., 4800., 6500., 7000.];
 const PAGES: usize = 7;
@@ -323,14 +326,18 @@ impl Story {
         }
     }
 
-    fn colors_now(&self, now: Instant) -> [Hsla; 3] {
+    fn colors_now(&self, now: Instant) -> Colors {
         let to = palette(&self.data, self.page);
         let t = if self.still {
             1.
         } else {
             Curve(0.25, 0.1, 0.25, 1.).at(phase(ms_since(self.colors_since, now), 0., 900.))
         };
-        std::array::from_fn(|i| motion::mix(self.colors_from[i], to[i], t))
+        Colors {
+            from: self.colors_from,
+            to,
+            t,
+        }
     }
 
     /// Show page `i` (kept within the story): the old page fades and shrinks a little as the
@@ -343,7 +350,8 @@ impl Story {
         }
         if i != self.page {
             self.leaving = Some((self.page, now, self.page_ms(now)));
-            self.colors_from = self.colors_now(now);
+            let shown = self.colors_now(now);
+            self.colors_from = if shown.t < 0.5 { shown.from } else { shown.to };
             self.colors_since = now;
         }
         self.page = i;
@@ -882,7 +890,7 @@ impl AppView {
         story: &Story,
         now: Instant,
         k: f32,
-        colors: [Hsla; 3],
+        colors: Colors,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1004,7 +1012,7 @@ impl AppView {
                             .top(px(6. * k * (1. - swap)))
                             .child(
                                 div().size(px(24. * k)).rounded_full().overflow_hidden().child(
-                                    cover_rounded(
+                                    story_cover(
                                         track.artwork.as_deref(),
                                         &super::widgets::track_seed(track),
                                         24. * k,
@@ -1119,7 +1127,7 @@ impl AppView {
                         .left(px(x * k))
                         .top(px(y * k))
                         .opacity(0.35 * edge)
-                        .child(cover_rounded(path.as_deref(), &seed, 54. * k, 9. * k, cx)),
+                        .child(story_cover(path.as_deref(), &seed, 54. * k, 9. * k, cx)),
                 );
             }
         }
@@ -1204,11 +1212,7 @@ impl AppView {
         };
         let side = 152. * k * grow;
         let photo: AnyElement = match artist.image.as_deref() {
-            Some(path) => img(std::path::PathBuf::from(path))
-                .size(px(side))
-                .rounded_full()
-                .object_fit(ObjectFit::Cover)
-                .into_any_element(),
+            Some(path) => story_cover(Some(path), &artist.name, side, side / 2., cx),
             None => self.artist_photo_or(
                 &artist.name,
                 d.top_songs.first().and_then(|s| s.artwork.as_deref()),
@@ -1374,13 +1378,13 @@ impl AppView {
         let glare = (!still).then(|| {
             let (gx, gy) = story.glare;
             let side = sw.max(sh) * 1.3;
-            svg()
-                .path(art::glow())
-                .absolute()
-                .left(px(gx * sw - side / 2.))
-                .top(px(gy * sh - side / 2.))
-                .size(px(side))
-                .text_color(rgb_a(0xffffff, 0.16 * fade))
+            art::glow_box(
+                rgb_a(0xffffff, 0.16 * fade),
+                gx * sw - side / 2.,
+                gy * sh - side / 2.,
+                side,
+                side,
+            )
         });
         let stage = div()
             .absolute()
@@ -1464,6 +1468,35 @@ impl AppView {
             .child(stage)
             .child(actions)
             .into_any_element()
+    }
+}
+
+/// A cover drawn `side` px wide with corners of `radius`. Its picture is asked for in steps of
+/// 32 px, so a cover that grows or shrinks (a page coming in, the share card landing) does not
+/// ask for a new small copy on every frame.
+fn story_cover(path: Option<&str>, seed: &str, side: f32, radius: f32, cx: &App) -> AnyElement {
+    let p = super::theme::pal(cx);
+    let Some(path) = path else {
+        return super::widgets::generated_cover(seed, side, false, &p)
+            .rounded(px(radius))
+            .into_any_element();
+    };
+    let ask = ((side / 32.).ceil() * 32.).max(32.);
+    let tile = div()
+        .size(px(side))
+        .flex_none()
+        .rounded(px(radius))
+        .overflow_hidden()
+        .bg(p.raised);
+    match super::thumbs::for_square(path, ask) {
+        Some(file) => tile
+            .child(
+                img(file)
+                    .size_full()
+                    .object_fit(ObjectFit::Cover),
+            )
+            .into_any_element(),
+        None => tile.into_any_element(),
     }
 }
 
@@ -1554,7 +1587,32 @@ fn page_box(k: f32) -> Div {
 
 /// The story's aurora: three soft lights in the page's colours, drifting slowly (40 to 60 s
 /// loops), standing still with motion reduced.
-pub(super) fn aurora(colors: [Hsla; 3], w: f32, h: f32, alpha: f32, still: bool) -> Div {
+/// The page colours as shown: the old page's fading into the new page's (the lights cross-fade).
+#[derive(Clone, Copy)]
+pub(super) struct Colors {
+    from: [Hsla; 3],
+    to: [Hsla; 3],
+    t: f32,
+}
+
+impl Colors {
+    pub fn one(colors: [Hsla; 3]) -> Self {
+        Self {
+            from: colors,
+            to: colors,
+            t: 1.,
+        }
+    }
+
+    /// Each set of colours shown, with its strength.
+    fn sets(self) -> impl Iterator<Item = ([Hsla; 3], f32)> {
+        [(self.from, 1. - self.t), (self.to, self.t)]
+            .into_iter()
+            .filter(|(_, a)| *a > 0.01)
+    }
+}
+
+pub(super) fn aurora(colors: Colors, w: f32, h: f32, alpha: f32, still: bool) -> Div {
     static CLOCK: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     let secs = CLOCK.get_or_init(Instant::now).elapsed().as_secs_f32();
     let (bw, bh) = (w * 1.8, h * 1.8);
@@ -1576,48 +1634,47 @@ pub(super) fn aurora(colors: [Hsla; 3], w: f32, h: f32, alpha: f32, still: bool)
             }
         };
         let (sw, sh) = (bw * s, bh * s);
-        svg()
-            .path(art::glow())
-            .absolute()
-            .left(px(ox + bw * x + dx * sw))
-            .top(px(oy + bh * y + dy * sh))
-            .w(px(sw))
-            .h(px(sh))
-            .text_color(c.opacity(0.9))
+        art::glow_box(
+            c,
+            ox + bw * x + dx * sw,
+            oy + bh * y + dy * sh,
+            sw,
+            sh,
+        )
     };
     div()
         .absolute()
         .inset_0()
         .opacity(alpha)
-        .child(blob(colors[0], 0., 0.05, 0.7, 40., 0.))
-        .child(blob(colors[1], 0.4, 0.35, 0.65, 52., 14.))
-        .child(blob(colors[2], 0.25, -0.1, 0.55, 46., 25.))
+        .children(colors.sets().flat_map(|(c, a)| {
+            [
+                blob(c[0].opacity(0.9 * a), 0., 0.05, 0.7, 40., 0.),
+                blob(c[1].opacity(0.9 * a), 0.4, 0.35, 0.65, 52., 14.),
+                blob(c[2].opacity(0.9 * a), 0.25, -0.1, 0.55, 46., 25.),
+            ]
+        }))
 }
 
 /// The dark scrim over the window, lit by the page's colours.
-fn scrim_view(colors: [Hsla; 3], frame: Bounds<Pixels>, alpha: f32) -> Div {
+fn scrim_view(colors: Colors, frame: Bounds<Pixels>, alpha: f32) -> Div {
     let (fx, fy, fw, fh) = (
         f32::from(frame.origin.x),
         f32::from(frame.origin.y),
         f32::from(frame.size.width),
         f32::from(frame.size.height),
     );
-    let light = |c: Hsla, x: f32, y: f32, s: f32| {
-        svg()
-            .path(art::glow())
-            .absolute()
-            .left(px(x - s / 2.))
-            .top(px(y - s / 2.))
-            .size(px(s))
-            .text_color(c.opacity(0.26))
-    };
+    let light = |c: Hsla, x: f32, y: f32, s: f32| art::glow_box(c, x - s / 2., y - s / 2., s, s);
     div()
         .absolute()
         .inset_0()
         .opacity(alpha)
         .bg(rgb_a(0x080605, 0.9))
-        .child(light(colors[0], fx, fy + fh * 0.2, fh * 1.4))
-        .child(light(colors[1], fx + fw, fy + fh * 0.85, fh * 1.3))
+        .children(colors.sets().flat_map(|(c, a)| {
+            [
+                light(c[0].opacity(0.26 * a), fx, fy + fh * 0.2, fh * 1.4),
+                light(c[1].opacity(0.26 * a), fx + fw, fy + fh * 0.85, fh * 1.3),
+            ]
+        }))
 }
 
 /// A 44 px round arrow beside the column.
@@ -2051,22 +2108,25 @@ fn page_songs(d: &YearStory, t: f32, k: f32, still: bool, cx: &mut Context<AppVi
                 blur_radius: px(16. * k),
                 spread_radius: px(-4. * k),
             }])
-            .child(cover_rounded(
+            .child(story_cover(
                 song.artwork.as_deref(),
                 &seed,
                 cover_side * k,
                 9. * k,
                 cx,
             ));
+        let title_line = words(song.title.clone(), if first { 16. } else { 14. }, k)
+            .font_weight(FontWeight::SEMIBOLD)
+            .w_full();
         let text = div()
             .flex_1()
             .min_w_0()
-            .when(first, |el| el.ml(px(22. * k)))
-            .child(
-                words(song.title.clone(), if first { 16. } else { 14. }, k)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .truncate(),
-            )
+            .when(first, |el| el.ml(px(PEEK * k - 2. * k)))
+            .child(if first {
+                title_line.line_height(px(19. * k)).line_clamp(2)
+            } else {
+                title_line.truncate()
+            })
             .child(
                 words(song.artist.clone(), 12., k)
                     .font_weight(FontWeight::MEDIUM)
@@ -2091,7 +2151,7 @@ fn page_songs(d: &YearStory, t: f32, k: f32, still: bool, cx: &mut Context<AppVi
                     }),
             );
         if first {
-            // The record: slides 24 units out from under the cover, then turns (1.8 s a turn).
+            // The record: slides out from under the cover, then turns (1.8 s a turn).
             let out = if still { 1. } else { OUT.at(phase(t, 900., 600.)) };
             let turn = if still {
                 0.
@@ -2100,7 +2160,7 @@ fn page_songs(d: &YearStory, t: f32, k: f32, still: bool, cx: &mut Context<AppVi
             };
             let vinyl = vinyl(56. * k, turn)
                 .absolute()
-                .left(px((3. + 24. * out) * k))
+                .left(px((3. + PEEK * out) * k))
                 .top(px(3. * k));
             let bars = equalizer(t, k, still);
             row.p(px(10. * k))
@@ -2209,14 +2269,7 @@ fn equalizer(t: f32, k: f32, still: bool) -> Div {
 
 /// Page 6: the sound line over a bubble for each genre; grab one and throw it.
 fn page_sound(d: &YearStory, bubbles: Option<&Bubbles>, t: f32, k: f32, still: bool) -> AnyElement {
-    let (line, accent) = if d.sound_line.is_empty() {
-        match d.genres.first() {
-            Some(g) => (format!("Mostly {}.", g.name.to_lowercase()), g.name.to_lowercase()),
-            None => ("Your sound.".to_string(), String::new()),
-        }
-    } else {
-        (d.sound_line.clone(), d.sound_accent.clone())
-    };
+    let (line, accent) = (d.sound_line.clone(), d.sound_accent.clone());
     let highlights = if accent.is_empty() {
         vec![]
     } else {
@@ -2339,7 +2392,7 @@ fn share_card(d: &YearStory, k: f32, w: f32, h: f32, cx: &mut Context<AppView>) 
             .w(px(side_w))
             .h(px(side_h))
             .overflow_hidden()
-            .child(cover_rounded(path.as_deref(), &seed, side_w.max(side_h), 0., cx))
+            .child(story_cover(path.as_deref(), &seed, side_w.max(side_h), 0., cx))
     };
     let wall = div()
         .absolute()
@@ -2400,7 +2453,7 @@ fn share_card(d: &YearStory, k: f32, w: f32, h: f32, cx: &mut Context<AppView>) 
         .w(px(w))
         .h(px(h))
         .bg(hex(INK))
-        .child(aurora(colors, w, h, 0.6, true))
+        .child(aurora(Colors::one(colors), w, h, 0.6, true))
         .child(wall)
         .child(
             div()

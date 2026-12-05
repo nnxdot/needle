@@ -526,7 +526,6 @@ enum Event {
     Look(String, Option<ambient::Look>),
     Home(Box<needle_core::browse::Home>),
     Subfolders(String, Vec<needle_core::browse::Subfolder>),
-    Wrapped(Box<needle_core::wrapped::Wrapped>, Vec<i32>),
     /// The year story's numbers, and the years with listening.
     YearStory(Box<needle_core::year_story::YearStory>, Vec<i32>),
     /// The year's share picture, made to copy (PNG).
@@ -772,7 +771,6 @@ pub struct AppView {
     sound_cache:
         std::cell::RefCell<std::collections::HashMap<String, Option<needle_core::radio::Features>>>,
     doctor: doctor::Doctor,
-    wrapped: Option<needle_core::wrapped::Wrapped>,
     /// Your year in music: its card and its story.
     year: year_story_card::YearState,
     timing: Option<timing::Timing>,
@@ -1619,7 +1617,6 @@ impl AppView {
             measured: None,
             sound_cache: Default::default(),
             doctor,
-            wrapped: None,
             year: Default::default(),
             timing: None,
             timing_focus: cx.focus_handle(),
@@ -2312,7 +2309,6 @@ impl AppView {
                     }
                 }
                 Event::Subfolders(path, list) => self.subfolders = Some((path, list)),
-                Event::Wrapped(wrapped, years) => self.wrapped_loaded(*wrapped, years),
                 Event::YearStory(story, years) => {
                     self.year_story_loaded(*story, years, window, cx)
                 }
