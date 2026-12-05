@@ -32,6 +32,8 @@ pub struct YearStory {
     pub top_artist: Option<StoryArtist>,
     /// Up to 5, most played first.
     pub top_songs: Vec<StorySong>,
+    /// The year's most played song ids, most first, up to 50 (Play top 50, Make a playlist).
+    pub top_song_ids: Vec<String>,
     /// Up to 6, most first. The share is of the listening time with a genre tag; a song with
     /// two genres gives each half of its time, so all genres together make 1.
     pub genres: Vec<StoryGenre>,
@@ -473,6 +475,7 @@ impl Library {
             top_month,
             top_artist,
             top_songs,
+            top_song_ids: w.top_track_ids.clone(),
             genres,
             peak_hour: w.peak_hour,
             late_share,
