@@ -788,6 +788,12 @@ impl Bubbles {
                 }
             }
         }
+        // Pushed apart, they still stay within the side walls.
+        for (i, b) in self.list.iter_mut().enumerate() {
+            if self.held != Some(i) {
+                b.x = b.x.clamp(b.r.min(w / 2.), (w - b.r).max(w / 2.));
+            }
+        }
     }
 }
 

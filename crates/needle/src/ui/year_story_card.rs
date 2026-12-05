@@ -28,8 +28,8 @@ const LIGHT_MS: f32 = 1600.;
 const SHEEN_MS: f32 = 1400.;
 const FAN_MS: f32 = 300.;
 
-/// A frame and when it was painted.
-type Painted = Rc<Cell<Option<(Bounds<Pixels>, Instant)>>>;
+/// A frame and the number of the window frame it was painted in.
+type Painted = Rc<Cell<Option<(Bounds<Pixels>, u64)>>>;
 
 /// The year story: the stories loaded, the card's motion, and the open story.
 #[derive(Default)]
@@ -45,8 +45,10 @@ pub struct YearState {
     pub story: Option<Story>,
     /// The right-click menu: where, and its number (for its fade).
     pub menu: Option<(Point<Pixels>, usize)>,
-    /// The card's frame as last painted, and when.
+    /// The card's frame as last painted, and in which window frame.
     frame: Painted,
+    /// The window frames drawn (counted while the story's layer is drawn).
+    pub frames: Cell<u64>,
     /// The light round the edge: when it last started; and whether it ran this session.
     light: Cell<Option<Instant>>,
     lit_once: Cell<bool>,
@@ -60,11 +62,11 @@ pub struct YearState {
 }
 
 impl YearState {
-    /// The card's frame, if it was painted a moment ago (so it is on screen).
+    /// The card's frame, if it was painted in the last frame (so it is on screen).
     pub fn card_frame(&self) -> Option<Bounds<Pixels>> {
         self.frame
             .get()
-            .filter(|(_, at)| at.elapsed().as_millis() < 250)
+            .filter(|(_, frame)| *frame == self.frames.get())
             .map(|(b, _)| b)
     }
 
@@ -118,6 +120,8 @@ impl AppView {
             let result = (|| -> anyhow::Result<_> {
                 Ok((library.year_story(year)?, library.listening_years()?))
             })();
+            // The shapes with words in them, made here so the first frame does not wait.
+            let _ = (art::year_outline(year), art::ring(year));
             let _ = sender.send(match result {
                 Ok((story, years)) => Event::YearStory(Box::new(story), years),
                 Err(e) => Event::Error(format!("Your year in music: {e:#}")),
@@ -128,7 +132,7 @@ impl AppView {
     /// The card's year, loaded afresh (History opened, or Home in December).
     pub(super) fn load_year_card(&mut self) {
         let year = self.year.year();
-        self.year.stories.remove(&year);
+        // The card stays as it is until the new numbers come.
         self.year.loading.remove(&year);
         self.load_year_story(year);
         self.load_wrapped(year);
@@ -543,6 +547,7 @@ impl AppView {
             }));
 
         let frame = self.year.frame.clone();
+        let frame_no = self.year.frames.get();
         let edge = light_ms.filter(|ms| *ms < LIGHT_MS).map(|ms| {
             canvas(
                 move |bounds, _, _| bounds,
@@ -567,7 +572,7 @@ impl AppView {
             .text_color(hex(PAPER))
             .cursor_pointer()
             .child(canvas(
-                move |bounds, _, _| frame.set(Some((bounds, Instant::now()))),
+                move |bounds, _, _| frame.set(Some((bounds, frame_no))),
                 |_, _, _, _| {},
             )
             .absolute()

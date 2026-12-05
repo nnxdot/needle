@@ -348,6 +348,9 @@ impl Story {
         }
         self.page = i;
         self.started = now;
+        // Test runs match their pictures to pages by this line.
+        #[cfg(debug_assertions)]
+        needle_core::logfile::info(format!("year story: page {}", i + 1));
         self.bubbles = None;
         self.bubble_resume = None;
         self.confetti = None;
@@ -389,7 +392,9 @@ impl AppView {
             return;
         }
         let from = self.year.card_frame();
-        let still = !motion::enabled(cx) || motion::by_key();
+        let still = !motion::enabled(cx);
+        // Opened by a key (the command palette): it is there at once; its pages still move.
+        let at_once = motion::by_key();
         // The year's top songs play under the story, unless music is playing already.
         if !self.playback.playing {
             let tracks: Vec<_> = data
@@ -401,7 +406,12 @@ impl AppView {
                 self.play_tracks(tracks, &format!("Your {} in music", data.year));
             }
         }
-        let story = Story::new(data, from, still, cx);
+        let mut story = Story::new(data, from, still, cx);
+        if at_once {
+            story.opened -= std::time::Duration::from_millis(OPEN_MS as u64);
+        }
+        #[cfg(debug_assertions)]
+        needle_core::logfile::info("year story: page 1");
         window.focus(&story.focus);
         self.year.story = Some(story);
         self.year.menu = None;
@@ -420,10 +430,10 @@ impl AppView {
         if story.paused_at.is_some() {
             story.resume();
         }
+        let radius = 24. + (28. - 24.) * (story.press_pull() / 120.).min(1.);
         story.press = None;
         story.from = card;
         let pulled = story.content;
-        let radius = 24. + (28. - 24.) * (story.press_pull() / 120.).min(1.);
         story.closing = Some((Instant::now(), pulled, radius));
         window.focus(&self.focus);
         cx.notify();
@@ -436,6 +446,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let now = Instant::now();
+        self.year.frames.set(self.year.frames.get() + 1);
         let win = content_size(window);
         let final_frame = column_frame(win);
         // Move the clock on.
@@ -1598,13 +1609,13 @@ fn scrim_view(colors: [Hsla; 3], frame: Bounds<Pixels>, alpha: f32) -> Div {
             .left(px(x - s / 2.))
             .top(px(y - s / 2.))
             .size(px(s))
-            .text_color(c.opacity(0.3))
+            .text_color(c.opacity(0.26))
     };
     div()
         .absolute()
         .inset_0()
         .opacity(alpha)
-        .bg(rgb_a(0x080605, 0.88))
+        .bg(rgb_a(0x080605, 0.9))
         .child(light(colors[0], fx, fy + fh * 0.2, fh * 1.4))
         .child(light(colors[1], fx + fw, fy + fh * 0.85, fh * 1.3))
 }
