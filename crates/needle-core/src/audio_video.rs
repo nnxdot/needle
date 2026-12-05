@@ -66,9 +66,10 @@ const DRIFT: f64 = 0.25;
 
 impl Worker {
     /// The speed the sound plays at now.
-    fn clock_rate(&self) -> f64 {
-        if self.outside.run.is_some() {
-            return 1.;
+    pub(super) fn clock_rate(&self) -> f64 {
+        // An outside player plays at its own rate (Apple's player at the speed asked of it).
+        if let Some(run) = &self.outside.run {
+            return run.rate();
         }
         if self.exclusive() {
             1.
