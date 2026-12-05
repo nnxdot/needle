@@ -38,7 +38,7 @@ struct MainWindow: View {
             // field, whose ring showed over the cover, and Esc only left that field) and
             // VoiceOver does not read it.
             .disabled(store.big || store.immersive)
-            .accessibilityHidden(store.big || store.immersive)
+            .accessibilityHidden(store.big || store.immersive || YearStoryShow.shared.mounted)
             .toolbar(removing: .sidebarToggle)
             // Under the full screen player none: the sidebar's button and Back showed over the
             // cover when the pointer touched the top. Under the big player in a window it stays,
@@ -82,6 +82,12 @@ struct MainWindow: View {
                 BigPlayer()
                     .transition(store.motion ? .move(edge: store.settings.layout.playerOnTop ? .top : .bottom).combined(with: .opacity) : .opacity)
                     .zIndex(2)
+            }
+            if YearStoryShow.shared.mounted {
+                // It grows out of the History card and shrinks back into it by itself.
+                YearStoryOverlay()
+                    .transition(.identity)
+                    .zIndex(2.5)
             }
             if store.palette {
                 // Shows and goes at once, as a command palette should.
@@ -220,7 +226,14 @@ struct MainWindow: View {
         case "home": store.navigate(.home)
         case "radio": store.navigate(.radio)
         case "genremap": store.navigate(.genreMap)
-        case "year": store.navigate(.wrapped(store.reviewYear))
+        case "history": store.navigate(.history)
+        // History, and its year story a moment later (grown out of the card).
+        case "year":
+            store.navigate(.history)
+            Task {
+                try? await Task.sleep(for: .seconds(2))
+                YearStoryShow.shared.open(year: store.reviewYear)
+            }
         case "timing": store.navigate(.timing)
         case "numbers": store.navigate(.numbers)
         case "doctor": store.navigate(.doctor)
@@ -402,7 +415,7 @@ struct MainWindow: View {
         }
         .toolbar { toolbar }
         // The page's name stays the window's, but leaves the bar to the player, as in Apple Music.
-        .toolbar(removing: store.settings.layout.playerOnTop || store.big ? .title : nil)
+        .toolbar(removing: store.settings.layout.playerOnTop || store.big || YearStoryShow.shared.mounted ? .title : nil)
         .navigationTitle(title)
     }
 
@@ -486,9 +499,9 @@ struct MainWindow: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
-        // Under the big player the bar is empty: the window's three buttons stay, and the
-        // player draws its own buttons (see `BigPlayer`).
-        if !store.big {
+        // Under the big player and the year story the bar is empty: the window's three buttons
+        // stay, and the player draws its own buttons (see `BigPlayer`).
+        if !store.big && !YearStoryShow.shared.mounted {
             pageToolbar
         }
     }
@@ -728,7 +741,6 @@ struct PageView: View {
             case .search: if Streaming.shared.searching.isEmpty { library { SearchPage() } } else { SearchPage() }
             case .numbers: library { NumbersPage() }
             case .genreMap: library { GenreMapPage() }
-            case .wrapped(let year): YearReviewPage(year: year)
             case .sound:
                 Form { SoundPane() }
                     .formStyle(.grouped)

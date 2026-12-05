@@ -22,11 +22,8 @@ struct HistoryPage: View {
                         Text("Every listen is recorded on this Mac, even offline.").foregroundStyle(colors.ink2)
                     }
                     Spacer()
-                    Button { store.navigate(.wrapped(store.reviewYear)) } label: {
-                        Label("Your year in music", systemImage: "sparkles")
-                    }
-                    .glassButton()
                 }
+                YearStoryCard(year: store.reviewYear)
                 Picker("", selection: $days) {
                     Text("Week").tag(UInt32?.some(7))
                     Text("Month").tag(UInt32?.some(30))
