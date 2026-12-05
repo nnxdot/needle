@@ -16,9 +16,8 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /*
- * The year story's data (YEAR-STORY.md). The numbers and sentences come from one core call, so
- * every app says the same thing. Until the core's `year_story` is in this branch, the story
- * shows the drawing's demo data ([demoStory]); [loadStory] is the one place that changes.
+ * The year story's data (YEAR-STORY.md). The numbers and sentences come from one core call
+ * (`year_story`), so every app says the same thing.
  */
 
 @Immutable
@@ -65,13 +64,40 @@ class StoryData(
 /** "1 hour", "412 hours". */
 fun hoursWord(n: Int) = if (n == 1) "1 hour" else "${number(n.toLong())} hours"
 
-/** The year's story; the core's once its `year_story` is merged, the drawing's demo before. */
+/** The year's story, from the core. */
 fun loadStory(year: Int): StoryData {
-    // The drawing's "Worst case" switch, for test builds: a file named story-worst in the app's
-    // files (adb shell run-as fyi.nnx.needle touch files/story-worst).
-    val worst = BuildConfig.DEBUG && File(NeedleApp.instance.filesDir, "story-worst").exists()
-    return if (worst) worstStory(year) else demoStory(year)
+    // Test builds: the drawing's data, from files in the app's files (adb shell run-as
+    // fyi.nnx.needle touch files/story-demo, or files/story-worst for its "Worst case").
+    if (BuildConfig.DEBUG) {
+        val files = NeedleApp.instance.filesDir
+        if (File(files, "story-worst").exists()) return worstStory(year)
+        if (File(files, "story-demo").exists()) return demoStory(year)
+    }
+    return core.yearStory(year).toUi()
 }
+
+private fun fyi.nnx.needle.core.YearStory.toUi() = StoryData(
+    year = year,
+    seconds = seconds,
+    plays = plays.toInt(),
+    newSongs = newSongs.toInt(),
+    days = days,
+    daysWithMusic = daysWithMusic.toInt(),
+    months = months,
+    topMonth = topMonth.toInt(),
+    topArtist = topArtist?.let { StoryArtist(it.name, it.seconds, it.plays.toInt(), it.image) },
+    topSongs = topSongs.map { StorySong(it.id, it.title, it.artist, it.plays.toInt(), it.artwork) },
+    genres = genres.map { StoryGenre(it.name, it.share) },
+    soundLine = soundLine,
+    soundAccent = soundAccent,
+    soundFoot = soundFoot,
+    covers = covers,
+    // Three colours a page, whatever comes.
+    palettes = palettes.map { p ->
+        val colors = p.colors.map { hex(it.toLong()) }
+        List(3) { colors.getOrElse(it) { colors.lastOrNull() ?: StoryInk } }
+    },
+)
 
 private fun hex(v: Long) = Color(0xFF000000 or v)
 
@@ -159,9 +185,8 @@ private fun storyPicture(context: Context, year: Int): File {
     return file
 }
 
-/** Until the core's `year_story_picture` is merged there is no picture to make. */
 private fun pictureFromCore(year: Int, out: File) {
-    error("The picture is not ready yet ($year, ${out.name})")
+    core.yearStoryPicture(year, out.path)
 }
 
 /** Share: the system share sheet with the picture. */
