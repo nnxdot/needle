@@ -116,8 +116,6 @@ sealed interface Route {
     data object Radio : Route
     /** A music folder or a folder in one; `null` lists the music folders. */
     data class Folder(val path: String?) : Route
-    data class Wrapped(val year: Int?) : Route
-    data class YearReview(val year: Int?) : Route
     data object Alarm : Route
     data object Numbers : Route
     data object MoodMap : Route
@@ -338,7 +336,9 @@ fun NeedleRoot() {
     // app. A page opened from the page takes the focus, and so does the page under the player
     // or the guide when it closes; otherwise Android would give it to the side bar's first
     // button when what had it goes.
-    val covered = welcoming || (playerOver && hasSong)
+    // The year story over everything takes the remote's focus while it is open.
+    val storyOpen = YearStoryUi.request.collectAsState().value != null
+    val covered = welcoming || (playerOver && hasSong) || storyOpen
     val keys = usingKeys()
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
     val pageFocus = remember { androidx.compose.ui.focus.FocusRequester() }
@@ -635,6 +635,8 @@ fun NeedleRoot() {
                         }
                     }
                 }
+                // The year story, grown out of its card, over the pages and the player.
+                YearStoryHost()
                 // Messages show above everything, the player too, and clear of the bars below.
                 val bars = with(LocalDensity.current) { barHeight.toDp() }
                 // Needle's own host for Material's messages: each fades in and out (over the
@@ -732,8 +734,6 @@ private fun Page(route: Route, open: (Route) -> Unit) {
         Route.History -> HistoryScreen(open)
         Route.Radio -> RadioScreen(open)
         is Route.Folder -> FoldersScreen(route.path, open)
-        is Route.Wrapped -> WrappedScreen(route.year, open)
-        is Route.YearReview -> YearReviewScreen(route.year, open)
         Route.Alarm -> AlarmScreen()
         Route.Numbers -> NumbersScreen(open)
         Route.MoodMap -> MoodMapScreen()
@@ -881,8 +881,6 @@ private fun routeJson(route: Route): org.json.JSONObject {
         Route.History -> kind("history")
         Route.Radio -> kind("radio")
         is Route.Folder -> kind("folder", "path" to route.path)
-        is Route.Wrapped -> kind("wrapped", "year" to route.year)
-        is Route.YearReview -> kind("yearReview", "year" to route.year)
         Route.Alarm -> kind("alarm")
         Route.Numbers -> kind("numbers")
         Route.MoodMap -> kind("moodMap")
@@ -936,8 +934,8 @@ private fun routeFrom(o: org.json.JSONObject?): Route? {
             "history" -> Route.History
             "radio" -> Route.Radio
             "folder" -> Route.Folder(str("path"))
-            "wrapped" -> Route.Wrapped(int("year"))
-            "yearReview" -> Route.YearReview(int("year"))
+            // The old year pages (before 2.1.2) come back as History, where the year story is.
+            "wrapped", "yearReview" -> Route.History
             "alarm" -> Route.Alarm
             "numbers" -> Route.Numbers
             "moodMap" -> Route.MoodMap
