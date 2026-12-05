@@ -379,8 +379,8 @@ internal fun HoursPage(s: StoryScene) {
             if (story.newSongs > 0) Chip(count(story.newSongs, "new song"), Modifier.rise(s, 700f))
         }
         DayGrid(s, Modifier.padding(top = sdp(22f)))
-        val inYear = if (java.time.Year.isLeap(story.year.toLong())) 366 else 365
-        Text("Music on ${number(story.daysWithMusic.toLong())} of $inYear days", style = body(11f, alpha = .6f), modifier = Modifier.padding(top = sdp(6f)).rise(s, 700f))
+        // The story's own span (1 January to 30 November), not the whole year.
+        Text("Music on ${number(story.daysWithMusic.toLong())} of ${number(story.days.size.toLong())} days", style = body(11f, alpha = .6f), modifier = Modifier.padding(top = sdp(6f)).rise(s, 700f))
     }
 }
 
@@ -469,7 +469,7 @@ private val MonthNames = java.text.DateFormatSymbols(Locale.ENGLISH).months
 @Composable
 internal fun MonthsPage(s: StoryScene) {
     val story = s.story
-    val top = story.topMonth.coerceIn(0, 11)
+    val top = story.topMonth.coerceIn(0, (story.months.size - 1).coerceAtLeast(0))
     val peak = story.months.maxOrNull()?.takeIf { it > 0 } ?: 1.0
     Box(Modifier.fillMaxSize()) {
         Text(
@@ -483,11 +483,13 @@ internal fun MonthsPage(s: StoryScene) {
         )
         BoxWithConstraints(Modifier.align(Alignment.BottomStart).padding(start = sdp(22f), end = sdp(22f), bottom = sdp(64f)).fillMaxWidth().height(sdp(230f))) {
             val gap = sdp(6f)
-            val col = (maxWidth - gap * 11) / 12
+            // One bar a month the story counts (January to November).
+            val count = story.months.size.coerceIn(1, 12)
+            val col = (maxWidth - gap * (count - 1)) / count
             Row(Modifier.fillMaxSize().clearAndSetSemantics { contentDescription = "Most music in ${MonthNames[top]}" }, horizontalArrangement = Arrangement.spacedBy(gap)) {
-                story.months.take(12).forEachIndexed { i, sec ->
+                story.months.take(count).forEachIndexed { i, sec ->
                     val h = max(sec / peak, .02).toFloat()
-                    val delay = if (i == top) 620f else spread(i, 12, 500f) + 100f
+                    val delay = if (i == top) 620f else spread(i, count, 500f) + 100f
                     Column(Modifier.weight(1f).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Bottom) {
                         Box(
                             Modifier
@@ -1204,9 +1206,9 @@ private fun DrawScope.needleLogo() {
 
 /** The History card's 2x2 mosaic and its colours, shared with the card. */
 @Composable
-internal fun StoryMosaic(story: StoryData?, modifier: Modifier) {
+internal fun StoryMosaic(story: StoryData?, modifier: Modifier, corner: Dp = 12.dp) {
     val all = if (story != null) covers(story) else DemoSeeds.map { null to it }
-    Column(modifier.clip(RoundedCornerShape(12.dp)), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Column(modifier.clip(RoundedCornerShape(corner)), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         repeat(2) { row ->
             Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 repeat(2) { col ->

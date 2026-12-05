@@ -768,7 +768,7 @@ private class ExploreTile(val title: String, val detail: String, val icon: Image
  */
 @Composable
 private fun ExploreLibrary(open: (Route) -> Unit, albums: List<Album>?) {
-    val factsLoad = rememberLoaded { genres().size to storyYear(false) }
+    val factsLoad = rememberLoaded { genres().size to storyYear() }
     val facts by factsLoad
     val picks = remember(albums) { albums.orEmpty().distinctBy { it.artwork ?: (it.title + it.artist) }.take(4) }
     val tiles = listOf(
