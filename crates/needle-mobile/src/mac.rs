@@ -188,6 +188,15 @@ pub struct MacPlayback {
     /// streams.
     #[uniffi(default = None)]
     pub bitrate_kbps: Option<u32>,
+    /// Seconds of the song a second while it plays (see `Playback::rate`).
+    #[uniffi(default = 1.0)]
+    pub rate: f64,
+    /// What the output still holds, in real seconds (see `Playback::output_latency`).
+    #[uniffi(default = 0.0)]
+    pub output_latency: f64,
+    /// The Record look's record can be scratched now (see `Playback::can_scratch`).
+    #[uniffi(default = false)]
+    pub can_scratch: bool,
 }
 
 /// One song up next.
@@ -976,6 +985,9 @@ impl Needle {
                 .as_ref()
                 .and_then(|c| needle_core::video::still_of(&c.track)),
             bitrate_kbps: s.bitrate,
+            rate: s.clock.rate,
+            output_latency: s.clock.output_latency,
+            can_scratch: s.scratch,
         }
     }
 
