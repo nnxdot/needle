@@ -467,7 +467,7 @@ struct RootView: View {
            let route = ["settings": [Route.settings], "appearance": [.settings, .settingsAppearance], "sources": [.settings, .sources],
                          "scrobbling": [.settings, .settingsScrobbling], "library": [.settings, .settingsLibrary],
                          "playback": [.settings, .settingsPlayback], "server": [.settings, .server("subsonic")],
-                         "whatsnew": [.settings, .whatsNew], "crate": [.albums, .crate], "numbers": [.numbers], "genremap": [.genreMap], "artists": [.artists], "year": [.wrapped],
+                         "whatsnew": [.settings, .whatsNew], "crate": [.albums, .crate], "numbers": [.numbers], "genremap": [.genreMap], "artists": [.artists], "year": [.wrapped], "history": [.history],
                          "playerbuttons": [.settings, .settingsAppearance, .playerButtons],
                          "about": [.settings, .about], "sound": [.settings, .settingsSound], "fixlibrary": [.settings, .fixLibrary],
                          "missingtags": [.settings, .fixLibrary, .albumProblems], "playlists": [.playlists],
