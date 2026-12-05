@@ -22,10 +22,11 @@ pub struct YearStory {
     pub new_songs: u32,
     /// Artists heard that year.
     pub artists: u32,
-    /// One per day of the year (365 or 366), 0..=1, relative to the busiest day.
+    /// One per day from 1 January to 30 November (334, or 335 in a leap year), 0..=1, relative
+    /// to the busiest day. The story does not count December.
     pub days: Vec<f32>,
     pub days_with_music: u32,
-    /// January to December (always 12), seconds.
+    /// January to November (always 11), seconds. The story does not count December.
     pub months: Vec<f64>,
     /// 0 = January.
     pub top_month: u32,
@@ -107,15 +108,33 @@ fn new_year(year: i32) -> i64 {
         .map_or(0, |t| t.timestamp())
 }
 
-fn days_in_year(year: i32) -> usize {
+/// Unix seconds at the start of 1 December of `year`, local time.
+fn first_of_december(year: i32) -> i64 {
+    NaiveDate::from_ymd_opt(year, 12, 1)
+        .and_then(|d| d.and_hms_opt(0, 0, 0))
+        .and_then(|t| Local.from_local_datetime(&t).earliest())
+        .map_or(0, |t| t.timestamp())
+}
+
+/// The listens a year story counts: 1 January to 30 November (the owner's choice,
+/// 2026-12-04), so the story stays the same all December, while people share it.
+pub fn story_range(year: i32) -> (i64, i64) {
+    (new_year(year), first_of_december(year))
+}
+
+/// The days the story counts: 1 January to 30 November (334, or 335 in a leap year).
+fn story_days(year: i32) -> usize {
     match (
         NaiveDate::from_ymd_opt(year, 1, 1),
-        NaiveDate::from_ymd_opt(year + 1, 1, 1),
+        NaiveDate::from_ymd_opt(year, 12, 1),
     ) {
         (Some(a), Some(b)) => (b - a).num_days() as usize,
-        _ => 365,
+        _ => 334,
     }
 }
+
+/// Months the story counts: January to November.
+const STORY_MONTHS: usize = 11;
 
 /// "Pop; K-Pop / Dance" → ["Pop", "K-Pop", "Dance"].
 fn split_genres(genre: &str) -> impl Iterator<Item = &str> {
@@ -206,13 +225,13 @@ impl Library {
     /// The year story for `year` (local calendar year). Call it off the main thread: it reads
     /// the year's listens and a few covers.
     pub fn year_story(&self, year: i32) -> Result<YearStory> {
-        let (from, to) = (new_year(year), new_year(year + 1));
-        let w = self.wrapped(year)?;
+        let (from, to) = story_range(year);
+        let w = self.wrapped_between(year, from, to)?;
         let stats = &w.stats;
         let db = self.connection()?;
 
         // Every day of the year, relative to the busiest one.
-        let mut days = vec![0f32; days_in_year(year)];
+        let mut days = vec![0f32; story_days(year)];
         let mut days_with_music = 0;
         let busiest = stats.days.iter().map(|d| d.seconds).fold(0., f64::max);
         for day in &stats.days {
@@ -232,7 +251,12 @@ impl Library {
             }
         }
 
-        let months: Vec<f64> = w.months.iter().map(|m| m.seconds).collect();
+        let months: Vec<f64> = w
+            .months
+            .iter()
+            .take(STORY_MONTHS)
+            .map(|m| m.seconds)
+            .collect();
         let top_month = months
             .iter()
             .enumerate()

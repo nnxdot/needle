@@ -104,6 +104,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
@@ -152,10 +153,25 @@ fun DetailFrame(art: String?, title: String, scrolled: () -> Float, menu: (() ->
             val fill = if (reduce) faded else folded
             val back = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current
             val scheme = MaterialTheme.colorScheme
+            // Glass: the bar is the page's own colour (no band), and the rows going up under it
+            // fade into it over 18 dp rather than stop at a hard line (as under a Page's title
+            // bar). The Material style: its raised bar, plainly.
+            val glassLook = !materialStyle()
+            val barColor = if (glassLook) scheme.background else scheme.surfaceContainer
+            if (glassLook) {
+                Box(
+                    Modifier
+                        .statusBarsPadding()
+                        .padding(top = 56.dp)
+                        .fillMaxWidth()
+                        .height(18.dp)
+                        .then(Modifier.drawBehind { if (fill > 0f) drawRect(Brush.verticalGradient(listOf(barColor.copy(alpha = fill), barColor.copy(alpha = 0f)))) }),
+                )
+            }
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .background(scheme.surfaceContainer.copy(alpha = fill))
+                    .background(barColor.copy(alpha = fill))
                     .statusBarsPadding()
                     .height(56.dp)
                     .padding(horizontal = 6.dp),
@@ -1270,8 +1286,8 @@ fun HomeScreen(open: (Route) -> Unit) {
         }
         // Start fast: there whether music plays or not, so the page never moves with the player.
         item(key = "start") { QuickStartGrid(home?.starts, open) }
-        // In December: the year in review.
-        item { YearReviewRow(open, december = true) }
+        // From December to January: the year story's card.
+        item { YearCard("home", home = true) }
         // Soft tiles hold the shelves' places while they are read.
         val h = home?.shelves ?: run {
             item { ShelfTitle("Jump back in", "Albums you played last") }

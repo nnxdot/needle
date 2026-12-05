@@ -122,8 +122,6 @@ pub(super) fn with_note(message: String, saved: &Saved) -> String {
 enum Job {
     Save(Box<(Option<Playlist>, Playlist)>),
     Delete(String),
-    /// The playlist of a year's most played songs (Wrapped).
-    Year(i32),
 }
 
 pub struct PlaylistSaves {
@@ -153,7 +151,6 @@ impl PlaylistSaves {
                             (None, after) => library.save_playlist_saved(&after),
                         },
                         Job::Delete(id) => library.delete_playlist(&id).map(|()| only(id)),
-                        Job::Year(year) => library.save_year_playlist(year).map(|p| only(p.name)),
                     };
                     if outbox.send(saved.map_err(|e| format!("{e:#}"))).is_err() {
                         break;
@@ -216,19 +213,6 @@ impl AppView {
         self.playlist_saves.waiting.push_back(done);
     }
 
-    /// Save (or bring up to date) a year's playlist of its most played songs, in the background.
-    pub(super) fn save_year_playlist_later(&mut self, year: i32) {
-        self.queue_playlist_job(
-            Job::Year(year),
-            Box::new(|this, saved, _, cx| {
-                match saved {
-                    Ok(saved) => this.notify(format!("Saved “{}”.", saved.id)),
-                    Err(e) => this.fail(e),
-                }
-                cx.notify();
-            }),
-        );
-    }
 
     /// Delete a playlist in the background, after the saves before it. It leaves the window's
     /// copy at once, and its page goes to `leave_to`; the notice comes when it is deleted.

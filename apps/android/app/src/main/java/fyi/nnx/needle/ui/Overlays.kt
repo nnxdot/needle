@@ -370,7 +370,7 @@ private fun PlaylistDialog(editing: String?, ids: List<String>, smartAtFirst: Bo
                 }
                 if (onAccount == null && folder == null) OutlinedTextField(description, { description = it }, label = { Text("Description (if you like)") }, modifier = Modifier.remoteEscape(lines = true).fillMaxWidth())
                 if (accounts.isNotEmpty()) {
-                    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChipFlow {
                         FilterChip(selected = onAccount == null, onClick = { onAccount = null }, label = { Text("In Needle") })
                         accounts.forEach { a ->
                             FilterChip(selected = onAccount?.id == a.id, onClick = { onAccount = a; smart = false }, label = { Text("On ${a.name}") })
@@ -379,7 +379,7 @@ private fun PlaylistDialog(editing: String?, ids: List<String>, smartAtFirst: Bo
                 }
                 if (editing == null && ids.isEmpty() && onAccount == null && folder == null) {
                     // Onto a second line with large text, rather than squeezed.
-                    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChipFlow {
                         FilterChip(selected = !smart, onClick = { smart = false }, label = { Text("Songs I pick") })
                         FilterChip(selected = smart, onClick = { smart = true }, label = { Text("Smart") })
                     }

@@ -30,7 +30,7 @@ hound = "3.5"
 # Needle's own fonts (pure Rust, builds for the phones too).
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 resvg = { version = "0.45", default-features = false, features = ["text", "raster-images"] }
-usvg = { version = "0.45", default-features = false, features = ["text"] }
+usvg = { version = "0.45", default-features = false, features = ["text", "system-fonts"] }
 ttf-parser = "0.25"
 lofty = "=0.24.0"
 md5 = "0.7"
