@@ -227,12 +227,19 @@ struct MainWindow: View {
         case "radio": store.navigate(.radio)
         case "genremap": store.navigate(.genreMap)
         case "history": store.navigate(.history)
-        // History, and its year story a moment later (grown out of the card).
+        // History, and its year story a moment later (grown out of the card); with
+        // `--year-page <n>`, on page n (0 to 6), held still once its entrance has played.
         case "year":
             store.navigate(.history)
+            let page = value("--year-page").flatMap(Int.init)
             Task {
                 try? await Task.sleep(for: .seconds(2))
                 YearStoryShow.shared.open(year: store.reviewYear)
+                guard let page else { return }
+                try? await Task.sleep(for: .seconds(0.8))
+                YearStoryShow.shared.show(page)
+                try? await Task.sleep(for: .seconds(2.8))
+                YearStoryShow.shared.pause(quiet: true)
             }
         case "timing": store.navigate(.timing)
         case "numbers": store.navigate(.numbers)

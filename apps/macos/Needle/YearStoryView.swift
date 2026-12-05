@@ -40,7 +40,7 @@ final class YearStoryShow {
     @ObservationIgnored private var paletteFrom = YearLook.defaultPalette
     @ObservationIgnored private var paletteChanged = Date.distantPast
     /// The genre bubbles, for page 6 (made when it shows).
-    @ObservationIgnored private(set) var bubbles: BubbleSim?
+    @ObservationIgnored var bubbles: BubbleSim?
 
     var paused: Bool { pausedAt != nil }
 

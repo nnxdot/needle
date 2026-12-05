@@ -14,13 +14,13 @@ struct StoryPage: View {
 
     var body: some View {
         switch index {
-        case 0: IntroPage(model: model, t: t, s: scale, still: still)
-        case 1: HoursPage(model: model, t: t, s: scale, still: still)
-        case 2: MonthsPage(model: model, t: t, s: scale, size: size, still: still)
-        case 3: ArtistPage(model: model, t: t, s: scale, still: still)
-        case 4: SongsPage(model: model, t: t, s: scale, still: still)
-        case 5: SoundPage(model: model, t: t, s: scale, size: size, still: still, date: date)
-        default: SharePage(model: model, t: t, s: scale, size: size, still: still)
+        case 0: StoryIntroPage(model: model, t: t, s: scale, still: still)
+        case 1: StoryHoursPage(model: model, t: t, s: scale, still: still)
+        case 2: StoryMonthsPage(model: model, t: t, s: scale, size: size, still: still)
+        case 3: StoryArtistPage(model: model, t: t, s: scale, still: still)
+        case 4: StorySongsPage(model: model, t: t, s: scale, still: still)
+        case 5: StorySoundPage(model: model, t: t, s: scale, size: size, still: still, date: date)
+        default: StorySharePage(model: model, t: t, s: scale, size: size, still: still)
         }
     }
 }
@@ -50,7 +50,7 @@ private func plural(_ n: Int, _ word: String) -> String { n == 1 ? "1 \(word)" :
 
 // MARK: 1. The year
 
-private struct IntroPage: View {
+private struct StoryIntroPage: View {
     let model: YearStoryModel
     let t: Double
     let s: CGFloat
@@ -121,7 +121,7 @@ private struct IntroPage: View {
 
 // MARK: 2. The hours
 
-private struct HoursPage: View {
+private struct StoryHoursPage: View {
     let model: YearStoryModel
     let t: Double
     let s: CGFloat
@@ -220,7 +220,7 @@ private struct HoursPage: View {
 
 // MARK: 3. The months
 
-private struct MonthsPage: View {
+private struct StoryMonthsPage: View {
     let model: YearStoryModel
     let t: Double
     let s: CGFloat
@@ -312,7 +312,7 @@ private struct MonthsPage: View {
 
 // MARK: 4. The top artist
 
-private struct ArtistPage: View {
+private struct StoryArtistPage: View {
     let model: YearStoryModel
     let t: Double
     let s: CGFloat
@@ -442,7 +442,7 @@ private struct CentredWords: Layout {
 
 // MARK: 5. The top songs
 
-private struct SongsPage: View {
+private struct StorySongsPage: View {
     let model: YearStoryModel
     let t: Double
     let s: CGFloat
@@ -550,7 +550,7 @@ private struct SongsPage: View {
 
 // MARK: 6. The sound
 
-private struct SoundPage: View {
+private struct StorySoundPage: View {
     let model: YearStoryModel
     let t: Double
     let s: CGFloat
@@ -621,7 +621,8 @@ final class BubbleSim {
         let (w, h) = (width, height)
         items = model.genres.prefix(6).enumerated().map { i, g in
             Bubble(name: g.name, share: g.share, r: 22 + (w * 0.26 - 22) * sqrt(g.share / most),
-                   x: w / 2 + (i % 2 == 1 ? 40 : -40), y: still ? h * 0.58 : h + 60 + CGFloat(i) * 50,
+                   // Settled ones start apart: two bubbles on one point never push each other away.
+                   x: w / 2 + (i % 2 == 1 ? 40 : -40), y: still ? h * 0.58 + (CGFloat(i) - 2.5) * 24 : h + 60 + CGFloat(i) * 50,
                    vy: still ? 0 : -6, color: YearLook.hex(Self.tints[i % 6]))
         }
         // With Reduce motion they start settled.
@@ -656,10 +657,12 @@ final class BubbleSim {
         for i in items.indices {
             for j in items.indices where j > i {
                 let dx = items[j].x - items[i].x, dy = items[j].y - items[i].y
-                let d = max(hypot(dx, dy), 1)
+                let length = hypot(dx, dy)
+                let d = max(length, 1)
                 let overlap = items[i].r + items[j].r + 3 - d
                 guard overlap > 0 else { continue }
-                let (nx, ny) = (dx / d, dy / d)
+                // On the same point: apart along a fixed direction of their own.
+                let (nx, ny) = length < 0.01 ? (cos(CGFloat(i + j)), sin(CGFloat(i + j))) : (dx / d, dy / d)
                 let ka: CGFloat = i == dragged ? 0 : j == dragged ? 1 : 0.5
                 let kb = 1 - ka
                 items[i].x -= nx * overlap * ka
@@ -717,7 +720,7 @@ final class BubbleSim {
 
 // MARK: 7. The picture to share
 
-private struct SharePage: View {
+private struct StorySharePage: View {
     private var store: Store { .shared }
     let model: YearStoryModel
     let t: Double
