@@ -49,6 +49,15 @@
             ],
             "versions": [
                 {
+                    "version": "2.1.2",
+                    "buildVersion": "1",
+                    "date": "2026-12-05",
+                    "localizedDescription": "Needle 2.1.2: your year in music, DJ mode, and your own speed buttons.\n\n- The card on Home and History opens a story of your year: your hours, your top month, artist and songs, and your sound, with a picture to share.\n- With the Record look, drag the record to scratch. Lift the needle arm to stop the music.\n- Pick your own speed buttons, and lyrics stay in time at any speed.",
+                    "downloadURL": "https://needle.nnx.fyi/download/Needle-2.1.2-ios.ipa",
+                    "size": 25267257,
+                    "minOSVersion": "26.0"
+                },
+                {
                     "version": "2.1.1",
                     "buildVersion": "1",
                     "date": "2026-12-03",
