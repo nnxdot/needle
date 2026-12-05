@@ -366,7 +366,7 @@ struct YearStoryView: View {
                 Aurora(colors: engine.blend.colors(context.date), time: reduced ? nil : context.date.timeIntervalSinceReferenceDate)
                     .opacity(0.7)
             }
-            Grain()
+            StoryGrain()
             Vignette()
             ZStack(alignment: .topLeading) {
                 StoryPageView(engine: engine, index: engine.index, u: u, images: images)

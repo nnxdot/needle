@@ -85,7 +85,7 @@ struct YearStoryCard: View {
             ZStack {
                 StoryData.ink
                 Aurora(colors: story.palette(0), time: nil).opacity(0.5)
-                Grain()
+                StoryGrain()
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))

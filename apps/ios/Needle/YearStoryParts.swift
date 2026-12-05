@@ -247,7 +247,7 @@ struct Aurora: View {
 }
 
 /// Film grain at 6%: a tile of noise made once.
-struct Grain: View {
+struct StoryGrain: View {
     @MainActor static let tile: UIImage = {
         let side = 160
         var bytes = [UInt8](repeating: 0, count: side * side)
@@ -578,8 +578,8 @@ struct StoryKeys: UIViewRepresentable {
         override var canBecomeFirstResponder: Bool { true }
 
         override var keyCommands: [UIKeyCommand]? {
-            let keys: [(String, Selector)] = [(UIKeyCommand.inputLeftArrow, #selector(back)), (UIKeyCommand.inputRightArrow, #selector(next)),
-                                              (" ", #selector(pause)), (UIKeyCommand.inputEscape, #selector(close))]
+            let keys: [(String, Selector)] = [(UIKeyCommand.inputLeftArrow, #selector(goBack)), (UIKeyCommand.inputRightArrow, #selector(goNext)),
+                                              (" ", #selector(holdKey)), (UIKeyCommand.inputEscape, #selector(closeKey))]
             return keys.map { input, action in
                 let command = UIKeyCommand(input: input, modifierFlags: [], action: action)
                 command.wantsPriorityOverSystemBehavior = true
@@ -587,10 +587,10 @@ struct StoryKeys: UIViewRepresentable {
             }
         }
 
-        @objc private func back() { actions.first?() }
-        @objc private func next() { if actions.count > 1 { actions[1]() } }
-        @objc private func pause() { if actions.count > 2 { actions[2]() } }
-        @objc private func close() { if actions.count > 3 { actions[3]() } }
+        @objc private func goBack() { actions.first?() }
+        @objc private func goNext() { if actions.count > 1 { actions[1]() } }
+        @objc private func holdKey() { if actions.count > 2 { actions[2]() } }
+        @objc private func closeKey() { if actions.count > 3 { actions[3]() } }
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
@@ -616,7 +616,7 @@ struct SharePicture: View {
             ZStack(alignment: .topLeading) {
                 StoryData.ink
                 Aurora(colors: story.palette(6), time: nil).opacity(0.6)
-                Grain()
+                StoryGrain()
                 wall(k).frame(width: geo.size.width, height: h * 0.46)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(String(story.year))
