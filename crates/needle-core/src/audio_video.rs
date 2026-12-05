@@ -73,6 +73,9 @@ impl Worker {
         }
         if self.exclusive() {
             1.
+        } else if self.deck.control.held() {
+            // Under the hand the place goes where the hand takes it, not on by itself.
+            0.
         } else {
             self.tempo.get().speed as f64
         }

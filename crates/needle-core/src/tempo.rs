@@ -193,7 +193,7 @@ impl TempoControl {
     pub fn clear_position(&self) {
         *self.clock.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
-    fn mark(&self, id: &Arc<str>, at: f64) {
+    pub(crate) fn mark(&self, id: &Arc<str>, at: f64) {
         *self.clock.lock().unwrap_or_else(|e| e.into_inner()) = Some((id.clone(), at));
     }
 }
@@ -512,6 +512,9 @@ pub struct Stretched<S: Source> {
     /// The channel the next sample out belongs to.
     channel: usize,
     ended: bool,
+    /// Tells the song's place to the control (off under a [`crate::deck::Deck`], which tells
+    /// it from what it plays).
+    marks: bool,
 }
 
 impl<S: Source> Stretched<S> {
@@ -535,7 +538,14 @@ impl<S: Source> Stretched<S> {
             unmarked: 0,
             channel: 0,
             ended: false,
+            marks: true,
         }
+    }
+
+    /// Under a [`crate::deck::Deck`]: the deck tells the song's place.
+    pub fn quiet(mut self) -> Self {
+        self.marks = false;
+        self
     }
 
     fn follow(&mut self) {
@@ -634,7 +644,9 @@ impl<S: Source> Iterator for Stretched<S> {
         };
         if sample.is_none() {
             self.ended = true;
-            self.control.mark(&self.id, self.song_time);
+            if self.marks {
+                self.control.mark(&self.id, self.song_time);
+            }
             return None;
         }
         self.channel += 1;
@@ -649,10 +661,18 @@ impl<S: Source> Iterator for Stretched<S> {
             self.unmarked += 1;
             if self.unmarked >= 256 {
                 self.unmarked = 0;
-                self.control.mark(&self.id, self.song_time);
+                if self.marks {
+                    self.control.mark(&self.id, self.song_time);
+                }
             }
         }
         sample
+    }
+}
+
+impl<S: Source> crate::deck::SongTime for Stretched<S> {
+    fn song_time(&self) -> f64 {
+        self.song_time
     }
 }
 
@@ -678,7 +698,9 @@ impl<S: Source> Source for Stretched<S> {
         self.channel = 0;
         self.ended = false;
         self.song_time = pos.as_secs_f64();
-        self.control.mark(&self.id, self.song_time);
+        if self.marks {
+            self.control.mark(&self.id, self.song_time);
+        }
         // Start afresh from the new place.
         self.wsola = None;
         self.resample = None;
