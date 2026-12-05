@@ -24,6 +24,7 @@ import androidx.compose.material3.SelectableChipColors
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,7 +38,7 @@ import androidx.compose.ui.unit.dp
 internal fun speedName(speed: Float): String = "%.2f×".format(speed).replace(".00×", "×").replace("0×", "×")
 
 /**
- * The Speed and pitch sheet's speed buttons, and at their end a small "Edit". Editing, a tap
+ * The Speed and pitch sheet's speed buttons; "Edit" is on the sheet's Speed line. Editing, a tap
  * picks a button (1× stays), − and + move it a step of 0.05 past the others, Remove takes it
  * away (2 to 6 buttons), "+" adds one; "Done" ends it. The core keeps the buttons to its rules
  * (`set_speed_presets`), the same on every system.
@@ -48,12 +49,14 @@ internal fun SpeedPresetRow(
     presets: List<Float>,
     speed: Float,
     enabled: Boolean,
+    editing: Boolean,
     colors: SelectableChipColors,
     onPick: (Float) -> Unit,
     onChange: (List<Float>) -> Unit,
 ) {
-    var editing by remember { mutableStateOf(false) }
     var picked by remember { mutableStateOf<Float?>(null) }
+    // A new edit starts with nothing picked.
+    LaunchedEffect(editing) { picked = null }
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Column {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.Center) {
@@ -86,11 +89,6 @@ internal fun SpeedPresetRow(
                     border = null,
                 )
             }
-            TextButton(
-                onClick = { editing = !editing; picked = null },
-                enabled = enabled,
-                modifier = Modifier.align(Alignment.CenterVertically),
-            ) { Text(if (editing) "Done" else "Edit", color = if (editing) MaterialTheme.colorScheme.primary else muted) }
         }
         val value = picked
         AnimatedVisibility(
