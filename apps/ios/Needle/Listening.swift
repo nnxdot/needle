@@ -14,6 +14,8 @@ struct HistoryView: View {
     @State private var items: [HistoryItem] = []
     /// The year's story for the card at the top, when that year has music.
     @State private var year: (story: StoryData, images: [String: UIImage])?
+    /// December: the big card; from January to November the small replay card for last year.
+    @State private var bigYearCard = true
     @State private var done = false
 
     @State private var loading = false
@@ -24,7 +26,7 @@ struct HistoryView: View {
         List {
             if let year {
                 Section {
-                    YearStoryCard(story: year.story, images: year.images, opensAtOnce: opensYear)
+                    YearStoryCard(story: year.story, images: year.images, small: !bigYearCard, opensAtOnce: opensYear)
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
                 }
@@ -63,7 +65,14 @@ struct HistoryView: View {
         .navigationTitle("Listening history")
         .themed()
         .task(id: store.libraryVersion) { generation += 1; loading = false; items = []; done = false; await more() }
-        .task(id: "year \(store.libraryVersion)") { year = await StoryData.card(year: store.reviewYear, store: store) }
+        .task(id: "year \(store.libraryVersion)") {
+            bigYearCard = await store.load { $0.yearCardBig() } ?? true
+            #if DEBUG
+            // Test builds: -year-card-small shows the small replay card in any month.
+            if CommandLine.arguments.contains("-year-card-small") { bigYearCard = false }
+            #endif
+            year = await StoryData.card(year: store.reviewYear, store: store)
+        }
     }
 
     private func more() async {

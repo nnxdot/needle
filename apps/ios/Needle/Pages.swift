@@ -162,7 +162,13 @@ struct HomeView: View {
             // For tests, `-year-card` shows the card in any month.
             reviewYear = await store.load { try $0.homeReviewYear() } ?? nil
             if reviewYear == nil, CommandLine.arguments.contains("-year-card") { reviewYear = store.reviewYear }
-            if let reviewYear { yearStory = await StoryData.card(year: reviewYear, store: store) } else { yearStory = nil }
+            // Only the big card (December) is on Home; the rest of the year History has the small one.
+            let big = await store.load { $0.yearCardBig() } ?? false
+            if let reviewYear, big || CommandLine.arguments.contains("-year-card") {
+                yearStory = await StoryData.card(year: reviewYear, store: store)
+            } else {
+                yearStory = nil
+            }
             artists = await store.load { core in
                 let top = try core.stats(days: 30).topArtists.filter { !$0.artist.isEmpty && !isPlaceholderArtist($0.artist) }.prefix(12)
                 let pictures = Dictionary(try core.artists().map { ($0.name, $0.artwork) }, uniquingKeysWith: { a, _ in a })

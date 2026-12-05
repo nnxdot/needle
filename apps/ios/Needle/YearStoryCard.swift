@@ -9,12 +9,15 @@ extension StoryData {
     }
 }
 
-/// "Your 2026 in music" at the top of History (and on Home in December and January): a 2x2
-/// cover mosaic, the title, the hours, and a round play button. It rests: no looping motion.
-/// A tap opens the story, which grows out of the card; a long press has the year's actions.
+/// "Your 2026 in music". In December the big card, on Home and at the top of History: a 2x2
+/// cover mosaic, the title, the hours, and a round play button. From January to November the
+/// small replay card on History, for last year: one row with the mosaic, the title, and a round
+/// replay button. Both rest (no looping motion). A tap opens the story, which grows out of the
+/// card; a long press has the year's actions.
 struct YearStoryCard: View {
     let story: StoryData
     let images: [String: UIImage]
+    var small = false
     /// Opens the story as soon as the card shows (the `year` route, for links and tests).
     var opensAtOnce = false
 
@@ -29,12 +32,12 @@ struct YearStoryCard: View {
     private var year: Int32 { Int32(story.year) }
 
     var body: some View {
-        Button { show(story, images) } label: { face }
+        Button { show(story, images) } label: { if small { smallFace } else { face } }
             .buttonStyle(CardPress())
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
             .contextMenu { menu }
             .accessibilityLabel("Your \(String(story.year)) in music, \(story.hoursLine)")
-            .accessibilityHint("Plays your year as a story")
+            .accessibilityHint(small ? "Plays last year's story again" : "Plays your year as a story")
             .task(id: store.libraryVersion) {
                 years = await store.load { try $0.listeningYears() } ?? []
             }
@@ -93,21 +96,56 @@ struct YearStoryCard: View {
         .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
-    private var mosaic: some View {
+    /// The small replay card: one row, about 64 points high.
+    private var smallFace: some View {
+        HStack(spacing: 12) {
+            mosaic(side: 40, corner: 9)
+            Text("Your \(String(story.year)) in music")
+                .font(.custom("Bricolage Grotesque", size: 16, relativeTo: .headline).weight(.heavy))
+                .tracking(-0.16)
+                .foregroundStyle(StoryData.paper)
+                .lineLimit(2)
+                .minimumScaleFactor(0.8)
+            Spacer(minLength: 8)
+            Image(systemName: "arrow.counterclockwise")
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(StoryData.ink)
+                .frame(width: 32, height: 32)
+                .background(StoryData.paper, in: Circle())
+                .accessibilityHidden(true)
+        }
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
+        .background {
+            ZStack {
+                StoryData.ink
+                Aurora(colors: story.palette(0), time: nil).opacity(0.3)
+                StoryGrain()
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(StoryData.amber.opacity(0.22)))
+        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private var mosaic: some View { mosaic(side: 64, corner: 12) }
+
+    private func mosaic(side: CGFloat, corner: CGFloat) -> some View {
         let covers = story.covers.isEmpty ? story.songs.map(\.artwork) : story.covers
+        let cell = (side - 2) / 2
         return Grid(horizontalSpacing: 2, verticalSpacing: 2) {
             ForEach(0..<2) { row in
                 GridRow {
                     ForEach(0..<2) { column in
                         let i = row * 2 + column
                         StoryPicture(picture: covers.isEmpty ? .init(path: nil, seed: "needle \(i)") : covers[i % covers.count], images: images)
-                            .frame(width: 31, height: 31)
+                            .frame(width: cell, height: cell)
                     }
                 }
             }
         }
-        .frame(width: 64, height: 64)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .frame(width: side, height: side)
+        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
         .accessibilityHidden(true)
     }
 
@@ -115,7 +153,7 @@ struct YearStoryCard: View {
 
     @ViewBuilder
     private var menu: some View {
-        Button { YearActions.playTop(year, store: store) } label: { Label("Play top 50", systemImage: "play.fill") }
+        Button { YearActions.playTop(story, store: store) } label: { Label("Play top 50", systemImage: "play.fill") }
         Button { YearActions.makePlaylist(year, store: store) } label: { Label("Make a playlist", systemImage: "music.note.list") }
         Button { YearActions.savePicture(story, images: images, made: nil, store: store) } label: {
             Label("Save picture", systemImage: "square.and.arrow.down")

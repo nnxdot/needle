@@ -33,15 +33,18 @@ struct StoryData: Equatable {
     var seconds: Double
     var plays: Int
     var newSongs: Int
-    /// One value a day, 0...1 of the busiest day.
+    /// One value a day the story counts (1 January to 30 November: 334 or 335), 0...1 of the
+    /// busiest day.
     var days: [Double]
     var daysWithMusic: Int
-    /// Twelve, in seconds.
+    /// One a month the story counts (January to November), in seconds.
     var months: [Double]
     /// 0 is January.
     var topMonth: Int
     var artist: Artist?
     var songs: [Song]
+    /// The year's 50 most played songs, for Play top 50 and the music under the story.
+    var topSongIds: [String] = []
     var genres: [Genre]
     var soundLine: String
     var soundAccent: String
@@ -56,10 +59,8 @@ struct StoryData: Equatable {
     /// "412 hours", "1 hour".
     var hoursLine: String { Self.hours(hours) }
     static func hours(_ n: Int) -> String { n == 1 ? "1 hour" : "\(n.formatted()) hours" }
-    var daysInYear: Int {
-        if days.count == 365 || days.count == 366 { return days.count }
-        return Calendar.current.range(of: .day, in: .year, for: DateComponents(calendar: .current, year: year).date ?? .now)?.count ?? 365
-    }
+    /// The days the story counts ("Music on 300 of 334 days").
+    var daysCounted: Int { days.count }
 
     /// Every picture the story and the share picture draw.
     var pictures: [(Picture, Int)] {
@@ -103,7 +104,7 @@ extension StoryData {
             year: Int(s.year), seconds: s.seconds, plays: Int(s.plays), newSongs: Int(s.newSongs),
             days: s.days.map { Double($0) }, daysWithMusic: Int(s.daysWithMusic), months: s.months, topMonth: Int(s.topMonth),
             artist: s.topArtist.map { Artist(name: $0.name, seconds: $0.seconds, plays: Int($0.plays), image: Picture(path: $0.image, seed: $0.name)) },
-            songs: songs, genres: s.genres.map { Genre(name: $0.name, share: Double($0.share)) },
+            songs: songs, topSongIds: s.topSongIds, genres: s.genres.map { Genre(name: $0.name, share: Double($0.share)) },
             soundLine: s.soundLine, soundAccent: s.soundAccent, soundFoot: s.soundFoot,
             covers: s.covers.isEmpty ? songs.map(\.artwork) : s.covers.map { Picture(path: $0, seed: $0) },
             palettes: s.palettes.map { $0.colors.map(Self.hex) }.filter { $0.count == 3 })
@@ -141,7 +142,7 @@ extension StoryData {
     private static let seeds = ["harbor", "crossing", "quarry", "bloom", "glass"]
 
     static var demo: StoryData {
-        let monthShares: [Double] = [22, 30, 26, 35, 41, 38, 47, 100, 58, 44, 37, 52]
+        let monthShares: [Double] = [22, 30, 26, 35, 41, 38, 47, 100, 58, 44, 37]
         let songs: [(String, String, Int)] = [("Harbor Lights", "Mara Quinn", 96), ("Last Crossing", "Oda Lind", 88),
                                               ("Neon Quarry", "The Long Halls", 71), ("Static Bloom", "Vela Park", 64),
                                               ("Glasshouse", "Mara Quinn", 59)]
@@ -160,9 +161,9 @@ extension StoryData {
     /// no new songs, one day of music.
     static var worst: StoryData {
         let name = "Orquesta Sinfónica Nacional de Radio y Televisión Española"
-        var days = [Double](repeating: 0, count: 365)
+        var days = [Double](repeating: 0, count: 334)
         days[30] = 1
-        var months = [Double](repeating: 0, count: 12)
+        var months = [Double](repeating: 0, count: 11)
         months[0] = 3600
         return StoryData(
             year: 2026, seconds: 3600, plays: 3, newSongs: 0, days: days, daysWithMusic: 1, months: months, topMonth: 0,
@@ -174,14 +175,14 @@ extension StoryData {
             covers: [Picture(path: nil, seed: "worst")], palettes: demoPalettes, demo: true)
     }
 
-    /// The drawing's made-up days: music on most days, more in August.
+    /// The drawing's made-up days to 30 November: music on most days, more in August.
     private static func demoDays() -> [Double] {
         var s: Int64 = 7
         func r() -> Double {
             s = (s * 16807) % 2147483647
             return Double(s) / 2147483647
         }
-        return (0..<365).map { d in
+        return (0..<334).map { d in
             guard r() < 0.93 else { return 0 }
             var v = 0.25 + 0.75 * r()
             if d >= 212 && d < 243 { v = min(1, v + 0.35) }
@@ -195,22 +196,16 @@ extension StoryData {
 @MainActor
 enum YearActions {
     /// The year's 50 most played songs, from the start.
-    static func playTop(_ year: Int32, store: Store) {
-        Task {
-            guard let review = await store.load({ try $0.yearInReview(year: year) }) else { return }
-            let songs = Array(review.topSongs.prefix(50).map(\.song))
-            if !songs.isEmpty { store.play(songs) }
-        }
+    static func playTop(_ story: StoryData, store: Store) {
+        let ids = story.topSongIds
+        store.playIDs { _ in ids }
     }
 
     /// The story's music: the year's top songs, only when nothing plays now.
-    static func startStoryMusic(_ year: Int32, store: Store) {
-        guard !store.isPlaying else { return }
-        Task {
-            guard let review = await store.load({ try $0.yearInReview(year: year) }) else { return }
-            let songs = Array(review.topSongs.prefix(50).map(\.song))
-            if !songs.isEmpty, !store.isPlaying { store.play(songs) }
-        }
+    static func startStoryMusic(_ story: StoryData, store: Store) {
+        let ids = story.topSongIds
+        guard !store.isPlaying, !ids.isEmpty else { return }
+        store.playIDs { _ in ids }
     }
 
     static func makePlaylist(_ year: Int32, store: Store) {

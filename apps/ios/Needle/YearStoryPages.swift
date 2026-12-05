@@ -132,9 +132,9 @@ struct StoryPageView: View {
             }
             .padding(.top, 18 * u)
             DayGrid(days: story.days, u: u, beat: beat)
-                .frame(width: 53 * 4.5 * u, height: (7 * 4.5 - 1) * u)
+                .frame(width: CGFloat((story.days.count + 6) / 7) * 4.5 * u, height: (7 * 4.5 - 1) * u)
                 .padding(.top, 22 * u)
-            Text("Music on \(story.daysWithMusic) of \(story.daysInYear) days")
+            Text("Music on \(story.daysWithMusic) of \(story.daysCounted) days")
                 .font(StoryType.text(11, u)).foregroundStyle(StoryData.paper.opacity(0.6))
                 .padding(.top, 6 * u)
                 .rise(beat, 0.7, u: u)
@@ -155,12 +155,14 @@ struct StoryPageView: View {
                                      "September", "October", "November", "December"]
 
     private func months(_ beat: Beat) -> some View {
-        let top = min(max(story.topMonth, 0), 11)
+        // One bar a month the story counts (January to November).
+        let count = max(1, story.months.count)
+        let top = min(max(story.topMonth, 0), count - 1)
         let most = max(story.months.max() ?? 1, 1)
-        let columnWidth = (238 - 11 * 6) / 12 * u
+        let column = (238 - CGFloat(count - 1) * 6) / CGFloat(count)
         let barRoom = (230 - 18) * u
         let tagText = StoryData.hours(max(1, Int(((story.months.indices.contains(top) ? story.months[top] : 0) / 3600).rounded())))
-        let columnX = (22 + CGFloat(top) * ((238 - 11 * 6) / 12 + 6) + (238 - 11 * 6) / 24) * u
+        let columnX = (22 + CGFloat(top) * (column + 6) + column / 2) * u
         let tagX = min(max(columnX, 62 * u), 220 * u)
         let drop = beat.p(1.2, 0.5, .drop)
         return ZStack(alignment: .topLeading) {
@@ -169,19 +171,19 @@ struct StoryPageView: View {
                     .rise(beat, 0, u: u)
             }
             HStack(alignment: .bottom, spacing: 6 * u) {
-                ForEach(0..<12, id: \.self) { i in
+                ForEach(0..<count, id: \.self) { i in
                     let share = story.months.indices.contains(i) ? story.months[i] / most : 0
                     let height = max(share, 0.02) * barRoom
-                    let p = beat.p(i == top ? 0.62 : Double(RisingWords.stagger(i, 12, 500)) + 0.1, 0.7)
+                    let p = beat.p(i == top ? 0.62 : Double(RisingWords.stagger(i, count, 500)) + 0.1, 0.7)
                     VStack(spacing: 6 * u) {
                         UnevenRoundedRectangle(topLeadingRadius: 6 * u, bottomLeadingRadius: 2 * u, bottomTrailingRadius: 2 * u, topTrailingRadius: 6 * u)
                             .fill(i == top ? StoryData.amber : StoryData.paper.opacity(0.3))
-                            .frame(width: columnWidth, height: height)
+                            .frame(width: column * u, height: height)
                             .mask(alignment: .bottom) {
                                 Rectangle().frame(height: beat.reduced ? height : height * min(1, max(0, p)))
                             }
                             .opacity(beat.reduced ? p : 1)
-                        Text(String(Self.monthNames[i].prefix(1)))
+                        Text(String(Self.monthNames[i % 12].prefix(1)))
                             .font(StoryType.text(10, u, weight: .semibold)).foregroundStyle(StoryData.paper.opacity(0.6))
                             .frame(height: 12 * u)
                     }
@@ -455,10 +457,10 @@ struct DayGrid: View {
     var body: some View {
         Canvas { context, _ in
             let cell = 3.5 * u, step = 4.5 * u
-            for d in 0..<371 {
+            for d in days.indices {
                 let week = d / 7, rect = CGRect(x: CGFloat(week) * step, y: CGFloat(d % 7) * step, width: cell, height: cell)
                 let path = Path(roundedRect: rect, cornerRadius: u)
-                let v = d < days.count ? days[d] : 0
+                let v = days[d]
                 if v > 0 {
                     let a = beat.reduced ? 1 : Curve.ease((beat.t - 0.7 - Double(week) * 0.008) / 0.3)
                     context.fill(path, with: .color(StoryData.amber.opacity(v * a)))

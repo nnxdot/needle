@@ -285,7 +285,7 @@ struct YearStoryView: View {
     private func open() {
         engine.close = close
         engine.start()
-        YearActions.startStoryMusic(Int32(story.year), store: store)
+        YearActions.startStoryMusic(story, store: store)
         if reduced {
             reveal = 1
             withAnimation(.easeInOut(duration: 0.2)) { fade = 1 }
