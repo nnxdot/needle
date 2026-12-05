@@ -1059,3 +1059,40 @@ fn song_files_give_each_songs_file() {
     );
     needle.shutdown();
 }
+
+/// Time the lyrics on a streamed song (FIXES-2.1.2 item 9): the song's tags come from the item
+/// playing or queued when it has no library row, so the timer no longer says the song is gone.
+/// A song in neither place still says so. Nothing is played (no sound).
+#[test]
+fn a_streamed_songs_tags_come_from_the_queue() {
+    use needle_core::audio::PlaybackState;
+    let fake = Fake {
+        id: "bridge-tags-test",
+        wait: Duration::ZERO,
+        fails: false,
+    };
+    let song = core::song_track(&fake.song("t1"));
+    let later = core::song_track(&fake.song("t2"));
+    let item = |t: &needle_core::model::Track| QueueItem {
+        track: t.clone(),
+        reason: String::new(),
+    };
+    let state = PlaybackState {
+        current: Some(item(&song)),
+        queue: Arc::new(vec![item(&later)]),
+        ..Default::default()
+    };
+    let found = |id: &str| crate::media::queued_track(&state, id).map(|t| t.title);
+    assert_eq!(found(&song.id).as_deref(), Some("Song t1"));
+    assert_eq!(found(&later.id).as_deref(), Some("Song t2"), "a queued one too");
+    assert_eq!(found("nowhere"), None);
+    // With nothing playing, an id outside the library is still "no longer in the library".
+    let dir = tempfile::tempdir().unwrap();
+    let needle = needle(&dir);
+    let gone = needle.song_tags(song.id.clone()).err().map(|e| e.to_string());
+    assert!(
+        gone.as_deref().is_some_and(|e| e.contains("no longer in the library")),
+        "{gone:?}"
+    );
+    needle.shutdown();
+}
