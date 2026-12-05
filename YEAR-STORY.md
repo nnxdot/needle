@@ -22,8 +22,17 @@ for data and behaviour.
   hours", and a round play button. No looping motion on it.
 - Long press (phone) or right-click (computer) on the card: Play top 50, Make a playlist, Save
   picture, and Other years (when there are older years). These were the old year page's actions.
-- Which year: from December to January the card shows the current year (January shows last year),
-  as `wrapped::default_year` and `home_year` decide today.
+- Which dates and which card (owner, 2026-12-04): the story counts **1 January to 30 November**
+  (`year_story::story_range`), so it stays the same all December while people share it. The
+  months chart has 11 bars (January to November) and the day grid covers those 334 or 335 days
+  ("Music on 341 of 334 days" is impossible: use `days.len()` for "of N days").
+  - **December:** the big card on Home and at the top of History, for this year
+    (`home_year`, `year_card_big() == true`).
+  - **1 January to 30 November:** no card on Home. History shows a **small replay card** for last
+    year's story (`review_year` / `default_year`, `year_card_big() == false`): one row, about
+    64 px high, with the 2x2 cover mosaic (or a small outlined "2026"), "Your 2026 in music", and a
+    round replay button; tapping it opens the same story (growing out of the small card). Its
+    long-press / right-click menu is the same as the big card's. No looping motion on it.
 
 ### The story (7 pages)
 Opens by growing out of the History card (a shared-element / container transform, 0.45 s,
