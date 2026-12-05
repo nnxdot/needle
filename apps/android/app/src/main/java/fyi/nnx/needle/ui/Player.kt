@@ -185,6 +185,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.LocalContentColor
 import androidx.palette.graphics.Palette
 import coil3.compose.AsyncImage
@@ -586,6 +587,7 @@ private val MainRowButtons = MainRowPlayerButtons.toSet()
  */
 private val BesideRoom = 344.dp
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit = onClose, fixed: Boolean = false, onUse: () -> Unit = {}) {
     // Only what changes with the song or a press is read here. The position is read where it
@@ -797,6 +799,11 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
     val cardFollows: () -> Boolean = { dragging && pull < 0f && swipeUp.value && !wideNowRef[0] }
     // The card's own fade, as it goes under the sheet that covers it.
     val cardShade = remember { androidx.compose.animation.core.Animatable(1f) }
+    // The card's songs are read from the first drag on (not at each opening of the player).
+    var cardBuilt by remember { mutableStateOf(false) }
+    // The Up next sheet opens where the card stopped, with no slide (`GlassSheet(atOnce)`); a tap
+    // on Up next opens it as any sheet.
+    var upNextAtOnce by remember { mutableStateOf(false) }
     // The Up next sheet over the card: settled open (`covered`), it fades out under the sheet's
     // glass; leaving (dragged down, a tap outside, back), it goes at once, before any of it shows,
     // so the sheet goes down onto the plain player, the opening's reverse.
@@ -834,11 +841,24 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                     dragging = false
                     pull = 0f
                     if (open) {
-                        // The sheet comes up over the card, which rises to where the sheet ends.
-                        // The sheet says when it covers it, or leaves (`cardUnder`): the card goes
-                        // then, never on a clock, so a sheet closed at once shows no card behind.
-                        sheet = PlayerSheet.UpNext
-                        lift.animateTo(liftCap, flickSpring(), initialVelocity = -velocity)
+                        // The card goes on up at the finger's speed to the sheet's height, and the
+                        // sheet opens there at once, with no slide, over it: one drawer, never a
+                        // second one coming up after the first (FIXES-2.1.2 item 6). The sheet says
+                        // when it covers the card, or leaves (`cardUnder`): the card goes then,
+                        // never on a clock, so a sheet closed at once shows no card behind. Caught
+                        // by the finger before it is there, no sheet opens.
+                        var asked = false
+                        val ask = {
+                            if (!asked) {
+                                asked = true
+                                upNextAtOnce = true
+                                sheet = PlayerSheet.UpNext
+                            }
+                        }
+                        lift.animateTo(liftCap, flickSpring(), initialVelocity = -velocity) {
+                            if (kotlin.math.abs(value - liftCap) < 1f) ask()
+                        }
+                        ask()
                     } else lift.animateTo(0f, snapBackSpring(), initialVelocity = -velocity)
                 }
             }
@@ -928,6 +948,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                     horizontal = false,
                     // Caught on its way back: it goes on from where it is.
                     onStart = {
+                        if (swipeUp.value) cardBuilt = true
                         // A card going back down is caught where it is, as the player is.
                         pull = if (lift.value > 0f && shown.value == 0f) -lift.value else shown.value
                         dragging = true
@@ -1240,7 +1261,12 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
             val wideNow = layout == PlayerLayout.Wide
             val lyricsOn = if (wideNow) paneShown && paneTab == SideKind.Lyrics else panel == Panel.Lyrics
             val onLyrics: () -> Unit = { if (wideNow) showPane(SideKind.Lyrics) else panel = if (panel == Panel.Lyrics) Panel.Cover else Panel.Lyrics }
-            val onUpNext: () -> Unit = { if (wideNow) showPane(SideKind.Queue) else sheet = PlayerSheet.UpNext }
+            val onUpNext: () -> Unit = {
+                if (wideNow) showPane(SideKind.Queue) else {
+                    upNextAtOnce = false
+                    sheet = PlayerSheet.UpNext
+                }
+            }
             val loopOn = looping.isNotEmpty() || loopStart != null
             val pill: @Composable (Modifier) -> Unit = { modifier ->
                 // The chosen tools, in the chosen order; More always last (it has the others).
@@ -1583,9 +1609,10 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                         version = queueVersion,
                         count = upNextCount,
                         art = song.shownCover,
+                        atOnce = upNextAtOnce,
                         onAddSongs = { searching = true },
                         onCover = cardUnder,
-                        onDismiss = { sheet = null; cardUnder(false) },
+                        onDismiss = { sheet = null; upNextAtOnce = false; cardUnder(false) },
                     )
                     null -> {}
                 }
@@ -1599,28 +1626,45 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                 val handle = with(density) { 48.dp.toPx() }
                 val cap = ((constraints.maxHeight - insets.getTop(density) - with(density) { 8.dp.toPx() } - handle - foot) * 0.85f + handle + foot).coerceAtLeast(1f)
                 androidx.compose.runtime.SideEffect { liftCap = cap }
-                val cardShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-                Column(
+                val cardShape = BottomSheetDefaults.ExpandedShape
+                val cardUp: () -> Float = { if (cardFollows()) upCard(-pull) else lift.value }
+                // The sheet's shade over the player, as deep as the card is up: at the top, the
+                // sheet's own shade takes over with no change.
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = (cardUp() / cap).coerceIn(0f, 1f) * cardShade.value }
+                        .background(BottomSheetDefaults.ScrimColor),
+                )
+                Box(
                     Modifier
                         .align(Alignment.BottomCenter)
-                        .widthIn(max = 640.dp)
+                        .widthIn(max = BottomSheetDefaults.SheetMaxWidth)
                         .fillMaxWidth()
                         .height(with(density) { cap.toDp() })
                         .graphicsLayer {
-                            val up = if (cardFollows()) upCard(-pull) else lift.value
+                            val up = cardUp()
                             translationY = cap - up
                             alpha = if (up > 0.5f) cardShade.value else 0f
                         }
-                        .clip(cardShape)
-                        .background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.97f))
+                        // The sheet's glass, drawn here (Glass.kt).
+                        .sheetStandIn(cardShape, song.shownCover)
                         .clearAndSetSemantics {},
                 ) {
-                    // The sheet's handle (32 x 4, 22 dp above and below), drawn: Material's is experimental.
-                    Box(Modifier.fillMaxWidth().padding(vertical = 22.dp), contentAlignment = Alignment.Center) {
-                        Box(Modifier.size(width = 32.dp, height = 4.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)))
+                    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+                        // The sheet itself, as it shows: its handle, then what it holds (its
+                        // heading with the songs and their length, Shuffle and Add songs, the
+                        // songs), with the foot's bars under it.
+                        Column(Modifier.fillMaxSize().padding(bottom = with(density) { foot.toDp() })) {
+                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { BottomSheetDefaults.DragHandle() }
+                            Column(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 20.dp)) {
+                                if (cardBuilt) UpNextPanel(queueVersion, titled = false) { list -> UpNextHead(upNextCount, list) {} }
+                            }
+                        }
                     }
-                    Text("Up next", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Color.White, modifier = Modifier.padding(start = 24.dp))
-                    Text(if (upNextCount == 1) "1 song" else "$upNextCount songs", style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.66f), modifier = Modifier.padding(start = 24.dp, top = 2.dp))
+                    // It takes no touch for itself: a touch on it goes on to the player's drag,
+                    // which catches the card where it is, never to its buttons or songs.
+                    Box(Modifier.matchParentSize().pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } })
                 }
             }
         }
@@ -2629,7 +2673,7 @@ private fun MoreRow(icon: @Composable () -> Unit, label: String, value: String? 
  */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-private fun UpNextSheet(version: ULong, count: Int, art: String?, onAddSongs: () -> Unit, onCover: (covered: Boolean) -> Unit, onDismiss: () -> Unit) {
+private fun UpNextSheet(version: ULong, count: Int, art: String?, atOnce: Boolean, onAddSongs: () -> Unit, onCover: (covered: Boolean) -> Unit, onDismiss: () -> Unit) {
     val state = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -2659,15 +2703,10 @@ private fun UpNextSheet(version: ULong, count: Int, art: String?, onAddSongs: ()
         }
     }
     var acted by remember { mutableStateOf(false) }
-    GlassSheet(onDismissRequest = onDismiss, sheetState = state, art = art) {
+    GlassSheet(onDismissRequest = onDismiss, sheetState = state, art = art, atOnce = atOnce) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.85f).padding(horizontal = 20.dp)) {
             UpNextPanel(version, titled = false) { list ->
-                Text("Up next", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 4.dp).semantics { heading() })
-                // Songs and videos counted apart, as a playlist's header says them; the length
-                // only when every item is read and every length is known.
-                val words = upNextLine(count, list)
-                Text(words, style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.66f), modifier = Modifier.padding(start = 4.dp, top = 2.dp))
-                UpNextActions(Modifier.padding(top = 14.dp, bottom = 8.dp)) {
+                UpNextHead(count, list) {
                     if (!acted) {
                         acted = true
                         scope.launch { state.hide() }.invokeOnCompletion { onDismiss(); onAddSongs() }
@@ -2676,6 +2715,19 @@ private fun UpNextSheet(version: ULong, count: Int, art: String?, onAddSongs: ()
             }
         }
     }
+}
+
+/**
+ * Up next's heading on a phone (the sheet, and the card that rises in its place): its name, its
+ * songs and their length, Shuffle and Add songs.
+ */
+@Composable
+private fun UpNextHead(count: Int, list: List<Song>, onAddSongs: () -> Unit) {
+    Text("Up next", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 4.dp).semantics { heading() })
+    // Songs and videos counted apart, as a playlist's header says them; the length
+    // only when every item is read and every length is known.
+    Text(upNextLine(count, list), style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.66f), modifier = Modifier.padding(start = 4.dp, top = 2.dp))
+    UpNextActions(Modifier.padding(top = 14.dp, bottom = 8.dp), onAddSongs)
 }
 
 /**
