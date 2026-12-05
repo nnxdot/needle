@@ -101,6 +101,10 @@ fn shape(name: &str) -> Option<String> {
         // top right to the outer grooves), and the dark dot on its pivot.
         "record-arm" => "<path d='M23.04 0.96 17.52 7.2' stroke-width='0.72'/><circle cx='23.04' cy='0.96' r='1.08' fill='currentColor' stroke='none'/>".into(),
         "record-arm-dot" => "<circle cx='23.04' cy='0.96' r='0.43' fill='currentColor' stroke='none'/>".into(),
+        // The same arm with its pivot in the middle (drawn 0.8 of the record across), so it
+        // can turn about the pivot: lifted off the record and put back (DJ mode).
+        "record-arm-pivot" => "<path d='M12 12 5.1 19.8' stroke-width='0.9'/><circle cx='12' cy='12' r='1.35' fill='currentColor' stroke='none'/>".into(),
+        "record-arm-pivot-dot" => "<circle cx='12' cy='12' r='0.54' fill='currentColor' stroke='none'/>".into(),
         "moon" => "<path d='M20 15.5A8.5 8.5 0 0 1 8.5 4a8.5 8.5 0 1 0 11.5 11.5z'/>".into(),
         "moon-fill" => "<path d='M20 15.5A8.5 8.5 0 0 1 8.5 4a8.5 8.5 0 1 0 11.5 11.5z' fill='currentColor'/>".into(),
         "speed" => "<path d='M4.5 17a8.5 8.5 0 1 1 15 0'/><path d='m12 13 4-4.5'/><circle cx='12' cy='13' r='1.2' fill='currentColor'/>".into(),

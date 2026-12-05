@@ -339,6 +339,9 @@ impl AppView {
         // tab (with the Lyrics look, its Lyrics tab says the words are in the player).
         let side = self.big_side;
         let angle = self.record_angle();
+        if big_look == "record" {
+            self.arm_angle(window);
+        }
         // The record turns while the music plays; the Lyrics look lights its words as they
         // are sung. Neither needs frames otherwise: the line changes come with playback.
         if big_look == "record" && self.playback.playing && self.motion_allowed()

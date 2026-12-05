@@ -59,6 +59,7 @@ mod plugin_ui;
 mod queue_drag;
 mod radio;
 mod radio_page;
+mod record_deck;
 mod remote_ui;
 mod resting;
 mod search_page;
@@ -917,6 +918,10 @@ pub struct AppView {
     /// The big player's record (the Record look): its angle when it last stopped, and since
     /// when it turns.
     record_spin: (f32, Option<std::time::Instant>),
+    /// The Record look's hand on the record, and its arm (DJ mode).
+    deck_ui: record_deck::DeckUi,
+    /// The speed buttons' editor is open, and the button picked in it.
+    speed_edit: Option<Option<f32>>,
     /// The album page's moving cover: its first song, and the picture found.
     album_moving: Option<(String, Option<String>)>,
     /// Music server songs whose moving cover was asked for this time Needle runs.
@@ -1717,6 +1722,8 @@ impl AppView {
             immersive_shown: true,
             moving_cover: None,
             record_spin: (30., None),
+            deck_ui: Default::default(),
+            speed_edit: None,
             album_moving: None,
             moving_cover_asked: Default::default(),
             immersive_fade: (1., Instant::now(), 0.),
