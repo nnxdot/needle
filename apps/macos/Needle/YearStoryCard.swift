@@ -80,14 +80,14 @@ struct YearStoryCard: View {
         .accessibilityLabel("Your \(String(year)) in music. \(YearStoryModel.hoursWord(model.hours))." + (model.topArtist.map { " Most played: \($0.name)." } ?? ""))
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { open() }
-        .accessibilityAction(named: "Play top 50") { YearStoryActions.playTop50(year: year, store: store) }
+        .accessibilityAction(named: "Play top 50") { YearStoryActions.playTop50(model, store: store) }
         .accessibilityAction(named: "Make a playlist") { YearStoryActions.makePlaylist(year: year, store: store) }
         .accessibilityAction(named: "Save picture") { YearStoryActions.savePicture(model, store: store) }
     }
 
     @ViewBuilder
     private func menu(_ model: YearStoryModel) -> some View {
-        Button("Play top 50") { YearStoryActions.playTop50(year: year, store: store) }
+        Button("Play top 50") { YearStoryActions.playTop50(model, store: store) }
         Button("Make a playlist") { YearStoryActions.makePlaylist(year: year, store: store) }
         Button("Save picture") { YearStoryActions.savePicture(model, store: store) }
         let older = years.filter { $0 != year }.sorted(by: >)

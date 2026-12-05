@@ -39,6 +39,8 @@ struct YearStoryModel: Equatable, Sendable {
     var topArtist: Artist?
     /// Up to 5, most played first.
     var topSongs: [Song]
+    /// The year's most played song ids, up to 50 (Play top 50).
+    var topSongIds: [String]
     /// Up to 6, share of the listening time, most first.
     var genres: [Genre]
     var soundLine: String
@@ -131,6 +133,7 @@ extension YearStoryModel {
         topMonth = Int(s.topMonth)
         topArtist = s.topArtist.map { Artist(name: $0.name, seconds: $0.seconds, plays: Int($0.plays), image: $0.image) }
         topSongs = s.topSongs.map { Song(id: $0.id, title: $0.title, artist: $0.artist, plays: Int($0.plays), artwork: $0.artwork) }
+        topSongIds = s.topSongIds
         genres = s.genres.map { Genre(name: $0.name, share: Double($0.share)) }
         soundLine = s.soundLine
         soundAccent = s.soundAccent
@@ -158,6 +161,7 @@ extension YearStoryModel {
             months: monthHours.map { $0 * 3600 }, topMonth: 7,
             topArtist: Artist(name: "Mara Quinn", seconds: 41 * 3600, plays: 612, image: nil),
             topSongs: songs.enumerated().map { i, s in Song(id: "demo-\(i)", title: s.0, artist: s.1, plays: s.2, artwork: nil) },
+            topSongIds: [],
             genres: [("Hardcore", 31), ("Dream pop", 18), ("Jazz", 12), ("Ambient", 9), ("Folk", 6), ("Breakcore", 5)]
                 .map { Genre(name: $0.0, share: Double($0.1) / 100) },
             soundLine: "Mostly hardcore, mostly after 11 pm.", soundAccent: "hardcore",
@@ -196,17 +200,12 @@ extension YearStoryModel {
 
 @MainActor
 enum YearStoryActions {
-    /// Plays the year's top 50 songs. (The new `year_story` has only the top 5: the old
-    /// `year_in_review` still lists the 50.)
-    static func playTop50(year: Int, store: Store) {
-        let y = Int32(year)
-        Task {
-            guard let review = await store.ask({ try $0.yearInReview(year: y) }) else { return }
-            let ids = review.topSongs.prefix(50).map(\.song.id)
-            guard !ids.isEmpty else { store.notify("No songs played in \(String(year)) yet."); return }
-            let reason = "One of your top songs of \(String(year))"
-            store.run { _ = try $0.playSongs(ids: Array(ids), start: 0, reason: reason) }
-        }
+    /// Plays the year's top 50 songs.
+    static func playTop50(_ model: YearStoryModel, store: Store) {
+        let ids = model.topSongIds
+        guard !model.madeUp, !ids.isEmpty else { return }
+        let reason = "One of your top songs of \(String(model.year))"
+        store.run { _ = try $0.playSongs(ids: ids, start: 0, reason: reason) }
     }
 
     static func makePlaylist(year: Int, store: Store) {
