@@ -135,7 +135,6 @@ impl AppView {
         // The card stays as it is until the new numbers come.
         self.year.loading.remove(&year);
         self.load_year_story(year);
-        self.load_wrapped(year);
     }
 
     pub(super) fn year_story_loaded(
@@ -182,40 +181,16 @@ impl AppView {
 
     // The year's actions (the old year page's): from the card's menu and the story.
 
-    pub(super) fn load_wrapped(&mut self, year: i32) {
-        if self.wrapped.as_ref().is_some_and(|w| w.year == year) {
-            return;
-        }
-        self.wrapped = None;
-        let library = self.library.clone();
-        let sender = self.sender.clone();
-        std::thread::spawn(move || {
-            let result = (|| -> anyhow::Result<_> {
-                Ok((library.wrapped(year)?, library.listening_years()?))
-            })();
-            let _ = sender.send(match result {
-                Ok((wrapped, years)) => Event::Wrapped(Box::new(wrapped), years),
-                Err(e) => Event::Error(format!("{e:#}")),
-            });
-        });
-    }
-
-    pub(super) fn wrapped_loaded(&mut self, wrapped: needle_core::wrapped::Wrapped, _: Vec<i32>) {
-        self.wrapped = Some(wrapped);
-    }
-
+    /// The year's most played songs (up to 50, the core's list), as found in the library.
     fn year_top_tracks(&self, year: i32) -> Vec<Track> {
-        self.wrapped
-            .as_ref()
-            .filter(|w| w.year == year)
-            .map(|w| {
-                w.top_track_ids
-                    .iter()
-                    .take(50)
-                    .filter_map(|id| w.tracks.get(id).cloned())
-                    .collect()
-            })
+        self.year
+            .stories
+            .get(&year)
+            .and_then(|s| self.library.tracks_by_ids(&s.top_song_ids).ok())
             .unwrap_or_default()
+            .into_iter()
+            .filter(|t| !t.missing)
+            .collect()
     }
 
     fn play_year(&mut self, year: i32) {
@@ -227,6 +202,38 @@ impl AppView {
         self.play_tracks(tracks, &format!("Your {year} in music"));
     }
 
+    /// Make a playlist: "Top songs of 2026" from the core's top 50. Saving again brings the
+    /// same playlist up to date instead of making another.
+    fn save_year_playlist(&mut self, year: i32) {
+        let Some(story) = self.year.stories.get(&year).cloned() else {
+            self.notify("Your year's songs are still loading. Try again in a moment.");
+            return;
+        };
+        let name = needle_core::wrapped::playlist_name(year);
+        let before = self
+            .playlists
+            .iter()
+            .find(|p| p.name == name && p.query.is_none() && p.server.is_none())
+            .cloned();
+        let after = needle_core::model::Playlist {
+            id: before
+                .as_ref()
+                .map_or_else(|| format!("year-{year}"), |p| p.id.clone()),
+            name: name.clone(),
+            query: None,
+            track_ids: story.top_song_ids.clone(),
+            updated_at: chrono::Utc::now().timestamp(),
+            ..before.clone().unwrap_or_default()
+        };
+        self.save_playlist_later(before, after, move |this, saved, _, cx| {
+            match saved {
+                Ok(_) => this.notify(format!("Saved \u{201c}{name}\u{201d}.")),
+                Err(e) => this.fail(e),
+            }
+            cx.notify();
+        });
+    }
+
     /// Save picture: the core's share picture (1080 by 1920), where the person chooses.
     pub(super) fn save_year_story_picture(&mut self) {
         let Some(story) = self.shown_story() else {
@@ -235,11 +242,17 @@ impl AppView {
         let library = self.library.clone();
         self.background(move || {
             let name = format!("Your {} in music.png", story.year);
-            let Some(path) = rfd::FileDialog::new()
-                .set_file_name(&name)
-                .add_filter("PNG picture", &["png"])
-                .save_file()
-            else {
+            // Test builds: a test run saves to a set path, with no dialog on anyone's screen.
+            #[cfg(debug_assertions)]
+            let set = std::env::var_os("NEEDLE_TEST_SAVE_TO").map(PathBuf::from);
+            #[cfg(not(debug_assertions))]
+            let set: Option<PathBuf> = None;
+            let Some(path) = set.or_else(|| {
+                rfd::FileDialog::new()
+                    .set_file_name(&name)
+                    .add_filter("PNG picture", &["png"])
+                    .save_file()
+            }) else {
                 return Ok(String::new());
             };
             library.year_story_picture(&story, &path)?;
@@ -363,7 +376,13 @@ impl AppView {
         if drifting {
             motion::mark_slow_loop();
         }
-        let aurora = super::year_story::aurora(colors, width, CARD_H, 0.55, !drifting);
+        let aurora = super::year_story::aurora(
+            super::year_story::Colors::one(colors),
+            width,
+            CARD_H,
+            0.55,
+            !drifting,
+        );
 
         // The outlined year at the right, partly below the card's foot.
         let big = if narrow { 120. } else { 196. };
@@ -475,13 +494,13 @@ impl AppView {
         // The pointer's soft light.
         let spot = (hovered && !still).then_some(self.year.pointer).flatten().map(|p| {
             let side = 520.;
-            svg()
-                .path(art::glow())
-                .absolute()
-                .left(p.x - px(side / 2.))
-                .top(p.y - px(side / 2.))
-                .size(px(side))
-                .text_color(rgb_a(0xfff0d7, 0.15 * fan.max(0.3)))
+            art::glow_box(
+                rgb_a(0xfff0d7, 0.15 * fan.max(0.3)),
+                f32::from(p.x) - side / 2.,
+                f32::from(p.y) - side / 2.,
+                side,
+                side,
+            )
         });
 
         let artist = story
@@ -665,10 +684,10 @@ impl AppView {
         let (position, serial) = self.year.menu?;
         let year = self.year.year();
         let top = self
-            .wrapped
-            .as_ref()
-            .filter(|w| w.year == year)
-            .map_or(50, |w| w.top_track_ids.len().clamp(1, 50));
+            .year
+            .stories
+            .get(&year)
+            .map_or(50, |s| s.top_song_ids.len().clamp(1, 50));
         let mut entries = vec![
             Entry::item("play", format!("Play top {top}"), None, move |this, _, cx| {
                 this.year.menu = None;
@@ -677,7 +696,7 @@ impl AppView {
             }),
             Entry::item("playlist", "Make a playlist", None, move |this, _, cx| {
                 this.year.menu = None;
-                this.save_year_playlist_later(year);
+                this.save_year_playlist(year);
                 cx.notify();
             }),
             Entry::item("import", "Save picture", None, |this, _, cx| {
@@ -705,7 +724,6 @@ impl AppView {
                     move |this, window, cx| {
                         this.year.menu = None;
                         this.year.picked = Some(other);
-                        this.load_wrapped(other);
                         this.open_year_story(Some(other), window, cx);
                         cx.notify();
                     },

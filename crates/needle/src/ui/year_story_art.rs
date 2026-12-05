@@ -104,17 +104,64 @@ pub fn spread(i: usize, n: usize, span: f32) -> f32 {
     (span * (1. - (1. - x).powi(2))).round()
 }
 
-/// A soft round light: white in the middle, fading out to its edge. Drawn as a mask, so any
-/// colour tints it (the aurora, the pointer light, the glare).
-pub fn glow() -> SharedString {
-    put_made(
-        "glow",
-        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><defs><radialGradient id='g'>\
-<stop offset='0' stop-color='#fff'/><stop offset='.45' stop-color='#fff' stop-opacity='.55'/>\
-<stop offset='1' stop-color='#fff' stop-opacity='0'/></radialGradient></defs>\
-<circle cx='50' cy='50' r='50' fill='url(#g)'/></svg>"
-            .into(),
-    )
+/// A soft round light in `rgb`, as a small picture (64 px): full in the middle, fading to
+/// nothing at its edge. One per colour, made once.
+fn glow_image(rgb: u32) -> std::sync::Arc<Image> {
+    static MADE: LazyLock<Mutex<std::collections::HashMap<u32, std::sync::Arc<Image>>>> =
+        LazyLock::new(Default::default);
+    let mut made = MADE.lock().unwrap_or_else(|p| p.into_inner());
+    made.entry(rgb)
+        .or_insert_with(|| {
+            const SIDE: u32 = 64;
+            let (r, g, b) = ((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
+            let picture = image::RgbaImage::from_fn(SIDE, SIDE, |x, y| {
+                let half = SIDE as f32 / 2.;
+                // Clear from 88% out, so the cut edge (see `glow_box`) shows no line.
+                let d = (((x as f32 + 0.5 - half).powi(2) + (y as f32 + 0.5 - half).powi(2))
+                    .sqrt()
+                    / (half * 0.88))
+                    .min(1.);
+                // As the drawing's radial gradient: full, about half at 45%, none at the edge.
+                let a = if d < 0.45 {
+                    1. - 0.45 * d / 0.45
+                } else {
+                    0.55 * (1. - (d - 0.45) / 0.55)
+                };
+                image::Rgba([r, g, b, (a.clamp(0., 1.) * 255.).round() as u8])
+            });
+            let mut png = std::io::Cursor::new(Vec::new());
+            let _ = picture.write_to(&mut png, image::ImageFormat::Png);
+            std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, png.into_inner()))
+        })
+        .clone()
+}
+
+/// The soft light in `color` (its alpha is the light's strength) filling the box at (`left`,
+/// `top`), `w` by `h`: a small picture stretched by the GPU, so a light 1000 px wide costs no
+/// more than a small one. Stretched, the picture's outermost texels pick up the GPU's
+/// neighbouring pictures as thin lines, so that edge (clear anyway) is cut.
+pub fn glow_box(color: Hsla, left: f32, top: f32, w: f32, h: f32) -> Div {
+    let rgb = color.to_rgb();
+    let key = ((rgb.r * 255.).round() as u32) << 16
+        | ((rgb.g * 255.).round() as u32) << 8
+        | (rgb.b * 255.).round() as u32;
+    let (mx, my) = (2. * w / 64., 2. * h / 64.);
+    div()
+        .absolute()
+        .left(px(left + mx))
+        .top(px(top + my))
+        .w(px((w - 2. * mx).max(0.)))
+        .h(px((h - 2. * my).max(0.)))
+        .overflow_hidden()
+        .opacity(color.a)
+        .child(
+            img(glow_image(key))
+                .absolute()
+                .left(px(-mx))
+                .top(px(-my))
+                .w(px(w))
+                .h(px(h)),
+        )
 }
 
 /// The small arrow under the month tag.

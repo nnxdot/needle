@@ -529,7 +529,15 @@ impl AppView {
                     // History, with the year story opened over it once its numbers are in.
                     _ if page == "year" => {
                         open(v, Page::History, window, cx);
-                        v.open_year_story(None, window, cx)
+                        v.open_year_story(None, window, cx);
+                        // With NEEDLE_TEST_SAVE_TO: Save picture, to that path.
+                        if std::env::var_os("NEEDLE_TEST_SAVE_TO").is_some() {
+                            cx.spawn_in(window, async move |view, cx| {
+                                cx.background_executor().timer(Duration::from_secs(4)).await;
+                                let _ = view.update(cx, |v, _| v.save_year_story_picture());
+                            })
+                            .detach();
+                        }
                     }
                     _ => open(v, Page::Songs, window, cx),
                 });
