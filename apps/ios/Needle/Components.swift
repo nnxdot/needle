@@ -82,7 +82,7 @@ extension View {
             case .recent: RecentSongsView()
             case .history: HistoryView()
             case .stats: StatsView()
-            case .wrapped: YearReviewView()
+            case .wrapped: HistoryView(opensYear: true)
             case .crate: RecordCrateView()
             case .playerButtons: PlayerButtonsView()
             case .numbers: NumbersView()

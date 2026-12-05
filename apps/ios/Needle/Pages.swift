@@ -72,8 +72,9 @@ struct HomeView: View {
     /// The artists played most this month, with their pictures.
     @State private var artists: [TopArtist] = []
     @State private var importing = false
-    /// In December, the year for Your year in music.
+    /// In December and January, the year for Your year in music, and its story for the card.
     @State private var reviewYear: Int32?
+    @State private var yearStory: (story: StoryData, images: [String: UIImage])?
     /// The hour the greeting is for: read again each time Home shows and when the app comes
     /// back, so a Home left open past noon does not keep "Good morning".
     @State private var hour = Calendar.current.component(.hour, from: Date())
@@ -93,8 +94,8 @@ struct HomeView: View {
                     } else {
                         // There whether music plays or not: the player bar shows the song.
                         if !starts.isEmpty { QuickStartGrid(starts: starts) }
-                        if let reviewYear {
-                            YearHomeCard(year: reviewYear)
+                        if let yearStory {
+                            YearStoryCard(story: yearStory.story, images: yearStory.images)
                                 .frame(maxWidth: wide ? 620 : .infinity)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, Tiles.margin(wide)).padding(.top, 14)
@@ -161,6 +162,13 @@ struct HomeView: View {
             // For tests, `-year-card` shows the card in any month.
             reviewYear = await store.load { try $0.homeReviewYear() } ?? nil
             if reviewYear == nil, CommandLine.arguments.contains("-year-card") { reviewYear = store.reviewYear }
+            // Only the big card (December) is on Home; the rest of the year History has the small one.
+            let big = await store.load { $0.yearCardBig() } ?? false
+            if let reviewYear, big || CommandLine.arguments.contains("-year-card") {
+                yearStory = await StoryData.card(year: reviewYear, store: store)
+            } else {
+                yearStory = nil
+            }
             artists = await store.load { core in
                 let top = try core.stats(days: 30).topArtists.filter { !$0.artist.isEmpty && !isPlaceholderArtist($0.artist) }.prefix(12)
                 let pictures = Dictionary(try core.artists().map { ($0.name, $0.artwork) }, uniquingKeysWith: { a, _ in a })
