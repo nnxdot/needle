@@ -434,7 +434,7 @@ private fun miniLyricLines(song: Song): List<fyi.nnx.needle.core.LyricLine>? {
 @Composable
 private fun MiniLyrics(lines: List<fyi.nnx.needle.core.LyricLine>, position: Double?, big: Boolean, modifier: Modifier = Modifier, start: Boolean = false) {
     // `position`: the time on the lyrics' clock (DESIGN part 20); none while it is not known.
-    val now = position?.let { at -> lines.indexOfLast { it.time <= at + 0.2 } } ?: -1
+    val now = position?.let { at -> lines.indexOfLast { it.time <= at + lineLead() } } ?: -1
     val line = lines.getOrNull(now)?.text?.ifBlank { null } ?: "♪"
     val reduce = reduceMotion()
     AnimatedContent(
@@ -2905,6 +2905,8 @@ private fun PlayerCover(song: Song, playing: Boolean, haptics: (Boolean) -> Unit
     // taken as playing starts or stops, before that frame draws (a new turn starts at 0).
     val drawn = remember { floatArrayOf(0f) }
     val from = remember(playing, still) { drawn[0] }
+    // The Record look's DJ mode: the finger's turn of the label (RecordDeck.kt).
+    val deck = remember { RecordDeck() }
     val shape = when (coverShape) {
         "round" -> CircleShape
         else -> RoundedCornerShape(12.dp)
@@ -2945,7 +2947,7 @@ private fun PlayerCover(song: Song, playing: Boolean, haptics: (Boolean) -> Unit
                 .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-                rotationZ = (if (still) 0f else if (playing) turn.value + from else from).also { drawn[0] = it }
+                rotationZ = (if (still) 0f else if (playing) turn.value + from else from).also { drawn[0] = it } + deck.turn
             },
             shape,
             seed = song.album + song.artist,
@@ -2962,7 +2964,7 @@ private fun PlayerCover(song: Song, playing: Boolean, haptics: (Boolean) -> Unit
                     .graphicsLayer {
                         scaleX = scale
                         scaleY = scale
-                        rotationZ = if (still) 0f else if (playing) turn.value + from else from
+                        rotationZ = (if (still) 0f else if (playing) turn.value + from else from) + deck.turn
                         this.shape = shape
                         clip = true
                     },
@@ -2973,6 +2975,8 @@ private fun PlayerCover(song: Song, playing: Boolean, haptics: (Boolean) -> Unit
             Box(Modifier.size(face).graphicsLayer { scaleX = scale; scaleY = scale }.border(3.dp, Color.Black.copy(alpha = 0.4f), CircleShape))
             Box(Modifier.size(13.dp).graphicsLayer { scaleX = scale; scaleY = scale }.clip(CircleShape).background(Color.White.copy(alpha = 0.55f)))
             Box(Modifier.size(9.dp).graphicsLayer { scaleX = scale; scaleY = scale }.clip(CircleShape).background(Color(0xFF0A0A0B)))
+            // The arm, and the finger on the record (DJ mode).
+            RecordDeckLayer(deck, side, playing)
         } else if (coverShape == "round") {
             Box(Modifier.size(34.dp).graphicsLayer { scaleX = scale; scaleY = scale }.clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)))
             Box(Modifier.size(10.dp).clip(CircleShape).background(Color(0xFF0F0E0D)))
@@ -3188,9 +3192,9 @@ private fun LyricsPanel(song: Song, position: () -> Double, compact: Boolean = f
     // The lyrics' clock (DESIGN part 20): the place moved by the core's shift; while it is not
     // known (a video's start), the lyrics show plain, no line lit, the list where it is.
     val clockState = NeedleApp.instance.playback.collectAsState()
-    val clock: () -> Double? = { clockState.value?.let { p -> if (p.lyricsTimed) position() + p.lyricsShift else null } }
+    val clock: () -> Double? = { clockState.value?.let { p -> if (p.lyricsTimed) p.heardPlace() + p.lyricsShift else null } }
     val timed by remember { androidx.compose.runtime.derivedStateOf { clockState.value?.lyricsTimed != false } }
-    val now by remember(lines) { androidx.compose.runtime.derivedStateOf { clock()?.let { at -> lines.indexOfLast { it.time <= at + 0.2 } } ?: -1 } }
+    val now by remember(lines) { androidx.compose.runtime.derivedStateOf { clock()?.let { at -> lines.indexOfLast { it.time <= at + lineLead() } } ?: -1 } }
     val app by NeedleApp.instance.app.collectAsState()
     val live = app.liveLyrics && timed
     // Scrolled by hand, the lyrics stay where the reader put them for 3 seconds after the finger
@@ -3495,7 +3499,7 @@ private fun AtPosition(content: @Composable (Double) -> Unit) {
  * a song shows its song's lyrics at the song's place), read again at each state, never kept. Null
  * while the core does not know it yet: then no line is lit.
  */
-internal fun fyi.nnx.needle.core.Playback?.lyricsAt(): Double? = this?.let { if (it.lyricsTimed) it.position + it.lyricsShift else null }
+internal fun fyi.nnx.needle.core.Playback?.lyricsAt(): Double? = this?.let { if (it.lyricsTimed) it.heardPlace() + it.lyricsShift else null }
 
 /** As [AtPosition], on the lyrics' clock (null: no lit line). */
 @Composable
