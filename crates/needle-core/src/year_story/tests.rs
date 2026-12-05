@@ -93,13 +93,13 @@ fn a_normal_year() {
     assert_eq!(s.plays, 6);
     assert_eq!(s.new_songs, 2);
     assert_eq!(s.artists, 3);
-    assert_eq!(s.days.len(), 365);
+    assert_eq!(s.days.len(), 334);
     // 1 March is the busiest day (two hours).
     assert_eq!(s.days[59], 1.0);
     assert_eq!(s.days[4], 0.5);
     assert_eq!(s.days[1], 0.0);
     assert_eq!(s.days_with_music, 5);
-    assert_eq!(s.months.len(), 12);
+    assert_eq!(s.months.len(), 11);
     assert_eq!(s.top_month, 2);
     let top = s.top_artist.as_ref().unwrap();
     assert_eq!(top.name, "Mara Quinn");
@@ -144,10 +144,10 @@ fn an_empty_year() {
     let s = library.year_story(2025).unwrap();
     assert_eq!(s.seconds, 0.);
     assert_eq!(s.plays, 0);
-    assert_eq!(s.days.len(), 365);
+    assert_eq!(s.days.len(), 334);
     assert!(s.days.iter().all(|d| *d == 0.));
     assert_eq!(s.days_with_music, 0);
-    assert_eq!(s.months, vec![0.; 12]);
+    assert_eq!(s.months, vec![0.; 11]);
     assert_eq!(s.top_month, 0);
     assert!(s.top_artist.is_none());
     assert!(s.top_songs.is_empty() && s.genres.is_empty() && s.covers.is_empty());
@@ -164,22 +164,28 @@ fn an_empty_year() {
 }
 
 #[test]
-fn a_leap_year_has_366_days() {
+fn a_leap_year_counts_335_days_and_never_december() {
     let dir = tempfile::tempdir().unwrap();
     let library = Library::open(dir.path()).unwrap();
     song(&library, "a", "Mara Quinn", "Jazz", None);
     library
-        .record_listen(&listen("1", "a", "Mara Quinn", at(2024, 12, 31, 12), 200.))
+        .record_listen(&listen("1", "a", "Mara Quinn", at(2024, 11, 30, 12), 200.))
+        .unwrap();
+    // December is not counted, so the story stays the same while people share it.
+    library
+        .record_listen(&listen("3", "a", "Mara Quinn", at(2024, 12, 2, 12), 900.))
         .unwrap();
     library
         .record_listen(&listen("2", "a", "Mara Quinn", at(2024, 2, 29, 12), 100.))
         .unwrap();
     let s = library.year_story(2024).unwrap();
-    assert_eq!(s.days.len(), 366);
-    assert_eq!(s.days[365], 1.0);
+    assert_eq!(s.days.len(), 335);
+    assert_eq!(s.days[334], 1.0);
+    assert!((s.seconds - 300.).abs() < 1e-6);
+    assert_eq!(s.months.len(), 11);
     assert_eq!(s.days[59], 0.5);
     assert_eq!(s.days_with_music, 2);
-    assert_eq!(library.year_story(2023).unwrap().days.len(), 365);
+    assert_eq!(library.year_story(2023).unwrap().days.len(), 334);
 }
 
 #[test]
