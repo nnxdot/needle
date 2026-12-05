@@ -216,7 +216,9 @@ private fun Listens(open: (Route) -> Unit) {
     val format = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
     val list = history.orEmpty()
     val playing = playingSongId()
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp + LocalBottomInset.current)) {
+    // Under the chips, the rows fade out as they go up rather than stop at a hard line.
+    val state = androidx.compose.foundation.lazy.rememberLazyListState()
+    LazyColumn(Modifier.fillMaxSize().listTopFade(state), state = state, contentPadding = PaddingValues(bottom = 24.dp + LocalBottomInset.current)) {
         if (historyLoad.loading) items(8) { SongPlaceholder() }
         if (history != null && list.isEmpty()) {
             item { Text("What you play shows here.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(Edge)) }
@@ -264,10 +266,11 @@ private fun Numbers(open: (Route) -> Unit) {
     var span by rememberSaveable { mutableStateOf(30) }
     val statsLoad = rememberLoaded(span) { stats(if (span == 0) null else span.toUInt()) }
     val stats by statsLoad
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp + LocalBottomInset.current)) {
+    val state = androidx.compose.foundation.lazy.rememberLazyListState()
+    LazyColumn(Modifier.fillMaxSize().listTopFade(state), state = state, contentPadding = PaddingValues(bottom = 24.dp + LocalBottomInset.current)) {
         item {
             // Onto a second line with large text on a narrow phone, rather than squeezed.
-            androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = Edge, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ChipFlow(Modifier.padding(horizontal = Edge)) {
                 listOf(7 to "Week", 30 to "Month", 365 to "Year", 0 to "All time").forEach { (days, label) ->
                     FilterChip(selected = span == days, onClick = { span = days }, label = { Text(label) })
                 }

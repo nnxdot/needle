@@ -228,10 +228,24 @@ val LocalPageUnder = androidx.compose.runtime.staticCompositionLocalOf<() -> Flo
  * Library's bar of words): once it has scrolled, what goes up fades out into the page over its
  * first 20 dp, edge to edge, rather than being cut at a hard line under the pinned part.
  */
-fun Modifier.pinnedFade(): Modifier = composed {
+fun Modifier.pinnedFade(): Modifier = composed { topFade(LocalPageUnder.current) }
+
+/**
+ * The same for a list under a part of a page with no [Page] round it (History under its
+ * Listens | Numbers chips): it fades as far as the list has scrolled, in its first 20 dp.
+ */
+fun Modifier.listTopFade(state: androidx.compose.foundation.lazy.LazyListState): Modifier = composed {
+    val reach = with(androidx.compose.ui.platform.LocalDensity.current) { 20.dp.toPx() }
+    topFade { if (state.firstVisibleItemIndex > 0) 1f else state.firstVisibleItemScrollOffset / reach }
+}
+
+/**
+ * The fade of [pinnedFade] and [listTopFade]: `under` is how far the list has run under (0 to 1),
+ * read only as it is drawn, so scrolling does not compose the page again.
+ */
+fun Modifier.topFade(under: () -> Float): Modifier = composed {
     // The Material style: the list goes under the pinned part plainly (material/Style.kt).
     if (materialStyle()) return@composed this
-    val under = LocalPageUnder.current
     this
         .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
         .drawWithContent {
