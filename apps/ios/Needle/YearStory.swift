@@ -237,25 +237,15 @@ struct YearStoryView: View {
     private var reduced: Bool { engine.reduced }
 
     var body: some View {
-        GeometryReader { geo in
-            let window = geo.frame(in: .global)
-            let wide = sizeClass == .regular && geo.size.width >= 600
-            let box = wide ? Self.column(in: geo.size) : CGRect(origin: .zero, size: geo.size)
-            let card = origin.offsetBy(dx: -window.minX - box.minX, dy: -window.minY - box.minY)
-            let layout = StoryLayout(size: box.size, insets: wide ? EdgeInsets() : geo.safeAreaInsets)
-            ZStack(alignment: .topLeading) {
-                backdrop(wide: wide, height: box.height)
-                stage(layout, wide: wide, globalOrigin: CGPoint(x: window.minX + box.minX, y: window.minY + box.minY))
-                    .frame(width: box.width, height: box.height)
-                    .clipShape(Reveal(from: card, progress: reveal, startRadius: 18, endRadius: wide ? 28 : 0))
-                    .clipShape(RoundedRectangle(cornerRadius: min(28, max(0, pull) / 120 * 28), style: .continuous))
-                    .opacity(fade)
-                    .scaleEffect(1 - min(max(pull, 0), 400) / 2000)
-                    .offset(x: box.minX, y: box.minY + pull)
-                if wide { arrows(box) }
+        // The outer reader keeps the safe area, for the Dynamic Island and the home bar; the story
+        // itself fills the screen.
+        GeometryReader { outer in
+            let safe = outer.safeAreaInsets
+            GeometryReader { geo in
+                content(geo, safe: safe)
             }
+            .ignoresSafeArea()
         }
-        .ignoresSafeArea()
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
         .sensoryFeedback(.impact(weight: .light), trigger: engine.grabs) { _, _ in store.app.haptics }
@@ -266,6 +256,28 @@ struct YearStoryView: View {
             // After the opening move, so it stays smooth.
             try? await Task.sleep(for: .seconds(0.6))
             picture = await YearActions.picture(story, images: images, store: store)
+            #if DEBUG
+            print("year story: share picture \(picture?.lastPathComponent ?? "not made")")
+            #endif
+        }
+    }
+
+    private func content(_ geo: GeometryProxy, safe: EdgeInsets) -> some View {
+        let window = geo.frame(in: .global)
+        let wide = sizeClass == .regular && geo.size.width >= 600
+        let box = wide ? Self.column(in: geo.size) : CGRect(origin: .zero, size: geo.size)
+        let card = origin.offsetBy(dx: -window.minX - box.minX, dy: -window.minY - box.minY)
+        let layout = StoryLayout(size: box.size, insets: wide ? EdgeInsets() : safe)
+        return ZStack(alignment: .topLeading) {
+            backdrop(wide: wide, height: box.height)
+            stage(layout, wide: wide, globalOrigin: CGPoint(x: window.minX + box.minX, y: window.minY + box.minY))
+                .frame(width: box.width, height: box.height)
+                .clipShape(Reveal(from: card, progress: reveal, startRadius: 18, endRadius: wide ? 28 : 0))
+                .clipShape(RoundedRectangle(cornerRadius: min(28, max(0, pull) / 120 * 28), style: .continuous))
+                .opacity(fade)
+                .scaleEffect(1 - min(max(pull, 0), 400) / 2000)
+                .offset(x: box.minX, y: box.minY + pull)
+            if wide { arrows(box) }
         }
     }
 
@@ -435,6 +447,7 @@ struct YearStoryView: View {
             .accessibilityLabel("Page \(engine.index + 1) of \(engine.pages.count)")
             HStack {
                 NowPlayingPill(song: pillSong, u: u, reduced: reduced)
+                    .layoutPriority(1)
                 Spacer(minLength: 8 * u)
                 Button(action: close) {
                     ZStack {
@@ -451,6 +464,7 @@ struct YearStoryView: View {
             .padding(.leading, 12 * u)
             .padding(.trailing, 6 * u)
             .padding(.top, 24 * u + 22 * u - 22)
+            .frame(width: 282 * u)
         }
         .opacity(engine.holding ? 0 : 1)
         .animation(.timingCurve(0.23, 1, 0.32, 1, duration: 0.2), value: engine.holding)
@@ -661,11 +675,12 @@ struct NowPlayingPill: View {
                         .clipShape(Circle())
                         .rotationEffect(.degrees(reduced ? 0 : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 6) / 6 * 360))
                 }
-                // Short, as the drawing cuts them: the pill sizes to its words.
+                // Short, as the drawing cuts them: the pill sizes to its words, and shortens them
+                // more when the row has less room.
                 Text(Self.cut(song.title, 22)).font(StoryType.text(11, u, weight: .semibold)).foregroundStyle(StoryData.paper)
-                    .lineLimit(1).fixedSize()
+                    .lineLimit(1).layoutPriority(1)
                 Text(Self.cut(song.artist, 14)).font(StoryType.text(11, u)).foregroundStyle(StoryData.paper.opacity(0.65))
-                    .lineLimit(1).fixedSize()
+                    .lineLimit(1)
             }
             .id(song.key)
             .transition(reduced ? .opacity : .opacity.combined(with: .offset(y: 6 * u)))

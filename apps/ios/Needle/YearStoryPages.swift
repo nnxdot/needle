@@ -321,6 +321,8 @@ struct StoryPageView: View {
             .accessibilityHidden(true)
             inset { title(soundLine).rise(beat, 0, u: u) }
                 .allowsHitTesting(false)
+                // The bubbles stay under the title, however many lines it takes.
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { engine.bubbles.top = max(150, $0 / u + 14) }
             Text(story.soundFoot)
                 .font(StoryType.text(13, u)).foregroundStyle(StoryData.paper.opacity(0.8))
                 .frame(width: 238 * u, alignment: .leading)
