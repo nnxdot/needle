@@ -1,3 +1,17 @@
+# 2.1.2
+Your year in music, DJ mode, your own speed buttons, and fixes from testers.
+! **Your year in music.** The card at the top of History opens a story of your year in seven pages: your hours, every day you played music, your top month, your top artist and songs, and your sound. Tap to go on, hold to pause, and pull down to close. You can throw the genre bubbles around. Your top songs play under it. The last page makes a picture to share or save. The story counts January to November, so it stays the same all December. After that, a small card on History replays it.
+- [player] **DJ mode.** With the Record look, drag the record to scratch, forwards and backwards. Lift the needle arm off the record to stop the music, and put it back to play.
+- **Your own speed buttons.** In Speed and pitch, Edit changes the buttons, so they hold the speeds you use, from 0.5x to 2x.
+- [lyrics] **Lyrics in time at any speed.** Timed lyrics now stay with the song when it plays faster or slower.
+- **Tighter pages.** Chips, tab bars and the cards at the top of pages take less room.
+- Translated lyrics stay on when you change the player look. Translation is now on or off for all songs.
+- Pulling Up next up from the bottom of the player opens the same glass drawer as its button, with the total time.
+- With the Record look, the record no longer flies in before the player, and the mini player no longer jumps when the lyrics load.
+- Time the lyrics now works on songs from a music service.
+- A back swipe that you cancel slides the page back smoothly.
+- Lists fade out under the bars at the top of a page, and the selected tab fits its bar.
+
 # 2.1.1
 Post-quantum encryption, signed updates, and a safer link to your computer.
 - [globe] **Post-quantum encryption.** Needle's connections now offer post-quantum encryption first, so they stay private even from quantum computers to come. A server that does not offer it yet still works, with normal encryption.

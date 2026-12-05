@@ -146,9 +146,8 @@ impl AppView {
             Page::Sound => self.sound_view(width, cx).into_any_element(),
             Page::Import => self.import_view(width, cx).into_any_element(),
             Page::Folders => self.folders_view(cx).into_any_element(),
-            Page::History => self.history_view(width, cx).into_any_element(),
+            Page::History => self.history_view(width, window, cx).into_any_element(),
             Page::Timing => self.timing_view(cx),
-            Page::Wrapped(year) => self.wrapped_view(year, width, cx),
             Page::Doctor => self.doctor_view(width, cx),
             Page::Numbers => self.numbers_view(width, cx),
             Page::MoodMap => self.mood_view(width, cx),
@@ -176,7 +175,7 @@ impl AppView {
             {
                 self.onboarding(cx).into_any_element()
             }
-            Page::Home => self.home_view(width, cx).into_any_element(),
+            Page::Home => self.home_view(width, window, cx).into_any_element(),
             Page::Artist(ref name) => self.artist_page(name, width, window, cx),
             _ => self.collection(width, window, cx).into_any_element(),
         };

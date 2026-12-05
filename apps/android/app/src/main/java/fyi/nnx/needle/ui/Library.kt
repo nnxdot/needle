@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -198,6 +199,10 @@ internal fun <T : Any> WordBar(
     label: (T) -> String,
     /** A number after the word (Search's counts); a word with 0 is dimmed and cannot be chosen. */
     count: (T) -> Int? = { null },
+    /** Across the page (the Library's, Search's), or only as wide as its words (the Genre map's). */
+    wide: Boolean = true,
+    /** From the page's sides. */
+    edge: androidx.compose.ui.unit.Dp = 16.dp,
     choose: (T) -> Unit,
 ) {
     val reduce = reduceMotion()
@@ -221,27 +226,29 @@ internal fun <T : Any> WordBar(
         }
     }
     val light = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f)
-    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(48.dp), contentAlignment = Alignment.Center) {
-        // The bar to see: the page's raised tone with a faint edge, 40 dp of the 48 dp place.
+    // The bar to see in its 48 dp place, and the light on the chosen word inside it, concentric.
+    val lightHeight = WordBarHeight - WordBarInset * 2
+    Box(Modifier.then(if (wide) Modifier.fillMaxWidth() else Modifier).padding(horizontal = edge).height(48.dp)) {
+        // The bar to see: the page's raised tone with a faint edge, as wide as the words' row.
         Box(
             Modifier
-                .fillMaxWidth()
-                .height(40.dp)
+                .matchParentSize()
+                .padding(vertical = (48.dp - WordBarHeight) / 2)
                 .clip(CircleShape)
                 .background(MaterialTheme.colorScheme.surfaceContainerLow)
                 .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f), CircleShape),
         )
         Row(
             Modifier
-                .fillMaxSize()
+                .then(if (wide) Modifier.fillMaxSize() else Modifier.fillMaxHeight())
                 .fadeSides(scroll)
                 .horizontalScroll(scroll)
                 .selectableGroup()
-                .padding(horizontal = 4.dp)
+                .padding(horizontal = WordBarInset)
                 // Read only where it is drawn: the slide does not compose the words again.
                 .drawBehind {
                     if (!placed) return@drawBehind
-                    val h = 32.dp.toPx()
+                    val h = lightHeight.toPx()
                     drawRoundRect(
                         light,
                         topLeft = Offset(left.value, (size.height - h) / 2),
@@ -256,6 +263,7 @@ internal fun <T : Any> WordBar(
                     label(f),
                     chosen = f == filter,
                     count = count(f),
+                    light = lightHeight,
                     modifier = Modifier.onPlaced { c ->
                         val spot = Spot(c.positionInParent().x, c.size.width.toFloat())
                         if (spots[f] != spot) spots[f] = spot
@@ -266,9 +274,9 @@ internal fun <T : Any> WordBar(
     }
 }
 
-/** One word of the bar: 48 dp to touch, its ripple and focus ring on the light's 32 dp pill. */
+/** One word of the bar: 48 dp to touch, its ripple and focus ring on the light's pill (`light` high). */
 @Composable
-private fun FilterWord(label: String, chosen: Boolean, modifier: Modifier, count: Int? = null, onClick: () -> Unit) {
+private fun FilterWord(label: String, chosen: Boolean, light: androidx.compose.ui.unit.Dp, modifier: Modifier, count: Int? = null, onClick: () -> Unit) {
     val enabled = count != 0
     val interaction = remember { MutableInteractionSource() }
     val bring = remember { BringIntoViewRequester() }
@@ -286,7 +294,7 @@ private fun FilterWord(label: String, chosen: Boolean, modifier: Modifier, count
     ) {
         Box(
             Modifier
-                .height(32.dp)
+                .height(light)
                 .clip(CircleShape)
                 .indication(interaction, LocalIndication.current)
                 .padding(horizontal = 13.dp),
@@ -751,7 +759,8 @@ private fun PlaceBadge(icon: ImageVector, modifier: Modifier) {
     }
 }
 
-private class ExploreTile(val title: String, val detail: String, val icon: ImageVector, val route: Route)
+/** A tile of Explore; `story`: Your year, which opens the year story out of the tile once there is a year. */
+private class ExploreTile(val title: String, val detail: String, val icon: ImageVector, val route: Route, val story: Boolean = false)
 
 /**
  * The foot of All: the library's other pages, as plain tiles like the Radio page's quick mixes,
@@ -759,14 +768,14 @@ private class ExploreTile(val title: String, val detail: String, val icon: Image
  */
 @Composable
 private fun ExploreLibrary(open: (Route) -> Unit, albums: List<Album>?) {
-    val factsLoad = rememberLoaded { genres().size to wrappedYears().firstOrNull() }
+    val factsLoad = rememberLoaded { genres().size to storyYear(false) }
     val facts by factsLoad
     val picks = remember(albums) { albums.orEmpty().distinctBy { it.artwork ?: (it.title + it.artist) }.take(4) }
     val tiles = listOf(
         ExploreTile("Record crate", "Flip the covers", Icons.Rounded.Album, Route.Crate),
         ExploreTile("Genre map", facts?.let { count(it.first, "genre") } ?: "Your genres", Icons.Rounded.BubbleChart, Route.MoodMap),
         ExploreTile("In numbers", "Your library, counted", Icons.Rounded.BarChart, Route.Numbers),
-        ExploreTile("Your year", facts?.second?.toString() ?: "What you played", Icons.Rounded.AutoAwesome, Route.Wrapped(null)),
+        ExploreTile("Your year", facts?.second?.toString() ?: "What you played", Icons.Rounded.AutoAwesome, Route.History, story = true),
     )
     val columns = if (isWide()) 4 else 2
     Column(Modifier.fillMaxWidth().padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -780,7 +789,10 @@ private fun ExploreLibrary(open: (Route) -> Unit, albums: List<Album>?) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 row.forEachIndexed { c, tile ->
                     val pick = picks.getOrNull(r * columns + c)
-                    PlainTile(tile.title, tile.detail, tile.icon, pick?.artwork, pick?.let { it.title + it.artist }, Modifier.weight(1f)) { open(tile.route) }
+                    val year = facts?.second
+                    PlainTile(tile.title, tile.detail, tile.icon, pick?.artwork, pick?.let { it.title + it.artist }, Modifier.weight(1f).then(if (tile.story) Modifier.storyOrigin("library") else Modifier)) {
+                        if (tile.story && year != null) YearStoryUi.open(year, "library") else open(tile.route)
+                    }
                 }
             }
         }

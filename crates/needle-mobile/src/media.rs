@@ -84,18 +84,14 @@ impl Needle {
             .join(format!("{id}.lrc"))
     }
 
-    fn track(&self, id: &str) -> Result<Track> {
+    /// A library song, or else the catalogue item or music video playing or in the queue (a
+    /// plugin's song has no library row): what the lyrics, the lyric timer, and a song's tags
+    /// read.
+    pub(crate) fn track(&self, id: &str) -> Result<Track> {
         if let Some(row) = self.library.track(id)? {
             return Ok(row);
         }
-        // A catalogue item or a music video playing or in the queue (not a library row).
-        let state = self.player.state();
-        state
-            .current
-            .iter()
-            .chain(state.queue.iter())
-            .find(|i| i.track.id == id)
-            .map(|i| i.track.clone())
+        queued_track(&self.player.state(), id)
             .ok_or_else(|| NeedleError::Failed("That song is no longer in the library".into()))
     }
 
@@ -113,6 +109,16 @@ impl Needle {
             item_id: id.to_string(),
         })
     }
+}
+
+/// A catalogue item or a music video playing or in the queue (not a library row).
+pub(crate) fn queued_track(state: &needle_core::audio::PlaybackState, id: &str) -> Option<Track> {
+    state
+        .current
+        .iter()
+        .chain(state.queue.iter())
+        .find(|i| i.track.id == id)
+        .map(|i| i.track.clone())
 }
 
 fn line(l: CoreLine) -> LyricLine {

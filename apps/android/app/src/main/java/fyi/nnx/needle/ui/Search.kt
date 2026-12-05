@@ -125,13 +125,16 @@ internal fun BrowseSwitch(by: BrowseBy) {
             .height(48.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        // The light on the chosen word sits as far from the bar's ends as from its top and foot
+        // (WordBarInset), so the two pills are concentric.
+        val barHeight = WordBarHeight
         Row(
             Modifier
-                .height(36.dp)
+                .height(barHeight)
                 .clip(CircleShape)
                 .background(scheme.surfaceContainerLow)
                 .border(1.dp, scheme.onSurface.copy(alpha = 0.08f), CircleShape)
-                .padding(horizontal = 2.dp),
+                .padding(horizontal = WordBarInset),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             BrowseBy.entries.forEach { option ->
@@ -149,7 +152,7 @@ internal fun BrowseSwitch(by: BrowseBy) {
                 )
                 Box(
                     Modifier
-                        // 48 dp tall to touch; the pill drawn is 28 dp.
+                        // 48 dp tall to touch; the pill drawn is the bar less its inset.
                         .height(48.dp)
                         .clickable(interactionSource = interaction, indication = null, role = Role.Tab) { if (!chosen) BrowseBy.choose(option) }
                         .semantics { selected = chosen },
@@ -157,7 +160,7 @@ internal fun BrowseSwitch(by: BrowseBy) {
                 ) {
                     Box(
                         Modifier
-                            .height(28.dp)
+                            .height(barHeight - WordBarInset * 2)
                             .clip(CircleShape)
                             .background(light)
                             .indication(interaction, LocalIndication.current)

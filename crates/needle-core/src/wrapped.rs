@@ -52,19 +52,27 @@ pub struct MonthStat {
     pub seconds: f64,
 }
 
-/// The year to open first: last year during January, when this one has barely begun.
+/// The year to open first. The year story counts January to November (see
+/// [`crate::year_story::story_range`]), so in December it is this year's, and from January to
+/// November last year's (when last year has listening), because this year's is not done yet.
 pub fn default_year(years: &[i32], today: NaiveDate) -> i32 {
     let this = today.year();
-    if today.month() == 1 && years.contains(&(this - 1)) {
+    if today.month() != 12 && years.contains(&(this - 1)) {
         this - 1
     } else {
         this
     }
 }
 
-/// The year Home shows a "Your year in music" shelf for: this one, in December.
+/// The year Home shows a "Your year in music" card for: this one, in December.
 pub fn home_year(today: NaiveDate) -> Option<i32> {
     (today.month() == 12).then(|| today.year())
+}
+
+/// History shows the big year card in December (the new story), and a small card to replay
+/// last year's story the rest of the year.
+pub fn year_card_big(today: NaiveDate) -> bool {
+    today.month() == 12
 }
 
 /// The name a year's top songs are saved under.
@@ -117,7 +125,12 @@ impl Library {
     }
 
     pub fn wrapped(&self, year: i32) -> Result<Wrapped> {
-        let (from, to) = (new_year(year), new_year(year + 1));
+        self.wrapped_between(year, new_year(year), new_year(year + 1))
+    }
+
+    /// [`Library::wrapped`] for the listens from `from` to before `to` (Unix seconds), all
+    /// inside `year`.
+    pub fn wrapped_between(&self, year: i32, from: i64, to: i64) -> Result<Wrapped> {
         let stats = self.history_stats_between(Some(from), Some(to))?;
         let db = self.connection()?;
 
@@ -282,7 +295,9 @@ impl Library {
     /// Save the year's top songs (up to 50) as a playlist, "Top songs of 2026"; saving again
     /// refreshes the same playlist. Returns it.
     pub fn save_year_playlist(&self, year: i32) -> Result<crate::model::Playlist> {
-        let wrapped = self.wrapped(year)?;
+        // The same songs as the year story's top songs.
+        let (from, to) = crate::year_story::story_range(year);
+        let wrapped = self.wrapped_between(year, from, to)?;
         let name = playlist_name(year);
         let id = self
             .playlists()?

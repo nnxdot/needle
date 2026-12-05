@@ -1,3 +1,24 @@
+# 2.1.2 [windows]
+Your year in music, DJ mode, and your own speed buttons.
+! **Your year in music.** The card at the top of History opens a story of your year in seven pages: your hours, every day you played music, your top month, your top artist and songs, and your sound. Click or press the arrow keys to go on, hold to pause, and press Esc to close. Your top songs play under it. The last page makes a picture to share or save. The story counts January to November, so it stays the same all December. After that, a small card on History replays it.
+- [play] **DJ mode.** With the Record look, drag the record to scratch, forwards and backwards. Lift the needle arm off the record to stop the music, and put it back to play.
+- **Your own speed buttons.** In Speed and pitch, Edit changes the buttons, so they hold the speeds you use, from 0.5x to 2x.
+- [lyrics] **Lyrics in time at any speed.** Timed lyrics now stay with the song when it plays faster or slower.
+
+# 2.1.2 [linux]
+Your year in music, DJ mode, and your own speed buttons.
+! **Your year in music.** The card at the top of History opens a story of your year in seven pages: your hours, every day you played music, your top month, your top artist and songs, and your sound. Click or press the arrow keys to go on, hold to pause, and press Esc to close. Your top songs play under it. The last page makes a picture to share or save. The story counts January to November, so it stays the same all December. After that, a small card on History replays it.
+- [play] **DJ mode.** With the Record look, drag the record to scratch, forwards and backwards. Lift the needle arm off the record to stop the music, and put it back to play.
+- **Your own speed buttons.** In Speed and pitch, Edit changes the buttons, so they hold the speeds you use, from 0.5x to 2x.
+- [lyrics] **Lyrics in time at any speed.** Timed lyrics now stay with the song when it plays faster or slower.
+
+# 2.1.2 [macos]
+Your year in music, DJ mode, and your own speed buttons.
+! **Your year in music.** The card at the top of History opens a story of your year in seven pages: your hours, every day you played music, your top month, your top artist and songs, and your sound. Click or press the arrow keys to go on, hold to pause, and press Esc to close. Your top songs play under it. The last page makes a picture to share or save. The story counts January to November, so it stays the same all December. After that, a small card on History replays it.
+- [play] **DJ mode.** With the Record look, drag the record to scratch, forwards and backwards. Lift the needle arm off the record to stop the music, and put it back to play.
+- **Your own speed buttons.** In Speed and pitch, Edit changes the buttons, so they hold the speeds you use, from 0.5x to 2x.
+- [lyrics] **Lyrics in time at any speed.** Timed lyrics now stay with the song when it plays faster or slower.
+
 # 2.1.1 [windows]
 Post-quantum encryption, signed updates, and a safer phone remote.
 - [globe] **Post-quantum encryption.** Needle's connections now offer post-quantum encryption first, so they stay private even from quantum computers to come. A server that does not offer it yet still works, with normal encryption. Settings › Online services › Connections shows which is which.

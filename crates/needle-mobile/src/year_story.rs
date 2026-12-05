@@ -14,16 +14,19 @@ pub struct YearStory {
     pub new_songs: u32,
     /// Artists heard that year.
     pub artists: u32,
-    /// One per day of the year (365 or 366), 0..=1, relative to the busiest day.
+    /// One per day from 1 January to 30 November (334, or 335 in a leap year), 0..=1, relative
+    /// to the busiest day. The story does not count December.
     pub days: Vec<f32>,
     pub days_with_music: u32,
-    /// January to December (always 12), seconds.
+    /// January to November (always 11), seconds. The story does not count December.
     pub months: Vec<f64>,
     /// 0 = January.
     pub top_month: u32,
     pub top_artist: Option<StoryArtist>,
     /// Up to 5, most played first.
     pub top_songs: Vec<StorySong>,
+    /// The year's most played song ids, most first, up to 50 (Play top 50, Make a playlist).
+    pub top_song_ids: Vec<String>,
     /// Up to 6, share of listening time, most first.
     pub genres: Vec<StoryGenre>,
     /// The hour (0 to 23, local) with the most listening.
@@ -105,6 +108,7 @@ impl From<core::YearStory> for YearStory {
                     artwork: t.artwork,
                 })
                 .collect(),
+            top_song_ids: s.top_song_ids,
             genres: s
                 .genres
                 .into_iter()
@@ -141,5 +145,11 @@ impl Needle {
         self.library
             .year_story_picture(&story, std::path::Path::new(&path))?;
         Ok(path)
+    }
+
+    /// True in December: History shows the big year card (and Home shows it too). The rest of
+    /// the year History shows a small card to replay last year's story (`review_year`).
+    pub fn year_card_big(&self) -> bool {
+        needle_core::wrapped::year_card_big(chrono::Local::now().date_naive())
     }
 }

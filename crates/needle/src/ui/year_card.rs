@@ -1,14 +1,12 @@
 //! "Your 2026 in music" as a picture to share: the hours, the year by month, the top artist,
 //! and the top songs, in Needle's own fonts. Saved to Pictures › Needle, as lyric cards are.
 use super::{
-    AppView, Event,
-    lyric_card::{escape, folder, fonts},
+    lyric_card::{escape, fonts},
     widgets::count,
 };
 use anyhow::{Context as _, Result};
 use image::{Rgba, RgbaImage};
 use needle_core::wrapped::Wrapped;
-use std::path::PathBuf;
 
 const WIDTH: u32 = 1080;
 const HEIGHT: u32 = 1350;
@@ -196,43 +194,6 @@ pub fn draw(w: &Wrapped) -> Result<RgbaImage> {
     let mut card = card;
     image::imageops::overlay(&mut card, &words, 0, 0);
     Ok(card)
-}
-
-impl AppView {
-    /// Save the year as a picture, in the background, and say where it went.
-    pub(super) fn save_year_picture(&mut self) {
-        let Some(wrapped) = self.wrapped.clone() else {
-            return;
-        };
-        let sender = self.sender.clone();
-        self.notify("Making a picture of your year…");
-        std::thread::spawn(move || {
-            let result = (|| -> Result<PathBuf> {
-                let card = draw(&wrapped)?;
-                let dir = folder();
-                std::fs::create_dir_all(&dir)?;
-                let name = format!("Your {} in music", wrapped.year);
-                let mut path = dir.join(format!("{name}.png"));
-                let mut n = 2;
-                while path.exists() {
-                    path = dir.join(format!("{name} {n}.png"));
-                    n += 1;
-                }
-                card.save(&path)?;
-                Ok(path)
-            })();
-            let _ = sender.send(match result {
-                Ok(path) => {
-                    super::files::show_file(&path);
-                    Event::Notice(format!(
-                        "Saved {} in Pictures › Needle.",
-                        path.file_name().unwrap_or_default().to_string_lossy()
-                    ))
-                }
-                Err(e) => Event::Error(format!("The picture of your year: {e:#}")),
-            });
-        });
-    }
 }
 
 #[cfg(test)]

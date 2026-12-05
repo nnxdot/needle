@@ -1181,7 +1181,8 @@ impl Needle {
         Ok(self.library.listening_years()?)
     }
 
-    /// The year to open first: last year during January, else this one.
+    /// The year to open first: this one in December, else last year (when it has listening):
+    /// the year story counts January to November.
     pub fn review_year(&self) -> Result<i32> {
         let years = self.library.listening_years()?;
         Ok(needle_core::wrapped::default_year(

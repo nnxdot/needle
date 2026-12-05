@@ -88,8 +88,12 @@ mod web_sign_in;
 mod welcome;
 mod whats_new;
 mod widgets;
-mod wrapped;
+// The old year picture: kept until every app has the year story (the coordinator removes it).
+#[allow(dead_code)]
 mod year_card;
+mod year_story;
+mod year_story_art;
+mod year_story_card;
 
 use anyhow::Result;
 use gpui::{prelude::*, *};
@@ -266,8 +270,6 @@ pub enum Page {
     Import,
     /// The lyric timing editor for the playing song.
     Timing,
-    /// A year of listening, told back.
-    Wrapped(i32),
     /// Fix my library: duplicates, covers, tags, and tidy files.
     Doctor,
     /// Your library: what it is made of.
@@ -318,7 +320,6 @@ impl Page {
             Self::Sound => "Sound".into(),
             Self::Import => "Import".into(),
             Self::Timing => "Time the lyrics".into(),
-            Self::Wrapped(year) => format!("{year} in music"),
             Self::Doctor => "Fix my library".into(),
             Self::Numbers => "Your library".into(),
             Self::MoodMap => "Genre map".into(),
@@ -356,7 +357,6 @@ impl Page {
                 | Self::Sound
                 | Self::Import
                 | Self::Timing
-                | Self::Wrapped(_)
                 | Self::Doctor
                 | Self::Numbers
                 | Self::MoodMap
@@ -526,7 +526,10 @@ enum Event {
     Look(String, Option<ambient::Look>),
     Home(Box<needle_core::browse::Home>),
     Subfolders(String, Vec<needle_core::browse::Subfolder>),
-    Wrapped(Box<needle_core::wrapped::Wrapped>, Vec<i32>),
+    /// The year story's numbers, and the years with listening.
+    YearStory(Box<needle_core::year_story::YearStory>, Vec<i32>),
+    /// The year's share picture, made to copy (PNG).
+    YearPicture(Vec<u8>),
     Doctor(doctor::Msg),
     Measured((usize, usize)),
     BlendChoices(String, Vec<String>),
@@ -768,8 +771,8 @@ pub struct AppView {
     sound_cache:
         std::cell::RefCell<std::collections::HashMap<String, Option<needle_core::radio::Features>>>,
     doctor: doctor::Doctor,
-    wrapped: Option<needle_core::wrapped::Wrapped>,
-    wrapped_years: Vec<i32>,
+    /// Your year in music: its card and its story.
+    year: year_story_card::YearState,
     timing: Option<timing::Timing>,
     timing_focus: FocusHandle,
     timing_scroll: ScrollHandle,
@@ -1182,6 +1185,7 @@ pub fn run(library: Library, files: Vec<std::path::PathBuf>) -> Result<()> {
             glass::refresh_transparency();
             motion::set_reduce(settings.reduce_motion);
             timing::bind_keys(cx);
+            year_story::bind_keys(cx);
             // macOS: an app menu with Quit (Cmd+Q), and Control-Command-F for full screen.
             #[cfg(target_os = "macos")]
             {
@@ -1613,8 +1617,7 @@ impl AppView {
             measured: None,
             sound_cache: Default::default(),
             doctor,
-            wrapped: None,
-            wrapped_years: vec![],
+            year: Default::default(),
             timing: None,
             timing_focus: cx.focus_handle(),
             timing_scroll: ScrollHandle::new(),
@@ -2245,7 +2248,12 @@ impl AppView {
                 Event::Radio(data) => self.radio_read(data),
                 Event::Home(home) => self.home = Some(home),
                 Event::OnThisDay(days) => self.on_this_day = days,
-                Event::HomeYear(year) => self.home_year = year,
+                Event::HomeYear(year) => {
+                    self.home_year = year;
+                    if year.is_some() {
+                        self.load_year_card();
+                    }
+                }
                 Event::Found(generation, tab, found) => self.found(generation, tab, found),
                 Event::SearchHome(recent, browse) => self.search_home(recent, browse),
                 Event::FolderPlaylist(folder, result) => {
@@ -2301,7 +2309,10 @@ impl AppView {
                     }
                 }
                 Event::Subfolders(path, list) => self.subfolders = Some((path, list)),
-                Event::Wrapped(wrapped, years) => self.wrapped_loaded(*wrapped, years),
+                Event::YearStory(story, years) => {
+                    self.year_story_loaded(*story, years, window, cx)
+                }
+                Event::YearPicture(png) => self.year_picture_made(png, cx),
                 Event::Doctor(msg) => self.doctor_message(msg),
                 Event::Measured(counts) => {
                     self.measured = Some(counts);
@@ -2895,7 +2906,9 @@ impl AppView {
     /// The mouse's back button: it leaves full screen or the big player first, as Esc does,
     /// and then goes back a page.
     fn mouse_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.immersive {
+        if self.year.story.is_some() {
+            self.close_story(window, cx);
+        } else if self.immersive {
             self.set_immersive(false, window, cx);
         } else if self.big {
             self.big = false;
@@ -2920,6 +2933,7 @@ impl AppView {
         self.search.update(cx, |s, cx| s.set_value("", window, cx));
         if self.page == Page::History {
             self.load_history();
+            self.load_year_card();
         }
         if self.page == Page::Home {
             self.load_home();
@@ -2936,9 +2950,6 @@ impl AppView {
         }
         if self.page == Page::Import {
             self.refresh_import_sources();
-        }
-        if let Page::Wrapped(year) = self.page {
-            self.load_wrapped(year);
         }
         if self.page == Page::Doctor {
             self.doctor_load();
@@ -4644,6 +4655,7 @@ impl Render for AppView {
             let player = self.big_player(window, cx);
             self.big_reveal(player, w, h, bar, cx)
         });
+        let year_story = self.year_story_view(window, cx);
         let (big_over_page, big_under_bar) = if self.big_moving {
             (big_layer, None)
         } else {
@@ -4963,6 +4975,8 @@ impl Render for AppView {
             .children(self.playlist_editor_view(window, cx))
             .children(self.add_songs_view(window, cx))
             .children(self.asking_view(cx))
+            .children(self.year_menu_view(cx))
+            .children(year_story)
     }
 }
 

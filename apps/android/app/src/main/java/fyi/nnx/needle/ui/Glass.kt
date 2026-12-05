@@ -479,10 +479,54 @@ private fun windowBlur31(window: android.view.Window): Boolean {
  * sheet never shows the page sharp through it. The only thing here that animates.
  */
 @Composable
-private fun windowFill(base: Color, blurred: Boolean, shown: Boolean = true): Color {
+private fun windowFill(base: Color, blurred: Boolean, shown: Boolean = true, instant: Boolean = false): Color {
     val clear = blurred && shown
-    val alpha by animateFloatAsState(if (clear) (if (darkPage()) 0.84f else 0.88f) else 1f, tween(if (clear) 220 else 120), label = "glass fill")
+    val alpha by animateFloatAsState(
+        sheetFillAlpha(clear),
+        // A sheet that opens where its stand-in stood ([GlassSheet]'s `atOnce`) is clear at once,
+        // as the stand-in was.
+        if (instant && clear) androidx.compose.animation.core.snap() else tween(if (clear) 220 else 120),
+        label = "glass fill",
+    )
     return base.copy(alpha = alpha)
+}
+
+/** How solid a sheet's fill is: see-through over the blurred page, or solid. */
+@Composable
+private fun sheetFillAlpha(clear: Boolean): Float = if (clear) (if (darkPage()) 0.84f else 0.88f) else 1f
+
+/**
+ * A [GlassSheet]'s look, drawn in the app's own window, for what stands in for a sheet before it
+ * opens: the player's Up next card, which rises under the finger and becomes the Up next sheet
+ * where it stops. What is under it (the player's backdrop, `LocalHaze`) blurred as the sheet's
+ * window blurs it, the sheet's see-through fill over that, `art`'s colour faintly from the left,
+ * and the edge light along its top and down its sides (none along the foot, the screen's).
+ * Where it cannot blur, the sheet's solid fill. The Material style: Material's sheet colour.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun Modifier.sheetStandIn(shape: Shape, art: String?): Modifier {
+    val scheme = MaterialTheme.colorScheme
+    if (materialStyle()) return this.clip(shape).background(BottomSheetDefaults.ContainerColor)
+    val dark = darkPage()
+    val haze = LocalHaze.current
+    val blur = haze != null && blurAllowed(large = true)
+    val cover = glassCover(art).takeIf { art != null }
+    val back = scheme.background
+    val style = remember(back) {
+        HazeBlurStyle {
+            // The sheet window's blur behind (windowBlur31).
+            blurRadius(22.dp)
+            noiseFactor(0f)
+            backgroundColor(back)
+            colorEffects(emptyList())
+        }
+    }
+    return this
+        .clip(shape)
+        .then(if (blur) Modifier.hazeBlur(HazeInput.Sources(haze!!), style, performanceMode = dev.chrisbanes.haze.HazePerformanceMode.Performance) else Modifier)
+        .background(scheme.surfaceContainerLow.copy(alpha = sheetFillAlpha(blur)))
+        .sheetGlass(shape, dark, cover, 0.dp)
 }
 
 /**
@@ -505,10 +549,17 @@ fun GlassSheet(
     sheetState: SheetState = rememberModalBottomSheetState(),
     art: String? = null,
     maxWidth: androidx.compose.ui.unit.Dp = BottomSheetDefaults.SheetMaxWidth,
+    /**
+     * Opens where it stands, with no slide and no fade (its shade, its fill): what stood in for it
+     * there ([sheetStandIn], the player's Up next card) has risen to its place. It leaves as any
+     * sheet does.
+     */
+    atOnce: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    if (materialStyle()) return MaterialSheet(onDismissRequest, sheetState, maxWidth, content)
+    if (materialStyle()) return MaterialSheet(onDismissRequest, sheetState, maxWidth, atOnce, content)
     var blurred by remember { mutableStateOf(false) }
+    val opening = sheetOpening(atOnce, sheetState)
     val shape = BottomSheetDefaults.ExpandedShape
     val shown = sheetState.targetValue != SheetValue.Hidden
     val cover = glassCover(art).takeIf { art != null }
@@ -523,13 +574,13 @@ fun GlassSheet(
     var handle by remember { mutableStateOf(48.dp) }
     val tallest = (reach - topBars - 8.dp - handle - footBars).coerceAtLeast(120.dp)
     // Reduce motion: the sheet comes and goes at once, with no slide; its shade still fades.
-    StillSheetMotion(reduceMotion()) {
+    StillSheetMotion(reduceMotion() || opening, shade = opening) {
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = sheetState,
         sheetMaxWidth = maxWidth,
         shape = shape,
-        containerColor = windowFill(MaterialTheme.colorScheme.surfaceContainerLow, blurred, shown),
+        containerColor = windowFill(MaterialTheme.colorScheme.surfaceContainerLow, blurred, shown, instant = atOnce),
         // Set, not derived: Material takes the text's colour from `contentColorFor(containerColor)`,
         // and the see-through fill is no colour of the scheme, so that gave the sheet window's
         // default, black: dark words on the dark glass wherever the page behind was blurred.
@@ -559,28 +610,45 @@ fun GlassSheet(
 
 /**
  * Material's sheet slides by the theme's motion (its spatial specs, and the fast effects spec for
- * leaving). With Reduce motion, those are snaps, so it shows and goes without moving.
+ * leaving). With Reduce motion, those are snaps, so it shows and goes without moving. `shade`:
+ * its shade comes at once too (a sheet opening where its stand-in stood). Always the same frame
+ * round the sheet, so a change of `still` while it is open does not build the sheet anew.
  */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-internal fun StillSheetMotion(still: Boolean, content: @Composable () -> Unit) {
-    if (!still) return content()
+internal fun StillSheetMotion(still: Boolean, shade: Boolean = false, content: @Composable () -> Unit) {
     val base = MaterialTheme.motionScheme
-    val scheme = remember(base) {
+    val snaps = remember(base, shade) {
         object : androidx.compose.material3.MotionScheme by base {
             override fun <T> defaultSpatialSpec(): androidx.compose.animation.core.FiniteAnimationSpec<T> = androidx.compose.animation.core.snap()
             override fun <T> fastSpatialSpec(): androidx.compose.animation.core.FiniteAnimationSpec<T> = androidx.compose.animation.core.snap()
             override fun <T> slowSpatialSpec(): androidx.compose.animation.core.FiniteAnimationSpec<T> = androidx.compose.animation.core.snap()
             override fun <T> fastEffectsSpec(): androidx.compose.animation.core.FiniteAnimationSpec<T> = androidx.compose.animation.core.snap()
+            override fun <T> defaultEffectsSpec(): androidx.compose.animation.core.FiniteAnimationSpec<T> = if (shade) androidx.compose.animation.core.snap() else base.defaultEffectsSpec()
+            override fun <T> slowEffectsSpec(): androidx.compose.animation.core.FiniteAnimationSpec<T> = if (shade) androidx.compose.animation.core.snap() else base.slowEffectsSpec()
         }
     }
     MaterialTheme(
         colorScheme = MaterialTheme.colorScheme,
-        motionScheme = scheme,
+        motionScheme = if (still) snaps else base,
         shapes = MaterialTheme.shapes,
         typography = MaterialTheme.typography,
         content = content,
     )
+}
+
+/**
+ * Whether a sheet asked to open `atOnce` is still opening: until it has first stood open. Then it
+ * moves as any sheet (it slides away).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun sheetOpening(atOnce: Boolean, state: SheetState): Boolean {
+    var opened by remember { mutableStateOf(false) }
+    if (!opened && atOnce && state.currentValue != SheetValue.Hidden && state.currentValue == state.targetValue) {
+        SideEffect { opened = true }
+    }
+    return atOnce && !opened
 }
 
 /**

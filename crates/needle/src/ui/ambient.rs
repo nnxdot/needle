@@ -561,7 +561,7 @@ impl AppView {
 const GRAIN: u32 = 384;
 
 /// Write a tile of fine film grain: light and dark specks that average out to nothing.
-fn make_grain(path: &Path) -> Option<PathBuf> {
+pub(super) fn make_grain(path: &Path) -> Option<PathBuf> {
     if path.exists() {
         return Some(path.to_path_buf());
     }
@@ -766,8 +766,7 @@ impl AppView {
             | Page::Doctor
             | Page::Numbers
             | Page::MoodMap
-            | Page::Radio
-            | Page::Wrapped(_) => down(&self.page_scroll),
+            | Page::Radio => down(&self.page_scroll),
             Page::Artist(_) => down(&self.artist_scroll),
             // The library's lists and grids scroll under their page's header, which stays:
             // the fade at the window's top would lie on that header, not on what moves
