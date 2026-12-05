@@ -155,12 +155,15 @@ pub fn glow_box(color: Hsla, left: f32, top: f32, w: f32, h: f32) -> Div {
         .overflow_hidden()
         .opacity(color.a)
         .child(
+            // Stretched to the whole box (a picture keeps its shape by default, and its edges
+            // then fell inside the box, past the cut, as lines).
             img(glow_image(key))
                 .absolute()
                 .left(px(-mx))
                 .top(px(-my))
                 .w(px(w))
-                .h(px(h)),
+                .h(px(h))
+                .object_fit(ObjectFit::Fill),
         )
 }
 
