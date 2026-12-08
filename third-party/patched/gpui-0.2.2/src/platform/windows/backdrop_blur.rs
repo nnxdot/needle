@@ -26,7 +26,8 @@ struct Params {
     copy_origin: [f32; 2],
     copy_size: [f32; 2],
     direction: [f32; 2],
-    _pad0: [f32; 2],
+    opacity: f32,
+    _pad0: f32,
     shape: [f32; 4],
     radii: [f32; 4],
     mask: [f32; 4],
@@ -185,8 +186,8 @@ fn blend(device: &ID3D11Device, on: bool) -> Result<ID3D11BlendState> {
     desc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
     desc.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
     desc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
-    desc.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
-    desc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+    desc.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC1_ALPHA;
+    desc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC1_ALPHA;
     desc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8;
     let mut state = None;
     unsafe { device.CreateBlendState(&desc, Some(&mut state))? };
@@ -296,6 +297,9 @@ impl BlurPass {
         viewport: &[D3D11_VIEWPORT; 1],
         blur: &BackdropBlur,
     ) -> Result<()> {
+        if !blur.opacity.is_finite() || blur.opacity <= 0. {
+            return Ok(());
+        }
         let (screen_w, screen_h) = (viewport[0].Width, viewport[0].Height);
         let radius = blur.blur_radius.0.max(0.5);
         let shape = blur.bounds;
@@ -348,6 +352,11 @@ impl BlurPass {
             (&sizes[index].2, &sizes[index].3, &sizes[index].4),
         );
         self.sizes = sizes;
+        unsafe {
+            context.PSSetShaderResources(0, Some(&[None]));
+            context.OMSetRenderTargets(Some(render_target_view), None);
+            context.RSSetViewports(Some(viewport));
+        }
         result
     }
 
@@ -363,6 +372,9 @@ impl BlurPass {
         (small_w, small_h): (u32, u32),
         (copy, a, b): (&Target, &Target, &Target),
     ) -> Result<()> {
+        if !blur.opacity.is_finite() || blur.opacity <= 0. {
+            return Ok(());
+        }
         let (screen_w, screen_h) = (viewport[0].Width, viewport[0].Height);
         let radius = blur.blur_radius.0.max(0.5);
         let shape = blur.bounds;
@@ -451,7 +463,7 @@ impl BlurPass {
         }
         // Back on the screen, inside the region.
         let r = blur.corner_radii;
-        self.draw(
+        let drawn_back = self.draw(
             context,
             render_target_view,
             viewport[0],
@@ -468,6 +480,7 @@ impl BlurPass {
                 target_size: [screen_w, screen_h],
                 copy_origin: [left as f32, top as f32],
                 copy_size: [copy_w as f32, copy_h as f32],
+                opacity: blur.opacity.clamp(0., 1.),
                 shape: [
                     shape.origin.x.0,
                     shape.origin.y.0,
@@ -488,13 +501,13 @@ impl BlurPass {
                 ],
                 ..Default::default()
             },
-        )?;
+        );
         unsafe {
             context.PSSetShaderResources(0, Some(&[None]));
             context.OMSetRenderTargets(Some(render_target_view), None);
             context.RSSetViewports(Some(viewport));
         }
-        Ok(())
+        drawn_back
     }
 
     /// The frame begins (timed on the graphics chip while the frame log is on).

@@ -3118,6 +3118,10 @@ impl Window {
         blur_radius: Pixels,
     ) {
         self.invalidator.debug_assert_paint();
+        let opacity = self.element_opacity();
+        if !opacity.is_finite() || opacity <= 0. {
+            return;
+        }
         let scale_factor = self.scale_factor();
         let content_mask = self.content_mask().scale(scale_factor);
         self.next_frame
@@ -3128,6 +3132,7 @@ impl Window {
                 bounds: bounds.scale(scale_factor),
                 content_mask,
                 corner_radii: corner_radii.scale(scale_factor),
+                opacity: opacity.min(1.),
             });
     }
 
