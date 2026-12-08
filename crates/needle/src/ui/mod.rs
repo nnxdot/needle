@@ -523,6 +523,8 @@ enum Event {
     History(Box<needle_core::history::HistoryStats>, Vec<Listen>, usize),
     /// The numbers of another range (the listens stay as they are): the range it is for.
     HistoryStats(Box<needle_core::history::HistoryStats>, usize),
+    /// The period before a history range (its index): listens, plays, seconds.
+    HistoryBefore(usize, history::Before),
     MoreHistory(usize, Vec<Listen>),
     Look(String, Option<ambient::Look>),
     Home(Box<needle_core::browse::Home>),
@@ -556,7 +558,8 @@ enum Event {
     ArtistImage(String, Option<String>),
     ArtistImages(Vec<(String, Option<String>)>),
     /// An artist page's top songs, wide picture, and logo (white, and in dark ink).
-    ArtistTop(String, Vec<Track>),
+    ArtistTop(String, Vec<Track>, artist::ArtistFacts),
+    ArtistSimilar(String, Vec<String>),
     ArtistBanner(String, Option<String>),
     ArtistLogo(String, Option<artist::Logo>),
     /// fanart.tv's pictures of one kind for an artist, as (picture, small copy) to choose from.
@@ -720,6 +723,10 @@ pub struct AppView {
     history: Vec<Listen>,
     /// Runs of the same song played back to back in `history`: (first index, plays).
     history_runs: Vec<(usize, usize)>,
+    /// The listening history as shown: a day's heading, then its runs.
+    history_rows: Vec<history::HistoryRow>,
+    /// The period before the chosen range, for the change on the number tiles (range index).
+    history_before: Option<(usize, history::Before)>,
     /// Tracks behind `history`, for covers.
     history_tracks: std::collections::HashMap<String, Track>,
     history_total: usize,
@@ -1538,6 +1545,8 @@ impl AppView {
             playlists: library.playlists().unwrap_or_default(),
             history: vec![],
             history_runs: vec![],
+            history_rows: vec![],
+            history_before: None,
             history_tracks: Default::default(),
             history_total: 0,
             history_stats: None,
@@ -2221,6 +2230,7 @@ impl AppView {
                     self.history_stats = Some(*stats);
                 }
                 Event::HistoryStats(..) => {}
+                Event::HistoryBefore(range, before) => self.history_before = Some((range, before)),
                 Event::History(stats, listens, total) => {
                     self.history_stats = Some(*stats);
                     self.history = listens;
@@ -2423,8 +2433,15 @@ impl AppView {
                     &mut self.photo_asked,
                     found,
                 ),
-                Event::ArtistTop(name, top) if name == self.artist_view.name => {
-                    self.artist_view.top = top
+                Event::ArtistTop(name, top, facts) if name == self.artist_view.name => {
+                    self.artist_view.top = top;
+                    self.artist_view.facts = Some(facts);
+                }
+                Event::ArtistSimilar(name, similar) if name == self.artist_view.name => {
+                    for who in &similar {
+                        self.request_artist_image(who, false);
+                    }
+                    self.artist_view.similar = similar;
                 }
                 Event::ArtistBanner(name, path) if name == self.artist_view.name => {
                     self.artist_view.banner = path
@@ -2458,6 +2475,7 @@ impl AppView {
                     }
                 }
                 Event::ArtistTop(..)
+                | Event::ArtistSimilar(..)
                 | Event::ArtistBanner(..)
                 | Event::ArtistLogo(..)
                 | Event::ArtistChoices(..) => {}

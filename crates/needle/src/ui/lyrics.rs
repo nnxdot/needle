@@ -16,6 +16,8 @@ pub enum LyricsKind {
     Big,
     Side,
     Mini,
+    /// The mini player's cover view: big white lines over the cover's colour.
+    MiniCover,
     Immersive,
 }
 
@@ -407,7 +409,7 @@ impl AppView {
     /// position), or the immersive full screen.
     pub(super) fn lyrics_view(&self, kind: LyricsKind, cx: &mut Context<Self>) -> impl IntoElement {
         let big = matches!(kind, LyricsKind::Big | LyricsKind::Immersive);
-        let mini = kind == LyricsKind::Mini;
+        let mini = matches!(kind, LyricsKind::Mini | LyricsKind::MiniCover);
         let huge = kind == LyricsKind::Immersive;
         let p = pal(cx);
         let current = self.playback.current.as_ref().map(|c| c.track.id.clone());
@@ -428,6 +430,8 @@ impl AppView {
             22.
         } else if side {
             19.
+        } else if kind == LyricsKind::MiniCover {
+            20.
         } else {
             15.
         };

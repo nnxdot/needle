@@ -23,12 +23,58 @@ const HISTORY_PAGE: usize = 500;
 const HEADER_ONE_ROW: f32 = 1140.;
 const HEADER_TWO_ROWS: f32 = 780.;
 
+/// The period just before a range, for the change shown on the number tiles.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Before {
+    pub listens: usize,
+    pub plays: usize,
+    pub seconds: f64,
+}
+
+/// One row of the listening history: a day's heading, or a run of plays (its index in
+/// `history_runs`).
+#[derive(Clone)]
+pub(super) enum HistoryRow {
+    Day {
+        label: String,
+        plays: usize,
+        seconds: f64,
+    },
+    Run(usize),
+}
+
+/// The start of the day `days - 1` days before today, as a timestamp.
+fn days_back(days: i64) -> i64 {
+    let start = chrono::Local::now().date_naive() - chrono::Duration::days(days - 1);
+    start
+        .and_hms_opt(0, 0, 0)
+        .and_then(|t| t.and_local_timezone(chrono::Local).earliest())
+        .map(|t| t.timestamp())
+        .unwrap_or_default()
+}
+
+/// The numbers of the `days` before the range of `days` that ends today: the twice as long
+/// range less this one.
+fn period_before(
+    library: &needle_core::database::Library,
+    days: i64,
+    now: &HistoryStats,
+) -> Option<Before> {
+    let both = library.history_stats(Some(days_back(days * 2))).ok()?;
+    Some(Before {
+        listens: both.listens.saturating_sub(now.listens),
+        plays: both.plays.saturating_sub(now.plays),
+        seconds: (both.seconds - now.seconds).max(0.),
+    })
+}
+
 impl AppView {
     /// Reload statistics for the chosen range and the newest page of listens.
     pub(super) fn load_history(&mut self) {
         let library = self.library.clone();
         let sender = self.sender.clone();
-        let days = RANGES[self.history_range].1;
+        let range = self.history_range;
+        let days = RANGES[range].1;
         self.history_loading = true;
         std::thread::spawn(move || {
             let since = days.map(|d| {
@@ -46,10 +92,17 @@ impl AppView {
                     library.history_count()?,
                 ))
             })();
+            let before = match (&result, days) {
+                (Ok((stats, _, _)), Some(d)) => period_before(&library, d, stats),
+                _ => None,
+            };
             let _ = sender.send(match result {
                 Ok((stats, listens, total)) => Event::History(Box::new(stats), listens, total),
                 Err(e) => Event::Error(format!("{e:#}")),
             });
+            if let Some(before) = before {
+                let _ = sender.send(Event::HistoryBefore(range, before));
+            }
         });
     }
 
@@ -69,10 +122,18 @@ impl AppView {
                     .map(|t| t.timestamp())
                     .unwrap_or_default()
             });
-            let _ = sender.send(match library.history_stats(since) {
+            let stats = library.history_stats(since);
+            let before = match (&stats, days) {
+                (Ok(stats), Some(d)) => period_before(&library, d, stats),
+                _ => None,
+            };
+            let _ = sender.send(match stats {
                 Ok(stats) => Event::HistoryStats(Box::new(stats), range),
                 Err(e) => Event::Error(format!("{e:#}")),
             });
+            if let Some(before) = before {
+                let _ = sender.send(Event::HistoryBefore(range, before));
+            }
         });
     }
 
@@ -138,8 +199,7 @@ impl AppView {
         div()
             .flex()
             .flex_col()
-            .gap_2()
-            .child(faint(title, cx))
+            .gap(px(10.))
             .when(rows.is_empty(), |el| el.child(meta("Nothing yet.", cx)))
             .children(rows.iter().take(5).enumerate().map(|(i, row)| {
                 let (name, sub) = match kind {
@@ -157,54 +217,71 @@ impl AppView {
                     _ => None,
                 };
                 let track_id = row.track_id.clone();
+                let photo = (kind == 0).then(|| {
+                    div()
+                        .size(px(30.))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .overflow_hidden()
+                        .child(self.artist_photo(&row.artist, 30., cx))
+                });
                 div()
                     .id((title, i))
                     .flex()
-                    .flex_col()
-                    .gap(px(3.))
+                    .items_center()
+                    .gap(px(10.))
                     .cursor_pointer()
+                    .children(photo)
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
-                            .justify_between()
-                            .gap_2()
+                            .flex_col()
+                            .gap(px(4.))
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
                                     .flex()
-                                    .gap_1()
-                                    .child(div().text_size(px(12.5)).truncate().child(
-                                        if name.is_empty() {
-                                            "Unknown".into()
-                                        } else {
-                                            name
-                                        },
-                                    ))
-                                    .when(!sub.is_empty(), |el| {
-                                        el.child(faint(format!("· {sub}"), cx).truncate())
-                                    }),
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .gap_1()
+                                            .child(div().text_size(px(12.5)).truncate().child(
+                                                if name.is_empty() {
+                                                    "Unknown".into()
+                                                } else {
+                                                    name
+                                                },
+                                            ))
+                                            .when(!sub.is_empty(), |el| {
+                                                el.child(faint(format!("· {sub}"), cx).truncate())
+                                            }),
+                                    )
+                                    .child(
+                                        faint(
+                                            if row.plays == 1 {
+                                                "1 play".into()
+                                            } else {
+                                                format!("{} plays", row.plays)
+                                            },
+                                            cx,
+                                        )
+                                        .flex_shrink_0(),
+                                    ),
                             )
                             .child(
-                                faint(
-                                    if row.plays == 1 {
-                                        "1 play".into()
-                                    } else {
-                                        format!("{} plays", row.plays)
-                                    },
-                                    cx,
-                                )
-                                .flex_shrink_0(),
+                                div().h(px(4.)).rounded_full().bg(p.line).child(
+                                    div()
+                                        .h_full()
+                                        .rounded_full()
+                                        .bg(p.accent)
+                                        .w(relative((row.seconds / peak) as f32)),
+                                ),
                             ),
-                    )
-                    .child(
-                        div().h(px(3.)).rounded_full().bg(p.line).child(
-                            div()
-                                .h_full()
-                                .rounded_full()
-                                .bg(p.accent.opacity(0.8))
-                                .w(relative((row.seconds / peak) as f32)),
-                        ),
                     )
                     .hover(|s| s.opacity(0.8))
                     .on_mouse_down(MouseButton::Right, {
@@ -260,85 +337,163 @@ impl AppView {
             .iter()
             .map(|h| (format!("{:02}:00", h.hour), h.seconds))
             .collect();
+        let p = pal(cx);
+        let busiest = stats
+            .hours
+            .iter()
+            .filter(|h| h.seconds > 0.)
+            .max_by(|a, b| a.seconds.total_cmp(&b.seconds))
+            .map(|h| format!("most at {:02}:00", h.hour))
+            .unwrap_or_default();
+        // A card of the side column: a title with a short note at its right, then the content.
+        let card = |title: String, note: String, cx: &mut Context<Self>| {
+            div()
+                .px(px(16.))
+                .py(px(14.))
+                .rounded(px(14.))
+                .bg(p.raised)
+                .border_1()
+                .border_color(p.line_soft)
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(title),
+                        )
+                        .child(meta(note, cx).text_size(px(12.)).truncate()),
+                )
+        };
+        let axis = |labels: Vec<String>, cx: &mut Context<Self>| {
+            div()
+                .flex()
+                .justify_between()
+                .children(labels.into_iter().map(|l| faint(l, cx).text_size(px(11.))))
+        };
         div()
             .flex()
             .flex_col()
-            .gap_6()
+            .gap(px(14.))
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(faint(
-                        if per == 1 {
-                            "Listening per day".to_string()
-                        } else {
-                            format!("Listening per {per} days")
-                        },
+                card(
+                    if per == 1 {
+                        "Listening per day".to_string()
+                    } else {
+                        format!("Listening per {per} days")
+                    },
+                    if first.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{first} – today")
+                    },
+                    cx,
+                )
+                .child(self.bars("day", days, 80., cx))
+                .child(axis(vec![first.clone(), "Today".into()], cx)),
+            )
+            .child(
+                card("Time of day".into(), busiest, cx)
+                    .child(self.bars("hour", hours, 56., cx))
+                    .child(axis(
+                        ["00", "06", "12", "18", "23"].map(String::from).to_vec(),
                         cx,
-                    ))
-                    .child(self.bars("day", days, 84., cx))
-                    .child(
-                        div()
-                            .flex()
-                            .justify_between()
-                            .child(faint(first, cx))
-                            .child(faint("Today", cx)),
-                    ),
+                    )),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(faint("Time of day", cx))
-                    .child(self.bars("hour", hours, 44., cx))
-                    .child(
-                        div()
-                            .flex()
-                            .justify_between()
-                            .child(faint("00:00", cx))
-                            .child(faint("12:00", cx))
-                            .child(faint("23:00", cx)),
-                    ),
+                card("Top artists".into(), "plays".into(), cx).child(self.top_list(
+                    "Top artists",
+                    &stats.top_artists,
+                    0,
+                    cx,
+                )),
             )
-            .child(self.top_list("Top artists", &stats.top_artists, 0, cx))
-            .child(self.top_list("Top albums", &stats.top_albums, 1, cx))
-            .child(self.top_list("Top tracks", &stats.top_tracks, 2, cx))
+            .child(
+                card("Top albums".into(), "plays".into(), cx).child(self.top_list(
+                    "Top albums",
+                    &stats.top_albums,
+                    1,
+                    cx,
+                )),
+            )
+            .child(
+                card("Top songs".into(), "plays".into(), cx).child(self.top_list(
+                    "Top tracks",
+                    &stats.top_tracks,
+                    2,
+                    cx,
+                )),
+            )
     }
 
     pub(super) fn history_view(
         &self,
         width: f32,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = pal(cx);
         let weak = cx.entity().downgrade();
         let stats = self.history_stats.clone();
         let wide = width > 900.;
+        // Before the numbers come, or with none in the range: one line under the title.
         let summary = match &stats {
-            None => "Loading…".to_string(),
-            Some(s) if s.listens == 0 => "No listening in this period.".into(),
-            Some(s) => format!(
-                "{} · {} · {} · {}",
-                plural(s.plays, "play"),
-                human_duration(s.seconds),
-                plural(s.distinct_artists, "artist"),
-                plural(s.distinct_tracks, "different track")
-            ),
+            None => Some("Loading…".to_string()),
+            Some(s) if s.listens == 0 => Some("No listening in this period.".into()),
+            Some(_) => None,
         };
         let list = uniform_list(
             "history-list",
-            self.history_runs.len(),
+            self.history_rows.len(),
             cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                if range.end + 100 > this.history_runs.len() {
+                if range.end + 100 > this.history_rows.len() {
                     this.load_more_history();
                 }
                 let p = pal(cx);
                 range
                     .map(|index| {
-                        let (first, times) = this.history_runs[index];
+                        let run = match &this.history_rows[index] {
+                            HistoryRow::Day {
+                                label,
+                                plays,
+                                seconds,
+                            } => {
+                                let line = [
+                                    Some(plural(*plays, "play")),
+                                    (*seconds >= 60.).then(|| human_duration(*seconds)),
+                                ]
+                                .into_iter()
+                                .flatten()
+                                .collect::<Vec<_>>()
+                                .join(" · ");
+                                return div()
+                                    .id(("listen", index))
+                                    .h(px(54.))
+                                    .w_full()
+                                    .px_6()
+                                    .pb(px(6.))
+                                    .flex()
+                                    .items_end()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.ink_2)
+                                            .child(label.clone()),
+                                    )
+                                    .child(meta(line, cx));
+                            }
+                            HistoryRow::Run(run) => *run,
+                        };
+                        let (first, times) = this.history_runs[run];
                         let listen = &this.history[first];
                         let track_id = listen.track_id.clone();
                         let track = this.history_tracks.get(&listen.track_id);
@@ -350,21 +505,38 @@ impl AppView {
                             .filter(|s| !s.is_empty())
                             .collect::<Vec<_>>()
                             .join(" · ");
+                        let tag = |text: String, lit: bool| {
+                            div()
+                                .flex_shrink_0()
+                                .px(px(8.))
+                                .py(px(1.))
+                                .rounded_full()
+                                .text_size(px(11.))
+                                .bg(if lit { p.accent_soft } else { p.raised })
+                                .text_color(if lit { p.accent } else { p.ink_2 })
+                                .child(text)
+                        };
                         let row = div()
-                            .id(("listen", index))
+                            .id(("listen-row", index))
                             .group("listen")
                             .h(px(54.))
                             .w_full()
-                            .px_2()
-                            .rounded(px(6.))
+                            .px(px(10.))
+                            .rounded(px(10.))
                             .flex()
                             .items_center()
-                            .gap_3()
-                            .hover(|s| s.bg(p.raised.opacity(0.55)))
+                            .gap(px(12.))
+                            .hover(|s| s.bg(p.raised_hover))
+                            .child(
+                                meta(clock_of(listen.started_at), cx)
+                                    .w(px(40.))
+                                    .flex_shrink_0()
+                                    .text_size(px(12.5)),
+                            )
                             .child(super::widgets::cover(
                                 track.and_then(|t| t.artwork.as_deref()),
                                 &seed,
-                                38.,
+                                40.,
                                 cx,
                             ))
                             .child(
@@ -373,54 +545,37 @@ impl AppView {
                                     .min_w_0()
                                     .child(
                                         div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(
-                                                div()
-                                                    .min_w_0()
-                                                    .text_size(px(13.5))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .truncate()
-                                                    .child(listen.title.clone()),
-                                            )
-                                            .when(times > 1, |el| {
-                                                el.child(
-                                                    div()
-                                                        .flex_shrink_0()
-                                                        .px(px(6.))
-                                                        .rounded_full()
-                                                        .bg(p.raised)
-                                                        .text_size(px(11.))
-                                                        .text_color(p.ink_2)
-                                                        .child(format!("×{times}")),
-                                                )
-                                            }),
+                                            .min_w_0()
+                                            .text_size(px(13.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .truncate()
+                                            .child(listen.title.clone()),
                                     )
                                     .child(meta(byline, cx).truncate()),
                             )
                             .when(!listen.qualified, |el| {
                                 el.child(
-                                    faint(
-                                        format!(
-                                            "skipped at {}",
-                                            format_duration(listen.listened_seconds)
-                                        ),
-                                        cx,
-                                    )
-                                    .flex_shrink_0(),
+                                    tag("Skipped".into(), false)
+                                        .id(("history-skip", index))
+                                        .tooltip({
+                                            let at = format_duration(listen.listened_seconds);
+                                            move |window, cx| {
+                                                gpui_component::tooltip::Tooltip::new(format!(
+                                                    "Skipped at {at}"
+                                                ))
+                                                .build(window, cx)
+                                            }
+                                        }),
                                 )
                             })
-                            .child(
-                                meta(listened_when(listen.started_at), cx)
-                                    .w(px(150.))
-                                    .flex_shrink_0()
-                                    .text_right(),
-                            )
+                            .when(times > 1, |el| {
+                                el.child(tag(format!("played {times}×"), true))
+                            })
                             .child(
                                 div()
                                     .id(("history-play", index))
-                                    .w(px(28.))
+                                    .w(px(24.))
+                                    .flex_shrink_0()
                                     .flex()
                                     .justify_end()
                                     .opacity(0.)
@@ -436,97 +591,101 @@ impl AppView {
                                         }
                                     })),
                             );
-                        div().w_full().px_4().child(row)
+                        div().id(("listen", index)).w_full().px_4().child(row)
                     })
                     .collect::<Vec<_>>()
             }),
         )
         .flex_1()
         .pb(px(16.) + self.foot_room());
+        // The header never runs past the page's edge (the owner: "cut off in an awkward
+        // spot"): one row where it fits; else the range on its own row under the title and the
+        // links; narrower still, the links on theirs too.
+        let title = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(page_title("Listening history"))
+            .children(summary.map(|s| meta(s, cx)));
+        let links = div()
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(
+                super::widgets::small_button("open-numbers", "Your library")
+                    .ghost()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.navigate(super::Page::Numbers, window, cx)
+                    })),
+            )
+            .child(
+                super::widgets::small_button("open-mood-map", "Genre map")
+                    .ghost()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.navigate(super::Page::MoodMap, window, cx)
+                    })),
+            );
+        // The app's capsule: the pill slides to the chosen range; the numbers change under
+        // it, the rest of the page stays as it is.
+        let range = self.choice_capsule(
+            "history-range",
+            &RANGES.map(|r| r.0),
+            self.history_range,
+            cx,
+            move |index, _, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    if this.history_range != index {
+                        this.history_range = index;
+                        this.load_history_stats();
+                    }
+                    cx.notify();
+                });
+            },
+        );
+        let header = div().px_6().pt_6().pb_4().flex().gap_4();
+        let header = if width >= HEADER_ONE_ROW {
+            header
+                .items_end()
+                .child(title)
+                .child(div().flex_1())
+                .child(links)
+                .child(range)
+        } else if width >= HEADER_TWO_ROWS {
+            header
+                .flex_col()
+                .child(
+                    div()
+                        .flex()
+                        .items_end()
+                        .gap_4()
+                        .child(title)
+                        .child(div().flex_1())
+                        .child(links),
+                )
+                .child(div().flex().child(range))
+        } else {
+            header
+                .flex_col()
+                .gap_3()
+                .child(title)
+                .child(links)
+                .child(div().flex().child(range))
+        };
+        let tiles = stats
+            .as_ref()
+            .filter(|s| s.listens > 0)
+            .map(|s| self.history_tiles(s, width - 48., cx));
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
-            .child({
-                // The header never runs past the page's edge (the owner: "cut off in an
-                // awkward spot"): one row where it fits; else the range on its own row under
-                // the title and the links; narrower still, the links on theirs too.
-                let title = div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(page_title("Listening history"))
-                    .child(meta(summary, cx));
-                let links = div()
-                    .flex()
-                    .items_center()
-                    .gap_4()
-                    .child(
-                        super::widgets::small_button("open-numbers", "Your library")
-                            .ghost()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.navigate(super::Page::Numbers, window, cx)
-                            })),
-                    )
-                    .child(
-                        super::widgets::small_button("open-mood-map", "Genre map")
-                            .ghost()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.navigate(super::Page::MoodMap, window, cx)
-                            })),
-                    );
-                // The app's capsule: the pill slides to the chosen range; the numbers change
-                // under it, the rest of the page stays as it is.
-                let range = self.choice_capsule(
-                    "history-range",
-                    &RANGES.map(|r| r.0),
-                    self.history_range,
-                    cx,
-                    move |index, _, cx| {
-                        let _ = weak.update(cx, |this, cx| {
-                            if this.history_range != index {
-                                this.history_range = index;
-                                this.load_history_stats();
-                            }
-                            cx.notify();
-                        });
-                    },
-                );
-                let header = div().px_6().pt_6().pb_4().flex().gap_4();
-                if width >= HEADER_ONE_ROW {
-                    header
-                        .items_end()
-                        .child(title)
-                        .child(div().flex_1())
-                        .child(links)
-                        .child(range)
-                } else if width >= HEADER_TWO_ROWS {
-                    header
-                        .flex_col()
-                        .child(
-                            div()
-                                .flex()
-                                .items_end()
-                                .gap_4()
-                                .child(title)
-                                .child(div().flex_1())
-                                .child(links),
-                        )
-                        .child(div().flex().child(range))
-                } else {
-                    header
-                        .flex_col()
-                        .gap_3()
-                        .child(title)
-                        .child(links)
-                        .child(div().flex().child(range))
-                }
-            })
-            // Your year in music: the card that opens the year story.
+            .child(header)
+            .children(tiles.map(|t| div().px_6().pb(px(14.)).flex_none().child(t)))
+            // Your year in music: a slim banner that opens the year story.
             .children(
-                self.year_card("history-year", width - 48., window, cx)
-                    .map(|card| div().px_6().pb_4().flex_none().child(card)),
+                self.year_card_small("history-year", width - 48., cx)
+                    .map(|card| div().px_6().pb_2().flex_none().child(card)),
             )
             .child(if self.history.is_empty() && !self.history_loading {
                 div()
@@ -557,35 +716,133 @@ impl AppView {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(
-                                faint(
-                                    format!(
-                                        "Every listen, newest first · {}",
-                                        count(self.history_total)
-                                    ),
-                                    cx,
-                                )
-                                .px_6()
-                                .pb_2(),
-                            )
                             .child(list),
                     )
                     .when_some(stats.filter(|_| wide), |el, stats| {
                         el.child(
                             div()
                                 .id("insights")
-                                .w(px(330.))
+                                .w(px(340.))
                                 .flex_shrink_0()
                                 .h_full()
                                 .overflow_y_scroll()
+                                .pt(px(14.))
                                 .pl_2()
                                 .pr_6()
-                                .pb_6()
+                                .pb(px(24.) + self.foot_room())
                                 .child(self.insights(&stats, cx)),
                         )
                     })
                     .into_any_element()
             })
+    }
+
+    /// Four numbers of the chosen range: plays, time, artists, and how much was skipped, each
+    /// with its change on the period before (not for All time).
+    fn history_tiles(&self, stats: &HistoryStats, width: f32, cx: &mut Context<Self>) -> Div {
+        let p = pal(cx);
+        let before = self
+            .history_before
+            .filter(|(range, _)| *range == self.history_range)
+            .map(|(_, b)| b)
+            .filter(|_| RANGES[self.history_range].1.is_some());
+        let span = RANGES[self.history_range].0;
+        let up = |more: bool| if more { "▲" } else { "▼" };
+        let plays_change = before.filter(|b| b.plays > 0).map(|b| {
+            let change = (stats.plays as f64 - b.plays as f64) / b.plays as f64 * 100.;
+            (
+                format!(
+                    "{} {:.0} % on the {span} before",
+                    up(change >= 0.),
+                    change.abs()
+                ),
+                change >= 0.,
+            )
+        });
+        let time_change = before.filter(|b| b.seconds > 0.).map(|b| {
+            let change = stats.seconds - b.seconds;
+            (
+                format!("{} {}", up(change >= 0.), human_duration(change.abs())),
+                change >= 0.,
+            )
+        });
+        let skip_rate = |listens: usize, plays: usize| {
+            (listens > 0).then(|| (listens.saturating_sub(plays)) as f64 / listens as f64 * 100.)
+        };
+        let skipped = skip_rate(stats.listens, stats.plays).unwrap_or(0.);
+        let skip_change = before
+            .and_then(|b| skip_rate(b.listens, b.plays))
+            .map(|was| {
+                let change = skipped - was;
+                let points = if change.abs().round() == 1. {
+                    "point"
+                } else {
+                    "points"
+                };
+                // More skips is the bad way.
+                (
+                    format!("{} {:.0} {points}", up(change >= 0.), change.abs()),
+                    change < 0.,
+                )
+            });
+        let tile = |label: &'static str,
+                    value: String,
+                    note: Option<(String, bool)>,
+                    plain: Option<String>| {
+            div()
+                .flex_1()
+                .min_w(px(150.))
+                .px(px(16.))
+                .py(px(14.))
+                .rounded(px(14.))
+                .bg(p.raised)
+                .border_1()
+                .border_color(p.line_soft)
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(div().text_size(px(12.)).text_color(p.ink_2).child(label))
+                .child(
+                    div()
+                        .text_size(px(26.))
+                        .font_weight(FontWeight::BOLD)
+                        .truncate()
+                        .child(value),
+                )
+                .child(div().h(px(16.)).text_size(px(12.)).truncate().map(|el| {
+                    match (note, plain) {
+                        (Some((text, good)), _) => el
+                            .text_color(if good { p.success } else { p.danger })
+                            .child(text),
+                        (None, Some(text)) => el.text_color(p.ink_2).child(text),
+                        (None, None) => el,
+                    }
+                }))
+        };
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(12.))
+            .w(px(width))
+            .child(tile("Plays", count(stats.plays), plays_change, None))
+            .child(tile(
+                "Time",
+                human_duration(stats.seconds),
+                time_change,
+                None,
+            ))
+            .child(tile(
+                "Artists",
+                count(stats.distinct_artists),
+                None,
+                Some(plural(stats.distinct_tracks, "different song")),
+            ))
+            .child(tile(
+                "Skipped",
+                format!("{skipped:.0} %"),
+                skip_change,
+                None,
+            ))
     }
 }
 
@@ -606,6 +863,33 @@ impl AppView {
                 Some((first, n)) if self.history[*first].track_id == listen.track_id => *n += 1,
                 _ => self.history_runs.push((i, 1)),
             }
+        }
+        // A heading for each day, with its plays and time (of the listens loaded so far).
+        let day_of = |at: i64| {
+            chrono::DateTime::from_timestamp(at, 0)
+                .map(|d| d.with_timezone(&chrono::Local).date_naive())
+        };
+        let mut totals: std::collections::HashMap<Option<chrono::NaiveDate>, (usize, f64)> =
+            Default::default();
+        for listen in &self.history {
+            let t = totals.entry(day_of(listen.started_at)).or_default();
+            t.0 += usize::from(listen.qualified);
+            t.1 += listen.listened_seconds;
+        }
+        self.history_rows.clear();
+        let mut last = None;
+        for (run, (first, _)) in self.history_runs.iter().enumerate() {
+            let day = day_of(self.history[*first].started_at);
+            if last != Some(day) {
+                last = Some(day);
+                let (plays, seconds) = totals.get(&day).copied().unwrap_or_default();
+                self.history_rows.push(HistoryRow::Day {
+                    label: day.map(day_label).unwrap_or_default(),
+                    plays,
+                    seconds,
+                });
+            }
+            self.history_rows.push(HistoryRow::Run(run));
         }
         let missing: Vec<String> = self
             .history
@@ -718,6 +1002,28 @@ impl AppView {
     }
 }
 
+/// The time of day of `timestamp`: "19:42".
+fn clock_of(timestamp: i64) -> String {
+    chrono::DateTime::from_timestamp(timestamp, 0)
+        .map(|d| d.with_timezone(&chrono::Local).format("%H:%M").to_string())
+        .unwrap_or_default()
+}
+
+/// "Today", "Yesterday", "Tuesday 2 December", with the year when it is not this year.
+fn day_label(day: chrono::NaiveDate) -> String {
+    use chrono::Datelike;
+    let today = chrono::Local::now().date_naive();
+    if day == today {
+        "Today".into()
+    } else if Some(day) == today.pred_opt() {
+        "Yesterday".into()
+    } else if day.year() == today.year() {
+        day.format("%A %-d %B").to_string()
+    } else {
+        day.format("%A %-d %B %Y").to_string()
+    }
+}
+
 /// "just now", "5 min ago", "3 h ago", "yesterday", "4 days ago".
 fn ago(seconds: i64) -> String {
     match seconds.max(0) {
@@ -726,28 +1032,5 @@ fn ago(seconds: i64) -> String {
         s if s < 86_400 => format!("{} h ago", s / 3600),
         s if s < 172_800 => "yesterday".into(),
         s => format!("{} days ago", s / 86_400),
-    }
-}
-
-/// "Today · 18:02", "Yesterday · 21:10", "Tue 22 Sep · 18:02", or with the year when it is not
-/// this year.
-fn listened_when(timestamp: i64) -> String {
-    use chrono::Datelike;
-    let Some(at) =
-        chrono::DateTime::from_timestamp(timestamp, 0).map(|d| d.with_timezone(&chrono::Local))
-    else {
-        return String::new();
-    };
-    let today = chrono::Local::now().date_naive();
-    let day = at.date_naive();
-    let time = at.format("%H:%M");
-    if day == today {
-        format!("Today · {time}")
-    } else if Some(day) == today.pred_opt() {
-        format!("Yesterday · {time}")
-    } else if day.year() == today.year() {
-        format!("{} · {time}", at.format("%a %-d %b"))
-    } else {
-        format!("{} · {time}", at.format("%-d %b %Y"))
     }
 }
