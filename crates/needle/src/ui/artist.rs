@@ -297,27 +297,8 @@ impl AppView {
     ) -> AnyElement {
         let height = f32::from(window.viewport_size().height);
         let view = Some(&self.artist_view).filter(|v| v.name == name);
-        // Wide: the music in one column, the facts in a column at the right.
-        let wide = width >= 980.;
-        let side_width = 320.;
-        let main_width = if wide {
-            width - 48. - side_width - 36.
-        } else {
-            width - 48.
-        };
-        let main = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(px(32.))
-            .children(view.and_then(|v| self.top_songs(name, v, cx)))
-            .children(self.artist_shelf(view, main_width, cx))
-            // Their music videos, from the sources.
-            .children(self.artist_videos(name, cx))
-            // Part 10: the rest of this artist from each source, not in the library.
-            .children(self.more_from_sources(name, main_width + 48., cx));
-        let side = self.artist_side(name, view, cx);
+        // The music across the whole page.
+        let main_width = width - 48.;
         div()
             .id(SharedString::from(format!("artist-page-{name}")))
             .size_full()
@@ -333,12 +314,15 @@ impl AppView {
                     .px_6()
                     .pt(px(26.))
                     .flex()
-                    .when(wide, |el| el.items_start().gap(px(36.)))
-                    .when(!wide, |el| el.flex_col().gap(px(32.)))
-                    .child(main)
-                    .children(
-                        side.map(|side| side.when(wide, |el| el.w(px(side_width)).flex_shrink_0())),
-                    ),
+                    .flex_col()
+                    .gap(px(32.))
+                    .children(view.and_then(|v| self.top_songs(name, v, cx)))
+                    .children(self.artist_shelf(view, main_width, cx))
+                    // Their music videos, from the sources.
+                    .children(self.artist_videos(name, cx))
+                    // Part 10: the rest of this artist from each source, not in the library.
+                    .children(self.more_from_sources(name, main_width + 48., cx))
+                    .children(self.similar_artists(name, view, cx)),
             )
             .into_any_element()
     }
@@ -843,133 +827,54 @@ impl AppView {
         )
     }
 
-    /// The side column: what the library knows of them, and the artists that sound nearest.
-    fn artist_side(
+    /// The artists whose songs sound nearest to theirs: round photos in a row, a press opens
+    /// their page.
+    fn similar_artists(
         &self,
         name: &str,
         view: Option<&ArtistView>,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let p = pal(cx);
-        let view = view?;
-        let card = || {
+        let view = view.filter(|v| !v.similar.is_empty() && !placeholder(name))?;
+        const SIDE: f32 = 128.;
+        let people = view.similar.iter().enumerate().map(|(i, who)| {
+            let page = super::Page::Artist(who.clone());
             div()
-                .p(px(16.))
-                .rounded(px(14.))
-                .bg(p.raised)
-                .border_1()
-                .border_color(p.line_soft)
+                .id(("artist-similar", i))
+                .w(px(SIDE))
                 .flex()
                 .flex_col()
-                .gap(px(12.))
-        };
-        let fact = |value: String, label: &'static str, cx: &mut Context<Self>| {
-            div()
-                .flex()
-                .flex_col()
+                .items_center()
+                .gap(px(8.))
+                .cursor_pointer()
+                .hover(|s| s.opacity(0.85))
                 .child(
                     div()
-                        .text_size(px(17.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(value),
+                        .size(px(SIDE))
+                        .rounded_full()
+                        .overflow_hidden()
+                        .child(self.artist_photo_or(who, None, SIDE, cx)),
                 )
-                .child(meta(label, cx))
-        };
-        let first = self
-            .groups
-            .iter()
-            .filter(|g| g.year > 0)
-            .map(|g| g.year)
-            .min();
-        let facts = view.facts.clone().filter(|f| f.songs > 0).map(|f| {
-            let mut cells: Vec<AnyElement> = vec![
-                fact(super::widgets::count(f.songs), "songs", cx).into_any_element(),
-                fact(
-                    super::library::human_duration(f.seconds),
-                    "to listen to",
-                    cx,
-                )
-                .into_any_element(),
-            ];
-            if f.plays > 0 {
-                cells.push(
-                    fact(super::widgets::count(f.plays as usize), "your plays", cx)
-                        .into_any_element(),
-                );
-            }
-            if let Some(year) = first {
-                cells.push(fact(year.to_string(), "first album", cx).into_any_element());
-            }
-            let mut grid = div().flex().flex_col().gap(px(12.));
-            let mut cells = cells.into_iter();
-            while let Some(a) = cells.next() {
-                grid = grid.child(
-                    div()
-                        .flex()
-                        .child(div().flex_1().child(a))
-                        .child(div().flex_1().children(cells.next())),
-                );
-            }
-            card()
                 .child(
                     div()
-                        .text_size(px(15.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("In your library"),
+                        .w_full()
+                        .text_center()
+                        .truncate()
+                        .text_size(px(13.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(who.clone()),
                 )
-                .child(grid)
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.navigate(page.clone(), window, cx)),
+                )
         });
-        let similar = (!view.similar.is_empty()).then(|| {
-            let people = view.similar.iter().take(6).enumerate().map(|(i, who)| {
-                let page = super::Page::Artist(who.clone());
-                div()
-                    .id(("artist-similar", i))
-                    .w(relative(1. / 3.))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(6.))
-                    .cursor_pointer()
-                    .hover(|s| s.opacity(0.85))
-                    .child(
-                        div()
-                            .size(px(72.))
-                            .rounded_full()
-                            .overflow_hidden()
-                            .child(self.artist_photo_or(who, None, 72., cx)),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .text_center()
-                            .truncate()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(who.clone()),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.navigate(page.clone(), window, cx)
-                    }))
-            });
-            card()
-                .child(
-                    div()
-                        .text_size(px(15.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Similar artists"),
-                )
-                .child(div().flex().flex_wrap().gap_y(px(12.)).children(people))
-        });
-        if facts.is_none() && similar.is_none() || placeholder(name) {
-            return None;
-        }
         Some(
             div()
                 .flex()
                 .flex_col()
                 .gap(px(14.))
-                .children(facts)
-                .children(similar),
+                .child(heading("Similar artists"))
+                .child(div().flex().flex_wrap().gap(px(22.)).children(people)),
         )
     }
 
