@@ -128,10 +128,24 @@ pub fn trio_of(names: &[&'static str]) -> std::ops::Range<usize> {
 /// under it, so over a bright picture or a video nothing sharp may read through (GLASS-POLISH:
 /// a pane that cannot blur needs a dense backing).
 pub(super) fn big_glass<E: Styled>(el: E, radius: f32, cx: &App) -> E {
+    big_glass_holding(el, radius, super::glass::Holds::Controls, cx)
+}
+
+/// `big_glass` for a part that holds `holds` (the side pane holds lists and lyrics).
+pub(super) fn big_glass_holding<E: Styled>(
+    el: E,
+    radius: f32,
+    holds: super::glass::Holds,
+    cx: &App,
+) -> E {
     let p = pal(cx);
     let fill = super::glass::tinted(&p, 1.);
     // True glass: blurred under it, and more see-through (a few controls).
-    let (el, fill) = super::glass::true_fill(el, fill, super::glass::Holds::Controls, &p);
+    let (el, fill) = super::glass::true_fill(el, fill, holds, &p);
+    // True glass is the player bar's recipe: even, with its deep soft shadow.
+    if super::glass::true_glass() {
+        return super::glass::edge(el.rounded(px(radius)).bg(fill), super::glass::Lift::High, cx);
+    }
     let from =
         motion::mix(fill.opacity(1.), p.glow, if p.dark { 0.22 } else { 0.14 }).opacity(fill.a);
     super::glass::edge(
@@ -1202,9 +1216,9 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = pal(cx);
-        // Needle's own tabs: plain words in a quiet rounded holder (a faint flat fill, no
-        // glass on the glass pane), the chosen one a filled pill that slides between them.
-        const TAB: f32 = 76.;
+        // Plain words, the open one with a small accent line under it that slides between them
+        // (no pill on the glass pane; the owner's approved lyrics drawing, 2026-12-07).
+        const TAB: f32 = 72.;
         let tabs = [
             (Side::Lyrics, "Lyrics"),
             (Side::Queue, "Up next"),
@@ -1214,20 +1228,17 @@ impl AppView {
         let (from, serial) = self.big_opts.tab_from;
         let pill = div()
             .absolute()
-            .top(px(3.))
-            .h(px(26.))
-            .w(px(TAB))
+            .bottom(px(1.))
+            .h(px(3.))
+            .w(px(16.))
             .rounded_full()
-            .bg(p.ink.opacity(if p.dark { 0.16 } else { 0.1 }));
+            .bg(p.accent);
         let pill = motion::animate(pill, ("big-tab-pill", serial), 200, cx, move |el, t| {
-            el.left(px(3. + (from + (at - from) * t) * TAB))
+            el.left(px((from + (at - from) * t) * TAB + (TAB - 16.) / 2.))
         });
         let holder = div()
             .relative()
-            .p(px(3.))
             .h(px(32.))
-            .rounded_full()
-            .bg(p.ink.opacity(0.06))
             .flex()
             .child(pill)
             .children(tabs.into_iter().enumerate().map(|(index, (which, name))| {
@@ -1236,11 +1247,12 @@ impl AppView {
                     .id(("big-tab", index))
                     .relative()
                     .w(px(TAB))
-                    .h(px(26.))
+                    .h(px(32.))
+                    .pb(px(4.))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(12.5))
+                    .text_size(px(13.5))
                     .font_weight(if on {
                         FontWeight::SEMIBOLD
                     } else {
@@ -1260,7 +1272,7 @@ impl AppView {
                     }))
             }));
         let current = self.playback.current.as_ref().map(|c| c.track.clone());
-        big_glass(div(), 20., cx)
+        big_glass_holding(div(), 20., super::glass::Holds::Lists, cx)
             .id("big-pane")
             .occlude()
             .overflow_hidden()
@@ -1297,6 +1309,14 @@ impl AppView {
                                 cx.notify();
                             })),
                     ),
+            )
+            // A thin line under the header, edge to edge: the lyrics never slide under the tabs.
+            .child(
+                div()
+                    .h(px(1.))
+                    .mx(px(-16.))
+                    .flex_shrink_0()
+                    .bg(p.ink.opacity(if p.dark { 0.08 } else { 0.07 })),
             )
             .child(
                 div()

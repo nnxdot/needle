@@ -22,6 +22,14 @@ pub const EXPANDED: Size<Pixels> = Size {
     width: px(360.),
     height: px(640.),
 };
+/// The cover view with the lyrics or Up next open: the cover at the top, the glass card with
+/// the song, the controls and the list over its lower part.
+pub const ART_EXPANDED: Size<Pixels> = Size {
+    width: px(360.),
+    height: px(720.),
+};
+/// How much of the cover shows above the card while a list is open in the cover view.
+const ART_PEEK: f32 = 170.;
 
 /// The window size for `inside`: on Linux, where Needle draws its own frame, the window also
 /// holds the frame's shadow around it.
@@ -579,38 +587,73 @@ impl Render for MiniView {
                     linear_color_stop(p.canvas.opacity(0.8), 1.),
                 )))
             })
-            // The cover view: the cover fills the window, melting into the page's colour
-            // toward the controls. A song without a cover shows its made-up one.
+            // The cover view: the cover fills the window (with a list open, the top of it, a
+            // square). A song without a cover shows its made-up one.
             .when(self.art, |el| {
                 let cover = track
                     .as_ref()
                     .and_then(|t| t.artwork.as_deref())
                     .and_then(|path| super::thumbs::for_size(path, 320.));
+                let side = f32::from(ART.width);
+                let place = |el: Div| {
+                    if self.expanded {
+                        el.absolute().top_0().left_0().w(px(side)).h(px(side))
+                    } else {
+                        el.absolute().inset_0().size_full()
+                    }
+                };
                 el.child(match cover {
-                    Some(file) => img(file)
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .object_fit(ObjectFit::Cover)
+                    Some(file) => place(div())
+                        .child(img(file).size_full().object_fit(ObjectFit::Cover))
                         .into_any_element(),
-                    None => div()
-                        .absolute()
-                        .inset_0()
+                    None => place(div())
                         .child(artwork(track.as_ref(), ART.height.into(), cx))
                         .into_any_element(),
                 })
-                .child(div().absolute().inset_0().bg(linear_gradient(
-                    180.,
-                    linear_color_stop(p.canvas.opacity(0.), 0.38),
-                    linear_color_stop(p.canvas.opacity(0.94), 0.8),
-                )))
             })
             .child(self.top_strip(window, cx))
-            .when(self.art, |el| el.child(div().flex_1()))
-            .child(self.song_row(track.as_ref(), cx))
-            .child(self.seek_row(&now, &app, cx))
-            .child(self.controls_row(&now, &app, cx))
-            .when(self.expanded, |el| el.child(self.list(&app, cx)))
+            .when(!self.art, |el| {
+                el.child(self.song_row(track.as_ref(), cx))
+                    .child(self.seek_row(&now, &app, cx))
+                    .child(self.controls_row(&now, &app, cx))
+                    .when(self.expanded, |el| el.child(self.list(&app, cx)))
+            })
+            // The cover view: the song, the controls (and the open list) on one card of the
+            // player bar's glass over the cover, so the words read on any picture.
+            .when(self.art, |el| {
+                let card = {
+                    let fill = super::glass::tinted(&p, 0.94);
+                    let (card, fill) = super::glass::true_fill(
+                        div(),
+                        fill,
+                        super::glass::Holds::Lists,
+                        &p,
+                    );
+                    super::glass::edge(
+                        card.rounded(px(20.)).bg(fill),
+                        super::glass::Lift::Mid,
+                        cx,
+                    )
+                };
+                el.child(if self.expanded {
+                    div().h(px(ART_PEEK)).flex_shrink_0()
+                } else {
+                    div().flex_1()
+                })
+                .child(
+                    card.mx(px(8.))
+                        .mb(px(8.))
+                        .pt(px(12.))
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .when(self.expanded, |el| el.flex_1().min_h_0().pb(px(6.)))
+                        .child(self.song_row(track.as_ref(), cx).px(px(6.)))
+                        .child(self.seek_row(&now, &app, cx).px(px(6.)))
+                        .child(self.controls_row(&now, &app, cx).px(px(6.)))
+                        .when(self.expanded, |el| el.child(self.list(&app, cx))),
+                )
+            })
             .into_any_element()
     }
 }
@@ -1118,9 +1161,10 @@ impl MiniView {
     pub(super) fn set_art(&mut self, on: bool, window: &mut Window) {
         self.art = on;
         let inside = if on {
-            self.expanded = false;
-            keep_on_screen(window, f32::from(ART.height - window.bounds().size.height));
-            ART
+            // An open list stays open: the cover view has room for it under the cover.
+            let size = if self.expanded { ART_EXPANDED } else { ART };
+            keep_on_screen(window, f32::from(size.height - window.bounds().size.height));
+            size
         } else if self.expanded {
             EXPANDED
         } else {
@@ -1129,23 +1173,24 @@ impl MiniView {
         window.resize(window_size(inside, Some(window)));
     }
 
-    /// Open the lower panel on `tab`, or fold it away when it is already showing. The cover
-    /// view makes way for it.
+    /// Open the lower panel on `tab`, or fold it away when it is already showing.
     fn toggle(&mut self, tab: Tab, window: &mut Window) {
-        self.art = false;
+        // The cover view keeps its cover: the list opens on its card, under the cover.
+        let (open, closed) = if self.art {
+            (ART_EXPANDED, ART)
+        } else {
+            (EXPANDED, COMPACT)
+        };
         let same =
             self.expanded && (self.tab == tab || (tab == Tab::Next && self.tab == Tab::History));
         if same {
             self.expanded = false;
-            window.resize(window_size(COMPACT, Some(window)));
+            window.resize(window_size(closed, Some(window)));
         } else {
             self.expanded = true;
             self.tab = tab;
-            keep_on_screen(
-                window,
-                f32::from(EXPANDED.height - window.bounds().size.height),
-            );
-            window.resize(window_size(EXPANDED, Some(window)));
+            keep_on_screen(window, f32::from(open.height - window.bounds().size.height));
+            window.resize(window_size(open, Some(window)));
         }
     }
 }
