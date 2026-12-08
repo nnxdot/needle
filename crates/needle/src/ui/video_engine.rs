@@ -1918,9 +1918,13 @@ unsafe fn run(
                 continue;
             }
             // The picture changed size on the way (a stream that steps up or down): frames
-            // copied at the old size came out as torn stripes. Read the new size.
+            // copied at the old size came out as torn stripes. Read the new size when the output
+            // is still RGB32.
             if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0
                 && let Ok(current) = reader.GetCurrentMediaType(video)
+                && current
+                    .GetGUID(&MF_MT_SUBTYPE)
+                    .is_ok_and(|g| g == MFVideoFormat_RGB32)
                 && let Ok(size) = current.GetUINT64(&MF_MT_FRAME_SIZE)
             {
                 let (w, h) = ((size >> 32) as u32, size as u32);
@@ -1955,13 +1959,17 @@ unsafe fn run(
                 continue;
             }
             let row = width as usize * 4;
-            // A frame whose rows are shorter than the picture's size says (a size change not
-            // told): skip it rather than read past its rows.
-            if (pitch.unsigned_abs() as usize) < row {
+            let need = row.saturating_mul(height as usize);
+            // A frame whose rows or total size are shorter than the picture's size says (a size
+            // change not told): skip it rather than read past its buffer.
+            let short_height = two_d
+                .GetContiguousLength()
+                .is_ok_and(|len| (len as usize) < need);
+            if (pitch.unsigned_abs() as usize) < row || short_height {
                 let _ = two_d.Unlock2D();
                 continue;
             }
-            let mut bgra = vec![0u8; row * height as usize];
+            let mut bgra = vec![0u8; need];
             for y in 0..height as usize {
                 let from = scan0.offset(y as isize * pitch as isize);
                 std::ptr::copy_nonoverlapping(from, bgra[y * row..].as_mut_ptr(), row);

@@ -1744,7 +1744,15 @@ impl AppView {
             ));
         }
         if let Some(old) = self.video.glow_prev.take() {
-            self.video.to_drop.push(old);
+            let kept = self
+                .video
+                .fade
+                .as_ref()
+                .and_then(|f| f.glow.as_ref())
+                .is_some_and(|g| Arc::ptr_eq(g, &old));
+            if !kept {
+                self.video.to_drop.push(old);
+            }
         }
         self.video.glow_prev = self.video.glow.replace(glow);
         self.video.glow_at = Some(std::time::Instant::now());
@@ -1802,6 +1810,8 @@ impl AppView {
             "backdrop: the video glow at {:.2} (blend {blend:.2})",
             strength
         ));
+        let has_prev = self.video.glow_prev.is_some() && blend < 1.;
+        let (prev_a, cur_a) = glow_crossfade_alphas(opacity * strength, blend, has_prev);
         let layer = div()
             .absolute()
             .inset_0()
@@ -1809,15 +1819,10 @@ impl AppView {
                 self.video
                     .glow_prev
                     .clone()
-                    .filter(|_| blend < 1.)
-                    .map(|prev| glow_image(prev, w, h, opacity * strength)),
+                    .filter(|_| prev_a > 0.)
+                    .map(|prev| glow_image(prev, w, h, prev_a)),
             )
-            .child(glow_image(
-                current,
-                w,
-                h,
-                opacity * strength * blend.max(0.001),
-            ))
+            .child(glow_image(current, w, h, cur_a))
             .into_any_element();
         Some((layer, strength >= 1. && blend >= 1.))
     }
@@ -1869,6 +1874,23 @@ impl AppView {
         let start = start.min(items.len() - 1);
         self.player.send(Command::PlayAt(items, start));
     }
+}
+
+/// Opacities `(prev, current)` for crossfading two stacked glow layers over a backdrop while
+/// keeping their combined opacity constant at `opacity` across every `blend` in 0..=1.
+fn glow_crossfade_alphas(opacity: f32, blend: f32, has_prev: bool) -> (f32, f32) {
+    let a = opacity.clamp(0., 1.);
+    let blend = blend.clamp(0., 1.);
+    if !has_prev || blend >= 1. {
+        return (0., a);
+    }
+    let cur_a = (a * blend).max(0.001).min(a);
+    let prev_a = if cur_a < 1. {
+        ((a - cur_a) / (1. - cur_a)).clamp(0., 1.)
+    } else {
+        0.
+    };
+    (prev_a, cur_a)
 }
 
 /// A glow picture drawn large: zoomed and centred over the backdrop's place, smoothly scaled
@@ -2019,4 +2041,26 @@ fn drawn_number(bgra: &[u8], stride: usize) -> u32 {
                 .is_some_and(|p| (p[0] as u32 + p[1] as u32 + p[2] as u32) / 3 > 128)
         })
         .fold(0, |n, b| n | (1 << b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::glow_crossfade_alphas;
+
+    #[test]
+    fn glow_crossfade_keeps_combined_opacity_constant() {
+        for &target in &[0.55f32, 0.85, 1.0] {
+            for step in 0..=20 {
+                let blend = step as f32 / 20.;
+                let (prev_a, cur_a) = glow_crossfade_alphas(target, blend, true);
+                let combined = cur_a + prev_a * (1. - cur_a);
+                assert!(
+                    (combined - target).abs() < 1e-4,
+                    "target={target} blend={blend} prev={prev_a} cur={cur_a} combined={combined}"
+                );
+            }
+            assert_eq!(glow_crossfade_alphas(target, 0.3, false), (0., target));
+            assert_eq!(glow_crossfade_alphas(target, 1.0, true), (0., target));
+        }
+    }
 }
