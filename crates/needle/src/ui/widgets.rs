@@ -607,9 +607,23 @@ impl<T: Styled> SidewaysOnly for T {}
 
 /// Needle's volume line: a rounded track, the part up to `value` (0 to 1) in the accent, a
 /// small knob; `slider` (the stock one) lies over it unseen and takes the pointer.
+/// Where a volume sits on the slider. The player's volume is a plain gain, but loudness is
+/// heard on a curve: low volumes that still sound clear are tiny gains (0.03 is about a third
+/// of the way up by ear). The slider follows the ear: its place is the gain's cube root.
+pub fn volume_place(gain: f32) -> f32 {
+    gain.clamp(0., 1.).cbrt()
+}
+
+/// The gain for a place on the volume slider (see `volume_place`).
+pub fn volume_gain(place: f32) -> f32 {
+    place.clamp(0., 1.).powi(3)
+}
+
+/// The volume slider's line for the gain `value` (drawn at `volume_place`), with the
+/// invisible `slider` over it taking the pointer (its value is a place, not a gain).
 pub fn volume_line(value: f32, slider: impl IntoElement, disabled: bool, cx: &App) -> Div {
     let p = pal(cx);
-    let value = value.clamp(0., 1.);
+    let value = volume_place(value);
     let (fill, rest, knob) = if disabled {
         (p.ink.opacity(0.3), p.ink.opacity(0.12), p.ink.opacity(0.4))
     } else {

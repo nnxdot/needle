@@ -22,7 +22,9 @@ impl AppView {
             "mini" => self.toggle_float(window, cx),
             "volume_up" | "volume_down" => {
                 let step = if action == "volume_up" { 0.05 } else { -0.05 };
-                let volume = (self.playback.volume + step).clamp(0., 1.);
+                let place =
+                    (super::widgets::volume_place(self.playback.volume) + step).clamp(0., 1.);
+                let volume = super::widgets::volume_gain(place);
                 self.playback.volume = volume;
                 self.player.send(Command::Volume(volume));
             }

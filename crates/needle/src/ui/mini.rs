@@ -153,7 +153,7 @@ impl AppView {
                             &volume,
                             |this: &mut MiniView, _, event: &SliderEvent, cx| {
                                 let SliderEvent::Change(value) = event;
-                                let volume = value.start();
+                                let volume = super::widgets::volume_gain(value.start());
                                 if let Some(app) = this.app.upgrade() {
                                     app.read(cx).player.send(Command::Volume(volume));
                                 }
@@ -558,8 +558,9 @@ impl Render for MiniView {
             self.seek
                 .update(cx, |s, cx| s.set_value(seek_value, window, cx));
         }
-        if (self.volume.read(cx).value().start() - now.volume).abs() > 0.001 {
-            let volume = now.volume;
+        let place = super::widgets::volume_place(now.volume);
+        if (self.volume.read(cx).value().start() - place).abs() > 0.001 {
+            let volume = place;
             self.volume
                 .update(cx, |s, cx| s.set_value(volume, window, cx));
         }
