@@ -1633,6 +1633,36 @@ impl AppView {
             )
             .into_any_element(),
         ];
+        // Test build (glass-recipes): swap the panes' glass recipe, for this run only.
+        if cfg!(windows) {
+            let recipes = super::glass::Recipe::ALL;
+            let now = super::glass::recipe();
+            let index = recipes.iter().position(|(r, _)| *r == now).unwrap_or(1);
+            let detail = if super::glass::true_glass() {
+                "Test: how the side panel, menus and dialogs are made. Not saved."
+            } else {
+                "Test: shows only with Transparency effects on in Windows."
+            };
+            rows.push(
+                setting_row(
+                    "Glass recipe",
+                    detail,
+                    segmented(
+                        "glass-recipe",
+                        &recipes.iter().map(|(_, label)| *label).collect::<Vec<_>>(),
+                        index,
+                        cx,
+                        move |i, window, cx| {
+                            super::glass::set_recipe(super::glass::Recipe::ALL[i].0);
+                            window.refresh();
+                            cx.refresh_windows();
+                        },
+                    ),
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
         if !solid {
             rows.push(
                 setting_row(

@@ -154,6 +154,107 @@ pub fn refresh_transparency() -> bool {
 /// How far true glass blurs what is under it.
 pub const BLUR: f32 = 18.;
 
+/// Test build (glass-recipes): which recipe the panes' true glass uses, so the owner can
+/// compare them in the real app (Settings › Appearance › Glass recipe). Not saved: it starts
+/// from `NEEDLE_GLASS_RECIPE` (today, bar, acrylic), else the player bar's.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Recipe {
+    /// As released: tinted panes, 76-84 % solid, the edge light.
+    Today,
+    /// The player bar's: cool dark grey, 12 % of the cover's colour, a plain thin line, a deep
+    /// soft shadow, 50-75 % solid.
+    Bar,
+    /// Windows' acrylic: a wider blur, an even luminosity layer, a light cover tint, the
+    /// bright top edge.
+    Acrylic,
+}
+
+impl Recipe {
+    pub const ALL: [(Recipe, &'static str); 3] = [
+        (Recipe::Today, "Today"),
+        (Recipe::Bar, "Player bar"),
+        (Recipe::Acrylic, "Acrylic"),
+    ];
+}
+
+static RECIPE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(u8::MAX);
+
+/// The glass recipe now.
+pub fn recipe() -> Recipe {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut v = RECIPE.load(Relaxed);
+    if v == u8::MAX {
+        v = match std::env::var("NEEDLE_GLASS_RECIPE").as_deref().map(str::trim) {
+            Ok("today") => 0,
+            Ok("acrylic") => 2,
+            _ => 1,
+        };
+        RECIPE.store(v, Relaxed);
+    }
+    match v {
+        0 => Recipe::Today,
+        2 => Recipe::Acrylic,
+        _ => Recipe::Bar,
+    }
+}
+
+/// Choose the glass recipe (for this run only).
+pub fn set_recipe(r: Recipe) {
+    let v = match r {
+        Recipe::Today => 0,
+        Recipe::Bar => 1,
+        Recipe::Acrylic => 2,
+    };
+    RECIPE.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The player bar's base colour (`player2::bar_glass`), fully solid.
+fn bar_base(p: &super::theme::Palette) -> Hsla {
+    if p.dark {
+        gpui::hsla(228. / 360., 0.12, 0.11, 1.)
+    } else {
+        gpui::hsla(0., 0., 0.97, 1.)
+    }
+}
+
+/// The bar recipe's opacity for what a part holds (dark, light).
+fn bar_alpha(holds: Holds) -> (f32, f32) {
+    match holds {
+        Holds::Few => (0.5, 0.55),
+        Holds::Controls => (0.58, 0.62),
+        Holds::Lists => (0.64, 0.7),
+        Holds::Text => (0.76, 0.82),
+    }
+}
+
+/// Acrylic's luminosity layer and its opacity for what a part holds, with the cover's tint
+/// (16 % dark, 12 % light) laid over it, as one colour.
+fn acrylic_fill(p: &super::theme::Palette, holds: Holds) -> Hsla {
+    let (lum, l) = if p.dark {
+        (
+            gpui::hsla(220. / 360., 0.06, 0.12, 1.),
+            match holds {
+                Holds::Few | Holds::Controls => 0.5,
+                Holds::Lists => 0.56,
+                Holds::Text => 0.7,
+            },
+        )
+    } else {
+        (
+            gpui::hsla(0., 0., 0.96, 1.),
+            match holds {
+                Holds::Few | Holds::Controls => 0.56,
+                Holds::Lists => 0.62,
+                Holds::Text => 0.76,
+            },
+        )
+    };
+    let t = if p.dark { 0.16 } else { 0.12 };
+    let a = 1. - (1. - l) * (1. - t);
+    // The tint over the luminosity layer: its share of the result is t / a.
+    super::motion::mix(lum, p.glow.opacity(1.), t / a).opacity(a)
+}
+
 /// What a glass part holds, for how solid its true glass is: a few controls, a part over a
 /// cover or a video, lists, or much text.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -189,6 +290,21 @@ pub fn true_fill<E: Styled>(
 ) -> (E, Hsla) {
     if !true_glass() {
         return (el, fill);
+    }
+    match recipe() {
+        // The player bar passes its own recipe (`Few`): it stays as it is.
+        Recipe::Today => {}
+        Recipe::Bar if holds == Holds::Few => {}
+        Recipe::Bar => {
+            let (dark, light) = bar_alpha(holds);
+            let tint = if p.dark { 0.12 } else { 0.08 };
+            let fill = super::motion::mix(bar_base(p), p.glow.opacity(1.), tint)
+                .opacity(if p.dark { dark } else { light });
+            return (el.backdrop_blur(px(BLUR)), fill);
+        }
+        Recipe::Acrylic => {
+            return (el.backdrop_blur(px(30.)), acrylic_fill(p, holds));
+        }
     }
     let (dark, light) = true_alpha(holds);
     let alpha = if p.dark { dark } else { light };
@@ -500,6 +616,15 @@ pub use gpui_component::EdgeLift as Lift;
 pub fn edge<E: Styled>(el: E, lift: Lift, cx: &App) -> E {
     let p = super::theme::pal(cx);
     let (top, outline) = edge_colors(&p);
+    // The bar recipe: no bright top line, one plain line all round, as on the player bar.
+    if true_glass() && recipe() == Recipe::Bar {
+        let line = if p.dark {
+            gpui::hsla(0., 0., 1., 0.1)
+        } else {
+            gpui::hsla(0., 0., 0., 0.08)
+        };
+        return gpui_component::glass_edge(el, lift, gpui::transparent_black(), line, p.dark);
+    }
     gpui_component::glass_edge(el, lift, top, outline, p.dark)
 }
 
@@ -529,6 +654,16 @@ pub fn floating_pane<E: Styled>(el: E, radius: f32, cx: &App) -> E {
     let p = super::theme::pal(cx);
     let fill = tinted(&p, if p.glass { 0.9 } else { 0.96 });
     let (el, fill) = true_fill(el, fill, Holds::Lists, &p);
+    // The test recipes are even, with no cover colour coming in from the left.
+    if true_glass() && recipe() != Recipe::Today {
+        // The bar's shadow is deep and soft.
+        let lift = if recipe() == Recipe::Bar {
+            Lift::High
+        } else {
+            Lift::Mid
+        };
+        return edge(el.rounded(px(radius)).bg(fill), lift, cx);
+    }
     let from = super::motion::mix(fill.opacity(1.), p.glow, if p.dark { 0.22 } else { 0.14 })
         .opacity(fill.a);
     edge(
