@@ -142,9 +142,14 @@ pub(super) fn big_glass_holding<E: Styled>(
     let fill = super::glass::tinted(&p, 1.);
     // True glass: blurred under it, and more see-through (a few controls).
     let (el, fill) = super::glass::true_fill(el, fill, holds, &p);
-    // True glass is the player bar's recipe: even, with its deep soft shadow.
+    // True glass is the player bar's recipe, even. Only panes float with its deep soft
+    // shadow: chips, switchers and pills sit flat (a shadow under each read as a smudge).
     if super::glass::true_glass() {
-        return super::glass::edge(el.rounded(px(radius)).bg(fill), super::glass::Lift::High, cx);
+        let lift = match holds {
+            super::glass::Holds::Few | super::glass::Holds::Controls => super::glass::Lift::Flat,
+            _ => super::glass::Lift::High,
+        };
+        return super::glass::edge(el.rounded(px(radius)).bg(fill), lift, cx);
     }
     let from =
         motion::mix(fill.opacity(1.), p.glow, if p.dark { 0.22 } else { 0.14 }).opacity(fill.a);
