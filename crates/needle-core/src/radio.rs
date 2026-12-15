@@ -435,18 +435,16 @@ impl Library {
     }
     /// How many songs are measured, of how many.
     pub fn measured_count(&self) -> Result<(usize, usize)> {
-        let db = self.connection()?;
-        let total: i64 = db.query_row(
-            "SELECT count(*) FROM tracks WHERE missing=0 AND path NOT LIKE 'source://%'",
-            [],
-            |r| r.get(0),
-        )?;
-        let done: i64 = db.query_row(
-            "SELECT count(*) FROM features f JOIN tracks t ON t.id=f.track_id WHERE f.version=? AND t.missing=0",
+        // Count the same eligible rows in one snapshot. A streamed radio seed can have
+        // cached features even though it is never part of the background analysis queue.
+        let counts = self.connection()?.query_row(
+            "SELECT count(f.track_id), count(*) FROM tracks t
+             LEFT JOIN features f ON t.id=f.track_id AND f.version=?
+             WHERE t.missing=0 AND t.path NOT LIKE 'source://%'",
             [VERSION],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        Ok((done as usize, total as usize))
+        Ok(counts)
     }
     /// A song's features, measuring it now if needed.
     pub fn features_now(&self, track: &Track) -> Result<Features> {
@@ -847,6 +845,38 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn measured_count_matches_the_background_queue() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path().join("data")).unwrap();
+        for (id, path) in [
+            ("local", "/music/local.mp3"),
+            ("waiting", "/music/waiting.mp3"),
+            ("stream", "source://plugin/seed"),
+        ] {
+            library
+                .upsert(&Track {
+                    id: id.into(),
+                    path: path.into(),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        library
+            .save_features("stream", &Features::default())
+            .unwrap();
+        assert_eq!(library.measured_count().unwrap(), (0, 2));
+        library
+            .save_features("local", &Features::default())
+            .unwrap();
+        assert_eq!(library.measured_count().unwrap(), (1, 2));
+        assert_eq!(library.unmeasured(5).unwrap()[0].id, "waiting");
+        library
+            .save_features("waiting", &Features::default())
+            .unwrap();
+        assert_eq!(library.measured_count().unwrap(), (2, 2));
+    }
 
     #[test]
     fn genres_gather_where_their_songs_sound() {
