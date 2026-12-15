@@ -32,6 +32,8 @@ fn shape(name: &str) -> Option<String> {
     Some(match name {
         // The list pages' Columns button: three sliders.
         "columns" => "<path d='M4 6h16M4 12h16M4 18h16'/><circle cx='8' cy='6' r='2.2' fill='currentColor'/><circle cx='16' cy='12' r='2.2' fill='currentColor'/><circle cx='10' cy='18' r='2.2' fill='currentColor'/>".into(),
+        // The transport sits in a symmetric button. Centre the ink in the 24x24 viewBox.
+        "transport-play" => format!("<path d='M5.4 4.8v14.4a.8.8 0 0 0 1.2.7l11.6-7.2a.8.8 0 0 0 0-1.4L6.6 4.1a.8.8 0 0 0-1.2.7z' {FILLED}/>"),
         "play" => format!("<path d='M7.5 4.8v14.4a.8.8 0 0 0 1.2.7l11.6-7.2a.8.8 0 0 0 0-1.4L8.7 4.1a.8.8 0 0 0-1.2.7z' {FILLED}/>"),
         "pause" => format!("<rect x='6' y='4.5' width='4.2' height='15' rx='1.2' {FILLED}/><rect x='13.8' y='4.5' width='4.2' height='15' rx='1.2' {FILLED}/>"),
         "next" => format!("<path d='M5.5 5.9v12.2a1 1 0 0 0 1.55.83l9.2-6.1a1 1 0 0 0 0-1.66l-9.2-6.1A1 1 0 0 0 5.5 5.9z' {FILLED}/><path d='M17.8 5.2v13.6' stroke-width='2.4'/>"),

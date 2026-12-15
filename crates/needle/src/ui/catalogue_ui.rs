@@ -1517,7 +1517,7 @@ impl AppView {
     /// An album page loaded: when its songs came from a source, ask the source for the whole
     /// album and show the songs not in the library yet in their place.
     pub(super) fn complete_album(&mut self) {
-        let Page::Album { album, .. } = self.page.clone() else {
+        let Page::Album { album, artist, .. } = self.page.clone() else {
             return;
         };
         let Some(row) = self
@@ -1558,12 +1558,38 @@ impl AppView {
             let rest = (|| -> Option<Vec<CatalogueSong>> {
                 let (source_id, _) = row.source()?;
                 let source = catalogue::source(&host, source_id).filter(|s| may_ask(&s.info()))?;
-                let album_id = ids_of(&*source, &row)
-                    .map(|(_, a)| a)
-                    .filter(|a| !a.is_empty());
-                let album_id =
-                    album_id.or_else(|| find_by_name(&*source, CatKind::Album, &album))?;
+                // The provider's release id is authoritative. A name search alone can
+                // return a tribute album with the same title but a different performer.
+                let saved = row
+                    .catalogue
+                    .as_ref()
+                    .map(|c| c.album_id.clone())
+                    .filter(|a| !a.is_empty())
+                    .or_else(|| {
+                        ids_of(&*source, &row)
+                            .map(|(_, id)| id)
+                            .filter(|id| !id.is_empty())
+                    });
+                let album_id = if let Some(id) = saved {
+                    id
+                } else {
+                    let query = format!("{album} {artist}");
+                    let found = source.search(&query, &[Kind::Album], 0).ok()?;
+                    found
+                        .albums
+                        .into_iter()
+                        .find(|a| same_release(&album, &artist, &a.title, &a.artist))?
+                        .id
+                };
                 let whole = source.album(&album_id).ok()?;
+                if whole.album.id != album_id
+                    || !whole
+                        .songs
+                        .iter()
+                        .any(|s| own.ids.contains(&catalogue::song_track(s).id))
+                {
+                    return None;
+                }
                 // The album's own place of each song the library has.
                 for (index, song) in whole.songs.iter().enumerate() {
                     if own.has_song(song) {
@@ -3002,6 +3028,13 @@ impl Own {
     }
 }
 
+fn same_release(title: &str, artist: &str, candidate: &str, credit: &str) -> bool {
+    !title.trim().is_empty()
+        && !artist.trim().is_empty()
+        && title.trim().to_lowercase() == candidate.trim().to_lowercase()
+        && artist.trim().to_lowercase() == credit.trim().to_lowercase()
+}
+
 /// A library row's artist and album ids on its source: remembered from this session, else asked
 /// of the source (`song(id)`, one request). The library row itself does not keep them.
 fn ids_of(source: &dyn catalogue::Catalogue, row: &Track) -> Option<(String, String)> {
@@ -3134,6 +3167,23 @@ fn sentence(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use needle_core::catalogue::CatalogueInfo;
+
+    #[test]
+    fn album_completion_does_not_take_a_namesake() {
+        assert!(!super::same_release(
+            "Skyfall",
+            "Adele",
+            "Skyfall",
+            "Movie Voice"
+        ));
+        assert!(super::same_release(
+            "Skyfall",
+            "Adele",
+            " Skyfall ",
+            "ADELE"
+        ));
+        assert!(!super::same_release("Skyfall", "", "Skyfall", ""));
+    }
 
     /// A song not out yet: a press on it starts nothing; Play from another leaves it out and
     /// keeps the place of the one pressed. Albums say what they are.

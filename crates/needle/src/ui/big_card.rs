@@ -807,7 +807,7 @@ impl AppView {
             _ => (size, size, size / 2.),
         };
         let accent_fill = matches!(style, "accent" | "wide" | "square" | "trio");
-        let icon = glyph(if playing { "pause" } else { "play" })
+        let icon = glyph(if playing { "pause" } else { "transport-play" })
             .size(px(size * 0.42))
             .text_color(match style {
                 "ring" => p.accent,
@@ -841,7 +841,7 @@ impl AppView {
         })
         .hover(|s| s.opacity(0.9))
         .active(move |s| s.opacity(0.75))
-        .child(icon.when(!playing, |i| i.ml(px(size * 0.04))))
+        .child(icon)
         .tooltip(tip(if playing {
             "Pause · Space"
         } else {
