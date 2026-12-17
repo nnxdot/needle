@@ -25,6 +25,7 @@ import fyi.nnx.needle.m3e.player.Tool
 import fyi.nnx.needle.m3e.player.hasSection
 import fyi.nnx.needle.ui.AppPillTools
 import fyi.nnx.needle.ui.Route
+import fyi.nnx.needle.ui.UiStyle
 import fyi.nnx.needle.ui.chosenButtons
 import fyi.nnx.needle.ui.collectionLength
 import fyi.nnx.needle.ui.orderedTools
@@ -35,6 +36,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MaterialParityTest {
+    @Test fun materialIsTheHandheldDefaultAndSavedChoicesWin() {
+        for (unset in listOf(null, "", "unknown")) {
+            assertEquals(UiStyle.Material, UiStyle.of(unset))
+            assertEquals(UiStyle.Glass, UiStyle.of(unset, tv = true))
+        }
+        for (style in UiStyle.entries) {
+            assertEquals(style, UiStyle.of(style.id))
+            assertEquals(style, UiStyle.of(style.id, tv = true))
+        }
+    }
+
     @Test fun coverColoursFollowThePageAndMiniPlayerSwitchesIndependently() {
         val policy = ArtworkPolicy(custom = false, pinnedAccent = false, covers = false, mini = true, ambient = false)
         assertFalse(policy.useCover(isMini = false, musicActive = false))

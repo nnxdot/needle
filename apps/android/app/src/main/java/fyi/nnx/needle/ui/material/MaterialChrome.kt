@@ -255,7 +255,7 @@ internal fun StyleRow(current: String, onChange: (String) -> Unit) {
             Sketch(UiStyle.Glass.id, "Glass") { accent, grey -> StyleSketch(accent, grey, floating = true) },
             Sketch(UiStyle.Material.id, "Material") { accent, grey -> StyleSketch(accent, grey, floating = false) },
         ),
-        UiStyle.of(current).id,
+        UiStyle.of(current, tv = isTv()).id,
         onChange,
     )
 }

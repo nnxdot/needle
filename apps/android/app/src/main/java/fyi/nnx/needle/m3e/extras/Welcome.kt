@@ -71,6 +71,7 @@ import fyi.nnx.needle.m3e.kit.SettingsGroup
 import fyi.nnx.needle.ui.Route
 import fyi.nnx.needle.ui.SettingsSection
 import fyi.nnx.needle.ui.Ui
+import fyi.nnx.needle.ui.UiStyle
 import fyi.nnx.needle.ui.core
 import fyi.nnx.needle.ui.downloadsPath
 import fyi.nnx.needle.ui.showMessage
@@ -91,9 +92,11 @@ fun WelcomeHost(showing: Boolean, onClose: () -> Unit) {
     val nav = LocalNav.current
     val app by NeedleApp.instance.app.collectAsState()
     var step by rememberSaveable { mutableIntStateOf(0) }
+    // Apply the choice on completion so changing styles cannot restart the guide.
+    var style by rememberSaveable { mutableIntStateOf(UiStyle.of(app.uiStyle).ordinal) }
     fun finish() {
         Ui.welcome.value = false
-        NeedleApp.instance.updateApp { it.copy(welcomed = true) }
+        NeedleApp.instance.updateApp { it.copy(welcomed = true, uiStyle = UiStyle.entries[style].id) }
         step = 0
         onClose()
     }
@@ -165,6 +168,11 @@ fun WelcomeHost(showing: Boolean, onClose: () -> Unit) {
                             else -> {
                                 Text("Make it yours", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp))
                                 Text("All of this, and more, is in Settings › Appearance.", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 8.dp))
+                                SettingsGroup("Style") {
+                                    row {
+                                        ConnectedGroup(UiStyle.entries.map { it.name }, style, { style = it })
+                                    }
+                                }
                                 val looks = listOf("day" to "Day", "night" to "Night", "midnight" to "Midnight")
                                 val current = looks.indexOfFirst { it.first == app.theme || (app.theme == "light" && it.first == "day") }
                                 SettingsGroup("Theme") {

@@ -236,7 +236,7 @@ fun NeedleTheme(content: @Composable () -> Unit) {
             LocalTitleFont provides fonts.displayFont,
             LocalRows provides Rows.of(app.density),
             // Settings › Appearance › Look › Style: Glass or Material (material/Style.kt).
-            LocalStyle provides UiStyle.of(app.uiStyle),
+            LocalStyle provides UiStyle.of(app.uiStyle, tv = isTv()),
             // Links in text (Help, Privacy) open safely: a device with no browser or mail app
             // (many TVs) says so instead of closing Needle.
             androidx.compose.ui.platform.LocalUriHandler provides remember(context) { SafeLinks(context) },
