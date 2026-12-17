@@ -1,3 +1,12 @@
+# 2.2.0
+Material Expressive, plugin repositories and faster browsing.
+! **Choose your look.** New installations on phones, tablets and foldables start in Material. Keep Glass or switch at any time in Settings → Appearance. Your music and playback stay with you.
+- **Plugin repositories.** Paste a repository link in Settings, browse its plugins and choose which to install. Review each plugin’s permissions before adding it. Existing plugins and direct links keep working.
+- **Faster browsing.** Needle does less work to find songs, load Home and browse large libraries.
+- **Back to your search.** Return from a streaming album or playlist to the same results and scroll position.
+- **More room on larger screens.** In book mode the player stays on one side. On tablets you can open Lyrics and Up next above the floating player.
+- **Tidy your library.** Choose a file naming pattern or preview your own in Material.
+
 # 2.1.2
 Your year in music, DJ mode, your own speed buttons, and fixes from testers.
 ! **Your year in music.** The card at the top of History opens a story of your year in seven pages: your hours, every day you played music, your top month, your top artist and songs, and your sound. Tap to go on, hold to pause, and pull down to close. You can throw the genre bubbles around. Your top songs play under it. The last page makes a picture to share or save. The story counts January to November, so it stays the same all December. After that, a small card on History replays it.

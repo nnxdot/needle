@@ -14,8 +14,8 @@ android {
         // Wear OS 3 and newer.
         minSdk = 30
         targetSdk = 35
-        versionCode = 17
-        versionName = "2.1.2"
+        versionCode = 18
+        versionName = "2.2.0"
     }
 
     buildTypes {
