@@ -220,6 +220,9 @@ pub(crate) fn restore_facts<'a>(library: &Library, plugins: impl Iterator<Item =
 mod tests {
     use super::*;
 
+    // Both tests write the process-wide last sync displayed in plugin diagnostics.
+    static SYNC_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn library() -> (tempfile::TempDir, Library) {
         let dir = tempfile::tempdir().unwrap();
         let library = Library::open(dir.path().join("library")).unwrap();
@@ -228,6 +231,7 @@ mod tests {
 
     #[test]
     fn a_failed_sync_is_tried_again_later_and_says_so() {
+        let _guard = SYNC_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let (_dir, library) = library();
         let p = "sync-state-test";
         let now = 1_800_000_000;
@@ -279,6 +283,7 @@ mod tests {
     /// After a start, the facts tell the kept sync.
     #[test]
     fn the_facts_tell_the_kept_sync_after_a_start() {
+        let _guard = SYNC_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let (_dir, library) = library();
         let p = "sync-facts-kept";
         note_end(

@@ -69,12 +69,12 @@ impl Session {
                 ids.push(id.clone());
             }
         }
-        let fetched: HashMap<String, Track> = library
-            .tracks_by_ids(&ids)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|t| (t.id.clone(), t))
-            .collect();
+        let Ok(tracks) = library.tracks_by_ids(&ids) else {
+            // One unreadable row must not discard the rest of the saved queue.
+            return self.resolve_with(|id| library.track(id).ok().flatten());
+        };
+        let fetched: HashMap<String, Track> =
+            tracks.into_iter().map(|t| (t.id.clone(), t)).collect();
         self.resolve_with(|id| fetched.get(id).cloned())
     }
     fn resolve_with(&self, lookup: impl Fn(&str) -> Option<Track>) -> Restored {
@@ -3621,6 +3621,31 @@ mod tests {
         assert_eq!(loop_restart(Some((1.0, 2.0)), 1.5), None);
         assert_eq!(loop_restart(Some((1.0, 2.0)), 2.0), Some(1.0));
         assert_eq!(loop_restart(None, 100.0), None);
+    }
+
+    #[test]
+    fn session_skips_only_the_unreadable_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path()).unwrap();
+        let mut session = Session::default();
+        for id in ["a", "b", "bad", "c", "d"] {
+            library
+                .upsert(&Track {
+                    id: id.into(),
+                    path: format!("/{id}.wav"),
+                    ..Default::default()
+                })
+                .unwrap();
+            session.queue.push((id.into(), String::new()));
+        }
+        library
+            .connection()
+            .unwrap()
+            .execute("UPDATE tracks SET data='42' WHERE id='bad'", [])
+            .unwrap();
+        let restored = session.resolve(&library);
+        let ids: Vec<_> = restored.items.iter().map(|i| i.track.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b", "c", "d"]);
     }
 
     #[test]

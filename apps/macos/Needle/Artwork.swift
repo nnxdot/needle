@@ -93,7 +93,7 @@ enum Covers {
     }
 
     /// Shared CoreImage context for backdrop blurring (reused instead of allocating per cover).
-    nonisolated(unsafe) private static let ciContext = CIContext(options: [.cacheIntermediates: false])
+    nonisolated private static let ciContext = CIContext(options: [.cacheIntermediates: false])
 
     /// Deduplicates concurrent loads of the same cover key across scrolling rows.
     private actor InFlight {

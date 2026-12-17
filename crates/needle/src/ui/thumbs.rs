@@ -267,10 +267,7 @@ fn find_copy(path: &str, size: f32, square: bool) -> Option<PathBuf> {
         .send(((path.to_string(), edge, version), out))
         .is_err()
     {
-        known.insert(
-            map_key,
-            (version, Thumb::Failed(std::time::Instant::now())),
-        );
+        known.insert(map_key, (version, Thumb::Failed(std::time::Instant::now())));
         return Some(PathBuf::from(path));
     }
     None

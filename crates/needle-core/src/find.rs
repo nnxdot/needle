@@ -329,11 +329,8 @@ impl Library {
             Vec::new()
         };
         let lyrics = self.lyric_matches(query, limit)?;
-        let lyric_count = if lyrics.len() < limit {
-            lyrics.len()
-        } else {
-            self.lyric_count(query)?.max(lyrics.len())
-        };
+        // The preview scans a bounded set, and missing songs can fill that set.
+        let lyric_count = self.lyric_count(query)?.max(lyrics.len());
         let (song_count, album_count, artist_count) = (songs.len(), albums.len(), artists.len());
 
         // The best: a name that answers the search most closely; albums, then artists, then

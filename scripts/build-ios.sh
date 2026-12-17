@@ -64,6 +64,7 @@ if [ "$rust_profile" = release ]; then
 else
     cargo_profile_args=(--profile "$rust_profile")
     rust_profile_dir="$rust_profile"
+    if [ "$rust_profile" = dev ]; then rust_profile_dir=debug; fi
 fi
 
 file_hash() {
@@ -94,9 +95,17 @@ for triple in "${triples[@]}"; do
     stamp_parts+=("$(file_hash "$target_dir/$triple/$rust_profile_dir/libneedle_mobile.a")")
 done
 want_lib_stamp="${stamp_parts[*]}"
+# The generator and its configuration can change independently of the native library.
+binding_inputs="$(file_hash Cargo.lock) $(file_hash crates/needle-mobile/uniffi.toml) $(file_hash crates/uniffi-bindgen/Cargo.toml) $(file_hash crates/uniffi-bindgen/src/main.rs)"
+# A deleted or modified slice, header or module map invalidates the cache.
+binding_outputs() {
+    (cd "$ios/NeedleCore.xcframework" && find . -type f -print | LC_ALL=C sort | while IFS= read -r path; do
+        shasum -a 256 "$path"
+    done) | shasum -a 256 | awk '{print $1}'
+}
 need_bindings=1
 if [ -f "$swift_out" ] && [ -f "$ios/NeedleCore.xcframework/Info.plist" ] && [ -f "$xcf_stamp" ]; then
-    if [ "$(cat "$xcf_stamp")" = "$want_lib_stamp $(file_hash "$swift_out")" ]; then
+    if [ "$(cat "$xcf_stamp")" = "$want_lib_stamp $(file_hash "$swift_out") $binding_inputs $(binding_outputs)" ]; then
         need_bindings=0
     fi
 fi
@@ -121,7 +130,7 @@ if [ "$need_bindings" -eq 1 ]; then
     rm -rf "$gen"
     trap - EXIT
     mkdir -p "$(dirname "$xcf_stamp")"
-    printf '%s %s\n' "$want_lib_stamp" "$(file_hash "$swift_out")" > "$xcf_stamp"
+    printf '%s %s\n' "$want_lib_stamp" "$(file_hash "$swift_out") $binding_inputs $(binding_outputs)" > "$xcf_stamp"
 fi
 [ "$kind" = core ] && exit 0
 

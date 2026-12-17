@@ -308,7 +308,9 @@ class NeedleApp : Application() {
                 _playback.value = playback
                 // A music video's picture follows the playing item (on the main thread),
                 // skipping idle Main dispatches when no video or switch is active and unchanged.
-                val videoActive = fyi.nnx.needle.video.VideoShow.wanted(local) != null
+                // The Song view still preloads the paired video's first frame.
+                val videoActive = local.picture != null || local.switchPicture != null ||
+                    local.otherVersion?.picture != null
                 val videoKey = "${local.current?.id}|${local.current?.isVideo}|${local.playing}|${local.switchState}|${local.picture != null}|${local.switchPicture != null}"
                 if (videoActive || videoWasActive || videoKey != lastVideoKey) {
                     lastVideoKey = videoKey

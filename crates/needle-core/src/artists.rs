@@ -85,7 +85,9 @@ fn maybe_has_guest(s: &str) -> bool {
         return false;
     }
     for i in 0..b.len() - 2 {
-        if b[i] == b' ' && matches!(b[i + 1], b'f' | b'F') && matches!(b[i + 2], b'e' | b'E' | b't' | b'T')
+        if b[i] == b' '
+            && matches!(b[i + 1], b'f' | b'F')
+            && matches!(b[i + 2], b'e' | b'E' | b't' | b'T')
         {
             return true;
         }
@@ -119,7 +121,8 @@ pub fn credits(credit: &str) -> Vec<String> {
     }
     let mut guests = "";
     if has_guest {
-        let lower = main.to_lowercase();
+        // Slice the original name at this offset, even when Unicode casing changes length.
+        let lower = main.to_ascii_lowercase();
         if let Some(at) = GUESTS.iter().filter_map(|g| lower.find(g)).min() {
             guests = &main[at..];
             main = main[..at].trim();
@@ -759,7 +762,12 @@ impl Library {
                     || data.contains("\"artist_sort\":")
                     || data.contains("\"album_artist_sort\":")
                     || data.contains("\"compilation\":");
-                if !has_rare {
+                // A NUL can itself separate artists, so do not conflate it with a key boundary.
+                if !has_rare
+                    && !artist.contains('\0')
+                    && !album_artist.contains('\0')
+                    && !album.contains('\0')
+                {
                     key_buf.clear();
                     key_buf.push_str(artist);
                     key_buf.push('\0');
@@ -772,19 +780,15 @@ impl Library {
                         g.duration += duration;
                         g.play_count += play_count;
                         g.added_at = g.added_at.max(added_at);
-                        if g.artwork.is_none() {
-                            g.artwork = match fast_artwork(data) {
-                                Some(art) => art,
-                                None => serde_json::from_str::<ArtistMeta>(data)
-                                    .unwrap_or_default()
-                                    .artwork,
-                            };
-                        }
                         continue;
                     }
                     if let Some(artwork) = fast_artwork(data) {
                         let idx = rows.len();
-                        group_idx.insert(key_buf.clone(), idx);
+                        // A later row must not supply a cover ahead of an intervening
+                        // album by the same artist. Only fold rows into a known cover.
+                        if artwork.is_some() {
+                            group_idx.insert(key_buf.clone(), idx);
+                        }
                         rows.push(Row {
                             artist: artist.to_string(),
                             album_artist: album_artist.to_string(),
@@ -1156,6 +1160,7 @@ mod tests {
             credits("Daft Punk feat. Pharrell Williams"),
             ["Daft Punk", "Pharrell Williams"]
         );
+        assert_eq!(credits("İris ft. B"), ["İris", "B"]);
         assert_eq!(credits("A ft. B & C"), ["A", "B", "C"]);
         assert_eq!(credits("Song Maker (feat. Guest)"), ["Song Maker", "Guest"]);
         assert_eq!(credits("Simon & Garfunkel"), ["Simon & Garfunkel"]);
@@ -1262,6 +1267,24 @@ mod tests {
             added_at: plays,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn artist_uses_first_available_cover_in_track_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::open(dir.path()).unwrap();
+        for (id, album, art) in [
+            ("a", "A", None),
+            ("b", "B", Some("first")),
+            ("c", "A", Some("later")),
+        ] {
+            let mut track = song(id, "Singer", "Singer", album, 0);
+            track.artwork = art.map(str::to_string);
+            lib.upsert(&track).unwrap();
+        }
+        let artists = lib.artists_by("", ArtistChoice::default()).unwrap();
+        assert_eq!(artists[0].artwork.as_deref(), Some("first"));
+        assert_eq!(artists[0].tracks, 3);
     }
 
     #[test]

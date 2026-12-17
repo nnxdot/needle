@@ -90,6 +90,7 @@ if [ "$rust_profile" = release ]; then
 else
     cargo_profile_args=(--profile "$rust_profile")
     rust_profile_dir="$rust_profile"
+    if [ "$rust_profile" = dev ]; then rust_profile_dir=debug; fi
 fi
 
 IFS=',' read -r -a raw_abi_list <<< "$raw_abis"
@@ -130,13 +131,15 @@ for known_abi in arm64-v8a armeabi-v7a x86_64; do
         if [ "$abi" = "$known_abi" ]; then keep=1; break; fi
     done
     if [ "$keep" -eq 0 ]; then
-        rm -rf "$app/src/main/jniLibs/$known_abi"
+        rm -f "$app/src/main/jniLibs/$known_abi/libneedle_mobile.so" \
+              "$app/src/main/jniLibs/$known_abi/libneedle_ffmpeg.so"
     fi
 done
 
 for abi in "${abis[@]}"; do
     dst_dir="$app/src/main/jniLibs/$abi"
     mkdir -p "$dst_dir"
+    [ -s "$stage_jni/$abi/libneedle_mobile.so" ] || { echo "Missing core for $abi" >&2; exit 1; }
     # Sync staged native libraries from cargo-ndk.
     for so in "$stage_jni/$abi"/*.so; do
         [ -f "$so" ] || continue
@@ -144,14 +147,7 @@ for abi in "${abis[@]}"; do
     done
     # Needle's Dolby decoder (see build-ffmpeg-android.sh), beside the core.
     copy_if_changed "$here/third-party/ffmpeg/android/$abi/libneedle_ffmpeg.so" "$dst_dir/libneedle_ffmpeg.so"
-    # Remove any leftover .so in dst_dir that is neither staged nor libneedle_ffmpeg.so.
-    for existing in "$dst_dir"/*.so; do
-        [ -f "$existing" ] || continue
-        base="$(basename "$existing")"
-        if [ "$base" != "libneedle_ffmpeg.so" ] && [ ! -f "$stage_jni/$abi/$base" ]; then
-            rm -f "$existing"
-        fi
-    done
+
 done
 
 # Generate Kotlin bindings via the dedicated host-only crates/uniffi-bindgen tool. Skip work
@@ -162,7 +158,9 @@ bindgen_lib="$target_dir/$first_triple/$rust_profile_dir/libneedle_mobile.so"
 bindgen_lib_tool="$target_dir_tool/$first_triple/$rust_profile_dir/libneedle_mobile.so"
 kt_out="$app/src/main/java/fyi/nnx/needle/core/needle_mobile.kt"
 kt_stamp="$here/apps/android/app/build/.needle-uniffi-kotlin.stamp"
-lib_hash="$(file_hash "$bindgen_lib")"
+# The generator and its configuration can change independently of the native library.
+binding_inputs="$(file_hash Cargo.lock) $(file_hash crates/needle-mobile/uniffi.toml) $(file_hash crates/uniffi-bindgen/Cargo.toml) $(file_hash crates/uniffi-bindgen/src/main.rs)"
+lib_hash="$binding_inputs $(file_hash "$bindgen_lib")"
 need_bindgen=1
 if [ -f "$kt_out" ] && [ -f "$kt_stamp" ]; then
     kt_hash="$(file_hash "$kt_out")"

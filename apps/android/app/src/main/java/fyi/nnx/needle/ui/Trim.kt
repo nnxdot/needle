@@ -77,12 +77,14 @@ val TrimBarsInstance = TrimBars()
  * and recomposition do not issue synchronous `stat()` syscalls on the main thread.
  * Cleared whenever the library or an artist/playlist picture changes (`invalidateFileStamps`).
  */
-private val fileStamps = LruCache<String, Long>(2048)
+private val fileStamps = LruCache<String, Pair<Long, Long>>(2048)
 
 fun cachedFileStamp(path: String): Long {
-    fileStamps.get(path)?.let { return it }
+    // External edits need not emit a library change. Retry missing files immediately.
+    val now = android.os.SystemClock.elapsedRealtime()
+    fileStamps.get(path)?.let { (checked, stamp) -> if (now - checked < 1500L) return stamp }
     val stamp = java.io.File(path).lastModified()
-    fileStamps.put(path, stamp)
+    if (stamp > 0L) fileStamps.put(path, now to stamp)
     return stamp
 }
 

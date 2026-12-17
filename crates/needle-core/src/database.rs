@@ -12,7 +12,18 @@ use std::{
     time::Duration,
 };
 
-const MAX_POOLED_CONNECTIONS: usize = 8;
+const MAX_POOLED_CONNECTIONS: usize = 4;
+
+// Filtering missing tracks before LIMIT is equivalent only when every possible
+// match fits in the rule. A library can grow beyond the default 500k limit.
+fn fits_rule(db: &Connection, q: &query::Query) -> Result<bool> {
+    Ok(q.per.is_none()
+        && q.limit == 500_000
+        && db
+            .prepare_cached("SELECT count(*) FROM tracks")?
+            .query_row([], |row| row.get::<_, usize>(0))?
+            <= q.limit)
+}
 
 struct ConnectionPool {
     path: PathBuf,
@@ -234,7 +245,7 @@ impl Library {
             Ok(serde_json::to_string(&[c.get::<String>(0)?, c.get::<String>(1)?]).unwrap())
         })?;
         db.execute_batch(
-            "PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000;",
+            "PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-4096;",
         )?;
         Ok(PooledConnection {
             conn: Some(db),
@@ -278,10 +289,30 @@ impl Library {
             track_number=excluded.track_number,disc=excluded.disc,duration=excluded.duration,sample_rate=excluded.sample_rate,
             bit_depth=excluded.bit_depth,format=excluded.format,bpm=excluded.bpm,missing=excluded.missing,
             content_hash=excluded.content_hash,data=excluded.data")?;
-        stmt.execute(params![track.id, track.path, track.title, track.artist, track.album, track.album_artist, track.genre,
-                track.year, track.track_number, track.disc, track.duration, track.sample_rate, track.bit_depth,
-                track.format, track.bpm, track.rating, track.added_at, track.last_played, track.play_count,
-                track.missing, track.content_hash, serde_json::to_string(track)?])?;
+        stmt.execute(params![
+            track.id,
+            track.path,
+            track.title,
+            track.artist,
+            track.album,
+            track.album_artist,
+            track.genre,
+            track.year,
+            track.track_number,
+            track.disc,
+            track.duration,
+            track.sample_rate,
+            track.bit_depth,
+            track.format,
+            track.bpm,
+            track.rating,
+            track.added_at,
+            track.last_played,
+            track.play_count,
+            track.missing,
+            track.content_hash,
+            serde_json::to_string(track)?
+        ])?;
         Ok(())
     }
     pub fn upsert(&self, track: &Track) -> Result<()> {
@@ -427,15 +458,24 @@ impl Library {
         let db = self.connection()?;
         let limit = size.min(500_000);
         let offset = offset.min(i64::MAX as usize);
-        let sql = if q.limit >= 500_000 && q.per.is_none() {
+        let sql = if fits_rule(&db, &q)? {
             format!(
                 "SELECT t.data,t.rating,t.play_count,t.last_played,t.missing FROM {} WHERE ({}) AND t.missing=0 ORDER BY {} LIMIT {} OFFSET {}",
-                q.from(), q.filter(), q.order, limit, offset,
+                q.from(),
+                q.filter(),
+                q.order,
+                limit,
+                offset,
             )
         } else {
             format!(
                 "SELECT data,rating,play_count,last_played,missing FROM (SELECT t.* FROM {} WHERE ({}) ORDER BY {} LIMIT {}) WHERE missing=0 LIMIT {} OFFSET {}",
-                q.from(), q.filter(), q.order, q.limit, limit, offset,
+                q.from(),
+                q.filter(),
+                q.order,
+                q.limit,
+                limit,
+                offset,
             )
         };
         let mut statement = db.prepare_cached(&sql)?;
@@ -455,15 +495,21 @@ impl Library {
                 .collect());
         }
         let db = self.connection()?;
-        let sql = if q.limit >= 500_000 && q.per.is_none() {
+        let sql = if fits_rule(&db, &q)? {
             format!(
                 "SELECT t.id FROM {} WHERE ({}) AND t.missing=0 ORDER BY {} LIMIT {}",
-                q.from(), q.filter(), q.order, q.limit,
+                q.from(),
+                q.filter(),
+                q.order,
+                q.limit,
             )
         } else {
             format!(
                 "SELECT id FROM (SELECT t.id, t.missing FROM {} WHERE ({}) ORDER BY {} LIMIT {}) WHERE missing=0",
-                q.from(), q.filter(), q.order, q.limit,
+                q.from(),
+                q.filter(),
+                q.order,
+                q.limit,
             )
         };
         let mut statement = db.prepare_cached(&sql)?;
@@ -476,15 +522,19 @@ impl Library {
     pub fn available_count(&self, expression: &str) -> Result<usize> {
         let q = query::compile(expression, chrono::Utc::now().timestamp())?;
         let db = self.connection()?;
-        let sql = if q.limit >= 500_000 && q.per.is_none() {
+        let sql = if fits_rule(&db, &q)? {
             format!(
                 "SELECT count(*) FROM {} WHERE ({}) AND t.missing=0",
-                q.from(), q.filter(),
+                q.from(),
+                q.filter(),
             )
         } else {
             format!(
                 "SELECT count(*) FROM (SELECT t.missing FROM {} WHERE ({}) ORDER BY {} LIMIT {}) WHERE missing=0",
-                q.from(), q.filter(), q.order, q.limit,
+                q.from(),
+                q.filter(),
+                q.order,
+                q.limit,
             )
         };
         let count: i64 = db
@@ -495,7 +545,10 @@ impl Library {
 
     /// Lightweight summary of a playlist for lists: `(playable_count, first_artwork, mosaic)`
     /// without deserializing full `Track` JSON records.
-    pub fn playlist_summary(&self, playlist: &Playlist) -> Result<(usize, Option<String>, Vec<String>)> {
+    pub fn playlist_summary(
+        &self,
+        playlist: &Playlist,
+    ) -> Result<(usize, Option<String>, Vec<String>)> {
         let db = self.connection()?;
         Self::playlist_summary_on(&db, playlist)
     }
@@ -507,33 +560,45 @@ impl Library {
         let need_art = playlist.cover.is_none();
         if let Some(expr) = &playlist.query {
             let q = query::compile(expr, chrono::Utc::now().timestamp())?;
-            if q.spread.is_none() {
-                let count_sql = if q.limit >= 500_000 && q.per.is_none() {
+            if q.spread.is_none() && q.order != "random()" {
+                let fits = fits_rule(db, &q)?;
+                let count_sql = if fits {
                     format!(
                         "SELECT count(*) FROM {} WHERE ({}) AND t.missing=0",
-                        q.from(), q.filter()
+                        q.from(),
+                        q.filter()
                     )
                 } else {
                     format!(
                         "SELECT count(*) FROM (SELECT t.missing FROM {} WHERE ({}) ORDER BY {} LIMIT {}) WHERE missing=0",
-                        q.from(), q.filter(), q.order, q.limit
+                        q.from(),
+                        q.filter(),
+                        q.order,
+                        q.limit
                     )
                 };
-                let count: i64 = db.prepare_cached(&count_sql)?.query_row(
-                    rusqlite::params_from_iter(q.parameters.iter()),
-                    |r| r.get(0),
-                )?;
+                let count: i64 = db
+                    .prepare_cached(&count_sql)?
+                    .query_row(rusqlite::params_from_iter(q.parameters.iter()), |r| {
+                        r.get(0)
+                    })?;
                 let mut mosaic = Vec::new();
                 if need_art && count > 0 {
-                    let art_sql = if q.limit >= 500_000 && q.per.is_none() {
+                    let art_sql = if fits {
                         format!(
                             "SELECT json_extract(t.data,'$.artwork') FROM {} WHERE ({}) AND t.missing=0 ORDER BY {} LIMIT {}",
-                            q.from(), q.filter(), q.order, q.limit
+                            q.from(),
+                            q.filter(),
+                            q.order,
+                            q.limit
                         )
                     } else {
                         format!(
                             "SELECT json_extract(data,'$.artwork') FROM (SELECT t.data, t.missing FROM {} WHERE ({}) ORDER BY {} LIMIT {}) WHERE missing=0",
-                            q.from(), q.filter(), q.order, q.limit
+                            q.from(),
+                            q.filter(),
+                            q.order,
+                            q.limit
                         )
                     };
                     let mut stmt = db.prepare_cached(&art_sql)?;
@@ -555,7 +620,10 @@ impl Library {
             let tracks = {
                 let sql = format!(
                     "SELECT t.data,t.rating,t.play_count,t.last_played,t.missing FROM {} WHERE ({}) ORDER BY {} LIMIT {}",
-                    q.from(), q.filter(), q.order, q.limit
+                    q.from(),
+                    q.filter(),
+                    q.order,
+                    q.limit
                 );
                 let mut stmt = db.prepare_cached(&sql)?;
                 let list: Vec<Track> = stmt

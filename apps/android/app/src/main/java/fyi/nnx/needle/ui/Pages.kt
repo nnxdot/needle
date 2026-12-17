@@ -155,9 +155,9 @@ private fun DetailTopBar(title: String, scrolled: () -> Float, menu: (() -> Unit
     val span = with(density) { 110.dp.toPx() }
     val rise = with(density) { 14.dp.toPx() }
     val reduce = reduceMotion()
-    val solid by remember { derivedStateOf { scrolled() > start + span } }
+    val solid by remember(scrolled, start, span) { derivedStateOf { scrolled() > start + span } }
     val faded = animateFloatAsState(if (solid) 1f else 0f, tween(220), label = "bar")
-    val folded = remember { derivedStateOf { ((scrolled() - start) / span).coerceIn(0f, 1f) } }
+    val folded = remember(scrolled, start, span) { derivedStateOf { ((scrolled() - start) / span).coerceIn(0f, 1f) } }
     val fillState = if (reduce) faded else folded
     val back = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current
     val scheme = MaterialTheme.colorScheme
@@ -193,10 +193,8 @@ private fun DetailTopBar(title: String, scrolled: () -> Float, menu: (() -> Unit
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // Over the cover, the buttons sit on soft circles so they always read.
-        // Quantized to 5% steps so button colors do not recompose on every single scroll pixel.
-        val buttonStep by remember(fillState) { derivedStateOf { (kotlin.math.round(fillState.value * 20f) / 20f) } }
         val round = IconButtonDefaults.filledTonalIconButtonColors(
-            containerColor = scheme.surfaceContainerHighest.copy(alpha = 0.55f * (1f - buttonStep)),
+            containerColor = scheme.surfaceContainerHighest.copy(alpha = 0.55f * (1f - fillState.value)),
             contentColor = scheme.onSurface,
         )
         FilledTonalIconButton(onClick = { back?.onBackPressedDispatcher?.onBackPressed() }, colors = round, shapes = IconButtonDefaults.shapes()) {

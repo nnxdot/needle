@@ -2450,9 +2450,10 @@ mod tests {
             "nothing before get ready"
         );
         s.rig.run(Command::ReadyOther);
-        let pair = s.pair.clone();
+        // The fake increments given before it returns its answer. Wait until
+        // the player has actually stored the link, then check the request count.
         s.rig
-            .until("the link", move |_| pair.given.load(Ordering::SeqCst) == 1);
+            .until("the picture link", |_| video::picture_for(&other).is_some());
         let picture = video::picture_for(&other).expect("its picture link");
         assert!(picture.url.contains("/picture/v29"), "{}", picture.url);
         tick_for(&mut s, 100);

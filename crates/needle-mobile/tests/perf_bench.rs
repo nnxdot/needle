@@ -217,3 +217,69 @@ fn mobile_bridge_large_library_benchmark() {
     });
     needle.shutdown();
 }
+
+/// Optional deterministic snapshot to compare two worktrees without timing the export.
+#[test]
+#[ignore]
+fn compare_views() {
+    let Some(path) = std::env::var_os("NEEDLE_QA_VIEW") else {
+        return;
+    };
+    use std::fmt::Write;
+    let dir = tempfile::tempdir().unwrap();
+    seed_library(dir.path(), 10_000);
+    let n = Needle::new_quiet(dir.path().to_string_lossy().into_owned()).unwrap();
+    let mut out = String::new();
+    for a in n.artists().unwrap() {
+        writeln!(
+            out,
+            "artist {} {} {} {} {} {:?}",
+            a.name, a.albums, a.songs, a.letter, a.plays, a.artwork
+        )
+        .unwrap();
+    }
+    let home = n.home().unwrap();
+    for (name, albums) in [
+        ("added", home.added),
+        ("most", home.most_played),
+        ("recent", home.recent),
+        ("albums", n.albums().unwrap()),
+    ] {
+        for a in albums {
+            writeln!(
+                out,
+                "{name} {} {} {} {} {} {} {:?}",
+                a.key, a.artist, a.year, a.songs, a.duration, a.added_at, a.artwork
+            )
+            .unwrap();
+        }
+    }
+    for p in n.playlists().unwrap() {
+        writeln!(
+            out,
+            "list {} {} {:?} {:?}",
+            p.id, p.songs, p.artwork, p.mosaic
+        )
+        .unwrap();
+    }
+    for g in n.genres().unwrap() {
+        writeln!(out, "genre {} {} {:?}", g.name, g.songs, g.artwork).unwrap();
+    }
+    for d in n.decades().unwrap() {
+        writeln!(out, "decade {} {} {:?}", d.year, d.songs, d.artwork).unwrap();
+    }
+    for t in n.songs().unwrap() {
+        writeln!(out, "song {} {:?}", t.id, t.artwork).unwrap();
+    }
+    for query in [
+        "",
+        "rating >= 4 order by rating desc limit 50",
+        "Artist 010",
+    ] {
+        for id in n.search_song_ids(query.into()).unwrap() {
+            writeln!(out, "search {query} {id}").unwrap();
+        }
+    }
+    n.shutdown();
+    std::fs::write(path, out).unwrap();
+}

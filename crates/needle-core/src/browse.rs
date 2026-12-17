@@ -80,7 +80,7 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS tracks_artist_art ON tracks(artist COLLATE NOCASE,json_extract(data,'$.artwork'));
         CREATE INDEX IF NOT EXISTS tracks_path_art ON tracks(path,missing,json_extract(data,'$.artwork'));
         CREATE INDEX IF NOT EXISTS tracks_genre_plays_art ON tracks(genre COLLATE NOCASE,play_count DESC,id,json_extract(data,'$.artwork'));
-        CREATE INDEX IF NOT EXISTS tracks_year_plays_art ON tracks(missing,year,play_count DESC,json_extract(data,'$.artwork'));
+        CREATE INDEX IF NOT EXISTS tracks_year_plays_art ON tracks(year,play_count DESC,id,missing,json_extract(data,'$.artwork'));
         CREATE INDEX IF NOT EXISTS tracks_has_artists ON tracks(id) WHERE json_extract(data,'$.artists') IS NOT NULL;",
     )?;
     Ok(())
@@ -310,7 +310,8 @@ impl Library {
         }
         const SCAN: i64 = 20_000;
         let db = self.connection()?;
-        let limit_i64 = limit.min(500_000) as i64;
+        let limit = limit.min(SCAN as usize);
+        let limit_i64 = limit as i64;
 
         // First-seen distinct albums, stopping as soon as `limit` distinct albums are collected.
         let pick_first = |sql: &str| -> Result<Vec<(String, String)>> {
@@ -347,14 +348,14 @@ impl Library {
             "SELECT album_artist, album FROM (
                 SELECT album_artist, album, row_number() OVER () AS rn
                 FROM (SELECT album_artist, album FROM tracks WHERE rating >= 4 ORDER BY rating DESC, id LIMIT ?1)
-             ) GROUP BY album_artist COLLATE NOCASE, album COLLATE NOCASE
+             ) GROUP BY needle_lower(album_artist), needle_lower(album)
              ORDER BY count(*) DESC, min(rn) ASC LIMIT ?2",
         )?;
         let most_played = pick_ranked(
             "SELECT album_artist, album FROM (
                 SELECT album_artist, album, play_count, row_number() OVER () AS rn
                 FROM (SELECT album_artist, album, play_count FROM tracks WHERE play_count > 0 ORDER BY play_count DESC LIMIT ?1)
-             ) GROUP BY album_artist COLLATE NOCASE, album COLLATE NOCASE
+             ) GROUP BY needle_lower(album_artist), needle_lower(album)
              ORDER BY sum(play_count) DESC, min(rn) ASC LIMIT ?2",
         )?;
 
@@ -364,7 +365,10 @@ impl Library {
         let mut resolve_albums = |keys: Vec<(String, String)>| -> Result<Vec<AlbumSummary>> {
             let mut out = Vec::with_capacity(keys.len());
             for (album_artist, album) in keys {
-                let cache_key = (album_artist.to_lowercase(), album.to_lowercase());
+                let cache_key = (
+                    album_artist.to_ascii_lowercase(),
+                    album.to_ascii_lowercase(),
+                );
                 if let Some(cached) = album_cache.get(&cache_key) {
                     if let Some(summary) = cached {
                         out.push(summary.clone());
@@ -390,10 +394,12 @@ impl Library {
         // Most played artists, aggregated in SQLite, then one summary row each.
         let top_artists: Vec<String> = {
             let mut stmt = db.prepare_cached(
-                "SELECT min(artist) FROM (
-                    SELECT artist, play_count FROM tracks WHERE play_count > 0 ORDER BY play_count DESC LIMIT ?1
-                 ) GROUP BY artist COLLATE NOCASE
-                 ORDER BY sum(play_count) DESC, min(artist) ASC LIMIT ?2",
+                "SELECT artist FROM (
+                    SELECT artist, play_count, row_number() OVER () AS rn FROM (
+                        SELECT artist, play_count FROM tracks WHERE play_count > 0 ORDER BY play_count DESC LIMIT ?1
+                    )
+                 ) GROUP BY needle_lower(artist)
+                 ORDER BY sum(play_count) DESC, artist ASC, min(rn) LIMIT ?2",
             )?;
             let rows = stmt.query_map(params![SCAN, limit_i64], |r| r.get::<_, String>(0))?;
             rows.collect::<std::result::Result<_, _>>()?
@@ -525,24 +531,22 @@ impl Library {
     /// Decades with track counts and one cover from their most played tracks.
     pub fn decades_with_artwork(&self) -> Result<Vec<(i64, usize, Option<String>)>> {
         let db = self.connection()?;
-        // Single covering-index scan over `tracks_year_plays_art`: counts tracks per decade and
-        // picks the highest-play-count non-null artwork in one pass.
+        // The badge counts available songs. Keep the same first cover from the top
+        // 30 as the original decade rule, including its tie-break by song ID.
         let mut stmt = db.prepare_cached(
-            "SELECT (year / 10) * 10 AS decade, count(*),
-                max(CASE WHEN json_extract(data,'$.artwork') IS NOT NULL
-                    THEN printf('%012d', play_count) || char(0) || json_extract(data,'$.artwork') END)
-             FROM tracks WHERE missing = 0 AND year > 0
-             GROUP BY decade
-             ORDER BY decade DESC",
+            "WITH decades AS (
+                SELECT (year / 10) * 10 AS start, count(*) AS songs
+                FROM tracks WHERE missing = 0 AND year > 0 GROUP BY start
+             )
+             SELECT start, songs, (
+                 SELECT art FROM (
+                     SELECT json_extract(data,'$.artwork') AS art FROM tracks
+                     WHERE year >= start AND year < start + 10
+                     ORDER BY play_count DESC, id LIMIT 30
+                 ) WHERE art IS NOT NULL LIMIT 1
+             ) FROM decades ORDER BY start DESC",
         )?;
-        let rows = stmt.query_map([], |r| {
-            let packed: Option<String> = r.get(2)?;
-            let artwork = packed
-                .as_deref()
-                .and_then(|s| s.split_once('\0'))
-                .map(|(_, a)| a.to_string());
-            Ok((r.get(0)?, r.get::<_, i64>(1)? as usize, artwork))
-        })?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 }
@@ -583,6 +587,29 @@ mod tests {
             ..Default::default()
         }
     }
+    #[test]
+    fn decade_covers_match_the_top_thirty_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::open(dir.path()).unwrap();
+        for i in 0..32 {
+            let mut song = track(&format!("t{i:02}"), "A", "A", "B", 1, i, 2012, "MP3");
+            if i >= 30 {
+                song.artwork = Some("late".into());
+            }
+            lib.upsert(&song).unwrap();
+        }
+        assert_eq!(lib.decades_with_artwork().unwrap(), [(2010, 32, None)]);
+        for (id, art) in [("t00", "a"), ("t01", "z")] {
+            let mut song = lib.track(id).unwrap().unwrap();
+            song.artwork = Some(art.into());
+            lib.upsert(&song).unwrap();
+        }
+        assert_eq!(
+            lib.decades_with_artwork().unwrap(),
+            [(2010, 32, Some("a".into()))]
+        );
+    }
+
     fn library() -> (tempfile::TempDir, Library) {
         let dir = tempfile::tempdir().unwrap();
         let library = Library::open(dir.path()).unwrap();

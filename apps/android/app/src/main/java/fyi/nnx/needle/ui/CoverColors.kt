@@ -51,10 +51,13 @@ import com.materialkolor.scheme.DynamicScheme
 import com.materialkolor.scheme.SchemeContent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
 
 /** Each cover's own colour, found once. */
 private val seeds = LruCache<String, Int>(200)
-private val seedInFlight = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.CompletableDeferred<Int?>>()
+// The caller that first asked may leave the composition. Waiting callers must
+// still be able to obtain the colour, even when that first request is cancelled.
+private val seedLocks = Array(32) { kotlinx.coroutines.sync.Mutex() }
 
 fun clearCoverSeeds() {
     seeds.evictAll()
@@ -63,11 +66,10 @@ fun clearCoverSeeds() {
 /** The colour a cover is known by: its most lively one, or the one it has most of. */
 suspend fun coverSeed(context: android.content.Context, path: String): Int? {
     seeds.get(path)?.let { return it }
-    val fresh = kotlinx.coroutines.CompletableDeferred<Int?>()
-    val existing = seedInFlight.putIfAbsent(path, fresh)
-    if (existing != null) return existing.await()
-    return try {
-        val result = withContext(Dispatchers.IO) {
+    val lock = seedLocks[path.hashCode().and(Int.MAX_VALUE) % seedLocks.size]
+    return lock.withLock {
+        seeds.get(path)?.let { return@withLock it }
+        withContext(Dispatchers.IO) {
             val request = ImageRequest.Builder(context).data(fileUri(path)).size(96).allowHardware(false).build()
             val bitmap = (context.imageLoader.execute(request) as? SuccessResult)?.image?.toBitmap()?.let(::trimBars)
                 ?: return@withContext null
@@ -76,13 +78,6 @@ suspend fun coverSeed(context: android.content.Context, path: String): Int? {
             seeds.put(path, seed)
             seed
         }
-        fresh.complete(result)
-        result
-    } catch (e: Throwable) {
-        fresh.complete(null)
-        throw e
-    } finally {
-        seedInFlight.remove(path, fresh)
     }
 }
 
