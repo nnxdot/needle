@@ -1,4 +1,4 @@
-//! Settings › Plugins: "Add a plugin from a link". A field for the link, then the offer just as
+//! Settings › Plugins: "Plugins and repositories". A field for the link, then the offer just as
 //! the core gives it (name, where it comes from, version, each permission in plain words, the
 //! heavy note), with Add and Cancel. The plugin comes turned off. "Update now" looks at every
 //! linked plugin's link (the plugin thread also looks once a day); a new version that may do
@@ -13,7 +13,7 @@ use gpui_component::{
     button::ButtonVariants,
     input::{Input, InputState},
 };
-use needle_core::plugin_link::{self, Offer};
+use needle_core::plugin_link::{self, Offer, repositories};
 
 /// The link form's state.
 #[derive(Default)]
@@ -26,10 +26,13 @@ pub struct LinkState {
     /// Updates that may do more, waiting for a yes.
     pub waiting: Vec<Offer>,
     pub updating: bool,
+    repositories: Vec<repositories::Repository>,
+    confirming: Option<String>,
 }
 
 pub enum LinkMsg {
-    Looked(Result<Box<Offer>, String>),
+    Looked(Result<Option<Box<Offer>>, String>),
+    Removed(Result<Option<String>, String>),
     Installed(Result<String, String>, bool),
     Updated(String, Vec<Offer>),
 }
@@ -43,7 +46,7 @@ impl AppView {
     pub(super) fn ensure_link_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.links.input.is_none() && self.links.open {
             self.links.input = Some(cx.new(|cx| {
-                InputState::new(window, cx).placeholder("https://… the plugin's list file")
+                InputState::new(window, cx).placeholder("https://… plugin or repository URL")
             }));
         }
     }
@@ -53,7 +56,17 @@ impl AppView {
             return;
         };
         let link = input.read(cx).value().trim().to_string();
-        if link.is_empty() {
+        self.inspect_link(link, None, false, cx);
+    }
+
+    fn inspect_link(
+        &mut self,
+        link: String,
+        expected: Option<String>,
+        refresh: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if link.is_empty() || self.links.busy {
             return;
         }
         if let Some(old) = self.links.offer.take() {
@@ -64,8 +77,8 @@ impl AppView {
         let (folder, sender) = (self.plugins_folder(), self.sender.clone());
         std::thread::spawn(move || {
             let _ = std::fs::create_dir_all(&folder);
-            let result = plugin_link::look(&folder, &link)
-                .map(Box::new)
+            let result = repositories::open(&folder, &link, expected.as_deref(), refresh)
+                .map(|offer| offer.map(Box::new))
                 .map_err(|e| format!("{e:#}"));
             let _ = sender.send(Event::PluginLink(LinkMsg::Looked(result)));
         });
@@ -110,14 +123,35 @@ impl AppView {
             LinkMsg::Looked(result) => {
                 self.links.busy = false;
                 match result {
-                    Ok(offer) => self.links.offer = Some(*offer),
+                    Ok(Some(offer)) => self.links.offer = Some(*offer),
+                    Ok(None) => {
+                        self.links.repositories = repositories::list(&self.plugins_folder());
+                        self.links.input = None;
+                        self.notify("Repository saved.");
+                    }
                     Err(error) => self.links.error = Some(error),
+                }
+            }
+            LinkMsg::Removed(result) => {
+                self.links.busy = false;
+                match result {
+                    Ok(id) => {
+                        if let Some(id) = id {
+                            self.links.waiting.retain(|o| o.id != id);
+                            self.plugins
+                                .send(needle_core::plugins::PluginEvent::Enable(id, false));
+                            self.plugins.send(needle_core::plugins::PluginEvent::Reload);
+                        }
+                        self.links.repositories = repositories::list(&self.plugins_folder());
+                    }
+                    Err(e) => self.links.error = Some(e),
                 }
             }
             LinkMsg::Installed(result, update) => {
                 self.links.busy = false;
                 match result {
                     Ok(id) => {
+                        self.links.repositories = repositories::list(&self.plugins_folder());
                         self.plugins.send(needle_core::plugins::PluginEvent::Reload);
                         let name = self
                             .links
@@ -138,6 +172,7 @@ impl AppView {
                 }
             }
             LinkMsg::Updated(said, waiting) => {
+                self.links.repositories = repositories::list(&self.plugins_folder());
                 self.links.updating = false;
                 self.links.waiting = waiting;
                 self.plugins.send(needle_core::plugins::PluginEvent::Reload);
@@ -151,9 +186,11 @@ impl AppView {
     pub(super) fn plugin_link_buttons(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let linked = !plugin_link::linked(&self.plugins_folder()).is_empty();
         let mut out = vec![
-            small_button("plugin-link-open", "Add from a link…")
+            small_button("plugin-link-open", "Plugins and repositories…")
                 .ghost()
                 .on_click(cx.listener(|this, _, _, cx| {
+                    this.links.repositories = repositories::list(&this.plugins_folder());
+                    this.links.confirming = None;
                     this.links.open = true;
                     this.links.error = None;
                     cx.notify();
@@ -202,7 +239,7 @@ impl AppView {
             .flex()
             .flex_col()
             .gap_2()
-            .child(strong("Add a plugin from a link"))
+            .child(strong("Plugins and repositories"))
             .child(
                 div()
                     .flex()
@@ -222,7 +259,7 @@ impl AppView {
                     )
                     .child(
                         small_button("plugin-link-cancel", "Cancel")
-                            .ghost()
+                            .ghost().disabled(self.links.busy)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(offer) = this.links.offer.take() {
                                     plugin_link::forget(&offer.token);
@@ -235,7 +272,7 @@ impl AppView {
             )
             .child(
                 faint(
-                    "Needle shows what the plugin is and what it may do. Nothing is added or run until you say yes.",
+                    "Paste a plugin or repository URL. Repositories are saved here. Review each plugin before installing it.",
                     cx,
                 )
                 .w_full(),
@@ -246,11 +283,160 @@ impl AppView {
         out.push(form.into_any_element());
         if let Some(offer) = self.links.offer.clone() {
             out.push(
-                self.offer_card("plugin-offer", offer, false, cx)
-                    .into_any_element(),
+                self.offer_card(
+                    "plugin-offer",
+                    offer.clone(),
+                    offer.installed_version.is_some(),
+                    cx,
+                )
+                .into_any_element(),
             );
         }
+        if self.links.offer.is_none() {
+            for (i, repo) in self.links.repositories.iter().enumerate() {
+                let mut section = super::widgets::card(cx)
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(strong(repo.name.clone()));
+                if !repo.link.is_empty() {
+                    let link = repo.link.clone();
+                    let remove = repo.link.clone();
+                    section = section.child(meta(repo.link.clone(), cx).w_full()).child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                small_button(("refresh-repo", i), "Refresh")
+                                    .ghost()
+                                    .disabled(self.links.busy)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.inspect_link(link.clone(), None, true, cx)
+                                    })),
+                            )
+                            .child(
+                                small_button(("remove-repo", i), "Remove repository")
+                                    .ghost()
+                                    .disabled(self.links.busy)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.remove_source(remove.clone(), None, cx)
+                                    })),
+                            ),
+                    );
+                    if repo.plugins.is_empty() {
+                        section = section.child(faint("No plugins listed.", cx));
+                    }
+                }
+                for (j, item) in repo.plugins.iter().enumerate() {
+                    let url = item.url.clone();
+                    let id = item.id.clone();
+                    let source = needle_core::catalogue::ItemSource {
+                        id: id.clone(),
+                        name: item.name.clone(),
+                        mark: item.mark.clone(),
+                        kind: needle_core::catalogue::SourceKind::Catalogue,
+                    };
+                    let mut row = div()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .children(super::marks::mark(Some(&source), 18., cx))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(strong(format!("{}  {}", item.name, item.version)))
+                                .when(!item.author.is_empty(), |el| {
+                                    el.child(faint(item.author.clone(), cx))
+                                })
+                                .when(!item.description.is_empty(), |el| {
+                                    el.child(meta(item.description.clone(), cx).w_full())
+                                })
+                                .when_some(
+                                    item.installed.as_ref().filter(|_| !repo.link.is_empty()),
+                                    |el, v| el.child(faint(format!("Installed {v}"), cx)),
+                                ),
+                        )
+                        .child(
+                            small_button(
+                                ("review-entry", i * 512 + j),
+                                if item.installed.is_some() {
+                                    "Check version"
+                                } else {
+                                    "Review"
+                                },
+                            )
+                            .ghost()
+                            .disabled(self.links.busy)
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.inspect_link(url.clone(), Some(id.clone()), false, cx)
+                                },
+                            )),
+                        );
+                    if repo.link.is_empty() {
+                        let id = item.id.clone();
+                        let url = item.url.clone();
+                        let confirming = self.links.confirming.as_ref() == Some(&id);
+                        row = row.child(
+                            small_button(
+                                ("uninstall-link", j),
+                                if confirming {
+                                    "Confirm uninstall"
+                                } else {
+                                    "Uninstall"
+                                },
+                            )
+                            .ghost()
+                            .disabled(self.links.busy)
+                            .tooltip("Remove this plugin and its local files")
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if confirming {
+                                        this.remove_source(url.clone(), Some(id.clone()), cx)
+                                    } else {
+                                        this.links.confirming = Some(id.clone());
+                                        cx.notify();
+                                    }
+                                },
+                            )),
+                        );
+                        if confirming {
+                            row = row.child(
+                                small_button("cancel-uninstall", "Cancel").ghost().on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.links.confirming = None;
+                                        cx.notify();
+                                    }),
+                                ),
+                            );
+                        }
+                    }
+                    section = section.child(row);
+                }
+                out.push(section.into_any_element());
+            }
+        }
         out
+    }
+
+    fn remove_source(&mut self, link: String, id: Option<String>, cx: &mut Context<Self>) {
+        self.links.busy = true;
+        self.links.confirming = None;
+        self.links.error = None;
+        let (folder, sender) = (self.plugins_folder(), self.sender.clone());
+        std::thread::spawn(move || {
+            let result = match &id {
+                Some(id) => repositories::uninstall(&folder, id, &link),
+                None => repositories::remove(&folder, &link),
+            };
+            let _ = sender.send(Event::PluginLink(LinkMsg::Removed(
+                result.map(|()| id).map_err(|e| format!("{e:#}")),
+            )));
+        });
+        cx.notify();
     }
 
     /// What a link offers: name and version, where it is from, what it may do, Add and Cancel.
@@ -378,7 +564,13 @@ impl AppView {
                     .child(
                         small_button(
                             SharedString::from(format!("offer-add-{}", offer.id)),
-                            if update { "Update" } else { "Add" },
+                            if offer.installed_version.as_ref() == Some(&offer.version) {
+                                "Reinstall"
+                            } else if update {
+                                "Update"
+                            } else {
+                                "Add"
+                            },
                         )
                         .primary()
                         .disabled(self.links.busy)

@@ -51,21 +51,33 @@ import com.materialkolor.scheme.DynamicScheme
 import com.materialkolor.scheme.SchemeContent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
 
 /** Each cover's own colour, found once. */
 private val seeds = LruCache<String, Int>(200)
+// The caller that first asked may leave the composition. Waiting callers must
+// still be able to obtain the colour, even when that first request is cancelled.
+private val seedLocks = Array(32) { kotlinx.coroutines.sync.Mutex() }
+
+fun clearCoverSeeds() {
+    seeds.evictAll()
+}
 
 /** The colour a cover is known by: its most lively one, or the one it has most of. */
 suspend fun coverSeed(context: android.content.Context, path: String): Int? {
     seeds.get(path)?.let { return it }
-    return withContext(Dispatchers.IO) {
-        val request = ImageRequest.Builder(context).data(fileUri(path)).size(96).allowHardware(false).build()
-        val bitmap = (context.imageLoader.execute(request) as? SuccessResult)?.image?.toBitmap()?.let(::trimBars)
-            ?: return@withContext null
-        val palette = Palette.from(bitmap).generate()
-        val seed = (palette.vibrantSwatch ?: palette.dominantSwatch ?: palette.mutedSwatch)?.rgb ?: return@withContext null
-        seeds.put(path, seed)
-        seed
+    val lock = seedLocks[path.hashCode().and(Int.MAX_VALUE) % seedLocks.size]
+    return lock.withLock {
+        seeds.get(path)?.let { return@withLock it }
+        withContext(Dispatchers.IO) {
+            val request = ImageRequest.Builder(context).data(fileUri(path)).size(96).allowHardware(false).build()
+            val bitmap = (context.imageLoader.execute(request) as? SuccessResult)?.image?.toBitmap()?.let(::trimBars)
+                ?: return@withContext null
+            val palette = Palette.from(bitmap).generate()
+            val seed = (palette.vibrantSwatch ?: palette.dominantSwatch ?: palette.mutedSwatch)?.rgb ?: return@withContext null
+            seeds.put(path, seed)
+            seed
+        }
     }
 }
 
@@ -240,19 +252,19 @@ fun CoverBackdrop(path: String?, modifier: Modifier = Modifier, dim: Float = 0.3
                 val context = androidx.compose.ui.platform.LocalContext.current
                 // Fixed for each cover: a header that grows or shrinks as the page scrolls would
                 // otherwise make a new blur (and a blink) at each change of size.
-                val radius = androidx.compose.runtime.remember(art, app.backdropBlur) {
+                val radius = androidx.compose.runtime.remember(art, app.backdropBlur, side) {
                     kotlin.math.round(app.backdropBlur.coerceIn(20f, 120f) / side.value * 100f) / 100f
                 }
                 // Where it had turned to: it rests there (the player over it), and turns on from it.
                 val last = androidx.compose.runtime.remember { FloatArray(1) }
                 val from = androidx.compose.runtime.remember(still) { last[0] }
                 // A picture changed in place (an artist's own, chosen again) is a new one.
-                val changed = art?.takeIf { !it.startsWith("http") }?.let { java.io.File(it).lastModified() }
+                val changed = art?.takeIf { !it.startsWith("http") }?.let(::cachedFileStamp)
                 val request = androidx.compose.runtime.remember(art, radius, context, changed) {
                     coil3.request.ImageRequest.Builder(context)
                         .data(fileUri(art))
                         .size(BackdropBlur.SIZE)
-                        .transformations(TrimBars(), BackdropBlur(radius))
+                        .transformations(TrimBarsInstance, BackdropBlur(radius))
                         .apply { if (changed != null) memoryCacheKey("$art@$changed@$radius") }
                         .build()
                 }
@@ -274,7 +286,10 @@ fun CoverBackdrop(path: String?, modifier: Modifier = Modifier, dim: Float = 0.3
         } else {
             Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)))
         }
-        if (fade) Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.35f to Color.Transparent, 1f to page)))
+        if (fade) {
+            val fadeBrush = remember(page) { Brush.verticalGradient(0.35f to Color.Transparent, 1f to page) }
+            Box(Modifier.fillMaxSize().background(fadeBrush))
+        }
     }
 }
 

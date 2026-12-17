@@ -245,7 +245,7 @@ impl AppView {
     fn header(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
         let count = self.matched_total;
-        let duration: f64 = self.tracks.iter().map(|t| t.duration).sum();
+        let duration = self.tracks_duration();
         let search = self.search_text(cx);
         // A source's album or playlist: its own cover, artist (or owner), year, and source.
         let source_page = self.catalogue_header();
@@ -276,9 +276,13 @@ impl AppView {
             (Page::Songs, _) if !search.is_empty() => "Results".into(),
             (page, _) => page.title(),
         };
+        // Songs, Favorites, Recently added: library pages, not playlists. A plain title (with
+        // a small badge on Favorites and Recently added), counted in songs.
+        let library_list = matches!(self.page, Page::Songs | Page::Favorites | Page::Recent);
         let noun = match self.page {
             Page::Albums | Page::Artist(_) => "albums",
             Page::Artists => "artists",
+            _ if library_list => "songs",
             _ => "tracks",
         };
         let shown = if self.page.is_grid() {
@@ -336,24 +340,20 @@ impl AppView {
             }
         }
         // No "0 min" when the source gave no lengths.
-        if noun == "tracks" && count > 0 && count <= self.tracks.len() && duration >= 0.5 {
-            summary.push_str(&format!(" · {}", human_duration(duration)));
+        if matches!(noun, "tracks" | "songs")
+            && count > 0
+            && count <= self.tracks.len()
+            && duration >= 0.5
+        {
+            summary.push_str(&format!(" · {}", long_duration(duration)));
         }
         if matches!(self.page, Page::Artist(_)) {
             let tracks: usize = self.groups.iter().map(|g| g.tracks).sum();
             summary.push_str(&format!(" · {} tracks", thousands(tracks)));
         }
-        // Songs, Favorites, Recently added: a small square of four of the page's covers at
-        // the title's left, and the number of artists on the count line.
-        let mosaic = matches!(self.page, Page::Songs | Page::Favorites | Page::Recent)
-            && !self.tracks.is_empty();
-        if mosaic && count > 0 && count <= self.tracks.len() {
-            let artists: std::collections::HashSet<String> = self
-                .tracks
-                .iter()
-                .map(|t| t.display_artist().trim().to_lowercase())
-                .collect();
-            summary.push_str(&match artists.len() {
+        // The number of artists on the count line (cached per track list revision).
+        if library_list && count > 0 && count <= self.tracks.len() {
+            summary.push_str(&match self.tracks_artist_count() {
                 1 => " · 1 artist".to_string(),
                 n => format!(" · {} artists", thousands(n)),
             });
@@ -657,7 +657,7 @@ impl AppView {
                         .when(columns, |el| el.child(self.columns_button(cx))),
                 )
         });
-        let (beside_cover, under_title) = if big || mosaic {
+        let (beside_cover, under_title) = if big {
             (actions, None)
         } else {
             (None, actions)
@@ -707,27 +707,12 @@ impl AppView {
             .child(
                 div()
                     .flex()
-                    .when(mosaic, |el| el.items_center().gap_4())
-                    .when(!mosaic, |el| el.items_end().gap_5())
-                    .when(mosaic, |el| {
-                        el.child(
-                            div()
-                                .flex_shrink_0()
-                                .rounded(px(14.))
-                                .shadow(vec![BoxShadow {
-                                    color: gpui::black().opacity(if p.dark { 0.42 } else { 0.18 }),
-                                    offset: point(px(0.), px(10.)),
-                                    blur_radius: px(24.),
-                                    spread_radius: px(-8.),
-                                }])
-                                .child(self.playlist_cover_rounded(
-                                    None,
-                                    &self.tracks,
-                                    96.,
-                                    14.,
-                                    cx,
-                                )),
-                        )
+                    .when(library_list, |el| el.items_center().gap_4())
+                    .when(!library_list, |el| el.items_end().gap_5())
+                    .children(match self.page {
+                        Page::Favorites => Some(page_badge("heart-fill", p.accent, p.accent_ink)),
+                        Page::Recent => Some(page_badge("recent", p.accent, p.accent_ink)),
+                        _ => None,
                     })
                     .when_some(playlist.clone(), |el, list| {
                         el.child(
@@ -909,6 +894,97 @@ impl AppView {
                     ),
             )
             .when_some(under_title, |el, actions| el.child(actions.mt_4()))
+            // Recently added: the new albums first, newest at the left, each with the day it came.
+            .when(self.page == Page::Recent, |el| {
+                el.children(self.new_albums_shelf(cx))
+            })
+    }
+
+    /// Recently added: the albums of the newest songs, in the order they came, as a shelf of
+    /// covers with the day on each.
+    fn new_albums_shelf(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = pal(cx);
+        let mut newest: Vec<&needle_core::model::Track> = self.tracks.iter().collect();
+        newest.sort_by_key(|t| std::cmp::Reverse(t.added_at));
+        let mut seen = std::collections::HashSet::new();
+        let albums: Vec<&needle_core::model::Track> = newest
+            .into_iter()
+            .filter(|t| !t.album.is_empty())
+            .filter(|t| seen.insert((t.album.to_lowercase(), t.display_artist().to_lowercase())))
+            .take(12)
+            .collect();
+        if albums.len() < 2 {
+            return None;
+        }
+        const SIDE: f32 = 150.;
+        let tiles: Vec<AnyElement> = albums
+            .into_iter()
+            .enumerate()
+            .map(|(i, track)| {
+                let page = super::album_page(track);
+                div()
+                    .id(("new-album", i))
+                    .w(px(SIDE))
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .relative()
+                            .mb(px(6.))
+                            .rounded(px(10.))
+                            .overflow_hidden()
+                            .hover(|s| s.opacity(0.92))
+                            .child(super::widgets::artwork_rounded(Some(track), SIDE, 10., cx))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(8.))
+                                    .top(px(8.))
+                                    .px(px(6.))
+                                    .py(px(1.))
+                                    .rounded(px(6.))
+                                    .bg(p.accent)
+                                    .text_color(p.accent_ink)
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .child(added_day(track.added_at)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .truncate()
+                            .child(track.album.clone()),
+                    )
+                    .child(meta(track.display_artist().to_string(), cx).truncate())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.navigate(page.clone(), window, cx)
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        Some(
+            div()
+                .id("new-albums")
+                .mt(px(18.))
+                .mx(px(-24.))
+                .flex()
+                .overflow_x_scroll()
+                .sideways_only()
+                .child(
+                    div()
+                        .flex_none()
+                        .px(px(24.))
+                        .flex()
+                        .gap(px(14.))
+                        .children(tiles),
+                )
+                .into_any_element(),
+        )
     }
 
     fn playlist_tools(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -2280,6 +2356,46 @@ impl AppView {
         }
         super::widgets::generated_cover(&initials(name), size, true, &p).into_any_element()
     }
+}
+
+/// A long time in words, with days once it passes a day: "3 days 4 h", "5 h 41 min".
+fn long_duration(seconds: f64) -> String {
+    let hours = (seconds / 3600.).floor() as u64;
+    match hours / 24 {
+        0 => human_duration(seconds),
+        1 => format!("1 day {} h", hours % 24),
+        days => format!("{days} days {} h", hours % 24),
+    }
+}
+
+/// The day a song came: "Today", "Yesterday", a weekday this week, else "2 Dec".
+fn added_day(timestamp: i64) -> String {
+    use chrono::{Datelike, Local};
+    let Some(at) = chrono::DateTime::from_timestamp(timestamp, 0) else {
+        return String::new();
+    };
+    let at = at.with_timezone(&Local).date_naive();
+    let today = Local::now().date_naive();
+    match (today - at).num_days() {
+        ..=0 => "Today".into(),
+        1 => "Yesterday".into(),
+        2..=6 => at.weekday().to_string(),
+        _ if at.year() == today.year() => at.format("%-d %b").to_string(),
+        _ => at.format("%-d %b %Y").to_string(),
+    }
+}
+
+/// The small square badge at the left of Favorites' and Recently added's title.
+fn page_badge(name: &'static str, fill: Hsla, ink: Hsla) -> Div {
+    div()
+        .size(px(52.))
+        .flex_shrink_0()
+        .rounded(px(14.))
+        .bg(fill)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(super::widgets::glyph(name).size(px(24.)).text_color(ink))
 }
 
 pub fn human_duration(seconds: f64) -> String {

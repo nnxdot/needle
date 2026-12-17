@@ -772,6 +772,78 @@ fn link_files(
 }
 
 #[test]
+fn repository_indexes_are_passive_and_direct_links_keep_their_identity() {
+    use plugin_link::repositories as repos;
+    let files = link_files("1.0.0", "\"network\"", "function a() {}", false);
+    let mut index = json!({
+        "needle_repository":1, "name":"Samples",
+        "plugins":[{"id":"linked","name":"Linked","url":"list.json","version":"1.0.0"},
+                   {"id":"another","name":"Another","url":"other.json","version":"2"}]
+    });
+    let active = Arc::new(Mutex::new(index.clone()));
+    let served = active.clone();
+    let (base, hits) = serve(Arc::new(move |hit: &Hit| {
+        if hit.path.starts_with("/repo") {
+            return Reply::bytes(served.lock().unwrap().to_string().into_bytes());
+        }
+        match files.iter().find(|(path, _)| *path == hit.path) {
+            Some((_, bytes)) => Reply::bytes(bytes.clone()),
+            None => Reply::status(404),
+        }
+    }));
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let one = format!("{base}/repo1");
+    let two = format!("{base}/repo2");
+    for url in [&one, &two] {
+        assert!(repos::open(root, url, None, false).unwrap().is_none());
+    }
+    assert_eq!(hits.lock().unwrap().len(), 2);
+    let saved = repos::list(root);
+    assert_eq!(saved.len(), 2);
+    let entry = &saved[0].plugins[0];
+    assert_eq!(entry.url, format!("{base}/list.json"));
+    assert!(entry.installed.is_none());
+    assert!(repos::open(root, &entry.url, Some("wrong"), false).is_err());
+    assert!(repos::open(root, &one, Some("linked"), false).is_err());
+    assert!(repos::open(root, &entry.url, None, true).is_err());
+    let offer = repos::open(root, &entry.url, Some(&entry.id), false)
+        .unwrap()
+        .unwrap();
+    assert!(offer.needs_yes && !offer.verified);
+    assert_eq!(offer.permission_texts, ["Use the internet"]);
+    assert!(!root.join("linked").exists());
+    plugin_link::install(root, &offer.token).unwrap();
+    std::fs::write(root.join("linked/preferences"), "keep").unwrap();
+    let direct = repos::open(root, &entry.url, None, false).unwrap().unwrap();
+    assert_eq!(direct.installed_version.as_deref(), Some("1.0.0"));
+    plugin_link::forget(&direct.token);
+    index["plugins"][0]["url"] = json!("file:///bad");
+    *active.lock().unwrap() = index.clone();
+    assert!(repos::open(root, &one, None, true).is_err());
+    assert_eq!(repos::list(root)[1].plugins[0].url, entry.url);
+    index["plugins"][0]["url"] = json!("list.json");
+    index["plugins"][1]["id"] = json!("linked");
+    *active.lock().unwrap() = index.clone();
+    assert!(repos::open(root, &one, None, true).is_err());
+    index["plugins"][1]["id"] = json!("new");
+    *active.lock().unwrap() = index;
+    repos::open(root, &one, None, true).unwrap();
+    assert_eq!(repos::list(root)[1].plugins[1].id, "new");
+    repos::remove(root, &two).unwrap();
+    repos::remove(root, &one).unwrap();
+    assert_eq!(repos::list(root).len(), 1);
+    assert_eq!(
+        std::fs::read_to_string(root.join("linked/preferences")).unwrap(),
+        "keep"
+    );
+    assert!(repos::uninstall(root, "../linked", &entry.url).is_err());
+    assert!(repos::uninstall(root, "linked", &one).is_err());
+    repos::uninstall(root, "linked", &entry.url).unwrap();
+    assert!(repos::list(root).is_empty());
+}
+
+#[test]
 fn a_plugin_from_a_link_is_shown_installed_after_a_yes_and_updated() {
     type Served = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
     let files: Served = Arc::new(Mutex::new(link_files(

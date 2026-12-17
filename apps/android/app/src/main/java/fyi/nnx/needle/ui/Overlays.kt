@@ -70,6 +70,8 @@ object Ui {
     val sheet = MutableStateFlow<Sheet?>(null)
     /** The welcome guide, asked for again from Settings › About. */
     val welcome = MutableStateFlow(false)
+    // Consumed by the new root when a setup link also changes the style.
+    var welcomeDestination: Route? = null
     /** A tablet's side pane, open with the lyrics or what is up next; null while shut. */
     val pane = MutableStateFlow<SideKind?>(null)
     /** The visualizer full screen (from the player's visualizer). */

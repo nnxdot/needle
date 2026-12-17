@@ -1,9 +1,9 @@
 [workspace]
-members = ["crates/needle-core", "crates/needle", "crates/needle-mobile", "crates/needle-am-web", "crates/needle-web-sign-in", "crates/needle-sign"]
+members = ["crates/needle-core", "crates/needle", "crates/needle-mobile", "crates/needle-am-web", "crates/needle-web-sign-in", "crates/needle-sign", "crates/uniffi-bindgen"]
 resolver = "2"
 
 [workspace.package]
-version = "2.1.2"
+version = "2.2.0"
 edition = "2024"
 license = "PolyForm-Noncommercial-1.0.0"
 
@@ -41,6 +41,17 @@ opt-level = 3
 opt-level = 3
 lto = "thin"
 strip = "debuginfo"
+
+# Fast optimized builds for local Android/iOS/macOS debug & simulator iteration: skips ThinLTO
+# and keeps incremental compilation on while staying fast enough for real-time audio/JS plugins.
+# Release, Play, TestFlight, and IPA builds keep [profile.release] untouched.
+[profile.mobile-dev]
+inherits = "release"
+opt-level = 2
+lto = false
+codegen-units = 16
+incremental = true
+strip = false
 
 # Frame-time checks: optimized as a release, with the debug-only test driver and frame log in
 # (cargo build --profile measure). Not for shipping.

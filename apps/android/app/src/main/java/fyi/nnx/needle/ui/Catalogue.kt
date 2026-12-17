@@ -1,5 +1,7 @@
 package fyi.nnx.needle.ui
 
+import androidx.compose.runtime.key
+import kotlinx.coroutines.coroutineScope
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -196,7 +198,7 @@ fun SourceAlbumScreen(route: Route.SourceAlbum, open: (Route) -> Unit) {
     val artist = album?.artist ?: route.artist
     val art = (album?.cover ?: route.cover).ifEmpty { null } ?: songs.firstNotNullOfOrNull { it.cover.ifEmpty { null } }
     val year = album?.year ?: route.year
-    val playingNow = NeedleApp.instance.playback.collectAsState().value?.current
+    val playingNow = NeedleApp.instance.currentSong.collectAsState().value
     val state = rememberLazyListState()
     var menu by remember { mutableStateOf(false) }
     val wide = isWide()
@@ -265,8 +267,7 @@ fun SourceAlbumScreen(route: Route.SourceAlbum, open: (Route) -> Unit) {
 /** Minutes, as the top of a page says them; nothing while a length is not known. */
 private fun sourceLength(songs: List<Song>): String? {
     if (songs.any { it.duration <= 0 }) return null
-    val minutes = (songs.sumOf { it.duration } / 60).toInt()
-    return if (minutes >= 60) "${minutes / 60} h ${minutes % 60} min" else "$minutes min"
+    return collectionLength(songs.sumOf { it.duration }, compact = true)
 }
 
 // ---------- A source's playlist, in the app's playlist page
@@ -274,6 +275,16 @@ private fun sourceLength(songs: List<Song>): String? {
 /** A playlist page's items in its own order: `rows`, else (an older core) its songs, then its videos. */
 fun fyi.nnx.needle.core.CataloguePlaylistPage.items(): List<CataloguePlaylistRow> =
     rows.ifEmpty { songs.map { CataloguePlaylistRow.Song(it) } + videos.map { CataloguePlaylistRow.Video(it) } }
+
+/** A long press can come from a shelf, before the playlist has even opened. */
+internal fun allSourcePlaylistRows(playlist: CataloguePlaylist): List<CataloguePlaylistRow> = buildList {
+    var index = 0u
+    do {
+        check(index < 200u) { "The source returned too many playlist pages." }
+        val page = Sources.api.playlist(playlist.source.id, playlist.id, index++)
+        addAll(page.items())
+    } while (page.more)
+}
 
 /** "12 songs", "9 videos", or "3 songs · 9 videos": what a source's playlist holds, counted. */
 fun playlistItemsLine(items: List<CataloguePlaylistRow>): String? {
@@ -309,6 +320,7 @@ fun SourcePlaylistScreen(route: Route.SourcePlaylist, open: (Route) -> Unit) {
     val first = (load as? SourceLoad.Came)?.value
     // Later pages come at the end, so nothing shown moves: songs and videos alike, in order.
     var later by remember(first) { mutableStateOf(emptyList<CataloguePlaylistRow>()) }
+    var complete by remember(first) { mutableStateOf(first?.more == false) }
     var unavailable by remember(first) { mutableStateOf(first?.unavailable ?: 0u) }
     LaunchedEffect(first) {
         var more = first?.more == true
@@ -318,6 +330,7 @@ fun SourcePlaylistScreen(route: Route.SourcePlaylist, open: (Route) -> Unit) {
             later = later + next.items()
             if (next.unavailable > 0u) unavailable = next.unavailable
             more = next.more
+            complete = !more
             at++
         }
     }
@@ -337,7 +350,7 @@ fun SourcePlaylistScreen(route: Route.SourcePlaylist, open: (Route) -> Unit) {
     val name = Sources.named(route.source)?.name ?: playlist?.source?.name ?: route.source
     val title = (playlist?.title ?: route.title).ifBlank { "Playlist" }
     val art = (playlist?.cover ?: route.cover).ifEmpty { null } ?: rows.firstNotNullOfOrNull { it.artwork }
-    val playingNow = NeedleApp.instance.playback.collectAsState().value?.current
+    val playingNow = NeedleApp.instance.currentSong.collectAsState().value
     val state = rememberLazyListState()
     var menu by remember { mutableStateOf(false) }
     val wide = isWide()
@@ -345,7 +358,7 @@ fun SourcePlaylistScreen(route: Route.SourcePlaylist, open: (Route) -> Unit) {
     val buttons: (@Composable () -> Unit)? = if (songs.none { it.playable } && videos.isEmpty()) null else {
         { PlayRow(rows, inline = wide, onPlay = { shuffle -> playSourceRows(if (shuffle) items.shuffled() else items) }) }
     }
-    if (menu && playlist != null) SourcePlaylistSheet(playlist, items) { menu = false }
+    if (menu && playlist != null) SourcePlaylistSheet(playlist, items.takeIf { complete }) { menu = false }
     DetailFrame(art, title, { state.headerScroll() }, if (playlist != null) ({ menu = true }) else null) {
         LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(bottom = 32.dp + LocalBottomInset.current)) {
             item {
@@ -402,7 +415,7 @@ fun SourceArtistScreen(route: Route.SourceArtist, open: (Route) -> Unit) {
     val sourceName = source?.name ?: came?.artist?.source?.name ?: route.source
     val songs = came?.songs.orEmpty()
     val rows = remember(came) { songs.map { it.asSong() } }
-    val playingNow = NeedleApp.instance.playback.collectAsState().value?.current
+    val playingNow = NeedleApp.instance.currentSong.collectAsState().value
     val artist = came?.artist
     val name = (artist?.name ?: route.name).ifBlank { "Unknown artist" }
     val art = (artist?.cover ?: route.cover).ifEmpty { null } ?: came?.albums?.firstNotNullOfOrNull { it.cover.ifEmpty { null } }
@@ -493,7 +506,7 @@ class WholeAlbum(
     /** The rows wait for the source's answer (at most 1.5 s): the list is drawn once, whole. */
     val holding: Boolean,
     /** Still asking after the wait: a quiet line under the library's rows. */
-    private val waiting: Boolean,
+    internal val waiting: Boolean,
     private val playingNow: Song?,
 ) {
     val missing: List<CatalogueSong> get() = songs.filter { it.libraryId == null && it.playable }
@@ -536,6 +549,29 @@ class WholeAlbum(
 private fun catalogueSourceOf(songs: List<Song>): SongSource? =
     songs.firstNotNullOfOrNull { s -> s.source?.takeIf { it.kind == "catalogue" || it.kind == "built_in" } }
 
+/** Only replace a partial library list with a release that contains every saved track. */
+internal fun verifiedAlbumTracks(
+    source: String,
+    saved: List<Song>,
+    releaseId: String,
+    offered: List<CatalogueSong>,
+): List<CatalogueSong>? {
+    if (saved.isEmpty() || releaseId.isBlank() || saved.any { it.source?.id != source }) return null
+    if (saved.any { it.sourceAlbumId.isNotBlank() && it.sourceAlbumId != releaseId }) return null
+    if (offered.any { it.source.id != source }) return null
+    val byLibrary = saved.associateBy { it.id }
+    val byProvider = saved.filter { it.sourceItemId.isNotBlank() }.associateBy { it.sourceItemId }
+    val seen = mutableSetOf<String>()
+    val matched = offered.map { track ->
+        val own = byProvider[track.id] ?: track.libraryId?.let(byLibrary::get)
+        if (own == null) track else {
+            seen += own.id
+            track.copy(libraryId = own.id)
+        }
+    }
+    return matched.takeIf { seen.size == saved.size }
+}
+
 /**
  * A library album whose songs came from a source: the source is asked (once, when the page
  * opens; only a source that is on and may be asked) for the whole album. Null for an album of
@@ -547,26 +583,36 @@ fun rememberWholeAlbum(album: Album, songs: List<Song>?): WholeAlbum? {
     val appleIn by Sources.appleSignedIn.collectAsState()
     val list by Sources.list.collectAsState()
     val on = source != null && list.any { it.id == source.id && it.canAlbum && Sources.mayAsk(it, appleIn) }
-    val startedAt = remember(album.key) { android.os.SystemClock.uptimeMillis() }
-    var answer by remember(album.key) { mutableStateOf<List<CatalogueSong>?>(null) }
-    var done by remember(album.key) { mutableStateOf(false) }
-    var waited by remember(album.key) { mutableStateOf(false) }
-    LaunchedEffect(album.key, on) {
-        if (!on || source == null) { done = true; return@LaunchedEffect }
+    val saved = songs.orEmpty()
+    val account = source?.let { accountKey(it.id) }
+    val request = remember(album.key, saved, account, on) { Any() }
+    val startedAt = remember(request) { android.os.SystemClock.uptimeMillis() }
+    var answer by remember(request) { mutableStateOf<List<CatalogueSong>?>(null) }
+    var done by remember(request) { mutableStateOf(false) }
+    var waited by remember(request) { mutableStateOf(false) }
+    LaunchedEffect(request) {
+        if (!on || saved.any { it.source?.id != source.id }) { done = true; return@LaunchedEffect }
         launch { delay(1500); waited = true }
-        // The album's id on the source: found by its name (the library row does not keep it).
         answer = offMain {
-            val found = Sources.api.search("${album.title} ${album.artist}")
-                .firstOrNull { it.source.id == source.id }?.albums.orEmpty()
-            val match = found.firstOrNull { it.title.equals(album.title, true) && it.artist.equals(album.artist, true) }
-                ?: found.firstOrNull { it.title.equals(album.title, true) }
-                ?: return@offMain null
-            Sources.api.album(source.id, match.id).songs
+            // Older library imports may have no release id. Never use a title-only hit:
+            // e.g. a tribute recording can have the original album's name.
+            val ids = saved.map { it.sourceAlbumId }.filter { it.isNotBlank() }.distinct()
+            if (ids.size > 1) return@offMain null
+            val releaseId = ids.singleOrNull() ?: run {
+                if (album.title.isBlank() || album.artist.isBlank()) return@offMain null
+                Sources.api.search("${album.title} ${album.artist}")
+                    .firstOrNull { it.source.id == source.id }?.albums
+                    ?.firstOrNull { it.title.trim().equals(album.title.trim(), true) && it.artist.trim().equals(album.artist.trim(), true) }
+                    ?.id ?: return@offMain null
+            }
+            val page = Sources.api.album(source.id, releaseId)
+            if (page.album.source.id != source.id || page.album.id != releaseId) return@offMain null
+            verifiedAlbumTracks(source.id, saved, releaseId, page.songs)
         }.getOrNull()
         done = true
     }
     if (source == null || songs == null) return null
-    val playingNow = NeedleApp.instance.playback.collectAsState().value?.current
+    val playingNow = NeedleApp.instance.currentSong.collectAsState().value
     val whole = answer
     // No network, nothing found: the library's part alone, with no error.
     if (done && (whole == null || whole.none { it.libraryId == null })) return null
@@ -630,7 +676,7 @@ fun LazyGridScope.moreFromSources(more: List<MoreFrom>, open: (Route) -> Unit) {
         if (m.songs.isNotEmpty()) {
             val rows = m.songs.take(5).map { it.asSong() }
             item(key = "more-songs-${m.source.id}", span = { GridItemSpan(maxLineSpan) }) {
-                val playingNow = NeedleApp.instance.playback.collectAsState().value?.current
+                val playingNow = NeedleApp.instance.currentSong.collectAsState().value
                 Column(Modifier.bleed(Edge)) {
                     rows.forEachIndexed { i, row ->
                         SongRow(row, playingNow?.isPlayingAs(m.songs[i]) == true, open, place = rows.place(i)) { playSourceSongs(m.songs, i) }
@@ -756,7 +802,7 @@ fun LazyGridScope.sourceGroups(
             val list = if (songsOpen) group.songs else group.songs.take(5)
             val rows = list.map { it.asSong() }
             items(list.size, key = { "src-song-$id-${list[it].key}" }, span = { GridItemSpan(maxLineSpan) }) { i ->
-                val playingNow = NeedleApp.instance.playback.collectAsState().value?.current
+                val playingNow = NeedleApp.instance.currentSong.collectAsState().value
                 Box(Modifier.animateItem(fadeInSpec = fade, placementSpec = null, fadeOutSpec = null).bleed(16.dp)) {
                     SongRow(rows[i], playingNow?.isPlayingAs(list[i]) == true, open, place = rows.place(i), lit = lit) { playSourceSongs(list, i) }
                 }
@@ -863,70 +909,88 @@ private fun GroupHead(source: CatalogueSource) {
  * each minute.
  */
 @Composable
-fun rememberSourceHome(): SourceHome {
+fun rememberSourceHome(active: Boolean = true): SourceHome {
     val appleIn by Sources.appleSignedIn.collectAsState()
     val list by Sources.list.collectAsState()
     val read by Sources.read.collectAsState()
-    val asking = remember(list, appleIn) { list.filter { it.canHome && Sources.mayAsk(it, appleIn) } }
-    // Asked again only when a source comes or goes, or its account changes: a new list of the
-    // same sources (a refresh) is not a reason to ask the service again.
-    val accounts = asking.map { it.id to it.accountChanges }
+    val asking = remember(list, appleIn) { list.filter { it.canHome && Sources.mayAsk(it, appleIn) }.distinctBy { it.id } }
+    val accounts = asking.map { Triple(it.id, it.accountChanges, it.signedIn) }
     var tries by remember { mutableIntStateOf(0) }
-    val retry: () -> Unit = remember { { tries += 1 } }
-    val home by produceState(SourceHome(SourceHomeKeep.kept(asking), loading = !read || asking.isNotEmpty(), on = asking.isNotEmpty(), retry = retry), accounts, read, tries) {
-        value = SourceHome(value.shelves.ifEmpty { SourceHomeKeep.kept(asking) }, loading = !read || asking.isNotEmpty(), on = asking.isNotEmpty(), troubles = value.troubles, retry = retry)
-        if (!read) return@produceState
-        val shelves = ArrayList<Pair<CatalogueSource, CatalogueShelf>>()
-        val troubles = ArrayList<SourceTrouble>()
-        // How long each source rests now (the core's `resting_seconds`), read fresh.
-        suspend fun restOf(source: CatalogueSource): Int =
-            (offMain { NeedleApp.instance.core.catalogueSources() }.getOrNull()?.firstOrNull { it.id == source.id } ?: source).restingSeconds.toInt()
-        for (source in asking) {
-            val kept = SourceHomeKeep.of(source)
-            // Resting: not asked at all; its last good shelves and the wait.
-            val resting = restOf(source)
-            if (resting > 0) {
-                kept?.let { k -> shelves += k.take(4).map { source to it } }
-                troubles += SourceTrouble(source, "", resting)
-                continue
+    val retry: () -> Unit = remember { { Sources.refresh(); tries += 1 } }
+    // Plugins can finish starting after the first library notification.
+    if (active) LaunchedEffect(Unit) { Sources.refresh(); Sources.refreshSoon() }
+    return key(accounts, read) {
+        val initial = SourceHome(SourceHomeKeep.kept(asking), loading = !read || asking.isNotEmpty(),
+            on = asking.isNotEmpty(), retry = retry, sources = asking)
+        val home by produceState(initial, tries, active) {
+            if (!active) return@produceState
+            value = initial
+            if (!read || asking.isEmpty()) return@produceState
+            val api = Sources.api
+            val videos = fyi.nnx.needle.video.VideoClock.offered()
+            loadSourceHomes(asking, videos, api::home, { source ->
+                (api.sources().firstOrNull { it.id == source.id } ?: source).restingSeconds.toInt()
+            }) { shelves, troubles, pending ->
+                value = SourceHome(shelves, pending, true, troubles, retry, asking)
             }
-            val got = offMain { Sources.api.home(source.id) }
-            val came = got.getOrNull()
-            if (came != null && came.any { it.hasAny() }) {
-                SourceHomeKeep.keep(source, came)
-                shelves += came.take(4).map { source to it }
-            } else {
-                // Kept: the last good shelves of this account, rather than an empty Home.
-                kept?.let { k -> shelves += k.take(4).map { source to it } }
-                got.exceptionOrNull()?.let { e -> troubles += SourceTrouble(source, e.message.orEmpty(), restOf(source)) }
+            value.troubles.filter { it.rest }.minOfOrNull { it.againMs }?.let { wait ->
+                delay(wait)
+                tries++
             }
         }
-        value = SourceHome(shelves, loading = false, on = asking.isNotEmpty(), troubles = troubles, retry = retry)
-        // A source that asked Needle to wait: Home asks again by itself when the wait ends.
-        troubles.filter { it.rest }.minOfOrNull { it.againMs }?.let { wait ->
-            delay(wait)
-            tries++
+        home
+    }
+}
+
+/** Each request runs independently. Publish on the caller's dispatcher in source order. */
+internal suspend fun loadSourceHomes(
+    sources: List<CatalogueSource>,
+    videos: Boolean,
+    fetch: (String) -> List<CatalogueShelf>,
+    restOf: (CatalogueSource) -> Int,
+    publish: (List<Pair<CatalogueSource, CatalogueShelf>>, List<SourceTrouble>, Boolean) -> Unit,
+) = coroutineScope {
+    var pending = sources.size
+    val failures = mutableMapOf<String, SourceTrouble>()
+    sources.forEach { source ->
+        launch {
+            val resting = offMain { restOf(source) }.getOrDefault(0)
+            if (resting > 0) {
+                failures[source.id] = SourceTrouble(source, "", resting)
+            } else {
+                val result = offMain { fetch(source.id) }
+                val visible = result.getOrNull().orEmpty().filter { it.hasAny(videos) }
+                if (visible.isNotEmpty()) SourceHomeKeep.keep(source, visible)
+                result.exceptionOrNull()?.let {
+                    val seconds = offMain { restOf(source) }.getOrDefault(0)
+                    failures[source.id] = SourceTrouble(source, it.message.orEmpty(), seconds)
+                }
+            }
+            pending--
+            publish(SourceHomeKeep.kept(sources), sources.mapNotNull { failures[it.id] }, pending > 0)
         }
     }
-    return home
 }
 
 /** Each source's last good Home shelves in this run, by its id and account (a sign-in or a sign-out throws them away). */
 object SourceHomeKeep {
-    private val kept = java.util.concurrent.ConcurrentHashMap<String, Pair<ULong, List<CatalogueShelf>>>()
+    private data class Snapshot(val account: ULong, val signedIn: Boolean, val shelves: List<CatalogueShelf>)
+    private val kept = java.util.concurrent.ConcurrentHashMap<String, Snapshot>()
 
     fun keep(source: CatalogueSource, shelves: List<CatalogueShelf>) {
-        kept[source.id] = source.accountChanges to shelves
+        kept[source.id] = Snapshot(source.accountChanges, source.signedIn, shelves)
     }
 
-    fun of(source: CatalogueSource): List<CatalogueShelf>? = kept[source.id]?.takeIf { it.first == source.accountChanges }?.second
+    fun of(source: CatalogueSource): List<CatalogueShelf>? = kept[source.id]?.takeIf {
+        it.account == source.accountChanges && it.signedIn == source.signedIn
+    }?.shelves
 
     fun kept(sources: List<CatalogueSource>): List<Pair<CatalogueSource, CatalogueShelf>> =
-        sources.flatMap { s -> of(s).orEmpty().take(4).map { s to it } }
+        sources.flatMap { s -> of(s).orEmpty().map { s to it } }
 }
 
 /** A shelf with something in it. */
-fun CatalogueShelf.hasAny() = songs.isNotEmpty() || albums.isNotEmpty() || artists.isNotEmpty() || playlists.isNotEmpty()
+fun CatalogueShelf.hasAny(videosEnabled: Boolean = true) = songs.isNotEmpty() || albums.isNotEmpty() || artists.isNotEmpty() || playlists.isNotEmpty() || (videosEnabled && videos.isNotEmpty())
 
 /**
  * Why a source's Home did not load: its words, and whether it asked Needle to wait (too many
@@ -979,6 +1043,7 @@ class SourceHome(
     val on: Boolean = false,
     val troubles: List<SourceTrouble> = emptyList(),
     val retry: () -> Unit = {},
+    val sources: List<CatalogueSource> = emptyList(),
 ) {
     val full: Boolean get() = shelves.any { (_, s) -> s.hasAny() }
 }
@@ -1007,9 +1072,9 @@ fun LazyListScope.sourceTroubles(home: SourceHome) {
 /** A source's shelf: the app's own shelf, its title with the source's mark. */
 fun LazyListScope.sourceShelves(shelves: List<Pair<CatalogueSource, CatalogueShelf>>, open: (Route) -> Unit) {
     val asked = HashSet<String>()
-    shelves.forEach { (source, shelf) ->
-        val key = "${source.id}/${shelf.title}"
-        if (shelf.songs.isEmpty() && shelf.albums.isEmpty() && shelf.artists.isEmpty() && shelf.playlists.isEmpty()) return@forEach
+    shelves.forEachIndexed { index, (source, shelf) ->
+        val key = "${source.id}/$index/${shelf.title}"
+        if (!shelf.hasAny()) return@forEachIndexed
         // A source that signs in on its service's own page, signed out: one quiet line above
         // its first shelf (its Home is the plain one until then).
         if (source.webSignIn != null && !source.signedIn && asked.add(source.id)) {
@@ -1048,10 +1113,11 @@ fun LazyListScope.sourceShelves(shelves: List<Pair<CatalogueSource, CatalogueShe
         item(key = "source-shelf/$key") {
             val tile = if (isWide()) 176.dp else 148.dp
             LazyRow(contentPadding = PaddingValues(horizontal = Edge), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                if (fyi.nnx.needle.video.VideoClock.offered()) items(shelf.videos.size) { i -> VideoTile(shelf.videos, i, Modifier.width(tile * 1.6f)) }
                 items(shelf.songs.size) { i -> SourceSongTile(shelf.songs, i, Modifier.width(tile)) }
-                items(shelf.albums, key = { "a-" + it.key }) { album -> AlbumTile(album.tile(), Modifier.width(tile), open) { open(album.route()) } }
-                items(shelf.playlists, key = { "p-" + it.key }) { p -> SourcePlaylistTile(p, Modifier.width(tile), open) }
-                items(shelf.artists, key = { "r-" + it.key }) { a -> SourceArtistTile(a, Modifier.width(if (isWide()) 132.dp else 112.dp), open) }
+                items(shelf.albums) { album -> AlbumTile(album.tile(), Modifier.width(tile), open) { open(album.route()) } }
+                items(shelf.playlists) { p -> SourcePlaylistTile(p, Modifier.width(tile), open) }
+                items(shelf.artists) { a -> SourceArtistTile(a, Modifier.width(if (isWide()) 132.dp else 112.dp), open) }
             }
         }
     }
@@ -1082,7 +1148,7 @@ fun ColumnScope.SourceSongMenuRows(song: CatalogueSong, open: ((Route) -> Unit)?
         }
     }
     // The song playing now: its lyrics can be written and timed too (A8; the editor follows it).
-    val playing = NeedleApp.instance.playback.collectAsState().value?.current?.takeIf { it.source?.id == song.source.id && it.sourceItemId == song.id }
+    val playing = NeedleApp.instance.currentSong.collectAsState().value?.takeIf { it.source?.id == song.source.id && it.sourceItemId == song.id }
     if (playing != null && open != null) {
         MenuGroup { MenuRow(LyricsIcon, "Time the lyrics") { act(false) { open(Route.Timing(playing.id)) } } }
     }
@@ -1103,7 +1169,7 @@ fun SourceAlbumSheet(album: CatalogueAlbum, songs: List<CatalogueSong>?, open: (
     }
     ActionSheet(album.cover.ifEmpty { null }, album.title.ifBlank { "Unknown album" }, album.artist, onDismiss) { act ->
         MenuGroup {
-            MenuRow(Icons.Rounded.PlayArrow, "Play") { act { withSongs { playSourceSongs(it) } } }
+            MenuRow(Icons.Rounded.PlayArrow, "Play") { act { withSongs { playSourceSongs(it.filter { s -> s.playable }) } } }
             MenuRow(Icons.Rounded.Shuffle, "Shuffle") { act { withSongs { playSourceSongs(it.filter { s -> s.playable }.shuffled()) } } }
         }
         MenuGroup {
@@ -1123,11 +1189,11 @@ fun SourceAlbumSheet(album: CatalogueAlbum, songs: List<CatalogueSong>?, open: (
 /** A source playlist's menu: Play, Shuffle, Add its songs to library, Open in <source>. */
 @Composable
 fun SourcePlaylistSheet(playlist: CataloguePlaylist, rows: List<CataloguePlaylistRow>?, onDismiss: () -> Unit) {
-    // Its rows (songs and videos, in order): the page's, else its first page asked now.
+    // Its rows (songs and videos, in order): the page's, else fetch the complete list now.
     fun withRows(then: (List<CataloguePlaylistRow>) -> Unit) {
         if (rows != null) return then(rows)
         NeedleApp.instance.scope.launch {
-            offMain { Sources.api.playlist(playlist.source.id, playlist.id, 0u).items() }
+            offMain { allSourcePlaylistRows(playlist) }
                 .onSuccess(then).onFailure { showMessage(plainSourceError(playlist.source.name, it.message ?: "")) }
         }
     }

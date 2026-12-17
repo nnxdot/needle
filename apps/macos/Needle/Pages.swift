@@ -55,18 +55,24 @@ struct HomePage: View {
         }
         .task(id: Streaming.shared.searching.map(\.id)) { await Streaming.shared.loadHome() }
         .task(id: store.libraryVersion) {
-            // Read together and shown together, so Start fast never grows tile by tile.
-            let nextHome = JSON.decode(HomeData.self, await store.load { try $0.homeJson() })
+            // Read together in parallel and shown together, so Start fast never grows tile by tile.
+            let offset = Int32(TimeZone.current.secondsFromGMT())
+            async let homeJson = store.load { try $0.homeJson() }
+            async let favCount = store.load { try Int($0.searchSongsCount(query: "rating >= 4")) }
+            async let songCount = store.load { try $0.songCount() }
+            async let topSeed = store.load { try $0.stats(days: 90).topSongs.first { $0.songId != nil } }
+            async let daysJson = store.load { try $0.onThisDayJson(offset: offset) }
+            async let year = store.load { try $0.homeReviewYear() }
+            let nextHome = JSON.decode(HomeData.self, await homeJson)
             let nextStart = StartData(
-                favorites: await store.load { try $0.favorites().count } ?? 0,
-                songs: await store.load { try $0.songCount() } ?? 0,
-                seed: await store.load { try $0.stats(days: 90).topSongs.first { $0.songId != nil } } ?? nil)
+                favorites: await favCount ?? 0,
+                songs: await songCount ?? 0,
+                seed: await topSeed ?? nil)
             home = nextHome
             start = nextStart
-            let offset = Int32(TimeZone.current.secondsFromGMT())
-            days = JSON.decode([PastDay].self, await store.load { try $0.onThisDayJson(offset: offset) }) ?? []
+            days = JSON.decode([PastDay].self, await daysJson) ?? []
             // For tests, `--year-card` shows the card in any month.
-            reviewYear = await store.load { try $0.homeReviewYear() } ?? nil
+            reviewYear = await year ?? nil
             if reviewYear == nil, CommandLine.arguments.contains("--year-card") { reviewYear = Int32(store.reviewYear) }
         }
     }

@@ -74,25 +74,17 @@ plays and the one main button.
 
 ## The Material style
 
-Settings › Appearance › Look › Style: **Glass** (the default, everything above) or **Material**,
-apart from the theme and the accent, so every colour choice works with both. Material is plain
-Material 3, as Needle was before 2.0; the pages and what they do are the same, only what floats
-changes. Its parts are in `ui/material/`; each glass part calls them at its start
-(`materialStyle()`), so the glass code is untouched.
+Settings › Appearance › Style selects Glass (the default) or Material. The welcome guide
+also offers the choice. On phones, tablets and foldables, Material opens the Expressive
+interface in `m3e/`. It uses the same app settings, library and playback service as Glass.
+Changing the style takes you back to Appearance. Switching styles starts a fresh navigation
+stack. Day, Night, Midnight, custom themes and the accent remain separate choices.
 
-- A phone: one solid surface across the foot, the dock's mini player on it (cover, words, Play
-  and Next, the lyric line and the progress), and Material's short navigation bar under it (its
-  open tab's icon filled). A tablet or TV keeps the side bar, as a solid pane, and the floating
-  player on a solid raised surface.
-- Sheets, dialogs, and menus: Material's own, solid, with the usual text colours.
-- What `glass` drew (messages, the bar of chosen songs, the player's round buttons, its pill of
-  tools, the Video chip): a solid tonal surface in the same shape; over a cover, the player's
-  secondary container, with no shadow.
-- No blur anywhere and no edge light: nothing is captured for blur at all, so it is also the light
-  choice for a slow phone. The covers' own pictures (the player's blurred cover, an album's top)
-  follow their own settings.
-- The top of a page: the status bar's room in the page's colour, turning to the raised surface
-  with the page's title bar once it has scrolled; no fade.
+- Home, Library, Search and Radio share a floating bar. Scrolling folds it into a mini player.
+- The playing cover has twelve lobes. The same shape opens into the player. The Visual
+  view mirrors the spectrum around it. See `M3E.md` for the rules and reference drawings.
+- Android TV stays on the original interface, with its existing Glass and basic Material
+  controls in `ui/material/`.
 
 ## The player
 

@@ -201,6 +201,7 @@ impl AppView {
             if self.sort == super::Sort::Default {
                 self.tracks.sort_by_key(|t| place[t.id.as_str()]);
             }
+            self.tracks_changed();
         }
         self.queue_playlist_job(Job::Save(Box::new((before, after))), Box::new(done));
     }

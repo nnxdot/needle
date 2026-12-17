@@ -288,24 +288,22 @@ impl Track {
     /// as today). The hover keeps `quality()`.
     pub fn quality_level(&self) -> &'static str {
         let dsd = self.bit_depth == 1 && self.sample_rate >= 2_822_400;
+        let fmt = self.format.trim();
         let lossless = dsd
-            || matches!(
-                self.format.trim().to_ascii_lowercase().as_str(),
-                "flac"
-                    | "alac"
-                    | "wav"
-                    | "wave"
-                    | "aiff"
-                    | "aif"
-                    | "ape"
-                    | "wv"
-                    | "wavpack"
-                    | "tta"
-                    | "pcm"
-                    | "dsd"
-                    | "dsf"
-                    | "dff"
-            );
+            || fmt.eq_ignore_ascii_case("flac")
+            || fmt.eq_ignore_ascii_case("alac")
+            || fmt.eq_ignore_ascii_case("wav")
+            || fmt.eq_ignore_ascii_case("wave")
+            || fmt.eq_ignore_ascii_case("aiff")
+            || fmt.eq_ignore_ascii_case("aif")
+            || fmt.eq_ignore_ascii_case("ape")
+            || fmt.eq_ignore_ascii_case("wv")
+            || fmt.eq_ignore_ascii_case("wavpack")
+            || fmt.eq_ignore_ascii_case("tta")
+            || fmt.eq_ignore_ascii_case("pcm")
+            || fmt.eq_ignore_ascii_case("dsd")
+            || fmt.eq_ignore_ascii_case("dsf")
+            || fmt.eq_ignore_ascii_case("dff");
         if !lossless {
             ""
         } else if self.sample_rate > 48_000 {

@@ -1,5 +1,6 @@
 package fyi.nnx.needle.ui
 
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -95,7 +96,7 @@ fun chosenButtons(stored: List<String>): List<String> {
 }
 
 /** The tools this app can put in the pill, in Needle's own order. */
-private val AppPillTools = listOf("lyrics", "queue", "speakers", "sleep", "speed", "sound", "loop", "video", "timing")
+internal val AppPillTools = listOf("lyrics", "queue", "speakers", "sleep", "speed", "sound", "loop", "video", "timing")
 
 /**
  * Every tool the pill under the player can hold (the core's `player_tools`, the same on every
@@ -109,7 +110,16 @@ val PillTools: List<String> by lazy {
 val MaxPillTools: Int by lazy { runCatching { core.playerToolsMax().toInt() }.getOrNull()?.takeIf { it > 0 } ?: 4 }
 
 /** The pill's chosen tools (the core's `player_tools`): known ones only, each once, at most [MaxPillTools]. */
-fun chosenPillTools(stored: List<String>): List<String> = stored.filter { it in PillTools }.distinct().take(MaxPillTools)
+fun chosenPillTools(stored: List<String>): List<String> = orderedTools(stored, PillTools, MaxPillTools)
+
+internal fun orderedTools(stored: List<String>, supported: List<String>, limit: Int): List<String> =
+    stored.filter { it in supported }.distinct().take(limit.coerceAtLeast(0))
+
+internal fun toolAvailable(name: String, computer: Boolean, videoAvailable: Boolean): Boolean = when (name) {
+    "speed", "sound", "timing" -> !computer
+    "video" -> videoAvailable
+    else -> true
+}
 
 /** A tool's icon and name, as Settings shows it. */
 fun pillTool(name: String): Pair<ImageVector, String> = when (name) {
@@ -141,6 +151,7 @@ fun PlayerButtonsEditor(
     saveTools: (List<String>) -> Unit,
     heart: Boolean,
     saveHeart: (Boolean) -> Unit,
+    material: Boolean = false,
 ) {
     // Only the main row's buttons are offered. The others keep their saved place after them.
     val stored = chosenButtons(buttons)
@@ -160,6 +171,7 @@ fun PlayerButtonsEditor(
     var dragging by remember { mutableStateOf<String?>(null) }
     var moved by remember { mutableStateOf(Offset.Zero) }
     val scheme = MaterialTheme.colorScheme
+    val ink = if (material) scheme.onSurface else Color.White
 
     fun remove(name: String) {
         if (name == "play") showMessage("Play/Pause always stays") else onChange(chosen - name)
@@ -187,7 +199,7 @@ fun PlayerButtonsEditor(
     fun putTool(name: String, at: Int = pill.size) {
         val rest = pill - name
         if (name !in pill && rest.size >= MaxPillTools) {
-            showMessage("The pill holds $MaxPillTools tools. Take one out first.")
+            showMessage("The tools bar holds $MaxPillTools tools. Take one out first.")
             return
         }
         val i = at.coerceIn(0, rest.size)
@@ -226,6 +238,8 @@ fun PlayerButtonsEditor(
         actions: List<CustomAccessibilityAction> = emptyList(),
     ) {
         val lift = dragging == key
+        // A different button can change without restarting this pointer handler.
+        val dropNow by rememberUpdatedState(drag)
         Box(
             Modifier
                 .zIndex(if (lift) 1f else 0f)
@@ -240,7 +254,7 @@ fun PlayerButtonsEditor(
                 }
                 .size(if (big) 44.dp else 38.dp)
                 .clip(CircleShape)
-                .background(if (big) scheme.primary else if (inPlayer) Color.White.copy(alpha = 0.12f) else scheme.surfaceContainerHighest)
+                .background(if (big) scheme.primary else if (inPlayer) ink.copy(alpha = 0.12f) else scheme.surfaceContainerHighest)
                 .then(if (inPlayer) Modifier else Modifier.border(0.5.dp, scheme.outlineVariant, CircleShape))
                 .then(
                     if (drag == null) Modifier
@@ -249,7 +263,7 @@ fun PlayerButtonsEditor(
                             onDragStart = { dragging = key; moved = Offset.Zero },
                             onDragEnd = {
                                 val start = where?.get(name)?.center ?: Offset.Zero
-                                drag(start + moved)
+                                dropNow?.invoke(start + moved)
                                 dragging = null
                                 moved = Offset.Zero
                             },
@@ -267,7 +281,7 @@ fun PlayerButtonsEditor(
             Icon(
                 icon,
                 contentDescription = null,
-                tint = tint ?: if (big) scheme.onPrimary else if (inPlayer) Color.White else scheme.onSurface,
+                tint = tint ?: if (big) scheme.onPrimary else if (inPlayer) ink else scheme.onSurface,
                 modifier = Modifier.size(if (big) 24.dp else 20.dp),
             )
         }
@@ -297,7 +311,7 @@ fun PlayerButtonsEditor(
         val i = pill.indexOf(name)
         Piece(
             "tool:$name", icon, label, inPill,
-            clickLabel = if (inPill) "Take out of the pill" else "Put in the pill",
+            clickLabel = if (inPill) "Remove from the tools bar" else "Add to the tools bar",
             onClick = { if (inPill) takeTool(name) else putTool(name) },
             where = toolPlaces, name = name,
             drag = { dropTool(name, it) },
@@ -323,15 +337,15 @@ fun PlayerButtonsEditor(
             .fillMaxWidth()
             .onGloballyPositioned { player = it.boundsInRoot() }
             .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF1B1918))
+            .background(if (material) scheme.surfaceContainerHigh else Color(0xFF1B1918))
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         // The title and the artist as two faint lines, the heart at their right.
         Row(Modifier.fillMaxWidth().heightIn(min = 38.dp).padding(start = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Box(Modifier.fillMaxWidth(0.55f).height(9.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.5f)))
-                Box(Modifier.fillMaxWidth(0.35f).height(7.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.25f)))
+                Box(Modifier.fillMaxWidth(0.55f).height(9.dp).clip(CircleShape).background(ink.copy(alpha = 0.5f)))
+                Box(Modifier.fillMaxWidth(0.35f).height(7.dp).clip(CircleShape).background(ink.copy(alpha = 0.25f)))
             }
             if (heart) Heart(inPlayer = true)
         }
@@ -340,7 +354,7 @@ fun PlayerButtonsEditor(
         }
         if (chosen.size > MainButtons) {
             Row(
-                Modifier.fillMaxWidth().clip(CircleShape).background(Color.White.copy(alpha = 0.06f)).padding(4.dp),
+                Modifier.fillMaxWidth().clip(CircleShape).background(ink.copy(alpha = 0.06f)).padding(4.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
             ) { chosen.drop(MainButtons).forEach { Button(it, inPlayer = true) } }
@@ -351,13 +365,13 @@ fun PlayerButtonsEditor(
                 .fillMaxWidth()
                 .onGloballyPositioned { pillArea = it.boundsInRoot() }
                 .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.06f))
+                .background(ink.copy(alpha = 0.06f))
                 .padding(4.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             pill.forEach { ToolPiece(it, inPill = true) }
-            Piece("more", Icons.Rounded.MoreHoriz, "More", inPlayer = true, clickLabel = "More always stays", onClick = { showMessage("More always stays, last: it has what is not in the pill") })
+            if (!material) Piece("more", Icons.Rounded.MoreHoriz, "More", inPlayer = true, clickLabel = "More always stays", onClick = { showMessage("More always stays, last: it has what is not in the pill") })
         }
     }
     Text(
@@ -373,7 +387,7 @@ fun PlayerButtonsEditor(
         }
     }
     Text(
-        "In More, not in the pill",
+        if (material) "Other tools in More" else "In More, not in the pill",
         style = MaterialTheme.typography.labelMedium,
         color = scheme.onSurfaceVariant,
         modifier = Modifier.padding(top = 4.dp),
@@ -382,7 +396,8 @@ fun PlayerButtonsEditor(
         outOfPill.forEach { ToolPiece(it, inPill = false) }
     }
     Text(
-        "Hold a button to drag it. A tap takes it off, or puts it on. The pill holds $MaxPillTools tools.",
+        if (material) "Hold and drag to rearrange. Tap to add or remove a button. The tools bar holds up to $MaxPillTools."
+        else "Hold a button to drag it. A tap takes it off, or puts it on. The pill holds $MaxPillTools tools.",
         style = MaterialTheme.typography.bodySmall,
         color = scheme.onSurfaceVariant,
     )

@@ -77,38 +77,82 @@ const GUESTS: [&str; 6] = [
 ];
 /// Separators that only a list of names uses (tags with several values come joined by these).
 const LISTS: [&str; 3] = ["; ", " / ", "\u{0}"];
+/// Fast ASCII scan: true only if `s` could contain any marker in [`GUESTS`] (case-insensitive).
+#[inline]
+fn maybe_has_guest(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() < 4 {
+        return false;
+    }
+    for i in 0..b.len() - 2 {
+        if b[i] == b' '
+            && matches!(b[i + 1], b'f' | b'F')
+            && matches!(b[i + 2], b'e' | b'E' | b't' | b'T')
+        {
+            return true;
+        }
+        if b[i] == b'(' && matches!(b[i + 1], b'f' | b'F') && matches!(b[i + 2], b'e' | b'E') {
+            return true;
+        }
+    }
+    false
+}
+
+#[inline]
+fn has_list_sep(s: &str) -> bool {
+    s.contains("; ") || s.contains(" / ") || s.contains('\0')
+}
+
+#[inline]
+fn has_split_sep(s: &str) -> bool {
+    SPLITS_AT.iter().any(|j| s.contains(j))
+}
+
 /// The names a credit holds, the main one first, without splitting at `SPLITS_AT` ("Jay & Kay
 /// feat. Bo" → ["Jay & Kay", "Bo"]).
 pub fn credits(credit: &str) -> Vec<String> {
     let mut main = credit.trim();
+    if main.is_empty() {
+        return Vec::new();
+    }
+    let has_guest = maybe_has_guest(main);
+    if !has_guest && !has_list_sep(main) {
+        return vec![main.to_string()];
+    }
     let mut guests = "";
-    let lower = main.to_lowercase();
-    if let Some(at) = GUESTS.iter().filter_map(|g| lower.find(g)).min() {
-        guests = &main[at..];
-        main = main[..at].trim();
-        // Leave the word itself out ("feat. ", or "(feat. " with its closing bracket).
-        let word = GUESTS
-            .iter()
-            .find(|g| guests.to_lowercase().starts_with(*g))
-            .map_or(0, |g| g.len());
-        guests = guests[word..].trim().trim_end_matches(')').trim();
+    if has_guest {
+        // Slice the original name at this offset, even when Unicode casing changes length.
+        let lower = main.to_ascii_lowercase();
+        if let Some(at) = GUESTS.iter().filter_map(|g| lower.find(g)).min() {
+            guests = &main[at..];
+            main = main[..at].trim();
+            // Leave the word itself out ("feat. ", or "(feat. " with its closing bracket).
+            let word = GUESTS
+                .iter()
+                .find(|g| lower[at..].starts_with(*g))
+                .map_or(0, |g| g.len());
+            guests = guests[word..].trim().trim_end_matches(')').trim();
+        }
     }
     let mut names = vec![];
-    for part in [main, guests] {
-        let mut pieces = vec![part.to_string()];
-        for list in LISTS {
-            pieces = pieces
-                .iter()
-                .flat_map(|p| p.split(list).map(str::to_string).collect::<Vec<_>>())
-                .collect();
+    for (idx, part) in [main, guests].into_iter().enumerate() {
+        if part.is_empty() {
+            continue;
+        }
+        let mut pieces: Vec<&str> = vec![part];
+        if has_list_sep(part) {
+            for list in LISTS {
+                if pieces.iter().any(|p| p.contains(list)) {
+                    pieces = pieces.into_iter().flat_map(|p| p.split(list)).collect();
+                }
+            }
         }
         // A guest part is a list of guests: "B & C" after "feat." is two people.
-        if part == guests {
+        if idx == 1 {
             for join in [" & ", ", ", " and "] {
-                pieces = pieces
-                    .iter()
-                    .flat_map(|p| p.split(join).map(str::to_string).collect::<Vec<_>>())
-                    .collect();
+                if pieces.iter().any(|p| p.contains(join)) {
+                    pieces = pieces.into_iter().flat_map(|p| p.split(join)).collect();
+                }
             }
         }
         for piece in pieces {
@@ -239,19 +283,25 @@ const SPLITS_AT: [&str; 6] = [", ", " & ", " and ", " x ", " X ", " + "];
 
 /// The parts of a joined name ("A, B & C" → ["A", "B", "C"]), or none when it holds no join.
 fn parts_of(name: &str) -> Vec<String> {
-    let mut parts = vec![name.trim().to_string()];
-    for join in SPLITS_AT {
-        parts = parts
-            .iter()
-            .flat_map(|p| {
-                p.split(join)
-                    .map(|s| s.trim().to_string())
-                    .collect::<Vec<_>>()
-            })
-            .filter(|p| !p.is_empty())
-            .collect();
+    let trimmed = name.trim();
+    if !has_split_sep(trimmed) {
+        return Vec::new();
     }
-    if parts.len() > 1 { parts } else { vec![] }
+    let mut parts: Vec<&str> = vec![trimmed];
+    for join in SPLITS_AT {
+        if parts.iter().any(|p| p.contains(join)) {
+            parts = parts
+                .into_iter()
+                .flat_map(|p| p.split(join).map(str::trim))
+                .filter(|p| !p.is_empty())
+                .collect();
+        }
+    }
+    if parts.len() > 1 {
+        parts.into_iter().map(str::to_string).collect()
+    } else {
+        Vec::new()
+    }
 }
 
 /// What a joined credit is, as a listener chose or MusicBrainz said.
@@ -293,19 +343,20 @@ impl CreditRules {
     /// The names a joined credit stands for (DESIGN: the listener's choice; MusicBrainz's kept
     /// answer; the careful guess). A credit with no join is itself.
     pub(crate) fn split(&self, name: &str) -> Vec<String> {
-        let key = name.trim().to_lowercase();
-        let parts = parts_of(name);
+        let trimmed = name.trim();
+        let parts = parts_of(trimmed);
         if parts.is_empty() {
-            return vec![name.trim().to_string()];
+            return vec![trimmed.to_string()];
         }
+        let key = trimmed.to_lowercase();
         let decided = self
             .choices
             .get(&key)
             .or_else(|| self.answers.get(&key))
             .copied()
-            .unwrap_or_else(|| guess(name, &parts, &self.known, &self.own_albums));
+            .unwrap_or_else(|| guess(trimmed, &parts, &self.known, &self.own_albums));
         match decided {
-            CreditChoice::One => vec![name.trim().to_string()],
+            CreditChoice::One => vec![trimmed.to_string()],
             CreditChoice::Separate => parts,
         }
     }
@@ -353,18 +404,41 @@ pub fn names_of(track: &crate::model::Track) -> Vec<String> {
     if !track.artists.is_empty() {
         return track.artists.iter().map(|a| a.name.clone()).collect();
     }
+    let raw = track.artist.trim();
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    if !maybe_has_guest(raw) && !has_list_sep(raw) && !has_split_sep(raw) {
+        return vec![raw.to_string()];
+    }
+    let list = credits(raw);
+    if !list.iter().any(|c| has_split_sep(c)) {
+        return list;
+    }
     let splits = SPLITS.lock().unwrap_or_else(|e| e.into_inner());
-    let mut names: Vec<String> = vec![];
-    for credit in credits(&track.artist) {
+    let mut names: Vec<String> = Vec::with_capacity(list.len());
+    for credit in list {
         // Kept whole: the song's own spelling.
-        let parts = splits
-            .get(&credit.to_lowercase())
-            .filter(|parts| parts.len() > 1)
-            .cloned()
-            .unwrap_or_else(|| vec![credit.clone()]);
-        for part in parts {
-            if !names.iter().any(|n| n.eq_ignore_ascii_case(&part)) {
-                names.push(part);
+        let parts = if has_split_sep(&credit) {
+            splits
+                .get(&credit.to_lowercase())
+                .filter(|parts| parts.len() > 1)
+                .cloned()
+        } else {
+            None
+        };
+        match parts {
+            Some(parts) => {
+                for part in parts {
+                    if !names.iter().any(|n| n.eq_ignore_ascii_case(&part)) {
+                        names.push(part);
+                    }
+                }
+            }
+            None => {
+                if !names.iter().any(|n| n.eq_ignore_ascii_case(&credit)) {
+                    names.push(credit);
+                }
             }
         }
     }
@@ -472,14 +546,10 @@ impl Library {
         }
     }
 
-    /// What decides how joined credits split now (one read of the kept choices and answers).
-    pub(crate) fn credit_rules(&self) -> CreditRules {
+    pub(crate) fn credit_rules_on(db: &rusqlite::Connection) -> CreditRules {
         let mut rules = CreditRules::default();
-        let Ok(db) = self.connection() else {
-            return rules;
-        };
         if let Ok(mut stmt) =
-            db.prepare("SELECT key, value FROM settings WHERE key LIKE 'artist-credit%'")
+            db.prepare_cached("SELECT key, value FROM settings WHERE key LIKE 'artist-credit%'")
         {
             let kept: Vec<(String, String)> = stmt
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -608,24 +678,61 @@ struct Tally {
     own: bool,
 }
 
+/// Fast-path extraction of top-level `"artwork"` from compact `serde_json::to_string(&Track)`
+/// output, verified by the mandatory immediately-following `,"replay_gain":` key.
+/// Returns `Some(artwork)` on a verified match, or `None` to signal full `serde_json` fallback.
+fn fast_artwork(data: &str) -> Option<Option<String>> {
+    let needle = ",\"artwork\":";
+    let start = data.find(needle)? + needle.len();
+    let rest = &data[start..];
+    let end_needle = ",\"replay_gain\":";
+    let end = rest.find(end_needle)?;
+    let val = &rest[..end];
+    if val == "null" {
+        return Some(None);
+    }
+    if val.len() >= 2 && val.starts_with('"') && val.ends_with('"') {
+        let inner = &val[1..val.len() - 1];
+        if !inner.as_bytes().contains(&b'\\') && !inner.as_bytes().contains(&b'"') {
+            return Some(Some(inner.to_string()));
+        }
+        return serde_json::from_str::<String>(val).ok().map(Some);
+    }
+    None
+}
+
 impl Library {
     /// The artist list: one row per person or band a song credits (guests after "feat." too,
     /// and both halves of "A & B" when both have songs of their own), filtered by an
     /// expression, in the order chosen.
     pub fn artists_by(&self, expression: &str, choice: ArtistChoice) -> Result<Vec<ArtistSummary>> {
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct ArtistMeta {
+            artwork: Option<String>,
+            artist_sort: Option<String>,
+            album_artist_sort: Option<String>,
+            compilation: bool,
+            artists: Vec<ArtistMetaCredit>,
+        }
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct ArtistMetaCredit {
+            name: String,
+        }
+
         let (source, parameters) = crate::browse::filtered_source(expression)?;
         let db = self.connection()?;
-        let mut stmt = db.prepare(&format!(
-            "SELECT t.artist, t.album_artist, t.album, t.duration, t.play_count, t.added_at,
-                json_extract(t.data,'$.artwork'), json_extract(t.data,'$.artist_sort'),
-                json_extract(t.data,'$.album_artist_sort'), json_extract(t.data,'$.compilation'),
-                json_extract(t.data,'$.artists')
+        let sql = format!(
+            "SELECT t.artist, t.album_artist, t.album, t.duration, t.play_count, t.added_at, t.data
              FROM {source}"
-        ))?;
+        );
+        let mut stmt = db.prepare_cached(&sql)?;
         struct Row {
             artist: String,
             album_artist: String,
             album: String,
+            tracks: usize,
             duration: f64,
             play_count: i64,
             added_at: i64,
@@ -636,84 +743,178 @@ impl Library {
             /// The exact list, when the song has one.
             exact: Vec<String>,
         }
-        let rows: Vec<Row> = stmt
-            .query_map(rusqlite::params_from_iter(parameters), |r| {
-                Ok(Row {
-                    artist: r.get(0)?,
-                    album_artist: r.get(1)?,
-                    album: r.get(2)?,
-                    duration: r.get(3)?,
-                    play_count: r.get(4)?,
-                    added_at: r.get(5)?,
-                    artwork: r.get(6)?,
-                    artist_sort: r.get(7)?,
-                    album_artist_sort: r.get(8)?,
-                    compilation: r.get::<_, Option<i64>>(9)?.unwrap_or(0) != 0,
-                    exact: r
-                        .get::<_, Option<String>>(10)?
-                        .and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok())
-                        .map(|v| {
-                            crate::model::artist_credits(&v)
-                                .into_iter()
-                                .map(|a| a.name)
-                                .collect()
+        let mut rows: Vec<Row> = Vec::new();
+        {
+            let mut cursor = stmt.query(rusqlite::params_from_iter(parameters))?;
+            // Pre-aggregate common rows (no rare JSON metadata) by (artist, album_artist, album)
+            // directly while streaming the cursor, avoiding per-track String clones and JSON parses.
+            let mut group_idx: HashMap<String, usize> = HashMap::new();
+            let mut key_buf = String::with_capacity(128);
+            while let Some(r) = cursor.next()? {
+                let artist = r.get_ref(0)?.as_str()?;
+                let album_artist = r.get_ref(1)?.as_str()?;
+                let album = r.get_ref(2)?.as_str()?;
+                let duration: f64 = r.get(3)?;
+                let play_count: i64 = r.get(4)?;
+                let added_at: i64 = r.get(5)?;
+                let data = r.get_ref(6)?.as_str()?;
+                let has_rare = data.contains("\"artists\":")
+                    || data.contains("\"artist_sort\":")
+                    || data.contains("\"album_artist_sort\":")
+                    || data.contains("\"compilation\":");
+                // A NUL can itself separate artists, so do not conflate it with a key boundary.
+                if !has_rare
+                    && !artist.contains('\0')
+                    && !album_artist.contains('\0')
+                    && !album.contains('\0')
+                {
+                    key_buf.clear();
+                    key_buf.push_str(artist);
+                    key_buf.push('\0');
+                    key_buf.push_str(album_artist);
+                    key_buf.push('\0');
+                    key_buf.push_str(album);
+                    if let Some(&idx) = group_idx.get(key_buf.as_str()) {
+                        let g = &mut rows[idx];
+                        g.tracks += 1;
+                        g.duration += duration;
+                        g.play_count += play_count;
+                        g.added_at = g.added_at.max(added_at);
+                        continue;
+                    }
+                    if let Some(artwork) = fast_artwork(data) {
+                        let idx = rows.len();
+                        // A later row must not supply a cover ahead of an intervening
+                        // album by the same artist. Only fold rows into a known cover.
+                        if artwork.is_some() {
+                            group_idx.insert(key_buf.clone(), idx);
+                        }
+                        rows.push(Row {
+                            artist: artist.to_string(),
+                            album_artist: album_artist.to_string(),
+                            album: album.to_string(),
+                            tracks: 1,
+                            duration,
+                            play_count,
+                            added_at,
+                            artwork,
+                            artist_sort: None,
+                            album_artist_sort: None,
+                            compilation: false,
+                            exact: Vec::new(),
+                        });
+                        continue;
+                    }
+                }
+                let meta: ArtistMeta = serde_json::from_str(data).unwrap_or_default();
+                let exact = if meta.artists.is_empty() {
+                    Vec::new()
+                } else {
+                    meta.artists
+                        .into_iter()
+                        .filter_map(|a| {
+                            let name = a.name.trim();
+                            (!name.is_empty()).then(|| name.to_string())
                         })
-                        .unwrap_or_default(),
-                })
-            })?
-            .collect::<std::result::Result<_, _>>()?;
+                        .collect()
+                };
+                rows.push(Row {
+                    artist: artist.to_string(),
+                    album_artist: album_artist.to_string(),
+                    album: album.to_string(),
+                    tracks: 1,
+                    duration,
+                    play_count,
+                    added_at,
+                    artwork: meta.artwork,
+                    artist_sort: meta.artist_sort,
+                    album_artist_sort: meta.album_artist_sort,
+                    compilation: meta.compilation,
+                    exact,
+                });
+            }
+        }
+        // Memoize `credits()` and `album.to_lowercase()` across repeated artist/album strings
+        // (typically a few hundred unique strings across 10,000+ tracks).
+        let mut credits_cache: HashMap<String, Vec<String>> = HashMap::new();
+        let mut album_lower_cache: HashMap<String, String> = HashMap::new();
+        for row in &rows {
+            if row.exact.is_empty() && !credits_cache.contains_key(&row.artist) {
+                credits_cache.insert(row.artist.clone(), credits(&row.artist));
+            }
+            if !row.album_artist.is_empty() && !credits_cache.contains_key(&row.album_artist) {
+                credits_cache.insert(row.album_artist.clone(), credits(&row.album_artist));
+            }
+            if !album_lower_cache.contains_key(&row.album) {
+                album_lower_cache.insert(row.album.clone(), row.album.to_lowercase());
+            }
+        }
         // What decides how joined credits split: the listener's choices, MusicBrainz's answers,
         // the names with songs of their own (as the main credit, or in an exact list), the
         // album artists' own albums.
-        let mut rules = self.credit_rules();
-        rules.known = rows
-            .iter()
-            .flat_map(|r| {
-                if r.exact.is_empty() {
-                    credits(&r.artist)
-                } else {
-                    r.exact.clone()
-                }
-            })
-            .map(|n| n.to_lowercase())
-            .collect();
+        let mut rules = Self::credit_rules_on(&db);
         for row in &rows {
+            if row.exact.is_empty() {
+                if let Some(list) = credits_cache.get(&row.artist) {
+                    for n in list {
+                        rules.known.insert(n.to_lowercase());
+                    }
+                }
+            } else {
+                for n in &row.exact {
+                    rules.known.insert(n.to_lowercase());
+                }
+            }
             if !row.album_artist.trim().is_empty() {
-                rules
-                    .own_albums
-                    .entry(row.album_artist.trim().to_lowercase())
-                    .or_default()
-                    .insert(row.album.to_lowercase());
+                let alb = album_lower_cache
+                    .get(&row.album)
+                    .map(String::as_str)
+                    .unwrap_or("");
+                let aa_key = row.album_artist.trim().to_lowercase();
+                let set = rules.own_albums.entry(aa_key).or_default();
+                if !set.contains(alb) {
+                    set.insert(alb.to_string());
+                }
             }
         }
-        // Joined credits with no exact list and nothing decided yet: asked of MusicBrainz in the
-        // background (lookups on), and the splits kept for links from songs.
+        // Precompute split results once per unique credit string and update SPLITS once.
+        let mut split_cache: HashMap<String, Vec<String>> = HashMap::new();
         let mut ask = vec![];
         {
             // Each read puts its own splits over the kept ones (a search lists some songs only).
             let mut splits = SPLITS.lock().unwrap_or_else(|e| e.into_inner());
             let mut seen = HashSet::new();
-            for row in rows.iter().filter(|r| r.exact.is_empty()) {
-                for credit in credits(&row.artist)
-                    .into_iter()
-                    .chain(credits(&row.album_artist))
-                {
-                    let key = credit.to_lowercase();
-                    if parts_of(&credit).is_empty() || !seen.insert(key.clone()) {
-                        continue;
+            for list in credits_cache.values() {
+                for credit in list {
+                    if !split_cache.contains_key(credit) {
+                        let resolved = rules.split(credit);
+                        if !parts_of(credit).is_empty() {
+                            let key = credit.to_lowercase();
+                            if seen.insert(key.clone()) {
+                                if !rules.choices.contains_key(&key)
+                                    && !rules.answers.contains_key(&key)
+                                {
+                                    ask.push(credit.clone());
+                                }
+                                splits.insert(key, resolved.clone());
+                            }
+                        }
+                        split_cache.insert(credit.clone(), resolved);
                     }
-                    if !rules.choices.contains_key(&key) && !rules.answers.contains_key(&key) {
-                        ask.push(credit.clone());
-                    }
-                    splits.insert(key, rules.split(&credit));
                 }
             }
         }
-        if self.settings().is_ok_and(|s| s.online_media) {
+        if !ask.is_empty()
+            && Self::get_json_on::<crate::model::Settings>(&db, "settings")
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+                .online_media
+        {
             let asked: HashSet<String> = {
-                let db = self.connection()?;
-                let mut stmt =
-                    db.prepare("SELECT key FROM settings WHERE key LIKE 'artist-credit-mb:%'")?;
+                let mut stmt = db.prepare_cached(
+                    "SELECT key FROM settings WHERE key LIKE 'artist-credit-mb:%'",
+                )?;
                 stmt.query_map([], |r| r.get::<_, String>(0))?
                     .flatten()
                     .collect()
@@ -721,49 +922,61 @@ impl Library {
             ask.retain(|c| !asked.contains(&answer_key(c)));
             ask_musicbrainz(self.clone(), ask);
         }
+        // Precompute lowercased album_artists set per unique `album_artist` string.
+        let mut album_artists_cache: HashMap<&str, HashSet<String>> = HashMap::new();
+        for (raw_aa, list) in &credits_cache {
+            let mut set = HashSet::new();
+            for c in list {
+                if let Some(parts) = split_cache.get(c) {
+                    for p in parts {
+                        set.insert(p.to_lowercase());
+                    }
+                }
+            }
+            album_artists_cache.insert(raw_aa.as_str(), set);
+        }
+        let empty_set: HashSet<String> = HashSet::new();
+
         // Albums without an album artist whose songs name more than one main artist: shown as
         // "Various artists", so they count as compilations too.
-        let mut untagged: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut untagged: HashMap<&str, HashSet<String>> = HashMap::new();
         for row in rows.iter().filter(|r| r.album_artist.trim().is_empty()) {
-            if let Some(main) = credits(&row.artist).into_iter().next() {
-                untagged
-                    .entry(row.album.to_lowercase())
-                    .or_default()
-                    .insert(main.to_lowercase());
+            let main = if row.exact.is_empty() {
+                credits_cache.get(&row.artist).and_then(|v| v.first())
+            } else {
+                row.exact.first()
+            };
+            if let Some(main) = main {
+                let alb = album_lower_cache
+                    .get(&row.album)
+                    .map(String::as_str)
+                    .unwrap_or("");
+                untagged.entry(alb).or_default().insert(main.to_lowercase());
             }
         }
         let mut tallies: HashMap<String, Tally> = HashMap::new();
         for row in &rows {
+            let alb_lower = album_lower_cache
+                .get(&row.album)
+                .map(String::as_str)
+                .unwrap_or("");
             let compilation = row.compilation
                 || is_various(&row.album_artist)
                 || (row.album_artist.trim().is_empty()
                     && untagged
-                        .get(&row.album.to_lowercase())
+                        .get(alb_lower)
                         .is_some_and(|artists| artists.len() > 1));
-            let mut names = vec![];
-            if row.exact.is_empty() {
-                for (i, credit) in credits(&row.artist).into_iter().enumerate() {
-                    let split = rules.split(&credit);
-                    let alone = split.len() == 1;
-                    for name in split {
-                        names.push((name, i == 0 && alone));
-                    }
-                }
+            let album_artists = if row.album_artist.is_empty() {
+                &empty_set
             } else {
-                // The exact list: nothing guessed.
-                for (i, name) in row.exact.iter().enumerate() {
-                    names.push((name.clone(), i == 0));
-                }
-            }
-            let album_artists: HashSet<String> = credits(&row.album_artist)
-                .into_iter()
-                .flat_map(|c| rules.split(&c))
-                .map(|n| n.to_lowercase())
-                .collect();
-            for (n, (name, main)) in names.into_iter().enumerate() {
+                album_artists_cache
+                    .get(row.album_artist.as_str())
+                    .unwrap_or(&empty_set)
+            };
+            let mut apply_credit = |n: usize, name: &str, main: bool| {
                 let key = name.to_lowercase();
                 let tally = tallies.entry(key.clone()).or_insert_with(|| Tally {
-                    name: name.clone(),
+                    name: name.to_string(),
                     ..Default::default()
                 });
                 // The sort tag belongs to the song's one main artist.
@@ -772,7 +985,7 @@ impl Library {
                 }
                 if album_artists.contains(&key) {
                     tally.album_artist = true;
-                    if tally.sort_tag.is_none() && row.album_artist.eq_ignore_ascii_case(&name) {
+                    if tally.sort_tag.is_none() && row.album_artist.eq_ignore_ascii_case(name) {
                         tally.sort_tag = row
                             .album_artist_sort
                             .clone()
@@ -780,13 +993,34 @@ impl Library {
                     }
                 }
                 tally.own |= !compilation;
-                tally.albums.insert(row.album.to_lowercase());
-                tally.tracks += 1;
+                if !tally.albums.contains(alb_lower) {
+                    tally.albums.insert(alb_lower.to_string());
+                }
+                tally.tracks += row.tracks;
                 tally.duration += row.duration;
                 tally.play_count += row.play_count;
                 tally.added_at = tally.added_at.max(row.added_at);
                 if tally.artwork.is_none() {
                     tally.artwork = row.artwork.clone();
+                }
+            };
+            if row.exact.is_empty() {
+                if let Some(list) = credits_cache.get(&row.artist) {
+                    let mut n = 0usize;
+                    for (i, credit) in list.iter().enumerate() {
+                        if let Some(split) = split_cache.get(credit) {
+                            let alone = split.len() == 1;
+                            for name in split {
+                                apply_credit(n, name, i == 0 && alone);
+                                n += 1;
+                            }
+                        }
+                    }
+                }
+            } else {
+                // The exact list: nothing guessed.
+                for (i, name) in row.exact.iter().enumerate() {
+                    apply_credit(i, name, i == 0);
                 }
             }
         }
@@ -838,10 +1072,19 @@ impl Library {
                 .replace('%', "\\%")
                 .replace('_', "\\_")
         );
-        let mut stmt = db.prepare(
+        // Three targeted branches: `artist` and `album_artist` scan their compact indexes, and
+        // `json_extract(data,'$.artists')` uses the partial index `tracks_has_artists` so rows
+        // without a multi-artist JSON array never parse `data`.
+        let mut stmt = db.prepare_cached(
             "SELECT id, artist, album_artist, album, json_extract(data,'$.artists') FROM tracks
-             WHERE artist LIKE ?1 ESCAPE '\\' OR album_artist LIKE ?1 ESCAPE '\\'
-                OR json_extract(data,'$.artists') LIKE ?1 ESCAPE '\\'",
+             WHERE artist LIKE ?1 ESCAPE '\\'
+             UNION
+             SELECT id, artist, album_artist, album, json_extract(data,'$.artists') FROM tracks
+             WHERE album_artist LIKE ?1 ESCAPE '\\'
+             UNION
+             SELECT id, artist, album_artist, album, json_extract(data,'$.artists') FROM tracks
+             WHERE json_extract(data,'$.artists') IS NOT NULL
+               AND json_extract(data,'$.artists') LIKE ?1 ESCAPE '\\'",
         )?;
         let rows: Vec<(Credited, Option<String>)> = stmt
             .query_map([pattern], |r| {
@@ -856,7 +1099,10 @@ impl Library {
                 ))
             })?
             .collect::<std::result::Result<_, _>>()?;
-        let rules = self.credit_rules();
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rules = Self::credit_rules_on(&db);
         let splits = SPLITS.lock().unwrap_or_else(|e| e.into_inner()).clone();
         // A joined credit's names: the listener's choice or MusicBrainz's answer; else as the
         // artist list split it; else the whole name and every part (a page asked for by name).
@@ -914,6 +1160,7 @@ mod tests {
             credits("Daft Punk feat. Pharrell Williams"),
             ["Daft Punk", "Pharrell Williams"]
         );
+        assert_eq!(credits("İris ft. B"), ["İris", "B"]);
         assert_eq!(credits("A ft. B & C"), ["A", "B", "C"]);
         assert_eq!(credits("Song Maker (feat. Guest)"), ["Song Maker", "Guest"]);
         assert_eq!(credits("Simon & Garfunkel"), ["Simon & Garfunkel"]);
@@ -1020,6 +1267,24 @@ mod tests {
             added_at: plays,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn artist_uses_first_available_cover_in_track_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::open(dir.path()).unwrap();
+        for (id, album, art) in [
+            ("a", "A", None),
+            ("b", "B", Some("first")),
+            ("c", "A", Some("later")),
+        ] {
+            let mut track = song(id, "Singer", "Singer", album, 0);
+            track.artwork = art.map(str::to_string);
+            lib.upsert(&track).unwrap();
+        }
+        let artists = lib.artists_by("", ArtistChoice::default()).unwrap();
+        assert_eq!(artists[0].artwork.as_deref(), Some("first"));
+        assert_eq!(artists[0].tracks, 3);
     }
 
     #[test]

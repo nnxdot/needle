@@ -1818,7 +1818,7 @@ unsafe fn run(
         let network_or =
             |fallback: Failure| file.failed.lock().unwrap().clone().unwrap_or(fallback);
         // The graphics card first; software when it cannot.
-        let (reader, width, height, hardware) = match reader(&stream, true) {
+        let (reader, mut width, mut height, hardware) = match reader(&stream, true) {
             Ok((r, w, h)) => (r, w, h, true),
             Err(error) => {
                 trace(format!("the graphics card's reader failed: {error}"));
@@ -1917,6 +1917,22 @@ unsafe fn run(
                 at_end = true;
                 continue;
             }
+            // The picture changed size on the way (a stream that steps up or down): frames
+            // copied at the old size came out as torn stripes. Read the new size when the output
+            // is still RGB32.
+            if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0
+                && let Ok(current) = reader.GetCurrentMediaType(video)
+                && current
+                    .GetGUID(&MF_MT_SUBTYPE)
+                    .is_ok_and(|g| g == MFVideoFormat_RGB32)
+                && let Ok(size) = current.GetUINT64(&MF_MT_FRAME_SIZE)
+            {
+                let (w, h) = ((size >> 32) as u32, size as u32);
+                if w > 0 && h > 0 && (w, h) != (width, height) {
+                    trace(format!("picture size {width}x{height} -> {w}x{h}"));
+                    (width, height) = (w, h);
+                }
+            }
             let Some(sample) = sample else { continue };
             // Read from its start (no seek yet): its first frame is the picture's time 0, what
             // ever the file says (a delay within half a second).
@@ -1943,7 +1959,17 @@ unsafe fn run(
                 continue;
             }
             let row = width as usize * 4;
-            let mut bgra = vec![0u8; row * height as usize];
+            let need = row.saturating_mul(height as usize);
+            // A frame whose rows or total size are shorter than the picture's size says (a size
+            // change not told): skip it rather than read past its buffer.
+            let short_height = two_d
+                .GetContiguousLength()
+                .is_ok_and(|len| (len as usize) < need);
+            if (pitch.unsigned_abs() as usize) < row || short_height {
+                let _ = two_d.Unlock2D();
+                continue;
+            }
+            let mut bgra = vec![0u8; need];
             for y in 0..height as usize {
                 let from = scan0.offset(y as isize * pitch as isize);
                 std::ptr::copy_nonoverlapping(from, bgra[y * row..].as_mut_ptr(), row);

@@ -150,30 +150,41 @@ struct HomeView: View {
             if case .success(let urls) = result { store.importFiles(urls) }
         }
         .task(id: store.libraryVersion) {
-            let loaded = await store.load { core -> (Home, [QuickStart]) in
-                let home = try core.home()
-                return (home, QuickStart.all(core, home: home))
-            }
-            home = loaded?.0
-            starts = loaded?.1 ?? []
-            favorites = await store.load { try $0.homeShelves(limit: 20).favorites } ?? []
             let offset = Int32(TimeZone.current.secondsFromGMT())
-            days = await store.load { try $0.onThisDay(utcOffset: offset, limit: 12) } ?? []
+            async let loaded = store.load { core -> (Home, [Album], [QuickStart]) in
+                let shelves = try core.homeShelves(limit: 20)
+                let home = Home(recent: shelves.recent, added: shelves.added, mostPlayed: shelves.mostPlayed)
+                return (home, shelves.favorites, QuickStart.all(core, home: home))
+            }
+            async let loadedDays = store.load { try $0.onThisDay(utcOffset: offset, limit: 12) }
+            async let loadedReviewYear = store.load { try $0.homeReviewYear() }
+            async let loadedBig = store.load { $0.yearCardBig() }
+            async let loadedArtists = store.load { core -> [TopArtist] in
+                let top = try core.stats(days: 30).topArtists.filter { !$0.artist.isEmpty && !isPlaceholderArtist($0.artist) }.prefix(12)
+                let pictures = Dictionary(try core.artists().map { ($0.name, $0.artwork) }, uniquingKeysWith: { a, _ in a })
+                return top.map { TopArtist(name: $0.artist, artwork: (pictures[$0.artist] ?? nil) ?? $0.artwork) }
+            }
+            if let value = await loaded {
+                home = value.0
+                favorites = value.1
+                starts = value.2
+            } else {
+                home = nil
+                favorites = []
+                starts = []
+            }
+            days = await loadedDays ?? []
             // For tests, `-year-card` shows the card in any month.
-            reviewYear = await store.load { try $0.homeReviewYear() } ?? nil
+            reviewYear = await loadedReviewYear ?? nil
             if reviewYear == nil, CommandLine.arguments.contains("-year-card") { reviewYear = store.reviewYear }
             // Only the big card (December) is on Home; the rest of the year History has the small one.
-            let big = await store.load { $0.yearCardBig() } ?? false
+            let big = await loadedBig ?? false
             if let reviewYear, big || CommandLine.arguments.contains("-year-card") {
                 yearStory = await StoryData.card(year: reviewYear, store: store)
             } else {
                 yearStory = nil
             }
-            artists = await store.load { core in
-                let top = try core.stats(days: 30).topArtists.filter { !$0.artist.isEmpty && !isPlaceholderArtist($0.artist) }.prefix(12)
-                let pictures = Dictionary(try core.artists().map { ($0.name, $0.artwork) }, uniquingKeysWith: { a, _ in a })
-                return top.map { TopArtist(name: $0.artist, artwork: (pictures[$0.artist] ?? nil) ?? $0.artwork) }
-            } ?? []
+            artists = await loadedArtists ?? []
         }
         // The sources as the core has them now, each time Home shows (a change starts the next
         // task: the sources' shelves).
@@ -266,7 +277,7 @@ struct QuickStart: Identifiable, Equatable, Sendable {
     /// played last that are not there yet. An even number, and none with fewer than two.
     nonisolated static func all(_ core: Needle, home: Home) -> [QuickStart] {
         var starts: [QuickStart] = []
-        if (try? core.favorites().isEmpty) == false { starts.append(QuickStart(kind: .favorites)) }
+        if ((try? core.searchSongsCount(query: "rating >= 4")) ?? 0) > 0 { starts.append(QuickStart(kind: .favorites)) }
         if ((try? core.songCount()) ?? 0) > 0 {
             let seed = (try? core.stats(days: 90).topSongs.first { $0.songId != nil }) ?? nil
             starts.append(QuickStart(kind: .station(seed.map { MixCover(path: $0.artwork, seed: $0.album + $0.artist) })))

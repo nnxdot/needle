@@ -16,6 +16,8 @@ pub enum LyricsKind {
     Big,
     Side,
     Mini,
+    /// The mini player's cover view: big white lines over the cover's colour.
+    MiniCover,
     Immersive,
 }
 
@@ -407,7 +409,7 @@ impl AppView {
     /// position), or the immersive full screen.
     pub(super) fn lyrics_view(&self, kind: LyricsKind, cx: &mut Context<Self>) -> impl IntoElement {
         let big = matches!(kind, LyricsKind::Big | LyricsKind::Immersive);
-        let mini = kind == LyricsKind::Mini;
+        let mini = matches!(kind, LyricsKind::Mini | LyricsKind::MiniCover);
         let huge = kind == LyricsKind::Immersive;
         let p = pal(cx);
         let current = self.playback.current.as_ref().map(|c| c.track.id.clone());
@@ -428,6 +430,8 @@ impl AppView {
             22.
         } else if side {
             19.
+        } else if kind == LyricsKind::MiniCover {
+            20.
         } else {
             15.
         };
@@ -567,27 +571,68 @@ impl AppView {
                         motion::ease_out(at.elapsed().as_secs_f32() / LINE_FADE.as_secs_f32()),
                     )
                 });
+            // Three clear steps (the owner's approved lyrics drawing, 2026-12-07): the sung line
+            // full, the next line strong, the rest quieter, the sung-past faintest.
             let strength = |state: u8| match state {
                 0 => 1.,
                 1 => {
                     if p.dark {
                         0.28
                     } else {
-                        0.4
+                        0.36
+                    }
+                }
+                3 => {
+                    if p.dark {
+                        0.66
+                    } else {
+                        0.7
                     }
                 }
                 _ => {
                     if p.dark {
-                        0.45
+                        0.42
                     } else {
-                        0.58
+                        0.5
                     }
                 }
             };
             let state_of = |line: Option<usize>, i: usize| match line {
                 Some(a) if a == i => 0u8,
                 Some(a) if i < a => 1,
+                Some(a) if i == a + 1 => 3,
                 _ => 2,
+            };
+            // Soft edges: a line fades out as it nears the top or the bottom of the lyrics,
+            // so no line is cut in half there (from the last frame's layout).
+            let scroll = if mini {
+                &self.mini_lyrics_scroll
+            } else if side {
+                &self.panel_lyrics_scroll
+            } else {
+                &self.lyrics_scroll
+            };
+            let view = scroll.bounds();
+            let scrolled = f32::from(scroll.offset().y);
+            let zone = if huge {
+                90.
+            } else if mini {
+                30.
+            } else {
+                48.
+            };
+            let edge = |i: usize| -> f32 {
+                let Some(item) = scroll.bounds_for_item(i) else {
+                    return 1.;
+                };
+                let h = f32::from(view.size.height);
+                if h <= zone * 2. {
+                    return 1.;
+                }
+                let c = f32::from(item.top() - view.top())
+                    + scrolled
+                    + f32::from(item.size.height) / 2.;
+                ((c / zone).clamp(0., 1.) * ((h - c) / zone).clamp(0., 1.)).max(0.)
             };
             let translated: Option<Vec<String>> = self
                 .translation
@@ -600,33 +645,61 @@ impl AppView {
                 .enumerate()
                 .map(|(i, line)| {
                     let time = line.time;
-                    let state = match active {
-                        Some(a) if a == i => 0,
-                        Some(a) if i < a => 1,
-                        _ => 2,
-                    };
+                    let state = state_of(active, i);
+                    let edge = edge(i);
                     // Like Apple Music: the sung line is bold and full strength; the rest fade
                     // back, the sung-past most.
+                    // Every line bold: Korean, Japanese and Chinese fall back to fonts with only
+                    // a regular and a bold, so a semibold line mixed lighter Latin with heavier
+                    // CJK words. The sung line is a little larger.
+                    let line_size = if state == 0 && !huge {
+                        size * 1.12
+                    } else {
+                        size
+                    };
+                    // The time, shown on hover at the right, where there is room for it.
+                    let show_time = !mini && !huge;
                     let line_el = div()
                         .id(("lyric", i))
-                        .pb(px(gap))
-                        .text_size(px(size))
-                        .line_height(relative(1.35))
-                        .font_weight(match (state, big) {
-                            (0, _) => FontWeight::BOLD,
-                            (_, true) => FontWeight::SEMIBOLD,
-                            _ => FontWeight::MEDIUM,
-                        })
+                        .group("lyric-line")
+                        .relative()
+                        .px(px(10.))
+                        .py(px(4.))
+                        .when(show_time, |el| el.pr(px(52.)))
+                        .rounded(px(12.))
+                        .text_size(px(line_size))
+                        .line_height(relative(1.3))
+                        .font_weight(FontWeight::BOLD)
                         .cursor_pointer()
                         // Light backgrounds need darker faded lines to stay legible (`strength`).
-                        .text_color(p.ink.opacity(match fade {
-                            Some((from, t)) if motion::enabled(cx) => {
-                                let was = strength(state_of(from, i));
-                                was + (strength(state) - was) * t
-                            }
-                            _ => strength(state),
-                        }))
-                        .hover(|s| s.text_color(p.ink.opacity(0.8)));
+                        .text_color(p.ink.opacity(
+                            edge * match fade {
+                                Some((from, t)) if motion::enabled(cx) => {
+                                    let was = strength(state_of(from, i));
+                                    was + (strength(state) - was) * t
+                                }
+                                _ => strength(state),
+                            },
+                        ))
+                        // Pointed at: a soft capsule (a click jumps there) and the line's time.
+                        .hover(|s| s.bg(super::glass::hover_fill(&p)))
+                        .when(show_time && !lyrics.lines.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .absolute()
+                                    .top(px(4. + (line_size * 1.3 - 16.) / 2.))
+                                    .right(px(10.))
+                                    .h(px(16.))
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.ink_3)
+                                    .opacity(0.)
+                                    .group_hover("lyric-line", |s| s.opacity(1.))
+                                    .child(needle_core::model::format_duration(time.max(0.))),
+                            )
+                        });
                     // Karaoke: in the sung line, words light up as they are sung.
                     let end = lyrics.lines.get(i + 1).map_or(line.time + 6., |l| l.time);
                     let karaoke = (state == 0).then(|| line.word_at(position, end)).flatten();
@@ -661,8 +734,9 @@ impl AppView {
                             )
                         }
                         // Text straight in the line, so long lines wrap instead of running off.
-                        None => line_el.child(if line.text.is_empty() {
-                            "♪".to_string()
+                        // A break with no words: three soft dots.
+                        None => line_el.child(if line.text.trim().is_empty() {
+                            "• • •".to_string()
                         } else {
                             line.text.clone()
                         }),
@@ -707,22 +781,29 @@ impl AppView {
                             }
                         }),
                     );
-                    if state == 0 && karaoke.is_none() {
+                    let line_el = if state == 0 && karaoke.is_none() {
                         // The new line brightens in as it arrives, while the line before it
                         // dims, so the light passes from one to the next.
-                        let (dim, ink) = (p.ink.opacity(0.4), p.ink);
+                        let (dim, ink) = (p.ink.opacity(0.4 * edge), p.ink.opacity(edge));
                         motion::fade(line_el, ("lyric-on", i), 240, cx, move |el, t, _| {
                             el.text_color(motion::mix(dim, ink, t))
                         })
                     } else if state == 1 && active == Some(i + 1) {
-                        let past = p.ink.opacity(if p.dark { 0.28 } else { 0.4 });
-                        let ink = p.ink;
+                        let past = p.ink.opacity(strength(1) * edge);
+                        let ink = p.ink.opacity(edge);
                         motion::fade(line_el, ("lyric-off", i), 240, cx, move |el, t, _| {
                             el.text_color(motion::mix(ink, past, t))
                         })
                     } else {
                         line_el.into_any_element()
-                    }
+                    };
+                    // The gap below each line, outside its capsule; the capsule's own padding
+                    // hangs into the margin, so the words line up with the rest of the pane.
+                    div()
+                        .mx(px(-10.))
+                        .pb(px((gap - 8f32).max(0.)))
+                        .child(line_el)
+                        .into_any_element()
                 })
                 .collect()
         };
@@ -741,6 +822,8 @@ impl AppView {
             .pr_2()
             // Scrolled by hand, the lyrics stop following the singer for a while.
             .on_scroll_wheel(cx.listener(|this, _: &ScrollWheelEvent, _, cx| {
+                // Drawn again, so the soft edges follow the scroll.
+                cx.notify();
                 this.lyrics_hand = Some(std::time::Instant::now());
                 this.lyric_glide = false;
                 this.mini_lyric_glide = false;

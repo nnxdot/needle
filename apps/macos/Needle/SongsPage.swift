@@ -26,6 +26,100 @@ final class SongsModel {
     @ObservationIgnored private var generation = 0
     /// Counts each new set of tracks, so the table can find its chosen songs again.
     var version = 0
+    @ObservationIgnored private var cachedRowsKey: (Int, Int)?
+    @ObservationIgnored private var cachedRows: [SongRow] = []
+    @ObservationIgnored private var cachedEmptyVersion: Int?
+    @ObservationIgnored private var cachedEmpty: [String] = []
+    @ObservationIgnored private var cachedWidthsKey: (Int, Bool, Bool)?
+    @ObservationIgnored private var cachedWidths: (title: CGFloat, album: CGFloat) = (240, 160)
+
+    /// Cached table rows for the current `version` and `offset`, avoiding O(N) rebuilds on every body evaluation.
+    func tableRows() -> [SongRow] {
+        let key = (version, offset)
+        if let cached = cachedRowsKey, cached == key { return cachedRows }
+        let built = tracks.enumerated().map { SongRow(index: offset + $0.offset, track: $0.element) }
+        cachedRowsKey = key
+        cachedRows = built
+        return built
+    }
+
+    /// Cached empty column IDs computed in a single pass per `version` (with early exit once all are non-empty).
+    func emptyColumnIDs() -> [String] {
+        let v = version
+        if cachedEmptyVersion == v { return cachedEmpty }
+        guard !tracks.isEmpty else {
+            cachedEmptyVersion = v
+            cachedEmpty = []
+            return []
+        }
+        var hasArtist = false, hasAlbum = false, hasAlbumArtist = false
+        var hasGenre = false, hasYear = false, hasQuality = false
+        var hasBitrate = false, hasSampleRate = false, hasBpm = false
+        var hasPlays = false, hasLastPlayed = false, hasAdded = false, hasRating = false
+        for t in tracks {
+            if !hasArtist, !t.artist.isEmpty { hasArtist = true }
+            if !hasAlbum, !t.album.isEmpty { hasAlbum = true }
+            if !hasAlbumArtist, !t.albumArtist.isEmpty { hasAlbumArtist = true }
+            if !hasGenre, !t.genre.isEmpty { hasGenre = true }
+            if !hasYear, t.year > 0 { hasYear = true }
+            if !hasQuality, !t.quality.isEmpty { hasQuality = true }
+            if !hasBitrate, t.bitrate > 0 { hasBitrate = true }
+            if !hasSampleRate, t.sampleRate > 0 { hasSampleRate = true }
+            if !hasBpm, (t.bpm ?? 0) > 0 { hasBpm = true }
+            if !hasPlays, t.playCount > 0 { hasPlays = true }
+            if !hasLastPlayed, (t.lastPlayed ?? 0) > 0 { hasLastPlayed = true }
+            if !hasAdded, t.addedAt > 0 { hasAdded = true }
+            if !hasRating, t.rating > 0 { hasRating = true }
+            if hasArtist && hasAlbum && hasAlbumArtist && hasGenre && hasYear && hasQuality
+                && hasBitrate && hasSampleRate && hasBpm && hasPlays && hasLastPlayed && hasAdded && hasRating
+            {
+                break
+            }
+        }
+        var empty: [String] = []
+        if !hasArtist { empty.append("artist") }
+        if !hasAlbum { empty.append("album") }
+        if !hasAlbumArtist { empty.append("album_artist") }
+        if !hasGenre { empty.append("genre") }
+        if !hasYear { empty.append("year") }
+        if !hasQuality { empty.append("quality") }
+        if !hasBitrate { empty.append("bitrate") }
+        if !hasSampleRate { empty.append("sample_rate") }
+        if !hasBpm { empty.append("bpm") }
+        if !hasPlays { empty.append("plays") }
+        if !hasLastPlayed { empty.append("last_played") }
+        if !hasAdded { empty.append("added") }
+        if !hasRating { empty.append("rating") }
+        cachedEmptyVersion = v
+        cachedEmpty = empty
+        return empty
+    }
+
+    /// Cached ideal title & album widths, avoiding 900+ CoreText measurements on every view update.
+    func columnWidths(albumView: Bool, compact: Bool) -> (title: CGFloat, album: CGFloat) {
+        let key = (version, albumView, compact)
+        if let cached = cachedWidthsKey, cached == key { return cachedWidths }
+        let sample = tracks.prefix(300)
+        let font = NSFont.systemFont(ofSize: 13, weight: .medium)
+        let attrs: [NSAttributedString.Key: Any] = [.font: font]
+        func measure(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: attrs).width }
+        var title: CGFloat = 0
+        var album: CGFloat = 0
+        var hasAny = false
+        for t in sample {
+            hasAny = true
+            let wTitle = max(measure(t.title), measure(t.displayArtist) * 0.92)
+            if wTitle > title { title = wTitle }
+            let wAlbum = measure(t.displayAlbum)
+            if wAlbum > album { album = wAlbum }
+        }
+        if !hasAny { title = 240; album = 160 }
+        let cover: CGFloat = albumView ? 0 : (compact ? 32 : 46)
+        let computed = (min(560, max(240, title + cover + 24)), min(300, max(90, album + 20)))
+        cachedWidthsKey = key
+        cachedWidths = computed
+        return computed
+    }
 
     nonisolated static let pageSize = 1000
 

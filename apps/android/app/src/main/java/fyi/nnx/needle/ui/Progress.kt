@@ -225,8 +225,8 @@ private val QuietShape = List(90) { 0f }
 class SeekShape(val heights: List<Float>, val known: Int, val loading: Boolean)
 
 @Composable
-fun rememberShape(song: fyi.nnx.needle.core.Song, count: Int = 90): SeekShape {
-    val wanted = seekStyle() == SeekStyle.Shape && !song.onComputer()
+fun rememberShape(song: fyi.nnx.needle.core.Song, count: Int = 90, style: SeekStyle = seekStyle()): SeekShape {
+    val wanted = style == SeekStyle.Shape && !song.onComputer()
     // The core's `sound_loading` for this item (the wave runs only while it is true).
     val playbackState = NeedleApp.instance.playback.collectAsState()
     val loadingNow by remember(song.id) { androidx.compose.runtime.derivedStateOf { playbackState.value?.let { it.current?.id == song.id && it.soundLoading } == true } }

@@ -154,6 +154,25 @@ pub fn refresh_transparency() -> bool {
 /// How far true glass blurs what is under it.
 pub const BLUR: f32 = 18.;
 
+/// The player bar's base colour (`player2::bar_glass`), fully solid.
+fn bar_base(p: &super::theme::Palette) -> Hsla {
+    if p.dark {
+        gpui::hsla(228. / 360., 0.12, 0.11, 1.)
+    } else {
+        gpui::hsla(0., 0., 0.97, 1.)
+    }
+}
+
+/// The bar recipe's opacity for what a part holds (dark, light).
+fn bar_alpha(holds: Holds) -> (f32, f32) {
+    match holds {
+        Holds::Few => (0.5, 0.55),
+        Holds::Controls => (0.58, 0.62),
+        Holds::Lists => (0.64, 0.7),
+        Holds::Text => (0.76, 0.82),
+    }
+}
+
 /// What a glass part holds, for how solid its true glass is: a few controls, a part over a
 /// cover or a video, lists, or much text.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -189,6 +208,15 @@ pub fn true_fill<E: Styled>(
 ) -> (E, Hsla) {
     if !true_glass() {
         return (el, fill);
+    }
+    // The player bar's recipe for every part (the owner, 2026-12-07): its cool dark grey,
+    // an even 12 % of the cover's colour. The bar itself (`Few`) passes that fill already.
+    if holds != Holds::Few {
+        let (dark, light) = bar_alpha(holds);
+        let tint = if p.dark { 0.12 } else { 0.08 };
+        let fill = super::motion::mix(bar_base(p), p.glow.opacity(1.), tint)
+            .opacity(if p.dark { dark } else { light });
+        return (el.backdrop_blur(px(BLUR)), fill);
     }
     let (dark, light) = true_alpha(holds);
     let alpha = if p.dark { dark } else { light };
@@ -500,6 +528,15 @@ pub use gpui_component::EdgeLift as Lift;
 pub fn edge<E: Styled>(el: E, lift: Lift, cx: &App) -> E {
     let p = super::theme::pal(cx);
     let (top, outline) = edge_colors(&p);
+    // True glass: no bright top line, one plain line all round, as on the player bar.
+    if true_glass() {
+        let line = if p.dark {
+            gpui::hsla(0., 0., 1., 0.1)
+        } else {
+            gpui::hsla(0., 0., 0., 0.08)
+        };
+        return gpui_component::glass_edge(el, lift, gpui::transparent_black(), line, p.dark);
+    }
     gpui_component::glass_edge(el, lift, top, outline, p.dark)
 }
 
@@ -529,6 +566,10 @@ pub fn floating_pane<E: Styled>(el: E, radius: f32, cx: &App) -> E {
     let p = super::theme::pal(cx);
     let fill = tinted(&p, if p.glass { 0.9 } else { 0.96 });
     let (el, fill) = true_fill(el, fill, Holds::Lists, &p);
+    // True glass: the player bar's recipe, even, with its deep soft shadow.
+    if true_glass() {
+        return edge(el.rounded(px(radius)).bg(fill), Lift::High, cx);
+    }
     let from = super::motion::mix(fill.opacity(1.), p.glow, if p.dark { 0.22 } else { 0.14 })
         .opacity(fill.a);
     edge(

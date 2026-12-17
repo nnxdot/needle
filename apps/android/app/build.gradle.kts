@@ -15,7 +15,12 @@ val playBuild = providers.gradleProperty("needlePlayBuild").orNull?.let {
     requireNotNull(it.toIntOrNull()?.takeIf { n -> n in 1..999 }) { "needlePlayBuild must be a number from 1 to 999" }
 } ?: 1
 // The website's version code; the Play build's follows from it (2.1.1: 16 and 16001).
-val siteVersionCode = 17
+val siteVersionCode = 18
+
+// The optional isolated preview shares both styles with the regular app. Only its
+// package, launcher and update policy differ.
+val m3e = providers.gradleProperty("needleM3e").orNull?.toBooleanStrict() ?: false
+require(!(m3e && play)) { "Needle M3E is a test build: it never goes to Google Play" }
 
 val packagedAbis = providers.gradleProperty("needleAbis").orNull
     ?.split(',')?.map { it.trim() }
@@ -36,9 +41,16 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = if (play) siteVersionCode * 1000 + playBuild else siteVersionCode
-        versionName = "2.1.2"
+        versionName = "2.2.0"
         // The Play build: no update check, and nothing that needs "All files access".
         buildConfigField("boolean", "PLAY", play.toString())
+        // Needle M3E: isolated test identity, no update check.
+        buildConfigField("boolean", "M3E", m3e.toString())
+        if (m3e) {
+            applicationId = "fyi.nnx.needle.m3e"
+            versionName = "$versionName-m3e"
+            manifestPlaceholders["appName"] = "Needle M3E"
+        }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             // The Rust core is built for these by scripts/android-build.sh.
@@ -119,6 +131,13 @@ android {
 if (play) androidComponents {
     onVariants { variant -> variant.sources.manifests.addStaticManifestFile("src/play/AndroidManifest.xml") }
 }
+// Needle M3E's manifest over the main one: its own icon and labels, and no installing of updates.
+if (m3e) {
+    android.sourceSets["main"].res.directories.add("src/m3e/res")
+    androidComponents {
+        onVariants { variant -> variant.sources.manifests.addStaticManifestFile("src/m3e/AndroidManifest.xml") }
+    }
+}
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
@@ -128,8 +147,8 @@ dependencies {
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     val composeBom = platform("androidx.compose:compose-bom:2026.09.00")
     implementation(composeBom)
-    // Material 3 Expressive is still marked experimental, so the newest Material 3.
-    implementation("androidx.compose.material3:material3:1.5.0-alpha29")
+    // Material 3 Expressive: the first stable Material 3 with its components (Needle M3E uses them).
+    implementation("androidx.compose.material3:material3:1.5.0")
     implementation("androidx.compose.material:material-icons-extended:1.7.8")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.activity:activity-compose:1.13.0")
@@ -185,7 +204,7 @@ dependencies {
 // The fonts every Needle has (assets/fonts, fetched by scripts/fetch-fonts.py), as Android
 // resources (lowercase names: Inter-400.ttf is R.font.inter_400), and their licences in the
 // app's assets. Poster stays Roboto Flex on Android (res/font/roboto_flex.ttf).
-val copyFonts by tasks.registering(Copy::class) {
+val copyFonts by tasks.registering(Sync::class) {
     from(rootProject.file("../../assets/fonts")) {
         include("*.ttf")
         exclude("Poster-*")
@@ -193,7 +212,7 @@ val copyFonts by tasks.registering(Copy::class) {
     }
     into(layout.buildDirectory.dir("generated/needle-fonts-res/font"))
 }
-val copyFontLicences by tasks.registering(Copy::class) {
+val copyFontLicences by tasks.registering(Sync::class) {
     from(rootProject.file("../../assets/fonts")) {
         include("*-OFL.txt")
         exclude("Poster-*")
@@ -203,7 +222,7 @@ val copyFontLicences by tasks.registering(Copy::class) {
 tasks.named("preBuild") { dependsOn(copyFonts, copyFontLicences) }
 
 // Copies the website's Privacy and Help pages in, so the app always has the current words.
-val copySitePages by tasks.registering(Copy::class) {
+val copySitePages by tasks.registering(Sync::class) {
     from(rootProject.file("../../website/public")) { include("privacy.html", "help.html") }
     into(layout.buildDirectory.dir("generated/site-assets/site"))
 }
@@ -211,7 +230,7 @@ tasks.named("preBuild") { dependsOn(copySitePages) }
 
 // The Apple Music player page (one page for every system, assets/apple-music-player), into the
 // APK's assets: served to the hidden web view at https://needle.localhost/.
-val copyAppleMusicPage by tasks.registering(Copy::class) {
+val copyAppleMusicPage by tasks.registering(Sync::class) {
     from(rootProject.file("../../assets/apple-music-player")) { include("*.html", "*.js") }
     into(layout.buildDirectory.dir("generated/apple-music-player/apple-music-player"))
 }

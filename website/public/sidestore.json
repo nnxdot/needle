@@ -49,6 +49,15 @@
             ],
             "versions": [
                 {
+                    "version": "2.2.0",
+                    "buildVersion": "1",
+                    "date": "2026-12-17",
+                    "localizedDescription": "Browse plugin repositories in Settings, choose individual plugins and review their permissions. Existing plugins and direct links keep working. Large libraries load faster, with less repeated work when browsing songs and artists.",
+                    "downloadURL": "https://needle.nnx.fyi/download/Needle-2.2.0-ios.ipa",
+                    "size": 22310101,
+                    "minOSVersion": "26.0"
+                },
+                {
                     "version": "2.1.2",
                     "buildVersion": "2",
                     "date": "2026-12-05",

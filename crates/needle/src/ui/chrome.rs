@@ -1232,8 +1232,9 @@ impl AppView {
             }
         };
         self.player.send(Command::Volume(volume));
-        self.volume
-            .update(cx, |s, cx| s.set_value(volume, window, cx));
+        self.volume.update(cx, |s, cx| {
+            s.set_value(super::widgets::volume_place(volume), window, cx)
+        });
     }
 
     /// Opens the equalizer and sound tools (lit while any is on).
@@ -1392,7 +1393,7 @@ impl AppView {
     pub(super) fn volume_control(&self, slider: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let volume_glyph = if self.playback.volume <= 0.001 {
             "volume-off"
-        } else if self.playback.volume < 0.5 {
+        } else if super::widgets::volume_place(self.playback.volume) < 0.5 {
             "volume-low"
         } else {
             "volume"

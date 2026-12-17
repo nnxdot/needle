@@ -523,6 +523,8 @@ enum Event {
     History(Box<needle_core::history::HistoryStats>, Vec<Listen>, usize),
     /// The numbers of another range (the listens stay as they are): the range it is for.
     HistoryStats(Box<needle_core::history::HistoryStats>, usize),
+    /// The period before a history range (its index): listens, plays, seconds.
+    HistoryBefore(usize, history::Before),
     MoreHistory(usize, Vec<Listen>),
     Look(String, Option<ambient::Look>),
     Home(Box<needle_core::browse::Home>),
@@ -644,6 +646,15 @@ enum Event {
     PluginLink(plugin_link_ui::LinkMsg),
 }
 
+/// Cached totals for `AppView::tracks` (total duration and distinct artist count),
+/// invalidated whenever `tracks_rev` is bumped via `tracks_changed()`.
+#[derive(Default)]
+struct TracksSummary {
+    rev: u64,
+    duration: Option<f64>,
+    artists: Option<usize>,
+}
+
 pub struct AppView {
     library: Library,
     /// Playlist saves, made off this thread one at a time in order (see `playlist_saves`).
@@ -716,10 +727,18 @@ pub struct AppView {
     /// Pages left by going back, for going forward again (a new page clears it).
     forward: Vec<Page>,
     tracks: Vec<Track>,
+    /// Bumped whenever `tracks` changes; lets `header()` cache total duration & distinct artist
+    /// count in O(1) instead of scanning all 10,000+ tracks and allocating a HashSet every frame.
+    tracks_rev: u64,
+    tracks_summary: std::cell::RefCell<TracksSummary>,
     playlists: Vec<Playlist>,
     history: Vec<Listen>,
     /// Runs of the same song played back to back in `history`: (first index, plays).
     history_runs: Vec<(usize, usize)>,
+    /// The listening history as shown: a day's heading, then its runs.
+    history_rows: Vec<history::HistoryRow>,
+    /// The period before the chosen range, for the change on the number tiles (range index).
+    history_before: Option<(usize, history::Before)>,
     /// Tracks behind `history`, for covers.
     history_tracks: std::collections::HashMap<String, Track>,
     history_total: usize,
@@ -1370,7 +1389,7 @@ impl AppView {
                 .min(0.)
                 .max(1.)
                 .step(0.01)
-                .default_value(settings.volume)
+                .default_value(widgets::volume_place(settings.volume))
         });
         let seek = cx.new(|_| SliderState::new().min(0.).max(1000.).step(1.));
         let grain_slider = cx.new(|_| {
@@ -1503,7 +1522,8 @@ impl AppView {
             }),
             cx.subscribe(&volume, |this, _, event, _| {
                 let SliderEvent::Change(value) = event;
-                this.player.send(Command::Volume(value.start()));
+                this.player
+                    .send(Command::Volume(widgets::volume_gain(value.start())));
             }),
             cx.subscribe(&grain_slider, |this, _, event, cx| {
                 let SliderEvent::Change(value) = event;
@@ -1538,6 +1558,8 @@ impl AppView {
             playlists: library.playlists().unwrap_or_default(),
             history: vec![],
             history_runs: vec![],
+            history_rows: vec![],
+            history_before: None,
             history_tracks: Default::default(),
             history_total: 0,
             history_stats: None,
@@ -1592,6 +1614,8 @@ impl AppView {
             back: vec![],
             forward: vec![],
             tracks: vec![],
+            tracks_rev: 0,
+            tracks_summary: std::cell::RefCell::default(),
             selection: Selection::default(),
             focused: None,
             panel: Panel::Details,
@@ -1911,6 +1935,39 @@ impl AppView {
         });
     }
 
+    fn tracks_changed(&mut self) {
+        self.tracks_rev = self.tracks_rev.wrapping_add(1);
+    }
+
+    pub(super) fn tracks_duration(&self) -> f64 {
+        let mut summary = self.tracks_summary.borrow_mut();
+        if summary.rev != self.tracks_rev {
+            summary.rev = self.tracks_rev;
+            summary.duration = None;
+            summary.artists = None;
+        }
+        *summary
+            .duration
+            .get_or_insert_with(|| self.tracks.iter().map(|t| t.duration).sum())
+    }
+
+    pub(super) fn tracks_artist_count(&self) -> usize {
+        let mut summary = self.tracks_summary.borrow_mut();
+        if summary.rev != self.tracks_rev {
+            summary.rev = self.tracks_rev;
+            summary.duration = None;
+            summary.artists = None;
+        }
+        *summary.artists.get_or_insert_with(|| {
+            let artists: std::collections::HashSet<String> = self
+                .tracks
+                .iter()
+                .map(|t| t.display_artist().trim().to_lowercase())
+                .collect();
+            artists.len()
+        })
+    }
+
     fn notify(&mut self, text: impl Into<String>) {
         self.show_toast(text.into(), false);
     }
@@ -2189,6 +2246,7 @@ impl AppView {
                 Event::Loaded(generation, tracks, total) => {
                     if generation == self.generation {
                         self.tracks = tracks;
+                        self.tracks_changed();
                         // The covers of what shows first come before the others that wait.
                         if matches!(self.page, Page::Playlist(_)) {
                             let ids: Vec<String> =
@@ -2211,6 +2269,7 @@ impl AppView {
                 Event::LoadedMore(generation, from, tracks) => {
                     if generation == self.generation && from == self.tracks.len() {
                         self.tracks.extend(tracks);
+                        self.tracks_changed();
                         if self.tracks.len() >= self.matched_total {
                             self.reconcile_selection();
                         }
@@ -2221,6 +2280,7 @@ impl AppView {
                     self.history_stats = Some(*stats);
                 }
                 Event::HistoryStats(..) => {}
+                Event::HistoryBefore(range, before) => self.history_before = Some((range, before)),
                 Event::History(stats, listens, total) => {
                     self.history_stats = Some(*stats);
                     self.history = listens;
@@ -2774,6 +2834,7 @@ impl AppView {
             let page = self.page.clone();
             // Grid pages have no loaded tracks; playing them fetches every match.
             self.tracks.clear();
+            self.tracks_changed();
             self.matched_total = usize::MAX;
             std::thread::spawn(move || {
                 let result = match &page {
@@ -2802,9 +2863,8 @@ impl AppView {
                     let mut tracks = library.playlist_tracks(&list)?;
                     if !filter.is_empty() {
                         let ids = library
-                            .search(&filter)?
+                            .search_ids(&filter)?
                             .into_iter()
-                            .map(|t| t.id)
                             .collect::<HashSet<_>>();
                         tracks.retain(|t| ids.contains(&t.id));
                     }
@@ -2935,6 +2995,7 @@ impl AppView {
         self.menu = None;
         self.sort = Sort::Default;
         self.tracks.clear();
+        self.tracks_changed();
         self.matched_total = 0;
         self.selection = Selection::default();
         self.search.update(cx, |s, cx| s.set_value("", window, cx));
@@ -4124,12 +4185,14 @@ impl AppView {
         });
     }
     fn nudge_volume(&mut self, delta: f32, window: &mut Window, cx: &mut Context<Self>) {
-        let volume = (self.playback.volume + delta).clamp(0., 1.);
+        // Steps of the slider's place, so each one sounds about as big at any volume.
+        let place = (widgets::volume_place(self.playback.volume) + delta).clamp(0., 1.);
+        let volume = widgets::volume_gain(place);
         // Shown straight away, so quick steps add up before the player reports back.
         self.playback.volume = volume;
         self.player.send(Command::Volume(volume));
         self.volume
-            .update(cx, |s, cx| s.set_value(volume, window, cx));
+            .update(cx, |s, cx| s.set_value(place, window, cx));
     }
 }
 

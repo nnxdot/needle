@@ -228,13 +228,33 @@ fn write_record(dir: &Path, record: &Record) -> Result<()> {
 /// Fetch the list file at `link` and every file it names, check each hash, and say what would
 /// be installed in `folder` (the plugins folder). Nothing is written.
 pub fn look(folder: &Path, link: &str) -> Result<Offer> {
+    let (list_url, text) = download(link)?;
+    inspect(folder, link, list_url, &text, None)
+}
+
+pub mod repositories;
+
+fn download(link: &str) -> Result<(reqwest::Url, Vec<u8>)> {
     let list_url = reqwest::Url::parse(link.trim()).context("That is not a web address")?;
     if !matches!(list_url.scheme(), "http" | "https") {
         bail!("A plugin's link must start with https:// (or http://)");
     }
     let text = fetch(&list_url, MAX_LIST)?;
+    Ok((list_url, text))
+}
+
+fn inspect(
+    folder: &Path,
+    link: &str,
+    list_url: reqwest::Url,
+    text: &[u8],
+    expected: Option<&str>,
+) -> Result<Offer> {
     let list: ListFile =
-        serde_json::from_slice(&text).context("The link does not give a Needle plugin list")?;
+        serde_json::from_slice(text).context("Expected a Needle plugin or repository")?;
+    if expected.is_some_and(|id| id != list.id) {
+        bail!("This link returned a different plugin")
+    }
     if list.needle_plugin != FORMAT {
         bail!("This plugin list is for a newer version of Needle");
     }
@@ -404,9 +424,15 @@ pub fn install(folder: &Path, token: &str) -> Result<String> {
     Ok(offer.id)
 }
 
+static FILES_LOCK: Mutex<()> = Mutex::new(());
+
 fn write(folder: &Path, offer: &Offer, files: &Files) -> Result<()> {
+    let _lock = FILES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = folder.join(&offer.id);
     let old = record(&dir);
+    if offer.installed_version.is_some() && old.is_none() {
+        bail!("This plugin was removed")
+    }
     if dir.exists() && old.as_ref().is_none_or(|r| r.link != offer.link) {
         bail!(
             "A plugin with the id \"{}\" is already installed, and it did not come from this link",
@@ -509,7 +535,9 @@ pub fn check_updates(folder: &Path, asked: bool, now: i64) -> Updates {
         }
         record.checked_at = now;
         let _ = write_record(&dir, &record);
-        let offer = match look(folder, &record.link) {
+        let offer = match download(&record.link)
+            .and_then(|(url, bytes)| inspect(folder, &record.link, url, &bytes, Some(&id)))
+        {
             Ok(offer) => offer,
             Err(error) => {
                 updates.failed.push((id, format!("{error:#}")));

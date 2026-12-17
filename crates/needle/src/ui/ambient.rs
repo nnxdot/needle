@@ -413,7 +413,14 @@ impl AppView {
     /// Tell Windows which material to draw, when it or dark/light changed.
     pub(super) fn update_glass(&mut self, window: &mut Window, cx: &App) {
         super::glass::probe_desktop(window);
-        let key = (self.material(), theme::pal(cx).dark);
+        // Full screen covers the whole display: turn off Windows' system backdrop (Mica/Acrylic)
+        // there so DWM does not fight the borderless fullscreen DirectComposition surface.
+        let material = if cfg!(windows) && self.immersive {
+            super::glass::Material::Solid
+        } else {
+            self.material()
+        };
+        let key = (material, theme::pal(cx).dark);
         if self.glass_applied != Some(key) {
             super::glass::apply(window, key.0, key.1);
             self.glass_applied = Some(key);

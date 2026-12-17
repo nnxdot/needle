@@ -1,5 +1,13 @@
 package fyi.nnx.needle
 
+import fyi.nnx.needle.ui.SourceIndex
+import fyi.nnx.needle.ui.verifiedAlbumTracks
+import fyi.nnx.needle.m3e.pages.isAlbumRun
+import fyi.nnx.needle.ui.loadSourceHomes
+import fyi.nnx.needle.ui.hasAny
+import kotlinx.coroutines.runBlocking
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import fyi.nnx.needle.applemusic.AppleMusicToken
 import fyi.nnx.needle.applemusic.TokenAnswer
 import fyi.nnx.needle.applemusic.TokenCache
@@ -77,6 +85,18 @@ class StreamingTest {
         playable = playable,
     )
 
+    @Test fun namesakeReleaseCannotReplaceLibrarySongs() {
+        val original = song(lantern, "original").copy(albumId = "album", libraryId = "saved")
+        val saved = original.asSong()
+        val tribute = song(lantern, "tribute").copy(albumId = "tribute-album")
+        assertNull(verifiedAlbumTracks(lantern.id, listOf(saved), "tribute-album", listOf(tribute)))
+        assertNull(verifiedAlbumTracks(lantern.id, listOf(saved.copy(sourceAlbumId = "")), "album", listOf(tribute)))
+        assertNull(verifiedAlbumTracks(lantern.id, listOf(saved), "album", listOf(original.copy(source = am))))
+        val page = listOf(original.copy(libraryId = null), song(lantern, "another"))
+        assertEquals(listOf("saved", null), verifiedAlbumTracks(lantern.id, listOf(saved), "album", page)?.map { it.libraryId })
+        assertNull(verifiedAlbumTracks(lantern.id, listOf(saved, song(lantern, "missing").asSong()), "album", page))
+    }
+
     // ---- No request to Apple and no pass asked when not signed in
 
     @Test
@@ -142,6 +162,35 @@ class StreamingTest {
     }
 
     // ---- Search: each source on its own; an answer for an older text is dropped
+
+    @Test
+    fun backRestoresAppleResultsAndExpandedPartsAndResumesOnlyMissingSources() {
+        val session = fyi.nnx.needle.ui.SearchSession()
+        val apple = source(am, true)
+        val slow = source(lantern, false)
+        val accounts = listOf(apple.id to 1uL, slow.id to 0uL)
+        val first = session.select("Sky", accounts, true)
+        first.arrive(first.begin(listOf(apple, slow), 0), group(apple, "Sky"))
+        session.ui.expanded.add("apple-music/songs")
+        val back = session.select("Sky", accounts, true)
+        back.begin(listOf(apple, slow), 100, resume = true)
+        assertEquals("Sky", back.shown.single().songs.single().title)
+        assertEquals(listOf(slow), back.waiting)
+        assertEquals(listOf("apple-music/songs"), session.ui.expanded.toList())
+        assertTrue(session.select("Sky", accounts, false).shown.isEmpty())
+        assertTrue(session.ui.expanded.isEmpty())
+        assertFalse(session.select("New", accounts, true) === first)
+        assertFalse(session.select("Sky", listOf(apple.id to 2uL), true) === first)
+    }
+
+    @Test
+    fun customTidyNamesRequireSafeRelativeFoldersAndKnownTags() {
+        fun valid(value: String) = fyi.nnx.needle.m3e.settings.validTidyPattern(value)
+        assertTrue(valid("{album_artist}/{year} {album}/{disc-}{track} {title}"))
+        for (pattern in listOf("/bad/{title}", "../{title}", "{missing}/{title}", "{title}/", "{artist}")) {
+            assertFalse(valid(pattern))
+        }
+    }
 
     @Test
     fun aLateSearchAnswerForAnOlderTextIsDropped() {
@@ -335,6 +384,7 @@ class StreamingTest {
         assertEquals(1, SourceHomeKeep.kept(listOf(tube)).size)
         // A sign-in or a sign-out (account_changes) throws them away: not the old account's Home.
         assertNull(SourceHomeKeep.of(tube.copy(accountChanges = 4u)))
+        assertNull(SourceHomeKeep.of(tube.copy(signedIn = !tube.signedIn)))
     }
 
     @Test
@@ -360,6 +410,65 @@ class StreamingTest {
     }
 
     // ---- A source playlist is one list in its own order: songs and videos, counted together
+
+    @Test fun homePublishesFastPluginBeforeSlowPluginAndKeepsProviderOrder() = runBlocking {
+        val slow = source(lantern.copy(id = "slow-test"), false)
+        val fast = source(lantern.copy(id = "fast-test"), false)
+        val release = CountDownLatch(1)
+        val frames = mutableListOf<Pair<List<String>, Boolean>>()
+        loadSourceHomes(listOf(slow, fast), true, { id ->
+            if (id == slow.id) release.await(5, TimeUnit.SECONDS)
+            val empty = CatalogueShelf("Picks", emptyList(), emptyList(), emptyList(), emptyList())
+            List(5) { empty } + empty.copy(songs = listOf(song(lantern, id)))
+        }, { 0 }) { shelves, errors, loading ->
+            assertTrue(errors.isEmpty())
+            frames += shelves.map { it.first.id } to loading
+            release.countDown()
+        }
+        assertEquals(listOf(listOf(fast.id) to true, listOf(slow.id, fast.id) to false), frames)
+    }
+
+    @Test fun homeRespectsBackoffAndDoesNotLeakThePreviousAccount() = runBlocking {
+        val plugin = source(lantern.copy(id = "backoff-test"), false)
+        val shelf = CatalogueShelf("Picks", listOf(song(lantern, "Moon")), emptyList(), emptyList(), emptyList())
+        SourceHomeKeep.keep(plugin, listOf(shelf))
+        var calls = 0
+        loadSourceHomes(listOf(plugin), true, { calls++; emptyList() }, { 30 }) { shelves, errors, pending ->
+            assertEquals(listOf(plugin to shelf), shelves)
+            assertEquals(30, errors.single().seconds)
+            assertFalse(pending)
+        }
+        assertEquals(0, calls)
+        loadSourceHomes(listOf(plugin.copy(accountChanges = 1u)), true, { error("offline") }, { 0 }) { shelves, errors, _ ->
+            assertTrue(shelves.isEmpty())
+            assertEquals(1, errors.size)
+        }
+    }
+
+    @Test fun cachedRecommendationsUseTheSavedSongFromTheSameSource() {
+        val pick = song(lantern, "Shore")
+        val saved = pick.copy(libraryId = "saved-one").asSong()
+        val index = SourceIndex.of(listOf(saved))
+        assertEquals(saved.id, index.resolve(pick).libraryId)
+        assertNull(index.resolve(song(am, "Shore")).libraryId)
+        assertNull(SourceIndex.Empty.resolve(pick).libraryId)
+    }
+
+    @Test fun onlyGroupTracksWhenTheyShareASourceAndRelease() {
+        val first = song(lantern, "First").copy(albumId = "42")
+        val next = song(lantern, "Next").copy(albumId = "42")
+        val shelf = CatalogueShelf("Tracks", listOf(first, next), emptyList(), emptyList(), emptyList())
+        assertTrue(shelf.isAlbumRun())
+        assertFalse(shelf.copy(songs = listOf(first, next.copy(source = am))).isAlbumRun())
+        assertFalse(shelf.copy(songs = listOf(first, next.copy(albumId = "43"))).isAlbumRun())
+        assertFalse(shelf.copy(videos = listOf(video(lantern, "Clip"))).isAlbumRun())
+    }
+
+    @Test fun homeAcceptsVideoOnlyShelvesOnCapableDevices() {
+        val shelf = CatalogueShelf("Films", emptyList(), emptyList(), emptyList(), emptyList(), listOf(video(lantern, "Shore")))
+        assertTrue(shelf.hasAny(true))
+        assertFalse(shelf.hasAny(false))
+    }
 
     private fun video(s: SongSource, title: String) = CatalogueVideo(
         key = "${s.id}:v:$title", source = s, id = "v-$title", title = title, artist = "A", artistId = "",

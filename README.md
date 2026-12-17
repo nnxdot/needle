@@ -30,7 +30,7 @@ account.
 - **One library for all your music.** Your own files, Navidrome and other Subsonic servers,
   Apple Music (not on Linux), and music services from plugins sit in the same pages. A small mark
   shows where each song comes from. Mix them in one queue and one playlist.
-- **Plugins.** Add a plugin from a link, and it keeps itself up to date. A plugin can search a
+- **Plugins.** Add a plugin from a direct link or a [plugin repository](PLUGIN-REPOSITORIES.md). A plugin can search a
   service, open its albums and artists, and sign in with your own account. On Linux, sign-in
   needs WebKitGTK 4.1, which most desktops already have.
 - **Music videos.** A song with a video gets a Song | Video switch. The sound blends over and

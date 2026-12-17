@@ -20,7 +20,6 @@ import fyi.nnx.needle.NeedleApp
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.Modifier
@@ -46,11 +45,8 @@ import kotlinx.coroutines.withContext
 /**
  * The player's immersive cover (Settings › Appearance › Immersive cover): behind all, the
  * player's backdrop (the cover far out of focus under a veil of its colour); over it, the cover
- * itself, WHOLE and sharp (PORT-1123 A5): the whole square, never cut and never drawn above
- * 1.25 times its own pixels, as large as its room lets it be, at the top (centred; at the left
- * when `sideways`), solid down to half its height and then going out into the backdrop, and,
- * when it is narrower than its room, going out at its sides too. What runs to the edges beside
- * it is the soft backdrop, never a stretched cover. The darker strip at the top (the status bar
+ * itself, scaled uniformly to fill the available square. The view size never depends on a
+ * thumbnail's decoded pixels or the device density. The darker strip at the top (the status bar
  * and the round buttons read on it) runs the room's whole width. A moving cover beside the
  * songs (cover.mp4, or an animated cover.webp or cover.gif) plays in its place, fading the
  * same way.
@@ -74,9 +70,6 @@ fun ImmersiveCover(
     val path = song.shownCover
     // The largest cover there is: the kept artwork file, or a source's link asked at 1200 px.
     val large = path?.let(::largeCoverLink)
-    var loaded by remember(path) { mutableStateOf<Int?>(null) }
-    val pixels = coverPixels(path) ?: loaded
-    val density = androidx.compose.ui.platform.LocalDensity.current
     BoxWithConstraints(Modifier.fillMaxSize()) {
         PlayerBackdrop(song)
         // The room: about the top 56 % of the screen, never less than its width (a phone).
@@ -86,12 +79,7 @@ fun ImmersiveCover(
             else -> maxOf(maxWidth, maxHeight * 0.56f).coerceAtMost(maxHeight)
         }
         val across = if (width.isSpecified) width.coerceIn(0.dp, maxWidth) else maxWidth
-        // Never above 1.25 times its own pixels (unknown: as large as the room).
-        val sharpest = pixels?.let { with(density) { (it * 1.25f).toDp() } } ?: Dp.Infinity
-        val side by androidx.compose.animation.core.animateDpAsState(minOf(across, tall, sharpest), label = "immersive cover side")
-        // The free area it is centred in: under a pane (fadeEnd) only a cover that fills the area
-        // runs on under it.
-        val free = if (fadeEnd > 0.dp && side < across - fadeEnd) across - fadeEnd else across
+        val side = minOf(across, tall)
         val swiped = swipe
         // A wide layout (an unfolded phone, a tablet: `width` or `sideways` given): the cover as
         // the released 2.0.7 has it (PORT-1123 P2): it fills its room from the top to its foot,
@@ -147,11 +135,11 @@ fun ImmersiveCover(
             return@BoxWithConstraints
         }
         // A phone held upright: the whole square (A5).
-        val narrower = side < free - 1.dp
+        val narrower = side < across - 1.dp
         Box(Modifier.width(across).height(tall)) {
             Box(
                 Modifier
-                    .offset(x = if (sideways) 0.dp else ((free - side) / 2).coerceAtLeast(0.dp))
+                    .offset(x = (across - side) / 2)
                     .size(side)
                     .then(if (swiped == null) Modifier else Modifier.onSizeChanged { swiped.width = it.width.toFloat().coerceAtLeast(1f) })
                     // Its own layer, so the fades below take the picture away (DstIn) rather
@@ -186,7 +174,6 @@ fun ImmersiveCover(
                         model = coverRequest(fileUri(path)),
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
-                        onSuccess = { if (large == null) loaded = maxOf(it.result.image.width, it.result.image.height) },
                         modifier = Modifier.fillMaxSize(),
                     )
                     // The large copy over the small one, once it is here (the small one meanwhile).
@@ -233,35 +220,6 @@ fun coverLinkAt(link: String, px: Int): String? {
     val h = sized.groupValues[2].toIntOrNull() ?: return null
     if (w >= px && h >= px) return null
     return link.replaceRange(sized.range, "=w$px-h$px")
-}
-
-/** Longest sides of covers already read (a file's header, or the size a link was asked at). */
-private val coverSides = java.util.concurrent.ConcurrentHashMap<String, Int>()
-
-/**
- * A cover's own pixels (its longest side), read once: a file's header (off the main thread),
- * or the size its large link asks (1200); null while not known, or for a link with no size in
- * it (then the loaded picture tells).
- */
-@Composable
-private fun coverPixels(path: String?): Int? {
-    path ?: return null
-    coverSides[path]?.let { return it }
-    val read by produceState<Int?>(null, path) {
-        value = withContext(Dispatchers.IO) {
-            val side = when {
-                largeCoverLink(path) != null -> 1200
-                path.startsWith("http") -> null
-                else -> runCatching {
-                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    android.graphics.BitmapFactory.decodeFile(path, bounds)
-                    maxOf(bounds.outWidth, bounds.outHeight).takeIf { it > 0 }
-                }.getOrNull()
-            }
-            side?.also { coverSides[path] = it }
-        }
-    }
-    return read
 }
 
 /**

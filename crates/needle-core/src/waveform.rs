@@ -113,7 +113,7 @@ fn shape(pieces: &[(f32, f32)]) -> Waveform {
 }
 
 impl Library {
-    fn waveforms_table(&self) -> Result<rusqlite::Connection> {
+    fn waveforms_table(&self) -> Result<crate::database::PooledConnection> {
         let db = self.connection()?;
         db.execute(
             "CREATE TABLE IF NOT EXISTS waveforms(track_id TEXT PRIMARY KEY, version INTEGER NOT NULL, data TEXT NOT NULL)",

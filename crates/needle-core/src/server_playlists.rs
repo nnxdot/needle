@@ -304,7 +304,7 @@ pub(crate) fn remember_deleted(db: &Connection, link: &ServerPlaylist) -> Result
 /// Whether changes made in Needle to a source's playlists (edits, deletions) wait to go to the
 /// server.
 pub fn pending(library: &Library, plugin: &str) -> Result<bool> {
-    pending_on(&library.connection()?, plugin)
+    pending_on(&*library.connection()?, plugin)
 }
 
 fn pending_on(db: &Connection, plugin: &str) -> Result<bool> {
@@ -412,7 +412,7 @@ struct Run<'a> {
     plugin: &'a str,
     server: &'a dyn Server,
     /// One connection for the whole sync.
-    db: Connection,
+    db: crate::database::PooledConnection,
     report: Report,
     /// [`sign_outs`] when the sync began.
     sign_outs: u64,

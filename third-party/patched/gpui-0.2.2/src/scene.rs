@@ -168,7 +168,12 @@ impl Scene {
     /// primitive does, so the renderer blurs exactly what is under it and the batches split
     /// at it. Not under the window's glass (nothing to blur there).
     pub fn insert_backdrop_blur(&mut self, mut blur: BackdropBlur) {
-        if self.under_depth > 0 || !blur.blur_radius.0.is_finite() || blur.blur_radius.0 <= 0. {
+        if self.under_depth > 0
+            || !blur.blur_radius.0.is_finite()
+            || blur.blur_radius.0 <= 0.
+            || !blur.opacity.is_finite()
+            || blur.opacity <= 0.
+        {
             return;
         }
         let clipped_bounds = blur.bounds.intersect(&blur.content_mask.bounds);
@@ -594,6 +599,7 @@ pub(crate) struct BackdropBlur {
     pub bounds: Bounds<ScaledPixels>,
     pub content_mask: ContentMask<ScaledPixels>,
     pub corner_radii: Corners<ScaledPixels>,
+    pub opacity: f32,
 }
 
 #[derive(Default, Debug, Clone)]
@@ -981,5 +987,42 @@ impl PathVertex<Pixels> {
             st_position: self.st_position,
             content_mask: self.content_mask.scale(factor),
         }
+    }
+}
+
+#[cfg(test)]
+mod backdrop_blur_tests {
+    use super::*;
+    use crate::size;
+
+    fn sample_blur(opacity: f32) -> BackdropBlur {
+        let bounds = Bounds::new(
+            point(ScaledPixels(0.), ScaledPixels(0.)),
+            size(ScaledPixels(100.), ScaledPixels(40.)),
+        );
+        BackdropBlur {
+            order: 0,
+            blur_radius: ScaledPixels(18.),
+            bounds,
+            content_mask: ContentMask {
+                bounds,
+                corner_radii: Corners::default(),
+            },
+            corner_radii: Corners::default(),
+            opacity,
+        }
+    }
+
+    #[test]
+    fn skips_invisible_backdrop_blurs() {
+        let mut scene = Scene::default();
+        scene.insert_backdrop_blur(sample_blur(0.));
+        scene.insert_backdrop_blur(sample_blur(-0.5));
+        scene.insert_backdrop_blur(sample_blur(f32::NAN));
+        assert!(scene.backdrop_blurs.is_empty());
+
+        scene.insert_backdrop_blur(sample_blur(0.4));
+        assert_eq!(scene.backdrop_blurs.len(), 1);
+        assert!((scene.backdrop_blurs[0].opacity - 0.4).abs() < 1e-6);
     }
 }

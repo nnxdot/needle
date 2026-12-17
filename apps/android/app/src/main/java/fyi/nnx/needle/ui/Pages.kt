@@ -140,66 +140,80 @@ fun DetailFrame(art: String?, title: String, scrolled: () -> Float, menu: (() ->
     CoverTheme(if (app.coverColors) art else null) {
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
             content()
-            // The header folds into the bar: as the big title scrolls away, the bar fills and its
-            // title rises into place with the scroll (Reduce motion: a plain fade at one point).
-            val density = androidx.compose.ui.platform.LocalDensity.current
-            val start = with(density) { 240.dp.toPx() }
-            val span = with(density) { 110.dp.toPx() }
-            val rise = with(density) { 14.dp.toPx() }
-            val reduce = reduceMotion()
-            val solid by remember { derivedStateOf { scrolled() > start + span } }
-            val faded by animateFloatAsState(if (solid) 1f else 0f, tween(220), label = "bar")
-            val folded by remember { derivedStateOf { ((scrolled() - start) / span).coerceIn(0f, 1f) } }
-            val fill = if (reduce) faded else folded
-            val back = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current
-            val scheme = MaterialTheme.colorScheme
-            // Glass: the bar is the page's own colour (no band), and the rows going up under it
-            // fade into it over 18 dp rather than stop at a hard line (as under a Page's title
-            // bar). The Material style: its raised bar, plainly.
-            val glassLook = !materialStyle()
-            val barColor = if (glassLook) scheme.background else scheme.surfaceContainer
-            if (glassLook) {
-                Box(
-                    Modifier
-                        .statusBarsPadding()
-                        .padding(top = 56.dp)
-                        .fillMaxWidth()
-                        .height(18.dp)
-                        .then(Modifier.drawBehind { if (fill > 0f) drawRect(Brush.verticalGradient(listOf(barColor.copy(alpha = fill), barColor.copy(alpha = 0f)))) }),
-                )
+            DetailTopBar(title, scrolled, menu)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun DetailTopBar(title: String, scrolled: () -> Float, menu: (() -> Unit)?) {
+    // The header folds into the bar: as the big title scrolls away, the bar fills and its
+    // title rises into place with the scroll (Reduce motion: a plain fade at one point).
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val start = with(density) { 240.dp.toPx() }
+    val span = with(density) { 110.dp.toPx() }
+    val rise = with(density) { 14.dp.toPx() }
+    val reduce = reduceMotion()
+    val solid by remember(scrolled, start, span) { derivedStateOf { scrolled() > start + span } }
+    val faded = animateFloatAsState(if (solid) 1f else 0f, tween(220), label = "bar")
+    val folded = remember(scrolled, start, span) { derivedStateOf { ((scrolled() - start) / span).coerceIn(0f, 1f) } }
+    val fillState = if (reduce) faded else folded
+    val back = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current
+    val scheme = MaterialTheme.colorScheme
+    // Glass: the bar is the page's own colour (no band), and the rows going up under it
+    // fade into it over 18 dp rather than stop at a hard line (as under a Page's title
+    // bar). The Material style: its raised bar, plainly.
+    val glassLook = !materialStyle()
+    val barColor = if (glassLook) scheme.background else scheme.surfaceContainer
+    if (glassLook) {
+        val fadeBrush = remember(barColor) { Brush.verticalGradient(listOf(barColor, barColor.copy(alpha = 0f))) }
+        Box(
+            Modifier
+                .statusBarsPadding()
+                .padding(top = 56.dp)
+                .fillMaxWidth()
+                .height(18.dp)
+                .drawBehind {
+                    val f = fillState.value
+                    if (f > 0f) drawRect(fadeBrush, alpha = f)
+                },
+        )
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .drawBehind {
+                val f = fillState.value
+                if (f > 0f) drawRect(barColor, alpha = f)
             }
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .background(barColor.copy(alpha = fill))
-                    .statusBarsPadding()
-                    .height(56.dp)
-                    .padding(horizontal = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // Over the cover, the buttons sit on soft circles so they always read.
-                val round = IconButtonDefaults.filledTonalIconButtonColors(
-                    containerColor = scheme.surfaceContainerHighest.copy(alpha = 0.55f * (1f - fill)),
-                    contentColor = scheme.onSurface,
-                )
-                FilledTonalIconButton(onClick = { back?.onBackPressedDispatcher?.onBackPressed() }, colors = round, shapes = IconButtonDefaults.shapes()) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-                }
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleLarge,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp).graphicsLayer {
-                        alpha = fill
-                        translationY = if (reduce) 0f else (1f - fill) * rise
-                    },
-                )
-                if (menu != null) {
-                    FilledTonalIconButton(onClick = menu, colors = round, shapes = IconButtonDefaults.shapes()) {
-                        Icon(Icons.Rounded.MoreVert, contentDescription = "More")
-                    }
-                }
+            .statusBarsPadding()
+            .height(56.dp)
+            .padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // Over the cover, the buttons sit on soft circles so they always read.
+        val round = IconButtonDefaults.filledTonalIconButtonColors(
+            containerColor = scheme.surfaceContainerHighest.copy(alpha = 0.55f * (1f - fillState.value)),
+            contentColor = scheme.onSurface,
+        )
+        FilledTonalIconButton(onClick = { back?.onBackPressedDispatcher?.onBackPressed() }, colors = round, shapes = IconButtonDefaults.shapes()) {
+            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+        }
+        Text(
+            title,
+            style = MaterialTheme.typography.titleLarge,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(horizontal = 8.dp).graphicsLayer {
+                val f = fillState.value
+                alpha = f
+                translationY = if (reduce) 0f else (1f - f) * rise
+            },
+        )
+        if (menu != null) {
+            FilledTonalIconButton(onClick = menu, colors = round, shapes = IconButtonDefaults.shapes()) {
+                Icon(Icons.Rounded.MoreVert, contentDescription = "More")
             }
         }
     }
@@ -1633,6 +1647,7 @@ private fun HomeEmpty(scanning: Boolean, read: UInt, open: (Route) -> Unit) {
 
 /** The last search and what it found (see [SearchScreen]). */
 private var lastSearch: SearchAnswer? = null
+private val sourceSession = fyi.nnx.needle.ui.SearchSession()
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1680,41 +1695,10 @@ fun SearchScreen(open: (Route) -> Unit) {
             }
         }
     }
-    // The catalogue sources (Apple Music when signed in, plugins): one group each, each on its
-    // own, once typing pauses. An answer for an older text is never shown.
-    val answers = remember { SourceAnswers() }
-    val sourceUi = remember { SourceSearchUi() }
-    var sourceTick by remember { androidx.compose.runtime.mutableIntStateOf(0) }
-    // A source's sign-in or sign-out asks it again at once (its answers are the account's now).
-    val accounts = accountsKey()
-    LaunchedEffect(query, accounts) {
-        sourceUi.expanded.clear()
-        if (query.isBlank()) {
-            answers.clear()
-            sourceTick++
-            return@LaunchedEffect
-        }
-        delay(350)
-        // Which sources are on now (a plugin turned on a moment ago searches too).
-        val asked = Sources.searching(withContext(Dispatchers.IO) { runCatching { Sources.api.sources() }.getOrNull() } ?: Sources.list.value)
-        val generation = answers.begin(asked, android.os.SystemClock.uptimeMillis())
-        sourceTick++
-        if (asked.isEmpty()) return@LaunchedEffect
-        // The placeholders of the sources still out, 300 ms after they were asked.
-        launch { delay(SourceAnswers.PLACE_AFTER_MS); sourceTick++ }
-        val words = query
-        // Each source on its own: a slow one does not hold back the others. A new text
-        // cancels these, and an answer that still comes is for an older text: dropped.
-        asked.map { source ->
-            launch {
-                val group = withContext(Dispatchers.IO) { runCatching { Sources.api.searchSource(source.id, words) }.getOrNull() }
-                if (group != null && answers.arrive(generation, group)) sourceTick++
-                else if (group == null && answers.waiting.removeAll { it.id == source.id }) sourceTick++
-            }
-        }.forEach { it.join() }
-    }
-    val sourcesShown = remember(sourceTick) { answers.shown.toList() }
-    val sourcesOut = remember(sourceTick) { answers.placeholders(android.os.SystemClock.uptimeMillis()) }
+    val answers = sourceSession.results(query)
+    val sourceUi = sourceSession.ui
+    val sourcesShown = answers.shown
+    val sourcesOut = remember(answers) { answers.placeholders(android.os.SystemClock.uptimeMillis()) }
     val sourcesHave = sourcesShown.any { it.hasAny() } || sourcesOut.isNotEmpty() || answers.waiting.isNotEmpty()
     val reduce = reduceMotion()
     // Off the main thread, as each letter is typed.
@@ -1729,7 +1713,8 @@ fun SearchScreen(open: (Route) -> Unit) {
     val duo = wide && LocalPageWidth.current >= 672.dp
     // How many genre tiles go across (as gridColumns(210.dp) below).
     val across = if (wide) (LocalPageWidth.current / 210.dp).toInt().coerceAtLeast(2) else 2
-    Page("Search", pinned = true) { padding, scroll ->
+    val compact = compactSearchInput()
+    Page("Search", pinned = true, hideHeading = compact) { padding, scroll ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             // The field and the kinds stay at the top while the results scroll.
             RemoteTyping(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) { field ->
@@ -1759,7 +1744,7 @@ fun SearchScreen(open: (Route) -> Unit) {
             }
             // Typing a smart rule (rating >= 4, genre = "K-pop"): what can come next, with
             // the library's own names.
-            if (hints.isNotEmpty()) {
+            if (!compact && hints.isNotEmpty()) {
                 androidx.compose.foundation.lazy.LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1773,7 +1758,7 @@ fun SearchScreen(open: (Route) -> Unit) {
                     }
                 }
             }
-            if (kinds) Box(Modifier.padding(top = 8.dp)) { SearchKinds(found, kind) { kind = it } }
+            if (!compact && kinds) Box(Modifier.padding(top = 8.dp)) { SearchKinds(found, kind) { kind = it } }
             // Two genres across on a phone, more on a tablet; the rows run to the edges.
             LazyVerticalGrid(
                 columns = gridColumns(210.dp),

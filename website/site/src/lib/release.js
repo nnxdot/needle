@@ -113,6 +113,14 @@ const known = {
   "Needle-2.1.2-android-arm64-release.apk": 53869839,
   "Needle-2.1.2-android-x86_64-release.apk": 55512314,
   "Needle-2.1.2-android-armv7-release.apk": 50621725,
+  "Needle-Setup-2.2.0.exe": 61570272,
+  "Needle-2.2.0-windows-x64.zip": 84972966,
+  "needle_2.2.0_amd64.deb": 62212744,
+  "needle-2.2.0-1.x86_64.rpm": 86610559,
+  "Needle-2.2.0-macos.dmg": 72284218,
+  "Needle-2.2.0-android-arm64-release.apk": 57114011,
+  "Needle-2.2.0-android-x86_64-release.apk": 58576262,
+  "Needle-2.2.0-android-armv7-release.apk": 53861801,
 };
 
 const readIfThere = (name) => (existsSync(join(root, "public", name)) ? read(name) : null);

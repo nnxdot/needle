@@ -209,8 +209,10 @@ impl From<&needle_core::model::ArtistCredit> for SongArtist {
 /// A track's ids on its source: its own, its artist's, its album's ("" when not known).
 pub(crate) fn source_ids(track: &Track) -> (String, String, String) {
     let item = track.source().map(|(_, id)| id).unwrap_or_default();
-    let ids = track.catalogue.clone().unwrap_or_default();
-    (item, ids.artist_id, ids.album_id)
+    match track.catalogue.as_ref() {
+        Some(ids) => (item, ids.artist_id.clone(), ids.album_id.clone()),
+        None => (item, String::new(), String::new()),
+    }
 }
 
 impl From<&Track> for Song {
@@ -931,19 +933,7 @@ impl Needle {
         let mut out = vec![];
         for playlist in self.library.playlists()? {
             // As its page shows it: without songs whose files are gone.
-            let mut tracks = self.library.playlist_tracks(&playlist)?;
-            tracks.retain(|t| !t.missing);
-            let mut mosaic: Vec<String> = vec![];
-            if playlist.cover.is_none() {
-                for a in tracks.iter().filter_map(|t| t.artwork.clone()) {
-                    if !mosaic.contains(&a) {
-                        mosaic.push(a);
-                    }
-                    if mosaic.len() == 4 {
-                        break;
-                    }
-                }
-            }
+            let (songs, first_art, mosaic) = self.library.playlist_summary(&playlist)?;
             let can = playlist_can(&playlist);
             out.push(Playlist {
                 source: playlist_source(&playlist),
@@ -961,11 +951,8 @@ impl Needle {
                 read_only: read_only(&playlist),
                 mosaic,
                 picture: playlist.cover.clone(),
-                artwork: playlist
-                    .cover
-                    .clone()
-                    .or_else(|| tracks.iter().find_map(|t| t.artwork.clone())),
-                songs: tracks.len() as u32,
+                artwork: playlist.cover.clone().or(first_art),
+                songs: songs as u32,
                 smart: playlist.query.is_some(),
                 id: playlist.id,
                 name: playlist.name,
@@ -976,7 +963,7 @@ impl Needle {
     }
 
     pub fn playlist_songs(&self, id: String) -> Result<Vec<Song>> {
-        let Some(playlist) = self.library.playlists()?.into_iter().find(|p| p.id == id) else {
+        let Some(playlist) = self.library.playlist_by_id(&id)? else {
             return Ok(vec![]);
         };
         Ok(self
@@ -993,6 +980,11 @@ impl Needle {
         let Some(track) = self.library.track(&song_id)? else {
             return Ok(None);
         };
+        if let Ok(key) = serde_json::to_string(&[&track.album_artist, &track.album])
+            && let Some(album) = self.library.album_by_key(&key)?
+        {
+            return Ok(Some(Album::from(album)));
+        }
         let quoted = format!(
             "\"{}\"",
             track.album.replace('\\', "\\\\").replace('"', "\\\"")
@@ -1015,22 +1007,12 @@ impl Needle {
     pub fn genres(&self) -> Result<Vec<Genre>> {
         Ok(self
             .library
-            .genres()?
+            .genres_with_artwork()?
             .into_iter()
-            .map(|(name, songs)| {
-                let quoted = needle_core::query::quote(&name);
-                let artwork = self
-                    .library
-                    .search(&format!(
-                        "genre = {quoted} order by play_count desc limit 30"
-                    ))
-                    .ok()
-                    .and_then(|tracks| tracks.into_iter().find_map(|t| t.artwork));
-                Genre {
-                    name,
-                    songs: songs as u32,
-                    artwork,
-                }
+            .map(|(name, songs, artwork)| Genre {
+                name,
+                songs: songs as u32,
+                artwork,
             })
             .collect())
     }
@@ -1040,22 +1022,14 @@ impl Needle {
     pub fn decades(&self) -> Result<Vec<Decade>> {
         Ok(self
             .library
-            .decades()?
+            .decades_with_artwork()?
             .into_iter()
-            .map(|(year, songs)| {
-                let rule = format!("year >= {year} and year < {}", year + 10);
-                let artwork = self
-                    .library
-                    .search(&format!("{rule} order by play_count desc limit 30"))
-                    .ok()
-                    .and_then(|tracks| tracks.into_iter().find_map(|t| t.artwork));
-                Decade {
-                    year,
-                    label: format!("{year}s"),
-                    songs: songs as u32,
-                    artwork,
-                    rule,
-                }
+            .map(|(year, songs, artwork)| Decade {
+                year,
+                label: format!("{year}s"),
+                songs: songs as u32,
+                artwork,
+                rule: format!("year >= {year} and year < {}", year + 10),
             })
             .collect())
     }
@@ -1065,12 +1039,11 @@ impl Needle {
         let quoted = format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""));
         let mut songs: Vec<Song> = self
             .library
-            .search(&format!("genre = {quoted}"))?
+            .available_page(&format!("genre = {quoted}"), 0, 500_000)?
             .iter()
-            .filter(|t| !t.missing)
             .map(Song::from)
             .collect();
-        songs.sort_by_key(|s| s.title.to_lowercase());
+        songs.sort_by_cached_key(|s| s.title.to_lowercase());
         Ok(songs)
     }
 
@@ -1078,12 +1051,11 @@ impl Needle {
     pub fn songs(&self) -> Result<Vec<Song>> {
         let mut songs: Vec<Song> = self
             .library
-            .search("")?
+            .available_page("", 0, 500_000)?
             .iter()
-            .filter(|t| !t.missing)
             .map(Song::from)
             .collect();
-        songs.sort_by_key(|s| s.title.to_lowercase());
+        songs.sort_by_cached_key(|s| s.title.to_lowercase());
         Ok(songs)
     }
 
@@ -1140,12 +1112,7 @@ impl Needle {
     }
     /// Every song a search finds (all, with an empty one), for Play and Shuffle.
     pub fn search_song_ids(&self, query: String) -> Result<Vec<String>> {
-        Ok(self
-            .library
-            .available_page(&query, 0, 500_000)?
-            .into_iter()
-            .map(|t| t.id)
-            .collect())
+        Ok(self.library.available_ids(&query)?)
     }
 
     pub fn search_songs_count(&self, query: String) -> Result<u32> {

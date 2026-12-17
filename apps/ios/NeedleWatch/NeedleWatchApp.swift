@@ -160,11 +160,13 @@ struct NowPlayingView: View {
                         Text(now.artist).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                     }
                     progress(now)
-                    // The iPhone has said nothing for a while: what shows may be old.
-                    TimelineView(.periodic(from: .now, by: 5)) { context in
-                        if now.stale(at: context.date) {
-                            Text(phone.reachable ? "Asking your iPhone…" : "Not up to date").font(.caption2).foregroundStyle(.secondary)
-                                .task { phone.ask() }
+                    // The iPhone has said nothing for a while: what shows may be old (only while playing).
+                    if now.playing {
+                        TimelineView(.periodic(from: .now, by: 5)) { context in
+                            if now.stale(at: context.date) {
+                                Text(phone.reachable ? "Asking your iPhone…" : "Not up to date").font(.caption2).foregroundStyle(.secondary)
+                                    .task { phone.ask() }
+                            }
                         }
                     }
                     HStack(spacing: 14) {
@@ -194,14 +196,22 @@ struct NowPlayingView: View {
     }
 
     /// A thin line of how far the song is, moving on by itself while it plays, at its speed.
+    @ViewBuilder
     private func progress(_ now: PhoneLink.NowPlaying) -> some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            let played = now.played(at: context.date)
-            ProgressView(value: min(max(0, played), max(now.duration, 1)), total: max(now.duration, 1))
+        if now.playing {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                let played = now.played(at: context.date)
+                ProgressView(value: min(max(0, played), max(now.duration, 1)), total: max(now.duration, 1))
+                    .progressViewStyle(.linear)
+                    .tint(.accentColor)
+            }
+            .accessibilityHidden(true)
+        } else {
+            ProgressView(value: min(max(0, now.position), max(now.duration, 1)), total: max(now.duration, 1))
                 .progressViewStyle(.linear)
                 .tint(.accentColor)
+                .accessibilityHidden(true)
         }
-        .accessibilityHidden(true)
     }
 
     private func button(_ symbol: String, _ label: String, big: Bool = false, action: @escaping () -> Void) -> some View {

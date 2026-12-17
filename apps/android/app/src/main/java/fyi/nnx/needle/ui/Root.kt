@@ -143,11 +143,15 @@ enum class Tab(val label: String, val icon: ImageVector, val root: Route) {
 
 @OptIn(ExperimentalSharedTransitionApi::class, androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-fun NeedleRoot() {
+fun NeedleRoot(showAppearance: Boolean = false) {
     var tab by rememberSaveable { mutableStateOf(Tab.Home) }
     // Each tab keeps its own pages, as in Apple Music; kept too when Android stops Needle in the
     // background and starts it again (StacksSaver).
-    val stacks = rememberSaveable(saver = StacksSaver) { mutableStateMapOf<Tab, List<Route>>() }
+    val stacks = rememberSaveable(saver = StacksSaver) {
+        mutableStateMapOf<Tab, List<Route>>().apply {
+            if (showAppearance) this[Tab.Home] = listOf(Tab.Home.root, Route.Settings, Route.SettingsPage(SettingsSection.Appearance))
+        }
+    }
     // The pages the side bar put in a tab (by their key). Each sits on its tab's first page, in
     // every layout: with the side bar it is the tab's place (no Back on it, shown at once);
     // with a phone's tabs it is a page with a way back. So when the side bar comes or goes (a
@@ -159,8 +163,8 @@ fun NeedleRoot() {
     var playerThrown by remember { mutableStateOf(false) }
     // Only whether a song is there, and its cover: the whole playback changes five times a
     // second as it plays, and would redraw every page with it.
-    val playbackState = NeedleApp.instance.playback.collectAsState()
-    val songNow by remember { androidx.compose.runtime.derivedStateOf { playbackState.value?.current != null } }
+    val currentSongState = NeedleApp.instance.currentSong.collectAsState()
+    val songNow by remember { androidx.compose.runtime.derivedStateOf { currentSongState.value != null } }
     // A new list of songs has no song for a moment, until its first plays: the mini player and
     // the room the pages leave for it stay meanwhile, or the dock would shrink and the page
     // under it jump. Gone only once nothing plays for a while.
@@ -169,7 +173,7 @@ fun NeedleRoot() {
         if (!songNow) kotlinx.coroutines.delay(1500)
         hasSong = songNow
     }
-    val playingArt by remember { androidx.compose.runtime.derivedStateOf { playbackState.value?.current?.shownCover } }
+    val playingArt by remember { androidx.compose.runtime.derivedStateOf { currentSongState.value?.shownCover } }
     val reduce = reduceMotion()
     // The Material style: nothing blurs, so nothing is captured for it (material/Style.kt).
     val material = materialStyle()
@@ -256,7 +260,13 @@ fun NeedleRoot() {
 
     LaunchedEffect(playerOpen) { if (playerOpen) playerThrown = false }
     LaunchedEffect(Unit) { Ui.showPlayer.collect { if (hasSong) playerOpen = true } }
-    LaunchedEffect(Unit) { Ui.openRoute.collect { open(it) } }
+    LaunchedEffect(Unit) {
+        Ui.welcomeDestination?.let { route ->
+            Ui.welcomeDestination = null
+            open(route)
+        }
+        Ui.openRoute.collect { open(it) }
+    }
     // A change that went to a copy of a playlist: its page, where it shows, becomes the copy's.
     LaunchedEffect(Unit) {
         Ui.toCopy.collect { (from, copy) ->
@@ -870,7 +880,7 @@ private val StacksSaver = androidx.compose.runtime.saveable.Saver<androidx.compo
     },
 )
 
-private fun routeJson(route: Route): org.json.JSONObject {
+internal fun routeJson(route: Route): org.json.JSONObject {
     val o = org.json.JSONObject()
     fun kind(k: String, vararg fields: Pair<String, Any?>) {
         o.put("k", k)
@@ -921,7 +931,7 @@ private fun routeJson(route: Route): org.json.JSONObject {
     return o
 }
 
-private fun routeFrom(o: org.json.JSONObject?): Route? {
+internal fun routeFrom(o: org.json.JSONObject?): Route? {
     o ?: return null
     fun str(name: String) = if (o.has(name) && !o.isNull(name)) o.getString(name) else null
     fun int(name: String) = if (o.has(name) && !o.isNull(name)) o.getInt(name) else null

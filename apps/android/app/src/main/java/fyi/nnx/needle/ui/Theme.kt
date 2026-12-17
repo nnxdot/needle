@@ -236,7 +236,7 @@ fun NeedleTheme(content: @Composable () -> Unit) {
             LocalTitleFont provides fonts.displayFont,
             LocalRows provides Rows.of(app.density),
             // Settings › Appearance › Look › Style: Glass or Material (material/Style.kt).
-            LocalStyle provides UiStyle.of(app.uiStyle),
+            LocalStyle provides UiStyle.of(app.uiStyle, tv = isTv()),
             // Links in text (Help, Privacy) open safely: a device with no browser or mail app
             // (many TVs) says so instead of closing Needle.
             androidx.compose.ui.platform.LocalUriHandler provides remember(context) { SafeLinks(context) },
@@ -257,7 +257,7 @@ fun NeedleTheme(content: @Composable () -> Unit) {
  * It lets touches through.
  */
 @Composable
-private fun Grain(amount: Float) {
+internal fun Grain(amount: Float) {
     val tile = remember {
         val size = 128
         val random = java.util.Random(7)
@@ -278,7 +278,7 @@ private fun Grain(amount: Float) {
 }
 
 /** Opens a link with the app Android picks for it, or says there is none. */
-private class SafeLinks(private val context: android.content.Context) : androidx.compose.ui.platform.UriHandler {
+internal class SafeLinks(private val context: android.content.Context) : androidx.compose.ui.platform.UriHandler {
     override fun openUri(uri: String) {
         tryOpen("app for this link") {
             context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(uri)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))

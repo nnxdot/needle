@@ -183,7 +183,7 @@ fun ArtistGrid(
  * goes, as a phone's contacts do. Each letter is its own button to TalkBack.
  */
 @Composable
-private fun AlphabetBar(letters: List<String>, modifier: Modifier, onLetter: (String) -> Unit) {
+internal fun AlphabetBar(letters: List<String>, modifier: Modifier, onLetter: (String) -> Unit) {
     var height by remember { mutableIntStateOf(1) }
     var last by remember { mutableStateOf<String?>(null) }
     // Where the finger is, for the bubble beside the bar (as the quick scroll's).
@@ -253,6 +253,7 @@ private val PictureKinds = listOf("photo" to "Photo", "banner" to "Wide picture"
  */
 @Composable
 fun ArtistPictures(name: String, shown: Boolean, onShown: (Boolean) -> Unit, onChanged: () -> Unit) {
+    val refresh = { invalidateFileStamps(); onChanged() }
     // Kept on the artist's page, not in the sheet: the file picker answers after the sheet has gone.
     val context = androidx.compose.ui.platform.LocalContext.current
     var choosing by remember { mutableStateOf<String?>(null) }
@@ -262,7 +263,7 @@ fun ArtistPictures(name: String, shown: Boolean, onShown: (Boolean) -> Unit, onC
     val own by ownLoad
     val pick = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
         val kind = choosing ?: return@rememberLauncherForActivityResult
-        pickedFile(context, uri, { core.setArtistPicture(name, kind, it) }) { onChanged(); showMessage("Picture kept for $name") }
+        pickedFile(context, uri, { core.setArtistPicture(name, kind, it) }) { refresh(); showMessage("Picture kept for $name") }
     }
     // A joined artist name ("Simon & Garfunkel", "A, B & C"): the listener's choice (A10).
     val creditLoad = rememberLoaded(name, shown, cache = false) {
@@ -302,13 +303,13 @@ fun ArtistPictures(name: String, shown: Boolean, onShown: (Boolean) -> Unit, onC
                 MenuRow(Icons.Rounded.Collections, "Pick from fanart.tv") { act.after { fanart = kind } }
                 if (own.orEmpty().contains(kind)) {
                     MenuRow(Icons.Rounded.Restore, "Reset") {
-                        act { offMain({ runCatching { core.resetArtistPicture(name, kind) } }, onChanged) }
+                        act { offMain({ runCatching { core.resetArtistPicture(name, kind) } }, refresh) }
                     }
                 }
             }
         }
     }
-    fanart?.let { kind -> FanartPicker(name, kind, onChanged) { fanart = null } }
+    fanart?.let { kind -> FanartPicker(name, kind, refresh) { fanart = null } }
 }
 
 /** All of fanart.tv's pictures of one kind for an artist, best first: a tap keeps one. */

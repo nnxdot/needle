@@ -50,11 +50,11 @@ fun playingFrom(playback: Playback?): String =
 /** The quiet line for `tool` while the playing song cannot use it, or null when it works. */
 @Composable
 fun restNote(tool: Tool): String? {
-    val playback by NeedleApp.instance.playback.collectAsState()
-    val p = playback ?: return null
+    val source by NeedleApp.instance.restSource.collectAsState()
+    val (abilities, from) = source ?: return null
     // The computer's player shown on the phone: its own tools, not these.
     if (NeedleApp.instance.remoteShown.collectAsState().value) return null
-    return if (rests(p.current?.abilities, tool)) restLine(playingFrom(p)) else null
+    return if (rests(abilities, tool)) restLine(from) else null
 }
 
 /** The line under a resting tool's row, in the row's text column. */

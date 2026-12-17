@@ -993,7 +993,7 @@ struct PluginsView: View {
                         await reload()
                     }
                 }
-                Button("Add from a link…", systemImage: "link") { adding = true }
+                Button("Plugins and repositories…", systemImage: "link") { adding = true }
                 if linked {
                     Button(updating ? "Updating…" : "Update now", systemImage: "arrow.down.circle") { updateNow() }
                         .disabled(updating)

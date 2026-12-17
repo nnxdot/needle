@@ -9,7 +9,8 @@ cbuffer Params : register(b0) {
     float2 copy_origin; // composite: where the copy starts on the screen
     float2 copy_size;   // composite: the screen size the blurred texture covers
     float2 direction;   // blur: (1, 0) or (0, 1)
-    float2 _pad0;
+    float opacity;      // composite: element opacity (0 to 1)
+    float _pad0;
     float4 shape;       // composite: the region's bounds x, y, w, h
     float4 radii;       // composite: its corners top left, top right, bottom right, bottom left
     float4 mask;        // composite: the content mask x, y, w, h
@@ -63,17 +64,26 @@ float rounded_distance(float2 p) {
     return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r;
 }
 
+struct CompositeOut {
+    float4 color : SV_Target0;
+    float4 alpha : SV_Target1;
+};
+
 // The blurred copy back on the screen, inside the rounded region and the content mask
-// (premultiplied, drawn "over").
-float4 blur_composite_fragment(VertexOut input) : SV_Target {
+// (dual-source blend: lerp(dst, blurred, coverage * opacity) for both RGB and alpha, so
+// semi-transparent surfaces never double their alpha and faded regions vanish smoothly).
+CompositeOut blur_composite_fragment(VertexOut input) {
     float2 p = input.position.xy;
     if (p.x < mask.x || p.y < mask.y || p.x > mask.x + mask.z || p.y > mask.y + mask.w) {
         discard;
     }
-    float coverage = saturate(0.5 - rounded_distance(p));
-    if (coverage <= 0.0) {
+    float weight = saturate(0.5 - rounded_distance(p)) * saturate(opacity);
+    if (weight <= 0.0) {
         discard;
     }
     float4 color = source.Sample(linear_clamp, (p - copy_origin) / copy_size);
-    return color * coverage;
+    CompositeOut output;
+    output.color = color * weight;
+    output.alpha = float4(0.0, 0.0, 0.0, weight);
+    return output;
 }

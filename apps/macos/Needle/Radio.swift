@@ -153,10 +153,14 @@ struct RadioData {
     var home: HomeData?
 
     static func load(_ store: Store) async -> RadioData {
-        RadioData(seeds: await store.load { try $0.stats(days: 90).topSongs.filter { $0.songId != nil } } ?? [],
-                  songs: await store.load { try $0.songCount() } ?? 0,
-                  favourites: await store.load { try $0.favorites().count } ?? 0,
-                  home: JSON.decode(HomeData.self, await store.load { try $0.homeJson() }))
+        async let seeds = store.load { try $0.stats(days: 90).topSongs.filter { $0.songId != nil } }
+        async let songs = store.load { try $0.songCount() }
+        async let favourites = store.load { try Int($0.searchSongsCount(query: "rating >= 4")) }
+        async let homeJson = store.load { try $0.homeJson() }
+        return RadioData(seeds: await seeds ?? [],
+                         songs: await songs ?? 0,
+                         favourites: await favourites ?? 0,
+                         home: JSON.decode(HomeData.self, await homeJson))
     }
 }
 

@@ -411,7 +411,7 @@ private fun MiniProgress(song: Song, playing: Boolean, modifier: Modifier) {
  * read.
  */
 @Composable
-private fun miniLyricLines(song: Song): List<fyi.nnx.needle.core.LyricLine>? {
+internal fun miniLyricLines(song: Song): List<fyi.nnx.needle.core.LyricLine>? {
     // Not rememberLoaded: a song without lyrics should not offer Retry over the page.
     // Read again when the library changes too (lyrics just timed or saved).
     val version by NeedleApp.instance.libraryVersion.collectAsState()
@@ -605,7 +605,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
     // for 8 s; one that stopped the music stays until it plays again.
     var errorSeen by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(errorNow) {
-        if (errorNow != null && playbackState.value?.playing == true) {
+        if (errorNow != null && playing) {
             kotlinx.coroutines.delay(8000)
             errorSeen = errorNow
         } else if (errorNow == null) errorSeen = null
@@ -614,7 +614,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
     // `waiting_for_network`), one quiet line; it goes when the sound goes on.
     val noConnection by remember { derivedStateOf { playbackState.value?.waitingForNetwork == true } }
     val stopped = (if (noConnection) "No connection. Needle tries again when it is back." else null)
-        ?: errorNow?.takeIf { it != errorSeen || playbackState.value?.playing != true }
+        ?: errorNow?.takeIf { it != errorSeen || !playing }
     LaunchedEffect(stopped) { stopped?.let { fyi.nnx.needle.video.PictureEngine.note("line shows: $it") } }
     // A music video (DESIGN part 11): its picture shows in the Video look, chosen by itself while
     // it plays (the look setting never changes), unless the listener chose another look for it;
@@ -1847,7 +1847,7 @@ private fun PlayerHead(song: Song, favorite: Boolean?, toggleFavorite: () -> Uni
  * (centred; at the left beside a wide screen's cover, `start`). A tap opens the lyrics.
  */
 @Composable
-private fun LyricLine(lines: List<fyi.nnx.needle.core.LyricLine>, start: Boolean, onOpen: () -> Unit, modifier: Modifier = Modifier) {
+internal fun LyricLine(lines: List<fyi.nnx.needle.core.LyricLine>, start: Boolean, onOpen: () -> Unit, modifier: Modifier = Modifier) {
     Box(
         modifier
             .fillMaxWidth()
@@ -2130,11 +2130,8 @@ private class PillTool(val name: String, val icon: ImageVector, val label: Strin
  * the pill and of More): the speed, the equalizer, and timing the lyrics are the phone's own
  * (not for a song playing on the computer); Song | Video only for an item that has both.
  */
-private fun toolHere(name: String, song: Song, hasOther: Boolean): Boolean = when (name) {
-    "speed", "sound", "timing" -> !song.onComputer()
-    "video" -> hasOther && fyi.nnx.needle.video.VideoClock.offered()
-    else -> true
-}
+internal fun toolHere(name: String, song: Song, hasOther: Boolean): Boolean =
+    toolAvailable(name, song.onComputer(), name == "video" && hasOther && fyi.nnx.needle.video.VideoClock.offered())
 
 /**
  * The tools: one glass pill in the dock's shape, icons and no names: the chosen tools in the
@@ -2416,7 +2413,7 @@ private fun PlayerMoreSheet(
     // act on its song (the core maps them), and it is never added to the library or a playlist.
     val video = song.isVideo
     val outside = mine && !video && rememberNotInLibrary(song)
-    val other = NeedleApp.instance.playback.collectAsState().value?.otherVersion
+    val other = NeedleApp.instance.otherVersion.collectAsState().value
     val fromSource = if (outside) song.asCatalogueSong() else null
     // The speed, when the player is not the computer's: read once, off the main thread.
     val speed by androidx.compose.runtime.produceState<String?>(null, song.id) {
@@ -2488,7 +2485,7 @@ private fun PlayerMoreSheet(
     val rarePart: @Composable () -> Unit = {
         if (mine) {
             Box(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 4.dp).height(1.dp).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.13f)))
-            SongFileRows(song, { then, work -> act(then, work) }) { icon, label, click -> MoreRow({ Icon(icon, contentDescription = null) }, label, onClick = click) }
+            SongFileRows(song, { then, work -> act(then, work) }, fromPlayer = true) { icon, label, click -> MoreRow({ Icon(icon, contentDescription = null) }, label, onClick = click) }
             // Every song (a server's, a source's, Apple Music's, in the library or not: A8): the
             // core saves to whose lyrics show (`Lyrics.belongs_to`).
             if ("timing" !in pill) MoreRow({ Icon(LyricsIcon, contentDescription = null) }, "Time the lyrics", rest = restNote(Tool.TimingEditor)) { act { open(Route.Timing(song.id)) } }

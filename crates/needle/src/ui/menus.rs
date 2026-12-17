@@ -998,6 +998,8 @@ pub struct GroupMenu {
     pub playlists: bool,
     /// An artist's: the joined credit they are a part of, as the artist list splits it.
     pub joined: Option<String>,
+    /// Opened by "…" on the artist's own page: Blend and Pictures, no "Open artist".
+    pub from_artist_page: bool,
 }
 
 impl AppView {
@@ -1024,6 +1026,7 @@ impl AppView {
             serial: self.menu_serial,
             playlists: false,
             joined,
+            from_artist_page: false,
         });
         cx.notify();
     }
@@ -1163,6 +1166,30 @@ impl AppView {
                         this.navigate(artist.clone(), window, cx)
                     }),
                 ]);
+            }
+            Page::Artist(name) if menu.from_artist_page => {
+                let (blend, position) = (name.clone(), menu.position);
+                entries.push(Entry::item(
+                    "blend",
+                    "Blend with another artist…",
+                    None,
+                    move |this, _, cx| this.open_blend_menu(blend.clone(), position, cx),
+                ));
+                let editing = self.artist_view.editing;
+                entries.push(Entry::item(
+                    "edit",
+                    if editing {
+                        "Done with pictures"
+                    } else {
+                        "Change pictures…"
+                    },
+                    None,
+                    |this, _, cx| {
+                        this.artist_view.editing = !this.artist_view.editing;
+                        this.artist_view.choices = None;
+                        cx.notify();
+                    },
+                ));
             }
             _ => entries.push(Entry::item(
                 "artists",

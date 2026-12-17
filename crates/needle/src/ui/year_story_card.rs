@@ -320,25 +320,9 @@ impl AppView {
             .or_else(|| self.year.stories.get(&self.year.year()).cloned())
     }
 
-    /// The card for History (`width` is the room it has): the big one in December, else the
-    /// small replay card. `None` with no listening in the year.
-    pub(super) fn year_card(
-        &self,
-        id: &'static str,
-        width: f32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        if self.year.big() {
-            self.year_card_big(id, width, window, cx)
-        } else {
-            self.year_card_small(id, width, cx)
-        }
-    }
-
-    /// The small replay card (1 January to 30 November, for last year's story): one row with
-    /// the 2x2 cover mosaic, the title, the hours, and a round replay button. Nothing loops.
-    fn year_card_small(
+    /// The slim year card, on History: one row with the 2x2 cover mosaic, the title, the hours,
+    /// and a round button (Play in December, else Replay for last year's story). Nothing loops.
+    pub(super) fn year_card_small(
         &self,
         id: &'static str,
         width: f32,
@@ -382,7 +366,7 @@ impl AppView {
             .cursor_pointer()
             .active(|s| s.opacity(0.88))
             .child(
-                super::widgets::glyph("loop")
+                super::widgets::glyph(if self.year.big() { "play" } else { "loop" })
                     .size(px(18.))
                     .text_color(hex(INK)),
             )

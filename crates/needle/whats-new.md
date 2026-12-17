@@ -1,3 +1,22 @@
+# 2.2.0 [windows]
+Plugin repositories and faster browsing.
+! **Plugin repositories.** Paste a repository link in Settings, browse its plugins and choose which to install. Review each plugin’s permissions before adding it. Existing plugins and direct links keep working.
+- **Faster browsing.** Needle does less work to find songs, load Home and browse large libraries.
+- **Artist pages and listening history.** Explore releases by type, start a radio station from an artist and see repeat plays and skips in History.
+- **Lyrics and video.** Follow the active line more easily and jump to a lyric by clicking it. Full-screen video has a steadier background.
+
+# 2.2.0 [linux]
+Plugin repositories and faster browsing.
+! **Plugin repositories.** Paste a repository link in Settings, browse its plugins and choose which to install. Review each plugin’s permissions before adding it. Existing plugins and direct links keep working.
+- **Faster browsing.** Needle does less work to find songs, load Home and browse large libraries.
+- **Artist pages and listening history.** Explore releases by type, start a radio station from an artist and see repeat plays and skips in History.
+- **Lyrics and video.** Follow the active line more easily and jump to a lyric by clicking it. Full-screen video has a steadier background.
+
+# 2.2.0 [macos]
+Plugin repositories and faster browsing.
+! **Plugin repositories.** Paste a repository link in Settings, browse its plugins and choose which to install. Review each plugin’s permissions before adding it. Existing plugins and direct links keep working.
+- **Faster browsing.** Needle does less work to find songs, load Home and browse large libraries.
+
 # 2.1.2 [windows]
 Your year in music, DJ mode, and your own speed buttons.
 ! **Your year in music.** The card at the top of History opens a story of your year in seven pages: your hours, every day you played music, your top month, your top artist and songs, and your sound. Click or press the arrow keys to go on, hold to pause, and press Esc to close. Your top songs play under it. The last page makes a picture to share or save. The story counts January to November, so it stays the same all December. After that, a small card on History replays it.

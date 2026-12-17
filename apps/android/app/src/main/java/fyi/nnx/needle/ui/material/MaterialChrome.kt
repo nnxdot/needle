@@ -1,5 +1,6 @@
 package fyi.nnx.needle.ui
 
+import androidx.compose.foundation.layout.Row
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.animateColorAsState
@@ -249,12 +250,12 @@ internal fun MaterialFloatingPlayer(onOpenPlayer: () -> Unit, modifier: Modifier
 @Composable
 internal fun StyleRow(current: String, onChange: (String) -> Unit) {
     SketchRow(
-        Icons.Rounded.Style, "Style", "How bars, sheets, and buttons are drawn",
+        Icons.Rounded.Style, "Style", if (isTv()) "How bars, sheets, and buttons are drawn" else "Switch the entire interface, including the player",
         listOf(
             Sketch(UiStyle.Glass.id, "Glass") { accent, grey -> StyleSketch(accent, grey, floating = true) },
             Sketch(UiStyle.Material.id, "Material") { accent, grey -> StyleSketch(accent, grey, floating = false) },
         ),
-        UiStyle.of(current).id,
+        UiStyle.of(current, tv = isTv()).id,
         onChange,
     )
 }
@@ -268,7 +269,12 @@ private fun StyleSketch(accent: Color, grey: Color, floating: Boolean) {
             SketchBar(48, 4, grey)
             SketchBar(40, 4, grey)
         }
-        Box(
+        if (!floating && !isTv()) {
+            Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(4.dp)) {
+                SketchBar(38, 12, accent)
+                Box(Modifier.size(12.dp).clip(fyi.nnx.needle.m3e.CookieShape()).background(accent))
+            }
+        } else Box(
             Modifier
                 .align(Alignment.BottomCenter)
                 .padding(horizontal = if (floating) 8.dp else 0.dp, vertical = if (floating) 5.dp else 0.dp)

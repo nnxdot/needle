@@ -156,10 +156,9 @@ pub struct AppSettings {
     /// The player shows the song's format ("FLAC 24/48") between the times under the seek bar.
     #[uniffi(default = true)]
     pub format_chip: bool,
-    /// Android: how bars, sheets, and buttons are drawn: "glass" (the Needle look) or
-    /// "material" (plain Material 3, no blur). Empty or missing (older files): glass.
-    #[serde(default)]
-    #[uniffi(default = "glass")]
+    /// Android interface choice. Empty lets Android choose Material on handhelds
+    /// and tablets, or Glass on TV. Explicit choices survive upgrades.
+    #[uniffi(default = "")]
     pub ui_style: String,
 }
 
@@ -201,7 +200,7 @@ impl Default for AppSettings {
             usb_bit_perfect: false,
             keep_screen_on_player: false,
             format_chip: true,
-            ui_style: "glass".into(),
+            ui_style: String::new(),
         }
     }
 }
@@ -603,5 +602,22 @@ mod picked_name_tests {
             "Sennheiser HD 600"
         );
         assert_eq!(super::picked_name("My EQ"), "My EQ");
+    }
+}
+
+#[cfg(test)]
+mod style_tests {
+    use super::AppSettings;
+
+    #[test]
+    fn android_selects_the_default_only_without_a_saved_style() {
+        assert!(AppSettings::default().ui_style.is_empty());
+        let legacy: AppSettings = serde_json::from_str("{}").unwrap();
+        assert!(legacy.ui_style.is_empty());
+        for style in ["glass", "material"] {
+            let saved: AppSettings =
+                serde_json::from_value(serde_json::json!({ "ui_style": style })).unwrap();
+            assert_eq!(saved.ui_style, style);
+        }
     }
 }

@@ -57,6 +57,7 @@ private fun play(songs: List<Song>, start: Int = 0) = playSongs(songs.map { it.i
 
 /** "3 h 20 min", or "45 min". */
 fun hoursMinutes(seconds: Double): String {
+    if (seconds in 0.0..<60.0) return collectionLength(seconds, compact = true)
     val minutes = (seconds / 60).toLong()
     return if (minutes >= 60) "${minutes / 60} h ${minutes % 60} min" else "$minutes min"
 }

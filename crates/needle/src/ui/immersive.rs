@@ -29,6 +29,10 @@ impl AppView {
         let quiet = std::env::var_os("NEEDLE_TEST_QUIET").is_some();
         #[cfg(not(debug_assertions))]
         let quiet = false;
+        // Windows: disable DWM system backdrop (Mica/Acrylic) before entering borderless
+        // fullscreen so DWM does not clash with the fullscreen DirectComposition surface, and
+        // restore it when leaving.
+        self.update_glass(window, cx);
         if quiet {
         } else if on {
             self.immersive_toggled = !window.is_fullscreen();
@@ -188,6 +192,8 @@ impl AppView {
             .size_full()
             .relative()
             .overflow_hidden()
+            // Opaque backing under full screen so no pixel stays see-through to DWM.
+            .bg(pal(cx).canvas.opacity(1.))
             .text_color(pal(cx).ink)
             .on_mouse_move(cx.listener(|this, _, _, cx| {
                 this.immersive_moved = Instant::now();

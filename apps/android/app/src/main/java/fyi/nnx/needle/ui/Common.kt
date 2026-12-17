@@ -443,9 +443,21 @@ fun count(n: Int, word: String) = if (n == 1) "1 $word" else "${number(n.toLong(
  */
 fun songsAndLength(songs: List<Song>): String {
     if (songs.any { it.duration <= 0 }) return count(songs.size, "song")
-    val minutes = Math.round(songs.sumOf { it.duration } / 60).toInt()
-    val length = if (minutes >= 60) "${minutes / 60} hr ${minutes % 60} min" else count(minutes, "minute")
-    return "${count(songs.size, "song")}, $length"
+    val length = collectionLength(songs.sumOf { it.duration })
+    return count(songs.size, "song") + ", " + length
+}
+
+internal fun collectionLength(seconds: Double, compact: Boolean = false): String {
+    if (seconds > 0.0 && seconds < 60.0) {
+        val n = seconds.toInt().coerceAtLeast(1)
+        return if (compact) "$n sec" else count(n, "second")
+    }
+    val minutes = Math.round(seconds / 60).toInt()
+    return when {
+        minutes >= 60 -> "${minutes / 60} h ${minutes % 60} min"
+        compact -> "$minutes min"
+        else -> count(minutes, "minute")
+    }
 }
 
 /**

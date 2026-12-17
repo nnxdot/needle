@@ -21,6 +21,12 @@ import androidx.compose.runtime.getValue
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.withContext
 import androidx.core.net.toUri
 import java.util.concurrent.ConcurrentHashMap
@@ -159,13 +165,15 @@ class SourceAnswers {
         private set
 
     /** The text changed: what was shown stays until each source answers again. */
-    fun begin(asked: List<CatalogueSource>, now: Long): Int {
+    fun begin(asked: List<CatalogueSource>, now: Long, resume: Boolean = false): Int {
         generation++
         askedAt = now
         // A source turned off since: its group goes.
         shown.retainAll { g -> asked.any { it.id == g.source.id } }
         waiting.clear()
-        waiting += asked
+        waiting += if (!resume) asked else asked.filterNot { source ->
+            shown.any { it.source.id == source.id && it.error == null }
+        }
         return generation
     }
 
@@ -331,6 +339,7 @@ fun addSourceSongs(songs: List<CatalogueSong>) {
         runCatching { Sources.api.addToLibrary(songs) }
             .onSuccess {
                 showMessage(if (songs.size == 1) "Added 1 song to your library." else "Added ${songs.size} songs to your library.")
+                SourceMarks.read(force = true)
                 NeedleApp.instance.libraryChanged()
             }
             .onFailure { showMessage(it.message ?: "Could not add them") }
@@ -397,7 +406,13 @@ fun CatalogueAlbum.asAlbum() = fyi.nnx.needle.core.Album(
 class SourceIndex(
     private val albums: Map<Pair<String, String>, Pair<SongSource?, Int>> = emptyMap(),
     private val artists: Map<String, Pair<SongSource?, Int>> = emptyMap(),
+    private val libraryIds: Map<String, String> = emptyMap(),
 ) {
+    // A Home or search result can outlive a library change. Match the provider's stable
+    // key, never the title, so a different recording can't inherit these actions.
+    fun resolve(song: CatalogueSong): CatalogueSong =
+        if (song.libraryId != null) song else libraryIds[song.key]?.let { song.copy(libraryId = it) } ?: song
+
     /** A library album's source, when every one of its `songs` is from it. */
     fun album(title: String, artist: String, songs: Int): SongSource? =
         albums[title.lowercase() to artist.lowercase()]?.takeIf { songs == 0 || it.second >= songs }?.first
@@ -412,6 +427,7 @@ class SourceIndex(
         fun of(songs: List<Song>): SourceIndex {
             val albums = HashMap<Pair<String, String>, Pair<SongSource?, Int>>()
             val artists = HashMap<String, Pair<SongSource?, Int>>()
+            val libraryIds = HashMap<String, String>()
             fun <K> add(map: HashMap<K, Pair<SongSource?, Int>>, key: K, source: SongSource?) {
                 val now = map[key]
                 map[key] = when {
@@ -422,10 +438,13 @@ class SourceIndex(
             }
             songs.forEach { s ->
                 val source = s.source ?: return@forEach
+                if (s.sourceItemId.isNotEmpty() && !s.isSourceRow() && (source.kind == "catalogue" || source.kind == "built_in")) {
+                    libraryIds[source.id + ":" + s.sourceItemId] = s.id
+                }
                 add(albums, s.album.lowercase() to s.artist.lowercase(), source)
                 add(artists, s.artist.lowercase(), source)
             }
-            return SourceIndex(albums, artists)
+            return SourceIndex(albums, artists, libraryIds)
         }
     }
 }
@@ -435,9 +454,9 @@ object SourceMarks {
     val index = MutableStateFlow(SourceIndex.Empty)
     @Volatile private var readAt = 0L
 
-    fun read() {
+    fun read(force: Boolean = false) {
         val now = android.os.SystemClock.uptimeMillis()
-        if (now - readAt < 3000 && index.value !== SourceIndex.Empty) return
+        if (!force && now - readAt < 3000 && index.value !== SourceIndex.Empty) return
         readAt = now
         NeedleApp.instance.scope.launch(Dispatchers.IO) {
             val all = ArrayList<Song>()
@@ -448,7 +467,8 @@ object SourceMarks {
                     if (page.size < 1000) break
                 }
             }
-            index.value = SourceIndex.of(all)
+            val latest = SourceIndex.of(all)
+            if (now == readAt) index.value = latest
         }
     }
 }
@@ -503,4 +523,63 @@ fun Song.asCatalogueSong(): CatalogueSong? {
         cover = artwork?.takeIf { it.startsWith("http") }.orEmpty(), year = 0, track = trackNumber, disc = 0,
         format = format, explicit = false, libraryId = null, webUrl = webUrl,
     )
+}
+
+
+/** Only the current query is retained, in memory. A new account must never see old results. */
+internal class SearchSession {
+    private var key: Triple<String, List<Pair<String, ULong>>, Boolean>? = null
+    var answers = SourceAnswers()
+        private set
+    var ui = SourceSearchUi()
+        private set
+
+    fun select(query: String, accounts: List<Pair<String, ULong>>, signedIn: Boolean): SourceAnswers {
+        val next = Triple(query, accounts, signedIn)
+        if (key != next) {
+            key = next
+            answers = SourceAnswers()
+            ui = SourceSearchUi()
+        }
+        return answers
+    }
+
+    @Composable
+    fun results(query: String): SourceAnswers {
+        val accounts = accountsKey()
+        val signedIn by Sources.appleSignedIn.collectAsState()
+        val current = remember(query, accounts, signedIn) { select(query, accounts, signedIn) }
+        var tick by remember(current) { mutableIntStateOf(0) }
+        LaunchedEffect(current) {
+            if (query.isBlank()) return@LaunchedEffect
+            val resume = current.generation > 0
+            if (resume && current.waiting.isEmpty() && current.shown.isNotEmpty() &&
+                current.shown.all { it.error == null }) return@LaunchedEffect
+            if (!resume) delay(350)
+            val asked = Sources.searching(withContext(Dispatchers.IO) {
+                runCatching { Sources.api.sources() }.getOrNull()
+            } ?: Sources.list.value)
+            val generation = current.begin(asked, android.os.SystemClock.uptimeMillis(), resume)
+            tick++
+            if (current.waiting.isEmpty()) return@LaunchedEffect
+            launch { delay(SourceAnswers.PLACE_AFTER_MS); tick++ }
+            current.waiting.toList().forEach { source ->
+                launch {
+                    val group = withContext(Dispatchers.IO) {
+                        runCatching { Sources.api.searchSource(source.id, query) }.getOrNull()
+                    }
+                    if (group != null) current.arrive(generation, group)
+                    else if (generation == current.generation) current.waiting.removeAll { it.id == source.id }
+                    tick++
+                }
+            }
+        }
+        // Return a snapshot so in-place arrivals invalidate the caller in both styles.
+        return remember(current, tick) {
+            SourceAnswers().apply {
+                begin(current.waiting, current.askedAt)
+                shown.addAll(current.shown)
+            }
+        }
+    }
 }

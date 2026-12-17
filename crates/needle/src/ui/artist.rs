@@ -4,11 +4,11 @@
 use super::widgets::SidewaysOnly as _;
 use super::{
     AppView, Event, pal,
-    widgets::{cover, display, glyph, heading, icon, icon_button, meta},
+    widgets::{cover, display, heading, icon, meta},
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    Disableable, Selectable, Sizable,
+    Sizable,
     button::{Button, ButtonVariants},
 };
 use needle_core::media::pictures::{self, ArtistPicture};
@@ -309,7 +309,8 @@ impl AppView {
             .collect::<Vec<_>>()
             .join(" · "),
         };
-        let (radio, blend) = (name.to_string(), name.to_string());
+        let radio = name.to_string();
+        let page = self.page.clone();
         let editing = view.is_some_and(|v| v.editing);
         // A source's artist (Apple Music, a plugin): its source under the name; Radio only
         // where the source has one; no Blend and no Pictures (both are the library's).
@@ -398,63 +399,49 @@ impl AppView {
                         el.child(self.source_line(&source, cx))
                     })
                     .when(!summary.is_empty(), |el| el.child(meta(summary, cx)))
+                    // Needle's pills, as on albums and playlists: Play in the accent, the rest
+                    // glass; "…" holds the rest (Play next, playlists, Blend, Pictures).
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
+                            .justify_center()
                             .items_center()
-                            .gap_3()
+                            .gap_2()
                             .child(
-                                Button::new("artist-shuffle")
-                                    .icon(icon("shuffle"))
-                                    .label("Shuffle")
-                                    .disabled(!can_play)
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                self.pill("artist-play", "play", "Play", true, can_play, cx)
+                                    .when(can_play, |el| {
+                                        el.on_click(cx.listener(|this, _, _, cx| {
+                                            if this.artist_page_source().is_some() {
+                                                this.play_source_artist(false)
+                                            } else {
+                                                this.play_view(0, false, cx)
+                                            }
+                                        }))
+                                    }),
+                            )
+                            .child(
+                                self.pill(
+                                    "artist-shuffle",
+                                    "shuffle",
+                                    "Shuffle",
+                                    false,
+                                    can_play,
+                                    cx,
+                                )
+                                .when(can_play, |el| {
+                                    el.on_click(cx.listener(|this, _, _, cx| {
                                         if this.artist_page_source().is_some() {
                                             this.play_source_artist(true)
                                         } else {
                                             this.play_view(0, true, cx)
                                         }
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .id("artist-play")
-                                    .size(px(60.))
-                                    .rounded_full()
-                                    .bg(p.accent)
-                                    .shadow_lg()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .when(can_play, |el| {
-                                        el.cursor_pointer()
-                                            .hover(|s| s.bg(p.accent.opacity(0.88)))
-                                            .active(|s| s.bg(p.accent.opacity(0.7)))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                if this.artist_page_source().is_some() {
-                                                    this.play_source_artist(false)
-                                                } else {
-                                                    this.play_view(0, false, cx)
-                                                }
-                                            }))
-                                    })
-                                    .when(!can_play, |el| el.opacity(0.5))
-                                    .tooltip(|window, cx| {
-                                        gpui_component::tooltip::Tooltip::new("Play")
-                                            .build(window, cx)
-                                    })
-                                    .child(
-                                        glyph("play")
-                                            .size(px(24.))
-                                            .ml(px(2.))
-                                            .text_color(p.accent_ink),
-                                    ),
+                                    }))
+                                }),
                             )
                             .when(source.is_none() || source_radio, |el| {
                                 el.child(
-                                    Button::new("artist-radio")
-                                        .icon(icon("radio"))
-                                        .label("Radio")
+                                    self.pill("artist-radio", "radio", "Radio", false, true, cx)
                                         .on_click(cx.listener(move |this, _, _, _| {
                                             if this.artist_page_source().is_some() {
                                                 this.source_artist_radio()
@@ -467,16 +454,18 @@ impl AppView {
                             // "Open in <source>": a source's artist on its service's own page.
                             .when_some(self.artist_web_page(), |el, (label, url)| {
                                 el.child(
-                                    icon_button("artist-open", "external", label)
+                                    self.round_pill("artist-open", "external", label, false, cx)
                                         .on_click(move |_, _, cx| cx.open_url(&url)),
                                 )
                             })
                             .when(!top_songs.is_empty(), |el| {
                                 el.child(
-                                    icon_button(
+                                    self.round_pill(
                                         "artist-add",
                                         "plus",
                                         "Add their top songs to your library",
+                                        false,
+                                        cx,
                                     )
                                     .on_click(cx.listener(
                                         move |this, _: &ClickEvent, _, _| {
@@ -485,40 +474,34 @@ impl AppView {
                                     )),
                                 )
                             })
-                            .when(source.is_none(), |el| {
+                            // A library artist: the rest in one menu.
+                            .when(source.is_none() && !placeholder(name), |el| {
                                 el.child(
-                                    icon_button(
-                                        "artist-blend",
-                                        "blend",
-                                        "Blend with another artist",
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _: &ClickEvent, window, cx| {
-                                            // Below the button, clear of its tooltip.
-                                            let position =
-                                                window.mouse_position() + point(px(0.), px(22.));
-                                            this.open_blend_menu(blend.clone(), position, cx)
-                                        },
-                                    )),
-                                )
-                            })
-                            // Their photo, wide picture, and logo: the user's own, or another
-                            // of fanart.tv's.
-                            .when(!placeholder(name) && source.is_none(), |el| {
-                                el.child(
-                                    Button::new("artist-pictures")
-                                        .icon(icon("edit"))
-                                        .label(if editing { "Done" } else { "Pictures" })
-                                        .selected(editing)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.artist_view.editing = !this.artist_view.editing;
-                                            this.artist_view.choices = None;
-                                            cx.notify();
-                                        })),
+                                    self.round_pill("artist-more", "more", "More", editing, cx)
+                                        .on_click(cx.listener(
+                                            move |this, _: &ClickEvent, window, cx| {
+                                                let position = window.mouse_position()
+                                                    + point(px(0.), px(22.));
+                                                this.open_artist_more(page.clone(), position, cx)
+                                            },
+                                        )),
                                 )
                             }),
                     ),
             )
+    }
+
+    /// The "…" on an artist's header: their music's menu, with Blend and Pictures.
+    fn open_artist_more(
+        &mut self,
+        page: super::Page,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_group_menu(page, position, cx);
+        if let Some(menu) = self.group_menu.as_mut() {
+            menu.from_artist_page = true;
+        }
     }
 
     /// Their newest album (of those with a year): its cover, then when, what, and how many songs.
