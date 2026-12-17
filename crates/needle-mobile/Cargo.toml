@@ -5,14 +5,10 @@ edition.workspace = true
 license.workspace = true
 
 # Needle's core for the phone apps: a library the Android app loads, with Kotlin bindings made
-# by UniFFI (`cargo run -p needle-mobile --bin uniffi-bindgen`).
+# by UniFFI (`cargo run -p uniffi-bindgen`).
 [lib]
 name = "needle_mobile"
 crate-type = ["cdylib", "lib"]
-
-[[bin]]
-name = "uniffi-bindgen"
-path = "uniffi-bindgen.rs"
 
 [features]
 # The Mac app's own parts (src/mac.rs), with stems.
@@ -34,7 +30,7 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 qrcode = { version = "0.14.1", default-features = false }
 thiserror = "2"
 uuid = { version = "1", features = ["v4"] }
-uniffi = { version = "0.32", features = ["cli"] }
+uniffi = "0.32"
 
 [target.'cfg(target_os = "android")'.dependencies]
 # The audio output (cpal) asks Android for its devices through the app's Java context.

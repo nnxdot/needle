@@ -37,23 +37,75 @@ else
     unset NEEDLE_MAC_SIGNER
 fi
 
+case "$kind" in
+    release)
+        rust_profile="release"
+        ;;
+    debug)
+        rust_profile="${NEEDLE_RUST_PROFILE:-mobile-dev}"
+        ;;
+    core)
+        rust_profile="${NEEDLE_RUST_PROFILE:-release}"
+        ;;
+    *)
+        echo "Usage: scripts/build-mac-app.sh [release|debug|core]" >&2
+        exit 2
+        ;;
+esac
+if [ "$rust_profile" = release ]; then
+    cargo_profile_args=(--release)
+    rust_profile_dir="release"
+else
+    cargo_profile_args=(--profile "$rust_profile")
+    rust_profile_dir="$rust_profile"
+fi
+
+file_hash() {
+    shasum -a 256 "$1" | awk '{print $1}'
+}
+
+copy_if_changed() {
+    local src="$1" dst="$2"
+    mkdir -p "$(dirname "$dst")"
+    if [ ! -f "$dst" ] || ! cmp -s "$src" "$dst"; then
+        cp "$src" "$dst"
+    fi
+}
+
 triple=aarch64-apple-darwin
 rustup target add "$triple" > /dev/null
-cargo rustc --release --locked -p needle-mobile --lib --crate-type staticlib --features desktop --target "$triple"
-lib="$target_dir/$triple/release/libneedle_mobile.a"
+cargo rustc "${cargo_profile_args[@]}" --locked -p needle-mobile --lib --crate-type staticlib --features desktop --target "$triple"
+lib="$target_dir/$triple/$rust_profile_dir/libneedle_mobile.a"
 
 # The Swift bindings, and the C header and module map the Swift side imports.
-gen="$(mktemp -d /tmp/needle-mac.XXXXXX)"
-cargo run -q --release --locked -p needle-mobile --bin uniffi-bindgen -- generate \
-    --library "$lib" --language swift --out-dir "$gen" --no-format
-mkdir -p "$mac/Needle/Core" "$gen/headers"
-cp "$gen/needle_mobile.swift" "$mac/Needle/Core/needle_mobile.swift"
-cp "$gen/needle_mobileFFI.h" "$gen/headers/"
-cp "$gen/needle_mobileFFI.modulemap" "$gen/headers/module.modulemap"
-rm -rf "$mac/NeedleCore.xcframework"
-xcodebuild -create-xcframework -library "$lib" -headers "$gen/headers" \
-    -output "$mac/NeedleCore.xcframework" > /dev/null
-rm -rf "$gen"
+# Skip regenerating and recreating NeedleCore.xcframework when the static library and generated
+# Swift file match the last stamp (preserving Xcode incremental compilation caches).
+xcf_stamp="$mac/build/.needle-xcframework.stamp"
+swift_out="$mac/Needle/Core/needle_mobile.swift"
+lib_hash="$(file_hash "$lib")"
+need_bindings=1
+if [ -f "$swift_out" ] && [ -f "$mac/NeedleCore.xcframework/Info.plist" ] && [ -f "$xcf_stamp" ]; then
+    if [ "$(cat "$xcf_stamp")" = "$rust_profile_dir $lib_hash $(file_hash "$swift_out")" ]; then
+        need_bindings=0
+    fi
+fi
+if [ "$need_bindings" -eq 1 ]; then
+    gen="$(mktemp -d /tmp/needle-mac.XXXXXX)"
+    trap 'rm -rf "$gen"' EXIT
+    cargo run -q --locked -p uniffi-bindgen -- generate \
+        --library "$lib" --language swift --out-dir "$gen" --no-format
+    copy_if_changed "$gen/needle_mobile.swift" "$swift_out"
+    mkdir -p "$gen/headers"
+    cp "$gen/needle_mobileFFI.h" "$gen/headers/"
+    cp "$gen/needle_mobileFFI.modulemap" "$gen/headers/module.modulemap"
+    rm -rf "$mac/NeedleCore.xcframework"
+    xcodebuild -create-xcframework -library "$lib" -headers "$gen/headers" \
+        -output "$mac/NeedleCore.xcframework" > /dev/null
+    rm -rf "$gen"
+    trap - EXIT
+    mkdir -p "$(dirname "$xcf_stamp")"
+    printf '%s %s %s\n' "$rust_profile_dir" "$lib_hash" "$(file_hash "$swift_out")" > "$xcf_stamp"
+fi
 [ "$kind" = core ] && exit 0
 
 # The icon and the fonts, in the app's resources.
@@ -64,7 +116,10 @@ if [ ! -f "$resources/Needle.icns" ] || [ -n "$(find "$mac/Needle.iconset" -newe
     iconutil -c icns "$mac/Needle.iconset" -o "$resources/Needle.icns"
 fi
 # Needle's fonts for titles and text (SIL Open Font License; see assets/fonts).
-cp assets/fonts/*.ttf assets/fonts/*-OFL.txt "$resources/"
+for font in assets/fonts/*.ttf assets/fonts/*-OFL.txt; do
+    [ -f "$font" ] || continue
+    copy_if_changed "$font" "$resources/$(basename "$font")"
+done
 
 config=$([ "$kind" = debug ] && echo Debug || echo Release)
 out="$mac/build/$config"

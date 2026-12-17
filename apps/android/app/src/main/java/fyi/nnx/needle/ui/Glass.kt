@@ -348,9 +348,8 @@ fun Modifier.coverGlass(shape: Shape, cover: Color): Modifier {
 @Composable
 fun playingGlassCover(): Color? {
     val app by NeedleApp.instance.app.collectAsState()
-    val playback = NeedleApp.instance.playback.collectAsState()
-    val art by remember { derivedStateOf { playback.value?.current?.shownCover } }
     if (!app.miniPlayerColored) return null
+    val art = NeedleApp.instance.currentSong.collectAsState().value?.shownCover
     return glassCover(art)
 }
 
@@ -387,12 +386,14 @@ fun TopEdge(solid: Dp, fade: Dp, scrolled: Boolean, modifier: Modifier = Modifie
     val from = if (height > 0.dp) solid / height else 0f
     // Read only where it is drawn, so its frames do not compose the edge again.
     val shown = animateFloatAsState(if (scrolled) 1f else 0f, tween(if (scrolled) 180 else 120), label = "top edge")
-    val brush = Brush.verticalGradient(
-        0f to page,
-        from to page,
-        (from + (1f - from) * 0.45f) to page.copy(alpha = 0.6f),
-        1f to page.copy(alpha = 0f),
-    )
+    val brush = remember(page, from) {
+        Brush.verticalGradient(
+            0f to page,
+            from to page,
+            (from + (1f - from) * 0.45f) to page.copy(alpha = 0.6f),
+            1f to page.copy(alpha = 0f),
+        )
+    }
     val style = remember(page, from) {
         HazeBlurStyle {
             blurRadius(16.dp)

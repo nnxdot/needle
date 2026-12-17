@@ -245,7 +245,7 @@ impl AppView {
     fn header(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
         let count = self.matched_total;
-        let duration: f64 = self.tracks.iter().map(|t| t.duration).sum();
+        let duration = self.tracks_duration();
         let search = self.search_text(cx);
         // A source's album or playlist: its own cover, artist (or owner), year, and source.
         let source_page = self.catalogue_header();
@@ -351,14 +351,9 @@ impl AppView {
             let tracks: usize = self.groups.iter().map(|g| g.tracks).sum();
             summary.push_str(&format!(" · {} tracks", thousands(tracks)));
         }
-        // The number of artists on the count line.
+        // The number of artists on the count line (cached per track list revision).
         if library_list && count > 0 && count <= self.tracks.len() {
-            let artists: std::collections::HashSet<String> = self
-                .tracks
-                .iter()
-                .map(|t| t.display_artist().trim().to_lowercase())
-                .collect();
-            summary.push_str(&match artists.len() {
+            summary.push_str(&match self.tracks_artist_count() {
                 1 => " · 1 artist".to_string(),
                 n => format!(" · {} artists", thousands(n)),
             });

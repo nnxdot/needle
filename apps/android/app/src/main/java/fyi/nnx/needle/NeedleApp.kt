@@ -3,8 +3,11 @@ package fyi.nnx.needle
 import android.app.Application
 import fyi.nnx.needle.core.AppSettings
 import fyi.nnx.needle.core.Needle
+import fyi.nnx.needle.core.OtherVersion
 import fyi.nnx.needle.core.Playback
 import fyi.nnx.needle.core.ScanStatus
+import fyi.nnx.needle.core.Song
+import fyi.nnx.needle.core.SongAbilities
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -60,6 +63,24 @@ class NeedleApp : Application() {
         .distinctUntilChanged()
         .stateIn(scope, SharingStarted.Eagerly, false)
 
+    /** The playing song, changing only when the song changes (not on position ticks). */
+    val currentSong: StateFlow<Song?> = _playback
+        .map { it?.current }
+        .distinctUntilChanged()
+        .stateIn(scope, SharingStarted.Eagerly, null)
+
+    /** The playing song's other version (video/song), changing only when that changes. */
+    val otherVersion: StateFlow<OtherVersion?> = _playback
+        .map { it?.otherVersion }
+        .distinctUntilChanged()
+        .stateIn(scope, SharingStarted.Eagerly, null)
+
+    /** The playing song's abilities and source name for tool rest notes (not on position ticks). */
+    val restSource: StateFlow<Pair<SongAbilities?, String>?> = _playback
+        .map { p -> p?.let { it.current?.abilities to fyi.nnx.needle.ui.playingFrom(it) } }
+        .distinctUntilChanged()
+        .stateIn(scope, SharingStarted.Eagerly, null)
+
     private val _remote = MutableStateFlow<fyi.nnx.needle.core.PcState?>(null)
     /** What Needle on the computer plays, while the phone is connected to it. */
     val remote: StateFlow<fyi.nnx.needle.core.PcState?> = _remote
@@ -87,7 +108,10 @@ class NeedleApp : Application() {
     val libraryVersion = MutableStateFlow(0)
 
     /** The library changed: pages read it again. Safe from any thread (none is lost). */
-    fun libraryChanged() = libraryVersion.update { it + 1 }
+    fun libraryChanged() {
+        fyi.nnx.needle.ui.invalidateFileStamps()
+        libraryVersion.update { it + 1 }
+    }
     val themeVersion = MutableStateFlow(0)
 
     private val _app = MutableStateFlow(
@@ -268,6 +292,9 @@ class NeedleApp : Application() {
             var shown: Pair<String?, Boolean>? = null
             // The core's last playback error: each new one is said once, as on the computer.
             var error: String? = null
+            // Avoid posting VideoShow.follow to Main every 200 ms when no video/switch is active.
+            var lastVideoKey: String? = null
+            var videoWasActive = false
             while (isActive) {
                 val local = core.playback()
                 val pc = _remote.value
@@ -279,8 +306,15 @@ class NeedleApp : Application() {
                 val playback = if (showPc) fyi.nnx.needle.ui.Live.shape(pc!!).asPlayback() else local
                 // A source's song plays with the cover its source gave (a link).
                 _playback.value = playback
-                // A music video's picture follows the playing item (on the main thread).
-                launch(Dispatchers.Main) { fyi.nnx.needle.video.VideoShow.follow(local) }
+                // A music video's picture follows the playing item (on the main thread),
+                // skipping idle Main dispatches when no video or switch is active and unchanged.
+                val videoActive = fyi.nnx.needle.video.VideoShow.wanted(local) != null
+                val videoKey = "${local.current?.id}|${local.current?.isVideo}|${local.playing}|${local.switchState}|${local.picture != null}|${local.switchPicture != null}"
+                if (videoActive || videoWasActive || videoKey != lastVideoKey) {
+                    lastVideoKey = videoKey
+                    videoWasActive = videoActive
+                    launch(Dispatchers.Main) { fyi.nnx.needle.video.VideoShow.follow(local) }
+                }
                 if (local.error != error) {
                     error = local.error
                     error?.let { fyi.nnx.needle.ui.showMessage(it) }
@@ -308,13 +342,18 @@ class NeedleApp : Application() {
                 kotlinx.coroutines.withTimeoutOrNull(if (busy) 200L else 2000L) { wakeUp.receive() }
             }
         }
-        // Needle on the computer, once a second while connected to it.
+        // Needle on the computer, once a second while connected to it; slower while backgrounded and idle.
         scope.launch(Dispatchers.IO) {
             while (isActive) {
                 val heard = if (core.pcConnected()) runCatching { core.pcState() }.getOrNull() else null
                 if (heard != null) fyi.nnx.needle.ui.Live.heardAt = android.os.SystemClock.uptimeMillis()
                 _remote.value = heard
-                delay(if (_remoteShown.value) 700 else 1500)
+                val wait = when {
+                    _remoteShown.value -> 700L
+                    visible > 0 || heard != null -> 1500L
+                    else -> 5000L
+                }
+                delay(wait)
             }
         }
         // A newer Needle, asked about once a day when that is on (Settings › About). Never in

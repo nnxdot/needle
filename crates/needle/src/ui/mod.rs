@@ -646,6 +646,15 @@ enum Event {
     PluginLink(plugin_link_ui::LinkMsg),
 }
 
+/// Cached totals for `AppView::tracks` (total duration and distinct artist count),
+/// invalidated whenever `tracks_rev` is bumped via `tracks_changed()`.
+#[derive(Default)]
+struct TracksSummary {
+    rev: u64,
+    duration: Option<f64>,
+    artists: Option<usize>,
+}
+
 pub struct AppView {
     library: Library,
     /// Playlist saves, made off this thread one at a time in order (see `playlist_saves`).
@@ -718,6 +727,10 @@ pub struct AppView {
     /// Pages left by going back, for going forward again (a new page clears it).
     forward: Vec<Page>,
     tracks: Vec<Track>,
+    /// Bumped whenever `tracks` changes; lets `header()` cache total duration & distinct artist
+    /// count in O(1) instead of scanning all 10,000+ tracks and allocating a HashSet every frame.
+    tracks_rev: u64,
+    tracks_summary: std::cell::RefCell<TracksSummary>,
     playlists: Vec<Playlist>,
     history: Vec<Listen>,
     /// Runs of the same song played back to back in `history`: (first index, plays).
@@ -1601,6 +1614,8 @@ impl AppView {
             back: vec![],
             forward: vec![],
             tracks: vec![],
+            tracks_rev: 0,
+            tracks_summary: std::cell::RefCell::default(),
             selection: Selection::default(),
             focused: None,
             panel: Panel::Details,
@@ -1920,6 +1935,39 @@ impl AppView {
         });
     }
 
+    fn tracks_changed(&mut self) {
+        self.tracks_rev = self.tracks_rev.wrapping_add(1);
+    }
+
+    pub(super) fn tracks_duration(&self) -> f64 {
+        let mut summary = self.tracks_summary.borrow_mut();
+        if summary.rev != self.tracks_rev {
+            summary.rev = self.tracks_rev;
+            summary.duration = None;
+            summary.artists = None;
+        }
+        *summary
+            .duration
+            .get_or_insert_with(|| self.tracks.iter().map(|t| t.duration).sum())
+    }
+
+    pub(super) fn tracks_artist_count(&self) -> usize {
+        let mut summary = self.tracks_summary.borrow_mut();
+        if summary.rev != self.tracks_rev {
+            summary.rev = self.tracks_rev;
+            summary.duration = None;
+            summary.artists = None;
+        }
+        *summary.artists.get_or_insert_with(|| {
+            let artists: std::collections::HashSet<String> = self
+                .tracks
+                .iter()
+                .map(|t| t.display_artist().trim().to_lowercase())
+                .collect();
+            artists.len()
+        })
+    }
+
     fn notify(&mut self, text: impl Into<String>) {
         self.show_toast(text.into(), false);
     }
@@ -2198,6 +2246,7 @@ impl AppView {
                 Event::Loaded(generation, tracks, total) => {
                     if generation == self.generation {
                         self.tracks = tracks;
+                        self.tracks_changed();
                         // The covers of what shows first come before the others that wait.
                         if matches!(self.page, Page::Playlist(_)) {
                             let ids: Vec<String> =
@@ -2220,6 +2269,7 @@ impl AppView {
                 Event::LoadedMore(generation, from, tracks) => {
                     if generation == self.generation && from == self.tracks.len() {
                         self.tracks.extend(tracks);
+                        self.tracks_changed();
                         if self.tracks.len() >= self.matched_total {
                             self.reconcile_selection();
                         }
@@ -2784,6 +2834,7 @@ impl AppView {
             let page = self.page.clone();
             // Grid pages have no loaded tracks; playing them fetches every match.
             self.tracks.clear();
+            self.tracks_changed();
             self.matched_total = usize::MAX;
             std::thread::spawn(move || {
                 let result = match &page {
@@ -2812,9 +2863,8 @@ impl AppView {
                     let mut tracks = library.playlist_tracks(&list)?;
                     if !filter.is_empty() {
                         let ids = library
-                            .search(&filter)?
+                            .search_ids(&filter)?
                             .into_iter()
-                            .map(|t| t.id)
                             .collect::<HashSet<_>>();
                         tracks.retain(|t| ids.contains(&t.id));
                     }
@@ -2945,6 +2995,7 @@ impl AppView {
         self.menu = None;
         self.sort = Sort::Default;
         self.tracks.clear();
+        self.tracks_changed();
         self.matched_total = 0;
         self.selection = Selection::default();
         self.search.update(cx, |s, cx| s.set_value("", window, cx));

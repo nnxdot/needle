@@ -54,18 +54,35 @@ import kotlinx.coroutines.withContext
 
 /** Each cover's own colour, found once. */
 private val seeds = LruCache<String, Int>(200)
+private val seedInFlight = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.CompletableDeferred<Int?>>()
+
+fun clearCoverSeeds() {
+    seeds.evictAll()
+}
 
 /** The colour a cover is known by: its most lively one, or the one it has most of. */
 suspend fun coverSeed(context: android.content.Context, path: String): Int? {
     seeds.get(path)?.let { return it }
-    return withContext(Dispatchers.IO) {
-        val request = ImageRequest.Builder(context).data(fileUri(path)).size(96).allowHardware(false).build()
-        val bitmap = (context.imageLoader.execute(request) as? SuccessResult)?.image?.toBitmap()?.let(::trimBars)
-            ?: return@withContext null
-        val palette = Palette.from(bitmap).generate()
-        val seed = (palette.vibrantSwatch ?: palette.dominantSwatch ?: palette.mutedSwatch)?.rgb ?: return@withContext null
-        seeds.put(path, seed)
-        seed
+    val fresh = kotlinx.coroutines.CompletableDeferred<Int?>()
+    val existing = seedInFlight.putIfAbsent(path, fresh)
+    if (existing != null) return existing.await()
+    return try {
+        val result = withContext(Dispatchers.IO) {
+            val request = ImageRequest.Builder(context).data(fileUri(path)).size(96).allowHardware(false).build()
+            val bitmap = (context.imageLoader.execute(request) as? SuccessResult)?.image?.toBitmap()?.let(::trimBars)
+                ?: return@withContext null
+            val palette = Palette.from(bitmap).generate()
+            val seed = (palette.vibrantSwatch ?: palette.dominantSwatch ?: palette.mutedSwatch)?.rgb ?: return@withContext null
+            seeds.put(path, seed)
+            seed
+        }
+        fresh.complete(result)
+        result
+    } catch (e: Throwable) {
+        fresh.complete(null)
+        throw e
+    } finally {
+        seedInFlight.remove(path, fresh)
     }
 }
 
@@ -247,12 +264,12 @@ fun CoverBackdrop(path: String?, modifier: Modifier = Modifier, dim: Float = 0.3
                 val last = androidx.compose.runtime.remember { FloatArray(1) }
                 val from = androidx.compose.runtime.remember(still) { last[0] }
                 // A picture changed in place (an artist's own, chosen again) is a new one.
-                val changed = art?.takeIf { !it.startsWith("http") }?.let { java.io.File(it).lastModified() }
+                val changed = art?.takeIf { !it.startsWith("http") }?.let(::cachedFileStamp)
                 val request = androidx.compose.runtime.remember(art, radius, context, changed) {
                     coil3.request.ImageRequest.Builder(context)
                         .data(fileUri(art))
                         .size(BackdropBlur.SIZE)
-                        .transformations(TrimBars(), BackdropBlur(radius))
+                        .transformations(TrimBarsInstance, BackdropBlur(radius))
                         .apply { if (changed != null) memoryCacheKey("$art@$changed@$radius") }
                         .build()
                 }
@@ -274,7 +291,10 @@ fun CoverBackdrop(path: String?, modifier: Modifier = Modifier, dim: Float = 0.3
         } else {
             Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)))
         }
-        if (fade) Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.35f to Color.Transparent, 1f to page)))
+        if (fade) {
+            val fadeBrush = remember(page) { Brush.verticalGradient(0.35f to Color.Transparent, 1f to page) }
+            Box(Modifier.fillMaxSize().background(fadeBrush))
+        }
     }
 }
 

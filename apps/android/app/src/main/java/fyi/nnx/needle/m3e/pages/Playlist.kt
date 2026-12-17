@@ -367,7 +367,7 @@ fun SourcePlaylistScreen(route: Route.SourcePlaylist) {
     val name = Sources.named(route.source)?.name ?: playlist?.source?.name ?: route.source
     val title = (playlist?.title ?: route.title).ifBlank { "Playlist" }
     val art = (playlist?.cover ?: route.cover).ifEmpty { null } ?: rows.firstNotNullOfOrNull { it.artwork }
-    val playingNow = NeedleApp.instance.playback.collectAsState().value?.current
+    val playingNow = NeedleApp.instance.currentSong.collectAsState().value
     var menu by remember { mutableStateOf(false) }
     val canPlay = songs.any { it.playable } || videos.isNotEmpty()
     if (menu && playlist != null) SourcePlaylistMenu(playlist, items) { menu = false }

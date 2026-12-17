@@ -855,6 +855,7 @@ impl AppView {
                         }
                         self.cat.opened_error = None;
                         self.tracks = opened.tracks();
+                        self.tracks_changed();
                         self.matched_total = self.tracks.len();
                         if let Opened::Artist(artist) = &*opened {
                             super::video_ui::remember_pictures(&artist.videos);
@@ -989,6 +990,7 @@ impl AppView {
                     even_album_rows(&mut self.tracks, &places);
                     // In their place in the track order.
                     self.tracks.sort_by_key(|t| (t.disc.max(1), t.track_number));
+                    self.tracks_changed();
                     self.matched_total = self.tracks.len();
                     self.cat.album_rest = Some((page, rest));
                 }
@@ -1225,6 +1227,7 @@ impl AppView {
             .collect();
         // The list the keys and Play work on: the songs that can play.
         self.tracks = top.into_iter().filter(|t| !not_out(&t.id)).collect();
+        self.tracks_changed();
         self.matched_total = self.tracks.len();
     }
 
@@ -1923,6 +1926,7 @@ impl AppView {
             .filter(|(page, _)| *page == self.page)
         {
             self.tracks = opened.tracks();
+            self.tracks_changed();
             self.matched_total = self.tracks.len();
             if let Opened::Artist(artist) = &opened {
                 self.fill_artist_page(artist);
@@ -1935,6 +1939,7 @@ impl AppView {
         self.query_error = None;
         self.explanation = None;
         self.tracks.clear();
+        self.tracks_changed();
         self.matched_total = 0;
         self.groups.clear();
         self.loading = true;

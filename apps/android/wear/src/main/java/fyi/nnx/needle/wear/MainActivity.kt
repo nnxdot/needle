@@ -111,7 +111,11 @@ private suspend fun read(client: DataClient, item: com.google.android.gms.wearab
     val cover = map.getAsset("cover")?.let { asset ->
         runCatching {
             val fd = client.getFdForAsset(asset).await()
-            withContext(Dispatchers.IO) { fd.inputStream.use { BitmapFactory.decodeStream(it) } }
+            try {
+                withContext(Dispatchers.IO) { fd.inputStream.use { BitmapFactory.decodeStream(it) } }
+            } finally {
+                fd.release()
+            }
         }.getOrNull()
     }
     return Now(
@@ -174,11 +178,12 @@ fun NeedleWatch(demo: Boolean = false) {
             }
         }
     }
-    // The time played moves on between the phone's words.
-    var tick by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    // The time played moves on between the phone's words (read inside Canvas draw scope so the
+    // whole watch UI does not recompose every second).
+    val tick = remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(now?.playing) {
         while (now?.playing == true) {
-            tick = System.currentTimeMillis()
+            tick.longValue = System.currentTimeMillis()
             delay(1000)
         }
     }
@@ -199,8 +204,8 @@ fun NeedleWatch(demo: Boolean = false) {
         contentAlignment = Alignment.Center,
     ) {
         if (n != null && n.duration > 0) {
-            val played = (n.position + if (n.playing) (tick - n.at).coerceAtLeast(0) / 1000.0 else 0.0) / n.duration
             Canvas(Modifier.fillMaxSize().padding(3.dp)) {
+                val played = (n.position + if (n.playing) (tick.longValue - n.at).coerceAtLeast(0) / 1000.0 else 0.0) / n.duration
                 val stroke = 4.dp.toPx()
                 val box = Size(size.width - stroke, size.height - stroke)
                 val corner = Offset(stroke / 2, stroke / 2)
@@ -232,8 +237,9 @@ private fun Playing(n: Now, send: (String) -> Unit) {
     ) {
         // The cover, a soft square; a note where there is none.
         Box(Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF2B2927)), contentAlignment = Alignment.Center) {
-            if (n.cover != null) {
-                Image(n.cover.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            val coverImage = remember(n.cover) { n.cover?.asImageBitmap() }
+            if (coverImage != null) {
+                Image(coverImage, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             } else {
                 Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = Grey, modifier = Modifier.size(22.dp))
             }

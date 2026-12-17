@@ -204,7 +204,7 @@ dependencies {
 // The fonts every Needle has (assets/fonts, fetched by scripts/fetch-fonts.py), as Android
 // resources (lowercase names: Inter-400.ttf is R.font.inter_400), and their licences in the
 // app's assets. Poster stays Roboto Flex on Android (res/font/roboto_flex.ttf).
-val copyFonts by tasks.registering(Copy::class) {
+val copyFonts by tasks.registering(Sync::class) {
     from(rootProject.file("../../assets/fonts")) {
         include("*.ttf")
         exclude("Poster-*")
@@ -212,7 +212,7 @@ val copyFonts by tasks.registering(Copy::class) {
     }
     into(layout.buildDirectory.dir("generated/needle-fonts-res/font"))
 }
-val copyFontLicences by tasks.registering(Copy::class) {
+val copyFontLicences by tasks.registering(Sync::class) {
     from(rootProject.file("../../assets/fonts")) {
         include("*-OFL.txt")
         exclude("Poster-*")
@@ -222,7 +222,7 @@ val copyFontLicences by tasks.registering(Copy::class) {
 tasks.named("preBuild") { dependsOn(copyFonts, copyFontLicences) }
 
 // Copies the website's Privacy and Help pages in, so the app always has the current words.
-val copySitePages by tasks.registering(Copy::class) {
+val copySitePages by tasks.registering(Sync::class) {
     from(rootProject.file("../../website/public")) { include("privacy.html", "help.html") }
     into(layout.buildDirectory.dir("generated/site-assets/site"))
 }
@@ -230,7 +230,7 @@ tasks.named("preBuild") { dependsOn(copySitePages) }
 
 // The Apple Music player page (one page for every system, assets/apple-music-player), into the
 // APK's assets: served to the hidden web view at https://needle.localhost/.
-val copyAppleMusicPage by tasks.registering(Copy::class) {
+val copyAppleMusicPage by tasks.registering(Sync::class) {
     from(rootProject.file("../../assets/apple-music-player")) { include("*.html", "*.js") }
     into(layout.buildDirectory.dir("generated/apple-music-player/apple-music-player"))
 }

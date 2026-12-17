@@ -337,23 +337,61 @@ final class Store {
         pace()
     }
 
+    @ObservationIgnored private var reading = false
+
+    private struct TickExtra: Sendable {
+        let speed: SpeedPitch
+        let status: ScanStatus
+        let seen: UInt64
+        let notices: [Notice]
+        let job: StemJob?
+        let done: StemsDone?
+        let progress: String?
+    }
+
     private func tick() {
+        guard !reading else { return }
+        reading = true
         ticks += 1
-        let now = core.macPlayback()
         // Slower while nothing plays: four times a second is plenty.
         let slow = timerInterval >= Self.slow
+        let full = slow || ticks % 5 == 0
+        let core = core
+        Task.detached(priority: .userInitiated) {
+            let now = core.macPlayback()
+            let running = core.sleepTimer()
+            let ended = core.sleepTimerEnded()
+            let extra: TickExtra? = full ? TickExtra(
+                speed: core.speedAndPitch(),
+                status: core.scanStatus(),
+                seen: core.libraryChanges(),
+                notices: core.takeNotices(),
+                job: core.stemsJob(),
+                done: core.takeStemsDone(),
+                progress: core.importProgress()) : nil
+            await MainActor.run {
+                self.reading = false
+                self.applyTick(now, running: running, ended: ended, extra: extra, slow: slow)
+            }
+        }
+    }
+
+    private func applyTick(_ now: MacPlayback, running: SleepTimerState?, ended: UInt64, extra: TickExtra?, slow: Bool) {
         if now.playing || slow || ticks % 3 == 0 || now != playback { follow(now) }
-        followSleep()
+        followSleep(running, ended: ended)
         // Music started while slow (a media key): fast at once. Otherwise once a second (a
         // window closed sends no notice).
         if (now.playing && slow) || ticks % 10 == 0 { pace() }
-        guard slow || ticks % 5 == 0 else { return }
-        let speed = core.speedAndPitch()
-        if speed != tempo { tempo = speed }
-        let status = core.scanStatus()
+        guard let extra else { return }
+        if extra.speed != tempo { tempo = extra.speed }
+        let status = extra.status
         if status != scan {
             // The slow search for artists' pictures waits while the library is read.
-            if status.running != scan.running { core.artistPicturesAllow(may: !status.running) }
+            if status.running != scan.running {
+                let allow = !status.running
+                let core = core
+                Task.detached { core.artistPicturesAllow(may: allow) }
+            }
             scan = status
         }
         if status.finished != scansSeen {
@@ -363,13 +401,13 @@ final class Store {
             if let error = status.error { fail(error) } else if status.imported > 0 {
                 notify("\(count(Int(status.imported), "track")) added or updated")
             }
-            core.rewatch()
+            let core = core
+            Task.detached { core.rewatch() }
             if changed { libraryChanged() }
         }
         wasScanning = status.running
-        let seen = core.libraryChanges()
-        if seen != changes { changes = seen; libraryChanged() }
-        for notice in core.takeNotices() {
+        if extra.seen != changes { changes = extra.seen; libraryChanged() }
+        for notice in extra.notices {
             switch notice {
             case .message(let text): notify(text)
             case .question(let id, let plugin, let title, let prompt, let value, let file, let extensions):
@@ -378,26 +416,27 @@ final class Store {
             case .libraryChanged: libraryChanged()
             }
         }
-        let job = core.stemsJob()
-        if job != stemsJob { stemsJob = job }
-        if let done = core.takeStemsDone() {
+        if extra.job != stemsJob { stemsJob = extra.job }
+        if let done = extra.done {
             switch done.error {
             case nil: notify("“\(done.title)” is split into stems. Turn on Play from stems to mix it.")
             case let error? where !error.isEmpty: fail(error)
             default: break
             }
         }
-        let progress = core.importProgress()
-        if progress != importProgress { importProgress = progress }
+        if extra.progress != importProgress { importProgress = extra.progress }
     }
 
     /// The sleep timer's time left, whole seconds only; when it has just stopped the music, the
     /// Mac sleeps too if asked (Then sleep the Mac).
     private func followSleep() {
-        var running = core.sleepTimer()
-        if let r = running { running?.remaining = r.remaining.rounded(.up) }
-        if running != sleep { sleep = running }
-        let ended = core.sleepTimerEnded()
+        followSleep(core.sleepTimer(), ended: core.sleepTimerEnded())
+    }
+
+    private func followSleep(_ running: SleepTimerState?, ended: UInt64) {
+        var next = running
+        if let r = next { next?.remaining = r.remaining.rounded(.up) }
+        if next != sleep { sleep = next }
         if let seen = sleepEndedSeen, ended > seen, settings.sleepComputer, !Store.fromAppStore { sleepMac() }
         sleepEndedSeen = ended
     }
@@ -504,19 +543,27 @@ final class Store {
         }
         if now.queueVersion != queueVersion {
             let first = queueVersion == .max
-            queueVersion = now.queueVersion
-            let next = core.queueEntries(offset: 0, limit: 400).map { entry in
-                var e = entry
-                if e.artwork == nil, !e.coverUrl.isEmpty { e.artwork = Covers.largest(e.coverUrl) }
-                if !e.shownTitle.isEmpty { e.title = e.shownTitle }
-                return e
+            let version = now.queueVersion
+            queueVersion = version
+            let core = core
+            Task {
+                let (next, secs) = await Task.detached(priority: .userInitiated) {
+                    let entries = core.queueEntries(offset: 0, limit: 400).map { entry in
+                        var e = entry
+                        if e.artwork == nil, !e.coverUrl.isEmpty { e.artwork = Covers.largest(e.coverUrl) }
+                        if !e.shownTitle.isEmpty { e.title = e.shownTitle }
+                        return e
+                    }
+                    return (entries, core.queueSeconds())
+                }.value
+                guard self.queueVersion == version else { return }
+                // Rows slide into place only after a click in the queue panel (Remove, Move Up,
+                // Clear); a skipped song, ⌘→, or songs added elsewhere change the list at once. Never
+                // with Reduce motion, nor the first time.
+                let slide = motion && !first && Date() < queueSlidesUntil
+                withAnimation(slide ? .smooth(duration: 0.3) : nil) { queue = next }
+                queueSeconds = secs
             }
-            // Rows slide into place only after a click in the queue panel (Remove, Move Up,
-            // Clear); a skipped song, ⌘→, or songs added elsewhere change the list at once. Never
-            // with Reduce motion, nor the first time.
-            let slide = motion && !first && Date() < queueSlidesUntil
-            withAnimation(slide ? .smooth(duration: 0.3) : nil) { queue = next }
-            queueSeconds = core.queueSeconds()
         }
         if now.artwork != tintFor {
             tintFor = now.artwork
@@ -532,9 +579,13 @@ final class Store {
     /// lights a line reads this (the Lyrics panel, the big player's lyrics and its line, the
     /// strip under the player).
     private func followLyrics(_ now: MacPlayback) {
+        guard let lyrics else {
+            if lyricLine != nil { lyricLine = nil }
+            return
+        }
         let clock = playhead.heard + now.lyricsShift
         let lead = playhead.lineLead
-        let line = now.lyricsTimed ? lyrics.flatMap { lyrics in lyrics.lines.lastIndex { $0.time <= clock + lead } } : nil
+        let line = now.lyricsTimed ? lyrics.lines.lastIndex { $0.time <= clock + lead } : nil
         if line != lyricLine { lyricLine = line }
     }
 
@@ -546,8 +597,18 @@ final class Store {
 
     private func reloadCurrent(started: Bool) {
         guard let id = playback?.current else { current = nil; return }
-        current = JSON.decode(Track.self, (try? core.trackJson(id: id)) ?? nil)
-        if started { lookUpMedia(id) }
+        if started {
+            lyrics = nil
+            lyricsFor = nil
+            lyricLine = nil
+        }
+        let core = core
+        Task {
+            let json = await Task.detached(priority: .userInitiated) { (try? core.trackJson(id: id)) ?? nil }.value
+            guard self.playback?.current == id else { return }
+            self.current = JSON.decode(Track.self, json)
+            if started { self.lookUpMedia(id) }
+        }
     }
 
     /// Lyrics for a newly playing song, and its cover when it has none (when online lookups

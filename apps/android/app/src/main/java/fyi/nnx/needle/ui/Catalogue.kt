@@ -198,7 +198,7 @@ fun SourceAlbumScreen(route: Route.SourceAlbum, open: (Route) -> Unit) {
     val artist = album?.artist ?: route.artist
     val art = (album?.cover ?: route.cover).ifEmpty { null } ?: songs.firstNotNullOfOrNull { it.cover.ifEmpty { null } }
     val year = album?.year ?: route.year
-    val playingNow = NeedleApp.instance.playback.collectAsState().value?.current
+    val playingNow = NeedleApp.instance.currentSong.collectAsState().value
     val state = rememberLazyListState()
     var menu by remember { mutableStateOf(false) }
     val wide = isWide()
@@ -338,7 +338,7 @@ fun SourcePlaylistScreen(route: Route.SourcePlaylist, open: (Route) -> Unit) {
     val name = Sources.named(route.source)?.name ?: playlist?.source?.name ?: route.source
     val title = (playlist?.title ?: route.title).ifBlank { "Playlist" }
     val art = (playlist?.cover ?: route.cover).ifEmpty { null } ?: rows.firstNotNullOfOrNull { it.artwork }
-    val playingNow = NeedleApp.instance.playback.collectAsState().value?.current
+    val playingNow = NeedleApp.instance.currentSong.collectAsState().value
     val state = rememberLazyListState()
     var menu by remember { mutableStateOf(false) }
     val wide = isWide()
@@ -403,7 +403,7 @@ fun SourceArtistScreen(route: Route.SourceArtist, open: (Route) -> Unit) {
     val sourceName = source?.name ?: came?.artist?.source?.name ?: route.source
     val songs = came?.songs.orEmpty()
     val rows = remember(came) { songs.map { it.asSong() } }
-    val playingNow = NeedleApp.instance.playback.collectAsState().value?.current
+    val playingNow = NeedleApp.instance.currentSong.collectAsState().value
     val artist = came?.artist
     val name = (artist?.name ?: route.name).ifBlank { "Unknown artist" }
     val art = (artist?.cover ?: route.cover).ifEmpty { null } ?: came?.albums?.firstNotNullOfOrNull { it.cover.ifEmpty { null } }
@@ -600,7 +600,7 @@ fun rememberWholeAlbum(album: Album, songs: List<Song>?): WholeAlbum? {
         done = true
     }
     if (source == null || songs == null) return null
-    val playingNow = NeedleApp.instance.playback.collectAsState().value?.current
+    val playingNow = NeedleApp.instance.currentSong.collectAsState().value
     val whole = answer
     // No network, nothing found: the library's part alone, with no error.
     if (done && (whole == null || whole.none { it.libraryId == null })) return null
@@ -664,7 +664,7 @@ fun LazyGridScope.moreFromSources(more: List<MoreFrom>, open: (Route) -> Unit) {
         if (m.songs.isNotEmpty()) {
             val rows = m.songs.take(5).map { it.asSong() }
             item(key = "more-songs-${m.source.id}", span = { GridItemSpan(maxLineSpan) }) {
-                val playingNow = NeedleApp.instance.playback.collectAsState().value?.current
+                val playingNow = NeedleApp.instance.currentSong.collectAsState().value
                 Column(Modifier.bleed(Edge)) {
                     rows.forEachIndexed { i, row ->
                         SongRow(row, playingNow?.isPlayingAs(m.songs[i]) == true, open, place = rows.place(i)) { playSourceSongs(m.songs, i) }
@@ -790,7 +790,7 @@ fun LazyGridScope.sourceGroups(
             val list = if (songsOpen) group.songs else group.songs.take(5)
             val rows = list.map { it.asSong() }
             items(list.size, key = { "src-song-$id-${list[it].key}" }, span = { GridItemSpan(maxLineSpan) }) { i ->
-                val playingNow = NeedleApp.instance.playback.collectAsState().value?.current
+                val playingNow = NeedleApp.instance.currentSong.collectAsState().value
                 Box(Modifier.animateItem(fadeInSpec = fade, placementSpec = null, fadeOutSpec = null).bleed(16.dp)) {
                     SongRow(rows[i], playingNow?.isPlayingAs(list[i]) == true, open, place = rows.place(i), lit = lit) { playSourceSongs(list, i) }
                 }
@@ -1136,7 +1136,7 @@ fun ColumnScope.SourceSongMenuRows(song: CatalogueSong, open: ((Route) -> Unit)?
         }
     }
     // The song playing now: its lyrics can be written and timed too (A8; the editor follows it).
-    val playing = NeedleApp.instance.playback.collectAsState().value?.current?.takeIf { it.source?.id == song.source.id && it.sourceItemId == song.id }
+    val playing = NeedleApp.instance.currentSong.collectAsState().value?.takeIf { it.source?.id == song.source.id && it.sourceItemId == song.id }
     if (playing != null && open != null) {
         MenuGroup { MenuRow(LyricsIcon, "Time the lyrics") { act(false) { open(Route.Timing(playing.id)) } } }
     }

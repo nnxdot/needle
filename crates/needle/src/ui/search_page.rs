@@ -398,6 +398,7 @@ impl AppView {
             (Some(found), SearchTab::Songs) => found.songs.clone(),
             _ => vec![],
         };
+        self.tracks_changed();
         self.matched_total = self.tracks.len();
         // Another list: nothing of the old one stays chosen (a row kept by its place would be
         // another song, and the song in Details would not be the chosen one).

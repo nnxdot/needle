@@ -242,7 +242,7 @@ fun SourceAlbumScreen(route: Route.SourceAlbum) {
     val artist = album?.artist ?: route.artist
     val art = (album?.cover ?: route.cover).ifEmpty { null } ?: songs.firstNotNullOfOrNull { it.cover.ifEmpty { null } }
     val year = album?.year ?: route.year
-    val playingNow = NeedleApp.instance.playback.collectAsState().value?.current
+    val playingNow = NeedleApp.instance.currentSong.collectAsState().value
     var menu by remember { mutableStateOf(false) }
     val playable = songs.any { it.playable }
     if (menu && album != null) SourceAlbumMenu(album, songs) { menu = false }

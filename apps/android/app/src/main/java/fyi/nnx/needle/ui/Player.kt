@@ -605,7 +605,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
     // for 8 s; one that stopped the music stays until it plays again.
     var errorSeen by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(errorNow) {
-        if (errorNow != null && playbackState.value?.playing == true) {
+        if (errorNow != null && playing) {
             kotlinx.coroutines.delay(8000)
             errorSeen = errorNow
         } else if (errorNow == null) errorSeen = null
@@ -614,7 +614,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
     // `waiting_for_network`), one quiet line; it goes when the sound goes on.
     val noConnection by remember { derivedStateOf { playbackState.value?.waitingForNetwork == true } }
     val stopped = (if (noConnection) "No connection. Needle tries again when it is back." else null)
-        ?: errorNow?.takeIf { it != errorSeen || playbackState.value?.playing != true }
+        ?: errorNow?.takeIf { it != errorSeen || !playing }
     LaunchedEffect(stopped) { stopped?.let { fyi.nnx.needle.video.PictureEngine.note("line shows: $it") } }
     // A music video (DESIGN part 11): its picture shows in the Video look, chosen by itself while
     // it plays (the look setting never changes), unless the listener chose another look for it;
@@ -2413,7 +2413,7 @@ private fun PlayerMoreSheet(
     // act on its song (the core maps them), and it is never added to the library or a playlist.
     val video = song.isVideo
     val outside = mine && !video && rememberNotInLibrary(song)
-    val other = NeedleApp.instance.playback.collectAsState().value?.otherVersion
+    val other = NeedleApp.instance.otherVersion.collectAsState().value
     val fromSource = if (outside) song.asCatalogueSong() else null
     // The speed, when the player is not the computer's: read once, off the main thread.
     val speed by androidx.compose.runtime.produceState<String?>(null, song.id) {

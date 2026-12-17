@@ -310,15 +310,30 @@ impl Library {
             return Ok(Found::default());
         }
         let mut songs = self.search(query)?;
+        let had_any = !songs.is_empty();
         songs.retain(|t| !t.missing);
         // The most played first, then the order the rule gives.
         songs.sort_by_key(|t| std::cmp::Reverse(t.play_count));
-        let mut albums = self.albums(query)?;
-        albums.sort_by_key(|a| std::cmp::Reverse(a.play_count));
-        let mut artists = self.artists(query)?;
-        artists.sort_by_key(|a| std::cmp::Reverse(a.play_count));
+        let mut albums = if had_any {
+            let mut a = self.albums(query)?;
+            a.sort_by_key(|a| std::cmp::Reverse(a.play_count));
+            a
+        } else {
+            Vec::new()
+        };
+        let mut artists = if had_any {
+            let mut a = self.artists(query)?;
+            a.sort_by_key(|a| std::cmp::Reverse(a.play_count));
+            a
+        } else {
+            Vec::new()
+        };
         let lyrics = self.lyric_matches(query, limit)?;
-        let lyric_count = self.lyric_count(query)?.max(lyrics.len());
+        let lyric_count = if lyrics.len() < limit {
+            lyrics.len()
+        } else {
+            self.lyric_count(query)?.max(lyrics.len())
+        };
         let (song_count, album_count, artist_count) = (songs.len(), albums.len(), artists.len());
 
         // The best: a name that answers the search most closely; albums, then artists, then

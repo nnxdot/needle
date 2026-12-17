@@ -32,15 +32,23 @@ enum Thumb {
     Failed(std::time::Instant),
 }
 
-type Key = (String, u32, (u64, Option<std::time::SystemTime>));
-fn stamp(path: &str) -> Option<(u64, Option<std::time::SystemTime>)> {
+type Stamp = (u64, Option<std::time::SystemTime>);
+type Key = (String, u32, Stamp);
+fn stamp(path: &str) -> Option<Stamp> {
     let metadata = std::fs::metadata(path).ok()?;
     Some((metadata.len(), metadata.modified().ok()))
 }
 
+type DimsCache = HashMap<(String, Stamp), Option<(u32, u32)>>;
+
 struct Thumbs {
     folder: PathBuf,
-    known: Mutex<HashMap<Key, Thumb>>,
+    /// Keyed by `(path, edge)` -> `(stamp, Thumb)` so lookups and invalidations are O(1)
+    /// instead of scanning the entire map with `retain` on every cover lookup.
+    known: Mutex<HashMap<(String, u32), (Stamp, Thumb)>>,
+    /// Cached image dimensions by `(path, stamp)` so headers are read at most once per file
+    /// version instead of re-opening on every `square` or cache-miss check.
+    dims: Mutex<DimsCache>,
     jobs: Mutex<Sender<(Key, PathBuf)>>,
 }
 
@@ -59,18 +67,22 @@ pub fn start(folder: PathBuf) {
             let made = make(path, *edge, &out);
             if let Some(thumbs) = THUMBS.get() {
                 let mut known = thumbs.known.lock().unwrap_or_else(|p| p.into_inner());
+                let map_key = (path.clone(), *edge);
                 // A cover that cannot be read is drawn as it is (and fails there as before).
                 if stamp(path).as_ref() != Some(version) {
-                    known.remove(&key);
+                    known.remove(&map_key);
                     let _ = std::fs::remove_file(&out);
-                } else if known.contains_key(&key) {
+                } else if known.get(&map_key).is_some_and(|(v, _)| v == version) {
                     known.insert(
-                        key,
-                        if made {
-                            Thumb::Ready(out)
-                        } else {
-                            Thumb::Failed(std::time::Instant::now())
-                        },
+                        map_key,
+                        (
+                            *version,
+                            if made {
+                                Thumb::Ready(out)
+                            } else {
+                                Thumb::Failed(std::time::Instant::now())
+                            },
+                        ),
                     );
                 }
             }
@@ -80,6 +92,7 @@ pub fn start(folder: PathBuf) {
     let _ = THUMBS.set(Thumbs {
         folder,
         known: Mutex::default(),
+        dims: Mutex::default(),
         jobs: Mutex::new(tx),
     });
 }
@@ -117,17 +130,14 @@ pub fn for_square(path: &str, size: f32) -> Option<PathBuf> {
 /// The edge's mark for a square copy.
 const SQUARE: u32 = 1 << 31;
 
-/// What a cover's copy was found to be, by (picture, pixels wanted, square), and when. The
-/// drawing thread asks for each cover in every frame, and finding it reads the disk (the
-/// picture's header, its date, the copy's file): about 80 covers on Home were 80 file opens a
-/// frame. A found copy is taken again for `FOUND_FOR` (1 s) with no disk work; a copy still being
-/// made is taken as not there yet until the next copy is made (`MADE` grows), then looked for
-/// again.
-type Found = HashMap<(String, u32, bool), (std::time::Instant, Option<PathBuf>, u64)>;
+/// What a cover's copy was found to be, keyed by path -> small list of `(wanted, square, at,
+/// file, made)` so cache hits look up by `&str` with zero `String` allocation per frame.
+type FoundEntry = (u32, bool, std::time::Instant, Option<PathBuf>, u64);
+type Found = HashMap<String, Vec<FoundEntry>>;
 static FOUND: Mutex<Option<Found>> = Mutex::new(None);
-/// A cover replaced on disk shows its new copy after this (the app forgets at once what it
-/// changes itself, `forget_found`).
-const FOUND_FOR: std::time::Duration = std::time::Duration::from_secs(1);
+/// A cover replaced externally on disk shows its new copy after this (the app forgets at once
+/// what it changes itself via `forget_found`).
+const FOUND_FOR: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn copy_for(path: &str, size: f32, square: bool) -> Option<PathBuf> {
     // Test builds: NEEDLE_E2E_OLD_COVERS measures the way before (every lookup reads the disk).
@@ -136,14 +146,18 @@ fn copy_for(path: &str, size: f32, square: bool) -> Option<PathBuf> {
         return find_copy(path, size, square);
     }
     let wanted = (size * f32::from_bits(SCALE.load(Ordering::Relaxed))).ceil() as u32;
-    let key = (path.to_string(), wanted, square);
     let made = MADE.load(Ordering::Relaxed);
     {
         let found = FOUND.lock().unwrap_or_else(|p| p.into_inner());
-        match found.as_ref().and_then(|f| f.get(&key)) {
-            Some((at, Some(file), _)) if at.elapsed() < FOUND_FOR => return Some(file.clone()),
-            Some((_, None, then)) if *then == made => return None,
-            _ => {}
+        if let Some(entries) = found.as_ref().and_then(|f| f.get(path))
+            && let Some((_, _, at, file, then)) =
+                entries.iter().find(|e| e.0 == wanted && e.1 == square)
+        {
+            match file {
+                Some(file) if at.elapsed() < FOUND_FOR => return Some(file.clone()),
+                None if *then == made => return None,
+                _ => {}
+            }
         }
     }
     let out = find_copy(path, size, square);
@@ -152,15 +166,40 @@ fn copy_for(path: &str, size: f32, square: bool) -> Option<PathBuf> {
     if found.len() > 8000 {
         found.clear();
     }
-    found.insert(key, (std::time::Instant::now(), out.clone(), made));
+    let entries = found.entry(path.to_string()).or_default();
+    let now = std::time::Instant::now();
+    if let Some(slot) = entries.iter_mut().find(|e| e.0 == wanted && e.1 == square) {
+        *slot = (wanted, square, now, out.clone(), made);
+    } else {
+        entries.push((wanted, square, now, out.clone(), made));
+    }
     out
 }
 
 /// Forget what was found for `path` (its cover changed, or a copy of it was just made).
 pub fn forget_found(path: &str) {
     if let Some(found) = FOUND.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
-        found.retain(|k, _| k.0 != path);
+        found.remove(path);
     }
+}
+
+fn cached_dimensions(thumbs: &Thumbs, path: &str, version: Stamp) -> Option<(u32, u32)> {
+    {
+        let dims = thumbs.dims.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(found) = dims.get(&(path.to_string(), version)) {
+            return *found;
+        }
+    }
+    let measured = image::ImageReader::open(path)
+        .ok()
+        .and_then(|r| r.with_guessed_format().ok())
+        .and_then(|r| r.into_dimensions().ok());
+    let mut dims = thumbs.dims.lock().unwrap_or_else(|p| p.into_inner());
+    if dims.len() > 8000 {
+        dims.clear();
+    }
+    dims.insert((path.to_string(), version), measured);
+    measured
 }
 
 fn find_copy(path: &str, size: f32, square: bool) -> Option<PathBuf> {
@@ -171,43 +210,40 @@ fn find_copy(path: &str, size: f32, square: bool) -> Option<PathBuf> {
     let Some(&edge) = EDGES.iter().find(|&&e| e >= wanted) else {
         return Some(PathBuf::from(path));
     };
-    // Only a picture that is not square needs its own square copy.
-    let dimensions = || {
-        image::ImageReader::open(path)
-            .ok()
-            .and_then(|r| r.with_guessed_format().ok())
-            .and_then(|r| r.into_dimensions().ok())
+    let Some(version) = stamp(path) else {
+        return Some(PathBuf::from(path));
     };
+    // Only a picture that is not square needs its own square copy.
     let edge = if square
-        && dimensions().is_some_and(|(w, h)| w.abs_diff(h) as f32 > w.max(h) as f32 * 0.02)
+        && cached_dimensions(thumbs, path, version)
+            .is_some_and(|(w, h)| w.abs_diff(h) as f32 > w.max(h) as f32 * 0.02)
     {
         edge | SQUARE
     } else {
         edge
     };
-    let mut known = thumbs.known.lock().unwrap_or_else(|p| p.into_inner());
-    let Some(version) = stamp(path) else {
-        return Some(PathBuf::from(path));
-    };
-    let key = (path.to_string(), edge, version);
-    known.retain(|k, _| k.0 != path || k.1 != edge || *k == key);
-    match known.get(&key) {
-        Some(Thumb::Ready(file)) if file.is_file() => return Some(file.clone()),
-        Some(Thumb::Making) => return None,
-        Some(Thumb::Failed(at)) if at.elapsed().as_secs() < 1 => return Some(PathBuf::from(path)),
+    let map_key = (path.to_string(), edge);
+    let known = thumbs.known.lock().unwrap_or_else(|p| p.into_inner());
+    match known.get(&map_key) {
+        Some((v, Thumb::Ready(file))) if *v == version && file.is_file() => {
+            return Some(file.clone());
+        }
+        Some((v, Thumb::Making)) if *v == version => return None,
+        Some((v, Thumb::Failed(at))) if *v == version && at.elapsed().as_secs() < 1 => {
+            return Some(PathBuf::from(path));
+        }
         _ => {}
     }
+    drop(known);
     // Close to the size it is drawn: the original as it is. (Reading its size reads only the
-    // start of the file, once a session for each size it is drawn at.) A square copy of a wide
+    // start of the file, once a session for each file version.) A square copy of a wide
     // picture is always made.
     let close = edge & SQUARE == 0
-        && image::ImageReader::open(path)
-            .ok()
-            .and_then(|r| r.with_guessed_format().ok())
-            .and_then(|r| r.into_dimensions().ok())
+        && cached_dimensions(thumbs, path, version)
             .is_some_and(|(w, h)| w.max(h) as f32 <= edge as f32 * CLOSE_ENOUGH);
+    let mut known = thumbs.known.lock().unwrap_or_else(|p| p.into_inner());
     if close {
-        known.insert(key, Thumb::Ready(PathBuf::from(path)));
+        known.insert(map_key, (version, Thumb::Ready(PathBuf::from(path))));
         return Some(PathBuf::from(path));
     }
     // Named by the cover's path, size, and time, so a changed cover gets a new copy.
@@ -220,18 +256,21 @@ fn find_copy(path: &str, size: f32, square: bool) -> Option<PathBuf> {
         format!("{:016x}-{edge}.jpg", hasher.finish())
     });
     if out.is_file() {
-        known.insert(key, Thumb::Ready(out.clone()));
+        known.insert(map_key, (version, Thumb::Ready(out.clone())));
         return Some(out);
     }
-    known.insert(key.clone(), Thumb::Making);
+    known.insert(map_key.clone(), (version, Thumb::Making));
     if thumbs
         .jobs
         .lock()
         .unwrap_or_else(|p| p.into_inner())
-        .send((key.clone(), out))
+        .send(((path.to_string(), edge, version), out))
         .is_err()
     {
-        known.insert(key, Thumb::Failed(std::time::Instant::now()));
+        known.insert(
+            map_key,
+            (version, Thumb::Failed(std::time::Instant::now())),
+        );
         return Some(PathBuf::from(path));
     }
     None

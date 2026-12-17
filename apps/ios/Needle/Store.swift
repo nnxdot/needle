@@ -447,16 +447,17 @@ final class Store {
         Task.detached(priority: .userInitiated) {
             let began = CACurrentMediaTime()
             let now = core.playback()
+            let timer = core.sleepTimer()
             let rest = slow ? (core.speedAndPitch(), core.scanStatus(), core.takeNotices()) : nil
             let took = CACurrentMediaTime() - began
             await MainActor.run {
                 self.reading = false
-                self.apply(now, rest, read: took)
+                self.apply(now, timer: timer, rest, read: took)
             }
         }
     }
 
-    private func apply(_ now: Playback, _ rest: (SpeedPitch, ScanStatus, [Notice])?, read: CFTimeInterval) {
+    private func apply(_ now: Playback, timer: SleepTimerState?, _ rest: (SpeedPitch, ScanStatus, [Notice])?, read: CFTimeInterval) {
         #if DEBUG
         let began = CACurrentMediaTime()
         defer {
@@ -507,7 +508,7 @@ final class Store {
             if let error = now.error { message = Self.withoutAddresses(error) }
         }
         updateNowPlaying(now)
-        followSleep()
+        followSleep(onComputer ? nil : timer)
         if next.current?.cover != colorFor { colorFor = next.current?.cover; findCoverColor(next.current?.cover) }
         if (now.current?.id, now.playing) != widgetSong {
             widgetSong = (now.current?.id, now.playing)
@@ -1220,7 +1221,11 @@ final class Store {
     /// The sleep timer's time left, whole seconds only, and its Live Activity (on the Lock
     /// Screen while it runs).
     private func followSleep() {
-        var running = onComputer ? nil : core.sleepTimer()
+        followSleep(onComputer ? nil : core.sleepTimer())
+    }
+
+    private func followSleep(_ fetched: SleepTimerState?) {
+        var running = fetched
         if let r = running { running?.remaining = r.remaining.rounded(.up) }
         guard running != sleep else { return }
         let before = sleep

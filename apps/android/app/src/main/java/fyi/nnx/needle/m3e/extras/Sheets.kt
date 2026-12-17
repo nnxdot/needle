@@ -370,7 +370,7 @@ private fun LibrarySongRows(song: Song, remove: (() -> Unit)?, act: MenuAct) {
         row(Icons.Rounded.Person, "Go to artist") { act { nav.open(Route.Artist(song.artist)) } }
         row(Icons.Rounded.Lyrics, "Time the lyrics") { act { nav.open(Route.Timing(song.id)) } }
     }
-    val playingNow = NeedleApp.instance.playback.collectAsState().value?.current?.id == song.id
+    val playingNow = NeedleApp.instance.playingId.collectAsState().value == song.id
     if (playingNow && !song.onComputer()) MenuGroup {
         row(Icons.Rounded.Speed, "Speed and pitch") { act.after { Ui.sheet.value = Sheet.SpeedPitch } }
         row(Icons.Rounded.Bedtime, "Sleep timer") { act.after { Ui.sheet.value = Sheet.SleepTimer } }
@@ -404,7 +404,7 @@ private fun SourceSongRows(song: CatalogueSong, act: MenuAct) {
         }
         if (song.artistId.isNotEmpty()) row(Icons.Rounded.Person, "Go to artist") { act { nav.open(Route.SourceArtist(song.source.id, song.artistId, song.artist)) } }
     }
-    val playing = NeedleApp.instance.playback.collectAsState().value?.current?.takeIf { it.source?.id == song.source.id && it.sourceItemId == song.id }
+    val playing = NeedleApp.instance.currentSong.collectAsState().value?.takeIf { it.source?.id == song.source.id && it.sourceItemId == song.id }
     if (playing != null) MenuGroup { row(Icons.Rounded.Lyrics, "Time the lyrics") { act { nav.open(Route.Timing(playing.id)) } } }
     openIn(song.source.name, song.webUrl)?.let { (label, url) ->
         MenuGroup { row(Icons.AutoMirrored.Rounded.OpenInNew, label) { act { openInBrowser(url) } } }

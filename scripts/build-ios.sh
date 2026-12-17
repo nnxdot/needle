@@ -38,34 +38,99 @@ if [ "${NEEDLE_AM_TEST:-0}" = 1 ]; then
     swift_conditions=("SWIFT_ACTIVE_COMPILATION_CONDITIONS=\$(inherited) NEEDLE_AM_TEST")
 fi
 
-triples=(aarch64-apple-ios aarch64-apple-ios-sim)
+triples=()
+case "$kind" in
+    sim)
+        triples=(aarch64-apple-ios-sim)
+        rust_profile="${NEEDLE_RUST_PROFILE:-mobile-dev}"
+        ;;
+    device|ipa|testflight)
+        triples=(aarch64-apple-ios)
+        rust_profile="release"
+        ;;
+    core)
+        triples=(aarch64-apple-ios aarch64-apple-ios-sim)
+        rust_profile="${NEEDLE_RUST_PROFILE:-release}"
+        ;;
+    *)
+        echo "Usage: scripts/build-ios.sh [sim|device|ipa|testflight|core]" >&2
+        exit 2
+        ;;
+esac
+
+if [ "$rust_profile" = release ]; then
+    cargo_profile_args=(--release)
+    rust_profile_dir="release"
+else
+    cargo_profile_args=(--profile "$rust_profile")
+    rust_profile_dir="$rust_profile"
+fi
+
+file_hash() {
+    shasum -a 256 "$1" | awk '{print $1}'
+}
+
+copy_if_changed() {
+    local src="$1" dst="$2"
+    mkdir -p "$(dirname "$dst")"
+    if [ ! -f "$dst" ] || ! cmp -s "$src" "$dst"; then
+        cp "$src" "$dst"
+    fi
+}
+
 for triple in "${triples[@]}"; do
-    cargo rustc --release --locked -p needle-mobile --lib --crate-type staticlib --target "$triple"
+    cargo rustc "${cargo_profile_args[@]}" --locked -p needle-mobile --lib --crate-type staticlib --target "$triple"
 done
 
 # The Swift bindings, and the C header and module map the Swift side imports.
-gen="$(mktemp -d /tmp/needle-ios.XXXXXX)"
-cargo run -q --release -p needle-mobile --bin uniffi-bindgen -- generate \
-    --library "$target_dir/aarch64-apple-ios-sim/release/libneedle_mobile.a" \
-    --language swift --out-dir "$gen" --no-format
-mkdir -p "$ios/Needle/Core"
-cp "$gen/needle_mobile.swift" "$ios/Needle/Core/needle_mobile.swift"
-mkdir -p "$gen/headers"
-cp "$gen/needle_mobileFFI.h" "$gen/headers/"
-cp "$gen/needle_mobileFFI.modulemap" "$gen/headers/module.modulemap"
-
-rm -rf "$ios/NeedleCore.xcframework"
-args=()
+# Skip regenerating and recreating NeedleCore.xcframework when the static library slice(s),
+# target list, Swift file, and xcframework already match the last build stamp (preserving Xcode
+# incremental compilation caches).
+bindgen_lib="$target_dir/${triples[0]}/$rust_profile_dir/libneedle_mobile.a"
+xcf_stamp="$ios/build/.needle-xcframework.stamp"
+swift_out="$ios/Needle/Core/needle_mobile.swift"
+stamp_parts=("$rust_profile_dir" "${triples[*]}")
 for triple in "${triples[@]}"; do
-    args+=(-library "$target_dir/$triple/release/libneedle_mobile.a" -headers "$gen/headers")
+    stamp_parts+=("$(file_hash "$target_dir/$triple/$rust_profile_dir/libneedle_mobile.a")")
 done
-xcodebuild -create-xcframework "${args[@]}" -output "$ios/NeedleCore.xcframework" > /dev/null
-rm -rf "$gen"
+want_lib_stamp="${stamp_parts[*]}"
+need_bindings=1
+if [ -f "$swift_out" ] && [ -f "$ios/NeedleCore.xcframework/Info.plist" ] && [ -f "$xcf_stamp" ]; then
+    if [ "$(cat "$xcf_stamp")" = "$want_lib_stamp $(file_hash "$swift_out")" ]; then
+        need_bindings=0
+    fi
+fi
+
+if [ "$need_bindings" -eq 1 ]; then
+    gen="$(mktemp -d /tmp/needle-ios.XXXXXX)"
+    trap 'rm -rf "$gen"' EXIT
+    cargo run -q --locked -p uniffi-bindgen -- generate \
+        --library "$bindgen_lib" \
+        --language swift --out-dir "$gen" --no-format
+    copy_if_changed "$gen/needle_mobile.swift" "$swift_out"
+    mkdir -p "$gen/headers"
+    cp "$gen/needle_mobileFFI.h" "$gen/headers/"
+    cp "$gen/needle_mobileFFI.modulemap" "$gen/headers/module.modulemap"
+
+    rm -rf "$ios/NeedleCore.xcframework"
+    args=()
+    for triple in "${triples[@]}"; do
+        args+=(-library "$target_dir/$triple/$rust_profile_dir/libneedle_mobile.a" -headers "$gen/headers")
+    done
+    xcodebuild -create-xcframework "${args[@]}" -output "$ios/NeedleCore.xcframework" > /dev/null
+    rm -rf "$gen"
+    trap - EXIT
+    mkdir -p "$(dirname "$xcf_stamp")"
+    printf '%s %s\n' "$want_lib_stamp" "$(file_hash "$swift_out")" > "$xcf_stamp"
+fi
 [ "$kind" = core ] && exit 0
 
 # Needle's fonts for titles and text (SIL Open Font License; see assets/fonts).
 mkdir -p "$ios/Needle/Fonts"
-cp "$here/assets/fonts/"*.ttf "$here/assets/fonts/"*-OFL.txt "$ios/Needle/Fonts/"
+for font in "$here/assets/fonts/"*.ttf "$here/assets/fonts/"*-OFL.txt; do
+    [ -f "$font" ] || continue
+    copy_if_changed "$font" "$ios/Needle/Fonts/$(basename "$font")"
+done
 
 cd "$ios"
 if [ "$kind" = testflight ]; then

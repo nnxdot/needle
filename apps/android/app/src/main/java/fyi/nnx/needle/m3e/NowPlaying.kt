@@ -31,11 +31,7 @@ object NowPlaying {
 
     /** The playing song (null when nothing plays); changes only when the song does. */
     @Composable
-    fun rememberSong(): Song? {
-        val playback = rememberPlayback()
-        val song by remember { derivedStateOf { playback.value?.current } }
-        return song
-    }
+    fun rememberSong(): Song? = NeedleApp.instance.currentSong.collectAsState().value
 
     /** Playing (not paused). */
     @Composable

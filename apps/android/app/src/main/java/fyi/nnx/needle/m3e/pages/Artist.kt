@@ -253,7 +253,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.moreFrom(m: MoreFrom)
     if (m.songs.isNotEmpty()) {
         val rows = m.songs.take(5).map { it.asSong() }
         itemsIndexed(rows, key = { i, _ -> "more-${m.source.id}-$i" }) { i, row ->
-            val playingNow = NeedleApp.instance.playback.collectAsState().value?.current
+            val playingNow = NeedleApp.instance.currentSong.collectAsState().value
             SongRow(row, playing = playingNow?.isPlayingAs(m.songs[i]) == true) { playSourceSongs(m.songs, i) }
         }
     }
@@ -326,6 +326,7 @@ private val PictureKinds = listOf("photo" to "Photo", "banner" to "Wide picture"
  */
 @Composable
 private fun ArtistPictures(name: String, shown: Boolean, onShown: (Boolean) -> Unit, onChanged: () -> Unit) {
+    val refresh = { fyi.nnx.needle.ui.invalidateFileStamps(); onChanged() }
     // Kept on the page, not in the sheet: the file picker answers after the sheet has gone.
     val context = androidx.compose.ui.platform.LocalContext.current
     var choosing by remember { mutableStateOf<String?>(null) }
@@ -333,7 +334,7 @@ private fun ArtistPictures(name: String, shown: Boolean, onShown: (Boolean) -> U
     val own by rememberLoaded(name, shown, cache = false) { PictureKinds.map { it.first }.filter { runCatching { ownArtistPicture(name, it) }.getOrNull() != null } }
     val pick = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
         val kind = choosing ?: return@rememberLauncherForActivityResult
-        pickedFile(context, uri, { core.setArtistPicture(name, kind, it) }) { onChanged(); showMessage("Picture kept for $name") }
+        pickedFile(context, uri, { core.setArtistPicture(name, kind, it) }) { refresh(); showMessage("Picture kept for $name") }
     }
     val credit by rememberLoaded(name, shown, cache = false) {
         val choice = runCatching { artistCreditChoice(name) }.getOrDefault("")
@@ -370,14 +371,14 @@ private fun ArtistPictures(name: String, shown: Boolean, onShown: (Boolean) -> U
                     act {
                         NeedleApp.instance.scope.launch(Dispatchers.Main) {
                             withContext(Dispatchers.IO) { runCatching { core.resetArtistPicture(name, kind) } }
-                            onChanged()
+                            refresh()
                         }
                     }
                 }
             }
         }
     }
-    fanart?.let { kind -> FanartPicker(name, kind, onChanged) { fanart = null } }
+    fanart?.let { kind -> FanartPicker(name, kind, refresh) { fanart = null } }
 }
 
 @Composable
@@ -457,7 +458,7 @@ fun SourceArtistScreen(route: Route.SourceArtist) {
     val sourceName = source?.name ?: came?.artist?.source?.name ?: route.source
     val songs = came?.songs.orEmpty()
     val rows = remember(came) { songs.map { it.asSong() } }
-    val playingNow = NeedleApp.instance.playback.collectAsState().value?.current
+    val playingNow = NeedleApp.instance.currentSong.collectAsState().value
     val artist = came?.artist
     val name = (artist?.name ?: route.name).ifBlank { "Unknown artist" }
     val art = (artist?.cover ?: route.cover).ifEmpty { null } ?: came?.albums?.firstNotNullOfOrNull { it.cover.ifEmpty { null } }

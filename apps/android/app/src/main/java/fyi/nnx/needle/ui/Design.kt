@@ -402,7 +402,7 @@ fun ColumnScope.SongMenuRows(song: Song, open: ((Route) -> Unit)?, remove: (() -
         }
     }
     // The song playing: how it plays, and when the music stops.
-    val playingNow = NeedleApp.instance.playback.collectAsState().value?.current?.id == song.id
+    val playingNow = playingSongId() == song.id
     if (playingNow && !song.onComputer()) {
         MenuGroup {
             MenuRow(Icons.Rounded.Speed, "Speed and pitch") { act(then = true) { Ui.sheet.value = Sheet.SpeedPitch } }

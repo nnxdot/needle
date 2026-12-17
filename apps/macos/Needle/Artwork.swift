@@ -64,6 +64,12 @@ enum Covers {
         }
     }
 
+    /// The stamp already known for a path, without asking the file system (view bodies never block on disk).
+    nonisolated static func knownStamp(_ path: String) -> String? {
+        guard !path.hasPrefix("http://"), !path.hasPrefix("https://") else { return path }
+        return stamps.get(path)
+    }
+
     nonisolated static func stamp(_ path: String?) -> String? { path.map { stamp($0) } }
 
     /// Whether a picture is dark where it is drawn: its alpha-weighted lightness under 0.4, as
@@ -86,8 +92,38 @@ enum Covers {
         return weight > 0 && light / weight < 0.4
     }
 
+    /// Shared CoreImage context for backdrop blurring (reused instead of allocating per cover).
+    nonisolated(unsafe) private static let ciContext = CIContext(options: [.cacheIntermediates: false])
+
+    /// Deduplicates concurrent loads of the same cover key across scrolling rows.
+    private actor InFlight {
+        private var tasks: [String: Task<CGImage?, Never>] = [:]
+
+        func run(key: String, work: @escaping @Sendable () async -> CGImage?) async -> CGImage? {
+            if let existing = tasks[key] { return await existing.value }
+            let task = Task.detached(priority: .userInitiated) { await work() }
+            tasks[key] = task
+            let value = await task.value
+            tasks[key] = nil
+            return value
+        }
+    }
+
+    private static let inFlight = InFlight()
+
     static func cached(_ path: String, size: Int) -> NSImage? {
-        cache.object(forKey: "\(size)@\(stamp(path))" as NSString)
+        guard let stamp = knownStamp(path) else { return nil }
+        return cache.object(forKey: "\(size)@\(stamp)" as NSString)
+    }
+
+    nonisolated private static func decodeThumbnail(from source: CGImageSource, size: Int) -> CGImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: size,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 
     nonisolated static func cgImage(_ path: String, size: Int) -> CGImage? {
@@ -99,40 +135,49 @@ enum Covers {
             source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil)
         }
         guard let source else { return nil }
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: size,
-        ]
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        return decodeThumbnail(from: source, size: size)
+    }
+
+    nonisolated private static func fetchCGImage(_ path: String, size: Int) async -> CGImage? {
+        if path.hasPrefix("http://") || path.hasPrefix("https://") {
+            guard let url = URL(string: path), let (data, _) = try? await URLSession.shared.data(from: url) else { return nil }
+            return await Task.detached(priority: .userInitiated) {
+                guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+                return decodeThumbnail(from: source, size: size)
+            }.value
+        }
+        return await Task.detached(priority: .userInitiated) {
+            guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil) else { return nil }
+            return decodeThumbnail(from: source, size: size)
+        }.value
     }
 
     static func load(_ path: String, size: Int) async -> NSImage? {
         if let hit = cached(path, size: size) { return hit }
-        return await Task.detached(priority: .userInitiated) {
-            guard let cg = cgImage(path, size: size) else { return nil }
-            let image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-            cache.setObject(image, forKey: "\(size)@\(stamp(path))" as NSString, cost: cg.bytesPerRow * cg.height)
-            return image
-        }.value
+        let key = await Task.detached(priority: .userInitiated) { "\(size)@\(stamp(path))" }.value
+        if let hit = cache.object(forKey: key as NSString) { return hit }
+        guard let cg = await inFlight.run(key: key, work: { await fetchCGImage(path, size: size) }) else { return nil }
+        if let hit = cache.object(forKey: key as NSString) { return hit }
+        let image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        cache.setObject(image, forKey: key as NSString, cost: cg.bytesPerRow * cg.height)
+        return image
     }
 
     /// The cover blurred and made more colourful, small, for backgrounds: drawn large, a small
     /// blurred picture looks like a large one blurred, and costs nothing to draw again.
     static func backdrop(_ path: String) async -> NSImage? {
-        let key = "backdrop@\(stamp(path))" as NSString
-        if let hit = cache.object(forKey: key) { return hit }
+        let key = await Task.detached(priority: .utility) { "backdrop@\(stamp(path))" }.value
+        if let hit = cache.object(forKey: key as NSString) { return hit }
+        guard let cg = await fetchCGImage(path, size: 96) else { return nil }
         return await Task.detached(priority: .utility) {
-            guard let cg = cgImage(path, size: 96) else { return nil }
             let source = CIImage(cgImage: cg)
             let soft = source.clampedToExtent()
                 .applyingGaussianBlur(sigma: 7)
                 .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1.6])
                 .cropped(to: source.extent)
-            guard let out = CIContext().createCGImage(soft, from: source.extent) else { return nil }
+            guard let out = ciContext.createCGImage(soft, from: source.extent) else { return nil }
             let image = NSImage(cgImage: out, size: NSSize(width: out.width, height: out.height))
-            cache.setObject(image, forKey: key, cost: out.bytesPerRow * out.height)
+            cache.setObject(image, forKey: key as NSString, cost: out.bytesPerRow * out.height)
             return image
         }.value
     }
@@ -142,7 +187,11 @@ enum Covers {
     /// picture, the made-up cover's first colour, darkened as the made-up cover is.
     @MainActor
     static func pageColor(_ path: String?, seed: String) async -> NSColor {
-        let key = stamp(path) ?? "seed:" + seed
+        let key: String = if let path {
+            await Task.detached(priority: .userInitiated) { stamp(path) }.value
+        } else {
+            "seed:" + seed
+        }
         if let hit = pageColors[key] { return hit }
         var foot: (Double, Double, Double)?
         if let path { foot = await Task.detached(priority: .userInitiated) { footColor(path) }.value }
@@ -153,16 +202,18 @@ enum Covers {
         var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         NSColor(srgbRed: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1).getHue(&h, saturation: &s, brightness: &b, alpha: &a)
         let color = NSColor(hue: h, saturation: min(1, s * 1.12), brightness: min(0.9, max(0.1, b)), alpha: 1)
+        if pageColors.count > 2000 { pageColors.removeAll() }
         pageColors[key] = color
         return color
     }
 
     @MainActor private static var pageColors: [String: NSColor] = [:]
 
-    /// A page's colour already found (see `pageColor`), at once, or none yet.
+    /// A page's colour already found (see `pageColor`), at once, or none yet (never touches disk).
     @MainActor
     static func knownPageColor(_ path: String?, seed: String) -> NSColor? {
-        pageColors[stamp(path) ?? "seed:" + seed]
+        guard let path else { return pageColors["seed:" + seed] }
+        return knownStamp(path).flatMap { pageColors[$0] }
     }
 
     /// The average colour of the picture's lowest rows.

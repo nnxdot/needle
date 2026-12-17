@@ -88,51 +88,70 @@ enum Covers {
         return cache.object(forKey: "\(square ? "s\(size)" : "\(size)")@\(stamp)" as NSString)
     }
 
+    /// Deduplicates concurrent loads of the same cover key across scrolling rows.
+    private actor InFlight {
+        private var tasks: [String: Task<UIImage?, Never>] = [:]
+
+        func run(key: String, work: @escaping @Sendable () async -> UIImage?) async -> UIImage? {
+            if let existing = tasks[key] { return await existing.value }
+            let task = Task.detached(priority: .userInitiated) { await work() }
+            tasks[key] = task
+            let value = await task.value
+            tasks[key] = nil
+            return value
+        }
+    }
+
+    private static let inFlight = InFlight()
+
     static func load(_ path: String, size: Int, square: Bool = false) async -> UIImage? {
         let mark = square ? "s\(size)" : "\(size)"
         if let hit = cached(path, size: size, square: square) { return hit }
         // The file's change time, read away from the screen; the picture may already be kept.
         let key = await Task.detached(priority: .userInitiated) { "\(mark)@\(stamp(path))" }.value
         if let hit = cache.object(forKey: key as NSString) { return hit }
-        // Covers of songs on the computer come over the home network.
-        var data: Data?
-        if path.hasPrefix("http://") || path.hasPrefix("https://") {
-            guard let url = URL(string: path) else { return nil }
-            data = try? await URLSession.shared.data(from: url).0
-            if data == nil { return nil }
+        return await inFlight.run(key: key) {
+            if let hit = cache.object(forKey: key as NSString) { return hit }
+            // Covers of songs on the computer come over the home network.
+            var data: Data?
+            if path.hasPrefix("http://") || path.hasPrefix("https://") {
+                guard let url = URL(string: path) else { return nil }
+                data = try? await URLSession.shared.data(from: url).0
+                if data == nil { return nil }
+            }
+            return await Task.detached(priority: .userInitiated) { [data] in
+                let source: CGImageSource? = if let data {
+                    CGImageSourceCreateWithData(data as CFData, nil)
+                } else {
+                    CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil)
+                }
+                guard let source else { return nil }
+                // A square (a round artist picture): the SHORT side reaches `size`, so the square cut
+                // from it is never scaled up; never above the picture's own pixels.
+                var most = size
+                if square, let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                   let w = props[kCGImagePropertyPixelWidth] as? Int, let h = props[kCGImagePropertyPixelHeight] as? Int, w > 0, h > 0 {
+                    most = min(max(w, h), Int((Double(size) * Double(max(w, h)) / Double(min(w, h))).rounded(.up)))
+                }
+                let options: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceShouldCacheImmediately: true,
+                    kCGImageSourceThumbnailMaxPixelSize: most,
+                ]
+                guard var cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+                if square, cg.width != cg.height {
+                    // Round the upper middle: centred across, a quarter of the spare height down.
+                    let side = min(cg.width, cg.height)
+                    let x = (cg.width - side) / 2
+                    let y = (cg.height - side) / 4
+                    if let cut = cg.cropping(to: CGRect(x: x, y: y, width: side, height: side)) { cg = cut }
+                }
+                let image = UIImage(cgImage: cg)
+                cache.setObject(image, forKey: key as NSString, cost: cg.bytesPerRow * cg.height)
+                return image
+            }.value
         }
-        return await Task.detached(priority: .userInitiated) { [data] in
-            let source: CGImageSource? = if let data {
-                CGImageSourceCreateWithData(data as CFData, nil)
-            } else {
-                CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil)
-            }
-            guard let source else { return nil }
-            // A square (a round artist picture): the SHORT side reaches `size`, so the square cut
-            // from it is never scaled up; never above the picture's own pixels.
-            var most = size
-            if square, let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-               let w = props[kCGImagePropertyPixelWidth] as? Int, let h = props[kCGImagePropertyPixelHeight] as? Int, w > 0, h > 0 {
-                most = min(max(w, h), Int((Double(size) * Double(max(w, h)) / Double(min(w, h))).rounded(.up)))
-            }
-            let options: [CFString: Any] = [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceShouldCacheImmediately: true,
-                kCGImageSourceThumbnailMaxPixelSize: most,
-            ]
-            guard var cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-            if square, cg.width != cg.height {
-                // Round the upper middle: centred across, a quarter of the spare height down.
-                let side = min(cg.width, cg.height)
-                let x = (cg.width - side) / 2
-                let y = (cg.height - side) / 4
-                if let cut = cg.cropping(to: CGRect(x: x, y: y, width: side, height: side)) { cg = cut }
-            }
-            let image = UIImage(cgImage: cg)
-            cache.setObject(image, forKey: key as NSString, cost: cg.bytesPerRow * cg.height)
-            return image
-        }.value
     }
 }
 
@@ -221,7 +240,10 @@ struct PageColors: Equatable {
 
     /// Keeps a page's colours under a name of its own (an artist's, say), for its next visit.
     static func keep(_ colors: PageColors, as key: String) {
-        lock.withLock { known[key] = colors }
+        lock.withLock {
+            if known.count > 2000 { known.removeAll() }
+            known[key] = colors
+        }
     }
 
     /// Already found for this picture (or made-up cover), or kept under `key`, without waiting
@@ -254,7 +276,12 @@ struct PageColors: Equatable {
             rgb = (Double(r) * 0.35, Double(g) * 0.35, Double(b) * 0.35)
         }
         let colors = make(rgb!)
-        if !failed { lock.withLock { known[key] = colors } }
+        if !failed {
+            lock.withLock {
+                if known.count > 2000 { known.removeAll() }
+                known[key] = colors
+            }
+        }
         return colors
     }
 

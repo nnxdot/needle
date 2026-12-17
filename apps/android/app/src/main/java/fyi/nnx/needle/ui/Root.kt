@@ -163,8 +163,8 @@ fun NeedleRoot(showAppearance: Boolean = false) {
     var playerThrown by remember { mutableStateOf(false) }
     // Only whether a song is there, and its cover: the whole playback changes five times a
     // second as it plays, and would redraw every page with it.
-    val playbackState = NeedleApp.instance.playback.collectAsState()
-    val songNow by remember { androidx.compose.runtime.derivedStateOf { playbackState.value?.current != null } }
+    val currentSongState = NeedleApp.instance.currentSong.collectAsState()
+    val songNow by remember { androidx.compose.runtime.derivedStateOf { currentSongState.value != null } }
     // A new list of songs has no song for a moment, until its first plays: the mini player and
     // the room the pages leave for it stay meanwhile, or the dock would shrink and the page
     // under it jump. Gone only once nothing plays for a while.
@@ -173,7 +173,7 @@ fun NeedleRoot(showAppearance: Boolean = false) {
         if (!songNow) kotlinx.coroutines.delay(1500)
         hasSong = songNow
     }
-    val playingArt by remember { androidx.compose.runtime.derivedStateOf { playbackState.value?.current?.shownCover } }
+    val playingArt by remember { androidx.compose.runtime.derivedStateOf { currentSongState.value?.shownCover } }
     val reduce = reduceMotion()
     // The Material style: nothing blurs, so nothing is captured for it (material/Style.kt).
     val material = materialStyle()

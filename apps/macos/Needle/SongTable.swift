@@ -50,9 +50,7 @@ struct SongTable: View {
     }
     private var compact: Bool { store.compactRows }
 
-    private var rows: [SongRow] {
-        model.tracks.enumerated().map { SongRow(index: model.offset + $0.offset, track: $0.element) }
-    }
+    private var rows: [SongRow] { model.tableRows() }
 
     private static let fields: [PartialKeyPath<SongRow>: String] = [
         \SongRow.title: "title", \SongRow.artist: "artist", \SongRow.album: "album", \SongRow.albumArtist: "album_artist",
@@ -144,7 +142,7 @@ struct SongTable: View {
     /// The columns as chosen, with any column that has no value in any row left out (only for
     /// showing: the choice kept stays the listener's own).
     private func shownColumns(_ rows: [SongRow]) -> Binding<TableColumnCustomization<SongRow>> {
-        let empty = Self.emptyColumns(rows)
+        let empty = model.emptyColumnIDs()
         return Binding(get: {
             var shown = columns
             for id in empty { shown[visibility: id] = .hidden }
@@ -156,30 +154,9 @@ struct SongTable: View {
         })
     }
 
-    /// The columns with no value in any row.
-    private static func emptyColumns(_ rows: [SongRow]) -> [String] {
-        guard !rows.isEmpty else { return [] }
-        let checks: [(String, (SongRow) -> Bool)] = [
-            ("artist", { !$0.artist.isEmpty }), ("album", { !$0.album.isEmpty }), ("album_artist", { !$0.albumArtist.isEmpty }),
-            ("genre", { !$0.genre.isEmpty }), ("year", { $0.year > 0 }), ("quality", { !$0.track.quality.isEmpty }),
-            ("bitrate", { $0.bitrate > 0 }), ("sample_rate", { $0.sampleRate > 0 }), ("bpm", { $0.bpm > 0 }),
-            ("plays", { $0.plays > 0 }), ("last_played", { $0.lastPlayed > 0 }), ("added", { $0.added > 0 }),
-            ("rating", { $0.rating > 0 }),
-        ]
-        return checks.filter { _, has in !rows.contains(where: has) }.map(\.0)
-    }
-
-
-    /// The title's and the album's ideal widths, from the longest texts of the first rows (the
-    /// cover and the gaps added to the title's).
+    /// The title's and the album's ideal widths, cached per track list revision & density.
     private var widths: (title: CGFloat, album: CGFloat) {
-        let rows = model.tracks.prefix(300)
-        let font = NSFont.systemFont(ofSize: 13, weight: .medium)
-        func width(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: font]).width }
-        let title = rows.map { max(width($0.title), width($0.displayArtist) * 0.92) }.max() ?? 240
-        let album = rows.map { width($0.displayAlbum) }.max() ?? 160
-        let cover: CGFloat = albumView ? 0 : (compact ? 32 : 46)
-        return (min(560, max(240, title + cover + 24)), min(300, max(90, album + 20)))
+        model.columnWidths(albumView: albumView, compact: compact)
     }
     private var playing: String? { store.playingID }
 

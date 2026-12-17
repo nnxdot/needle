@@ -5,13 +5,65 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
+    collections::{HashMap, HashSet},
+    ops::{Deref, DerefMut},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     time::Duration,
 };
+
+const MAX_POOLED_CONNECTIONS: usize = 8;
+
+struct ConnectionPool {
+    path: PathBuf,
+    idle: Mutex<Vec<Connection>>,
+}
+
+impl std::fmt::Debug for ConnectionPool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectionPool")
+            .field("path", &self.path)
+            .finish()
+    }
+}
+
+/// A SQLite connection checked out from [`Library`]'s pool. Returns to the pool on drop (with
+/// warm page cache, parsed schema, registered scalar functions, and cached prepared statements)
+/// whenever it is not inside an open transaction.
+pub struct PooledConnection {
+    conn: Option<Connection>,
+    pool: Arc<ConnectionPool>,
+}
+
+impl Deref for PooledConnection {
+    type Target = Connection;
+    fn deref(&self) -> &Self::Target {
+        self.conn.as_ref().expect("connection present")
+    }
+}
+
+impl DerefMut for PooledConnection {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.conn.as_mut().expect("connection present")
+    }
+}
+
+impl Drop for PooledConnection {
+    fn drop(&mut self) {
+        if let Some(conn) = self.conn.take()
+            && conn.is_autocommit()
+            && let Ok(mut idle) = self.pool.idle.lock()
+            && idle.len() < MAX_POOLED_CONNECTIONS
+        {
+            idle.push(conn);
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Library {
     pub directory: PathBuf,
+    pool: Arc<ConnectionPool>,
 }
 /// Where a playlist save went: saved as asked, or (with `note`) somewhere else too.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -63,9 +115,12 @@ impl Library {
             .unwrap_or_else(|| PathBuf::from(".needle"))
     }
     pub fn open(directory: impl Into<PathBuf>) -> Result<Self> {
-        let library = Self {
-            directory: directory.into(),
-        };
+        let directory = directory.into();
+        let pool = Arc::new(ConnectionPool {
+            path: directory.join("library.db"),
+            idle: Mutex::new(Vec::new()),
+        });
+        let library = Self { directory, pool };
         std::fs::create_dir_all(library.directory.join("artwork"))?;
         std::fs::create_dir_all(library.directory.join("backups"))?;
         let db = library.connection()?;
@@ -83,6 +138,7 @@ impl Library {
             );
             CREATE INDEX IF NOT EXISTS tracks_artist ON tracks(artist COLLATE NOCASE);
             CREATE INDEX IF NOT EXISTS tracks_album ON tracks(album_artist COLLATE NOCASE,album COLLATE NOCASE,disc,track_number);
+            CREATE INDEX IF NOT EXISTS tracks_default_order ON tracks(album_artist COLLATE NOCASE,album COLLATE NOCASE,disc,track_number,title COLLATE NOCASE,id);
             CREATE INDEX IF NOT EXISTS tracks_rating ON tracks(rating);
             CREATE INDEX IF NOT EXISTS tracks_rating_order ON tracks(rating DESC,id);
             CREATE INDEX IF NOT EXISTS tracks_added ON tracks(added_at);
@@ -132,45 +188,58 @@ impl Library {
         crate::find::migrate(&db)?;
         Ok(library)
     }
-    pub fn connection(&self) -> Result<Connection> {
-        let db = Connection::open(self.directory.join("library.db"))?;
+    pub fn connection(&self) -> Result<PooledConnection> {
+        if let Ok(mut idle) = self.pool.idle.lock()
+            && let Some(conn) = idle.pop()
+        {
+            return Ok(PooledConnection {
+                conn: Some(conn),
+                pool: Arc::clone(&self.pool),
+            });
+        }
+        let db = Connection::open(&self.pool.path)?;
         db.busy_timeout(Duration::from_secs(10))?;
+        db.set_prepared_statement_cache_capacity(64);
+        let flags = rusqlite::functions::FunctionFlags::SQLITE_UTF8
+            | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC;
         // `field matches "pattern"` in rules: case-insensitive regular expressions, compiled
         // once per statement.
-        db.create_scalar_function(
-            "needle_regexp",
-            2,
-            rusqlite::functions::FunctionFlags::SQLITE_UTF8
-                | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
-            |ctx| {
-                let pattern: std::sync::Arc<regex::Regex> = ctx.get_or_create_aux(0, |value| {
-                    regex::RegexBuilder::new(value.as_str()?)
-                        .case_insensitive(true)
-                        .size_limit(1 << 20)
-                        .build()
-                        .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)
-                })?;
-                Ok(match ctx.get_raw(1) {
-                    rusqlite::types::ValueRef::Text(text) => {
-                        pattern.is_match(&String::from_utf8_lossy(text))
-                    }
-                    rusqlite::types::ValueRef::Null => false,
-                    other => pattern.is_match(&format!("{other:?}")),
-                })
-            },
-        )?;
+        db.create_scalar_function("needle_regexp", 2, flags, |ctx| {
+            let pattern: std::sync::Arc<regex::Regex> = ctx.get_or_create_aux(0, |value| {
+                regex::RegexBuilder::new(value.as_str()?)
+                    .case_insensitive(true)
+                    .size_limit(1 << 20)
+                    .build()
+                    .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)
+            })?;
+            Ok(match ctx.get_raw(1) {
+                rusqlite::types::ValueRef::Text(text) => {
+                    pattern.is_match(&String::from_utf8_lossy(text))
+                }
+                rusqlite::types::ValueRef::Null => false,
+                other => pattern.is_match(&format!("{other:?}")),
+            })
+        })?;
         // `folder = "…"` in rules: the folder a track's file (or CUE sheet) is in.
-        db.create_scalar_function(
-            "needle_folder",
-            1,
-            rusqlite::functions::FunctionFlags::SQLITE_UTF8
-                | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
-            |ctx| {
-                Ok(crate::browse::folder_of(&ctx.get::<String>(0).unwrap_or_default()).to_string())
-            },
+        db.create_scalar_function("needle_folder", 1, flags, |ctx| {
+            Ok(crate::browse::folder_of(&ctx.get::<String>(0).unwrap_or_default()).to_string())
+        })?;
+        db.create_scalar_function("needle_sort_name", 1, flags, |c| {
+            Ok(crate::browse::sort_name(&c.get::<String>(0)?))
+        })?;
+        db.create_scalar_function("needle_lower", 1, flags, |c| {
+            Ok(c.get::<String>(0)?.to_lowercase())
+        })?;
+        db.create_scalar_function("needle_album_key", 2, flags, |c| {
+            Ok(serde_json::to_string(&[c.get::<String>(0)?, c.get::<String>(1)?]).unwrap())
+        })?;
+        db.execute_batch(
+            "PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000;",
         )?;
-        db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;")?;
-        Ok(db)
+        Ok(PooledConnection {
+            conn: Some(db),
+            pool: Arc::clone(&self.pool),
+        })
     }
     /// Forgets the songs on this computer whose file is gone (marked missing) or is one of
     /// `broken` (files that can no longer be read). Songs from servers stay. Their playlists
@@ -202,25 +271,25 @@ impl Library {
     }
 
     pub fn upsert_on(db: &Connection, track: &Track) -> Result<()> {
-        db.execute("INSERT INTO tracks(id,path,title,artist,album,album_artist,genre,year,track_number,disc,duration,sample_rate,bit_depth,format,bpm,rating,added_at,last_played,play_count,missing,content_hash,data)
+        let mut stmt = db.prepare_cached("INSERT INTO tracks(id,path,title,artist,album,album_artist,genre,year,track_number,disc,duration,sample_rate,bit_depth,format,bpm,rating,added_at,last_played,play_count,missing,content_hash,data)
             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)
             ON CONFLICT(id) DO UPDATE SET path=excluded.path,title=excluded.title,artist=excluded.artist,
             album=excluded.album,album_artist=excluded.album_artist,genre=excluded.genre,year=excluded.year,
             track_number=excluded.track_number,disc=excluded.disc,duration=excluded.duration,sample_rate=excluded.sample_rate,
             bit_depth=excluded.bit_depth,format=excluded.format,bpm=excluded.bpm,missing=excluded.missing,
-            content_hash=excluded.content_hash,data=excluded.data",
-            params![track.id, track.path, track.title, track.artist, track.album, track.album_artist, track.genre,
+            content_hash=excluded.content_hash,data=excluded.data")?;
+        stmt.execute(params![track.id, track.path, track.title, track.artist, track.album, track.album_artist, track.genre,
                 track.year, track.track_number, track.disc, track.duration, track.sample_rate, track.bit_depth,
                 track.format, track.bpm, track.rating, track.added_at, track.last_played, track.play_count,
                 track.missing, track.content_hash, serde_json::to_string(track)?])?;
         Ok(())
     }
     pub fn upsert(&self, track: &Track) -> Result<()> {
-        Self::upsert_on(&self.connection()?, track)
+        Self::upsert_on(&*self.connection()?, track)
     }
     pub(crate) fn row_track(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
-        let data: String = row.get(0)?;
-        let mut track: Track = serde_json::from_str(&data).map_err(|e| {
+        let data = row.get_ref(0)?.as_str()?;
+        let mut track: Track = serde_json::from_str(data).map_err(|e| {
             rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
         })?;
         track.rating = row.get(1)?;
@@ -239,7 +308,7 @@ impl Library {
             query.order,
             query.limit
         );
-        let mut statement = db.prepare(&sql)?;
+        let mut statement = db.prepare_cached(&sql)?;
         let rows = statement.query_map(
             rusqlite::params_from_iter(query.parameters),
             Self::row_track,
@@ -250,6 +319,26 @@ impl Library {
             None => tracks,
         })
     }
+    /// IDs of tracks matching `expression` (without deserializing track JSON).
+    pub fn search_ids(&self, expression: &str) -> Result<Vec<String>> {
+        let query = query::compile(expression, chrono::Utc::now().timestamp())?;
+        if query.spread.is_some() {
+            return Ok(self.search(expression)?.into_iter().map(|t| t.id).collect());
+        }
+        let db = self.connection()?;
+        let sql = format!(
+            "SELECT t.id FROM {} WHERE ({}) ORDER BY {} LIMIT {}",
+            query.from(),
+            query.filter(),
+            query.order,
+            query.limit
+        );
+        let mut statement = db.prepare_cached(&sql)?;
+        let rows = statement.query_map(rusqlite::params_from_iter(query.parameters), |r| {
+            r.get::<_, String>(0)
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
     pub fn search_page(
         &self,
         expression: &str,
@@ -258,18 +347,33 @@ impl Library {
     ) -> Result<SearchPage> {
         let query = query::compile(expression, chrono::Utc::now().timestamp())?;
         let db = self.connection()?;
-        let count: i64 = db.query_row(
-            &format!(
+        let count: i64 = if query.per.is_none()
+            && query.parameters.is_empty()
+            && query.sql == "1"
+            && query.limit >= 500_000
+        {
+            db.prepare_cached("SELECT count(*) FROM tracks")?
+                .query_row([], |r| r.get(0))?
+        } else {
+            let count_sql = format!(
                 "SELECT count(*) FROM (SELECT 1 FROM {} WHERE ({}) LIMIT {})",
                 query.from(),
                 query.filter(),
                 query.limit
-            ),
-            rusqlite::params_from_iter(query.parameters.iter()),
-            |r| r.get(0),
-        )?;
+            );
+            db.prepare_cached(&count_sql)?
+                .query_row(rusqlite::params_from_iter(query.parameters.iter()), |r| {
+                    r.get(0)
+                })?
+        };
         let total = (count as usize).min(query.limit);
         let size = page_size.min(total.saturating_sub(offset));
+        if size == 0 {
+            return Ok(SearchPage {
+                tracks: Vec::new(),
+                total,
+            });
+        }
         let ordered_index = if query.per.is_none()
             && total == query.limit
             && query.limit <= 1000
@@ -288,7 +392,7 @@ impl Library {
             size,
             offset
         );
-        let mut stmt = db.prepare(&sql)?;
+        let mut stmt = db.prepare_cached(&sql)?;
         let tracks: Vec<Track> = stmt
             .query_map(
                 rusqlite::params_from_iter(query.parameters.iter()),
@@ -321,21 +425,223 @@ impl Library {
                 .collect());
         }
         let db = self.connection()?;
-        let mut statement = db.prepare(&format!(
-            "SELECT data,rating,play_count,last_played,missing FROM (SELECT t.* FROM {} WHERE ({}) ORDER BY {} LIMIT {}) WHERE missing=0 LIMIT {} OFFSET {}",
-            q.from(), q.filter(), q.order, q.limit, size.min(500_000), offset.min(i64::MAX as usize),
-        ))?;
+        let limit = size.min(500_000);
+        let offset = offset.min(i64::MAX as usize);
+        let sql = if q.limit >= 500_000 && q.per.is_none() {
+            format!(
+                "SELECT t.data,t.rating,t.play_count,t.last_played,t.missing FROM {} WHERE ({}) AND t.missing=0 ORDER BY {} LIMIT {} OFFSET {}",
+                q.from(), q.filter(), q.order, limit, offset,
+            )
+        } else {
+            format!(
+                "SELECT data,rating,play_count,last_played,missing FROM (SELECT t.* FROM {} WHERE ({}) ORDER BY {} LIMIT {}) WHERE missing=0 LIMIT {} OFFSET {}",
+                q.from(), q.filter(), q.order, q.limit, limit, offset,
+            )
+        };
+        let mut statement = db.prepare_cached(&sql)?;
         Ok(statement
             .query_map(rusqlite::params_from_iter(q.parameters), Self::row_track)?
             .collect::<rusqlite::Result<_>>()?)
     }
+    /// Playable track IDs matching `expression` in rule order, without hydrating full track JSON.
+    pub fn available_ids(&self, expression: &str) -> Result<Vec<String>> {
+        let q = query::compile(expression, chrono::Utc::now().timestamp())?;
+        if q.spread.is_some() {
+            return Ok(self
+                .search(expression)?
+                .into_iter()
+                .filter(|t| !t.missing)
+                .map(|t| t.id)
+                .collect());
+        }
+        let db = self.connection()?;
+        let sql = if q.limit >= 500_000 && q.per.is_none() {
+            format!(
+                "SELECT t.id FROM {} WHERE ({}) AND t.missing=0 ORDER BY {} LIMIT {}",
+                q.from(), q.filter(), q.order, q.limit,
+            )
+        } else {
+            format!(
+                "SELECT id FROM (SELECT t.id, t.missing FROM {} WHERE ({}) ORDER BY {} LIMIT {}) WHERE missing=0",
+                q.from(), q.filter(), q.order, q.limit,
+            )
+        };
+        let mut statement = db.prepare_cached(&sql)?;
+        Ok(statement
+            .query_map(rusqlite::params_from_iter(q.parameters), |r| {
+                r.get::<_, String>(0)
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
     pub fn available_count(&self, expression: &str) -> Result<usize> {
         let q = query::compile(expression, chrono::Utc::now().timestamp())?;
-        let count: i64 = self.connection()?.query_row(&format!(
-            "SELECT count(*) FROM (SELECT t.missing FROM {} WHERE ({}) ORDER BY {} LIMIT {}) WHERE missing=0",
-            q.from(), q.filter(), q.order, q.limit,
-        ), rusqlite::params_from_iter(q.parameters), |r| r.get(0))?;
+        let db = self.connection()?;
+        let sql = if q.limit >= 500_000 && q.per.is_none() {
+            format!(
+                "SELECT count(*) FROM {} WHERE ({}) AND t.missing=0",
+                q.from(), q.filter(),
+            )
+        } else {
+            format!(
+                "SELECT count(*) FROM (SELECT t.missing FROM {} WHERE ({}) ORDER BY {} LIMIT {}) WHERE missing=0",
+                q.from(), q.filter(), q.order, q.limit,
+            )
+        };
+        let count: i64 = db
+            .prepare_cached(&sql)?
+            .query_row(rusqlite::params_from_iter(q.parameters), |r| r.get(0))?;
         Ok(count as usize)
+    }
+
+    /// Lightweight summary of a playlist for lists: `(playable_count, first_artwork, mosaic)`
+    /// without deserializing full `Track` JSON records.
+    pub fn playlist_summary(&self, playlist: &Playlist) -> Result<(usize, Option<String>, Vec<String>)> {
+        let db = self.connection()?;
+        Self::playlist_summary_on(&db, playlist)
+    }
+
+    pub(crate) fn playlist_summary_on(
+        db: &Connection,
+        playlist: &Playlist,
+    ) -> Result<(usize, Option<String>, Vec<String>)> {
+        let need_art = playlist.cover.is_none();
+        if let Some(expr) = &playlist.query {
+            let q = query::compile(expr, chrono::Utc::now().timestamp())?;
+            if q.spread.is_none() {
+                let count_sql = if q.limit >= 500_000 && q.per.is_none() {
+                    format!(
+                        "SELECT count(*) FROM {} WHERE ({}) AND t.missing=0",
+                        q.from(), q.filter()
+                    )
+                } else {
+                    format!(
+                        "SELECT count(*) FROM (SELECT t.missing FROM {} WHERE ({}) ORDER BY {} LIMIT {}) WHERE missing=0",
+                        q.from(), q.filter(), q.order, q.limit
+                    )
+                };
+                let count: i64 = db.prepare_cached(&count_sql)?.query_row(
+                    rusqlite::params_from_iter(q.parameters.iter()),
+                    |r| r.get(0),
+                )?;
+                let mut mosaic = Vec::new();
+                if need_art && count > 0 {
+                    let art_sql = if q.limit >= 500_000 && q.per.is_none() {
+                        format!(
+                            "SELECT json_extract(t.data,'$.artwork') FROM {} WHERE ({}) AND t.missing=0 ORDER BY {} LIMIT {}",
+                            q.from(), q.filter(), q.order, q.limit
+                        )
+                    } else {
+                        format!(
+                            "SELECT json_extract(data,'$.artwork') FROM (SELECT t.data, t.missing FROM {} WHERE ({}) ORDER BY {} LIMIT {}) WHERE missing=0",
+                            q.from(), q.filter(), q.order, q.limit
+                        )
+                    };
+                    let mut stmt = db.prepare_cached(&art_sql)?;
+                    let mut rows = stmt.query(rusqlite::params_from_iter(q.parameters.iter()))?;
+                    while let Some(row) = rows.next()? {
+                        if let Some(art) = row.get::<_, Option<String>>(0)?
+                            && !mosaic.contains(&art)
+                        {
+                            mosaic.push(art);
+                            if mosaic.len() == 4 {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let first = mosaic.first().cloned();
+                return Ok((count as usize, first, mosaic));
+            }
+            let tracks = {
+                let sql = format!(
+                    "SELECT t.data,t.rating,t.play_count,t.last_played,t.missing FROM {} WHERE ({}) ORDER BY {} LIMIT {}",
+                    q.from(), q.filter(), q.order, q.limit
+                );
+                let mut stmt = db.prepare_cached(&sql)?;
+                let list: Vec<Track> = stmt
+                    .query_map(rusqlite::params_from_iter(q.parameters), Self::row_track)?
+                    .collect::<rusqlite::Result<_>>()?;
+                match q.spread {
+                    Some(field) => query::spread(list, field),
+                    None => list,
+                }
+            };
+            let mut count = 0usize;
+            let mut mosaic = Vec::new();
+            for t in tracks {
+                if t.missing {
+                    continue;
+                }
+                count += 1;
+                if need_art
+                    && mosaic.len() < 4
+                    && let Some(art) = t.artwork
+                    && !mosaic.contains(&art)
+                {
+                    mosaic.push(art);
+                }
+            }
+            let first = mosaic.first().cloned();
+            return Ok((count, first, mosaic));
+        }
+
+        if playlist.track_ids.is_empty() {
+            return Ok((0, None, Vec::new()));
+        }
+        let ids_json = serde_json::to_string(&playlist.track_ids)?;
+        let mut stmt = db.prepare_cached(
+            "SELECT t.id, t.missing, json_extract(t.data,'$.artwork')
+             FROM tracks t WHERE t.id IN (SELECT DISTINCT value FROM json_each(?1))",
+        )?;
+        let mut found: HashMap<String, (bool, Option<String>)> =
+            HashMap::with_capacity(playlist.track_ids.len());
+        let mut rows = stmt.query([&ids_json])?;
+        while let Some(row) = rows.next()? {
+            found.insert(row.get(0)?, (row.get(1)?, row.get(2)?));
+        }
+        let mut missing_ids: Vec<&str> = Vec::new();
+        for id in &playlist.track_ids {
+            if !found.contains_key(id) {
+                missing_ids.push(id.as_str());
+            }
+        }
+        let mut videos: HashMap<String, Option<String>> = HashMap::new();
+        if !missing_ids.is_empty() {
+            let vjson = serde_json::to_string(&missing_ids)?;
+            let mut vstmt = db.prepare_cached(
+                "SELECT id, json_extract(data,'$.artwork') FROM playlist_videos
+                 WHERE id IN (SELECT DISTINCT value FROM json_each(?1))",
+            )?;
+            let mut vrows = vstmt.query([&vjson])?;
+            while let Some(row) = vrows.next()? {
+                videos.insert(row.get(0)?, row.get(1)?);
+            }
+        }
+        let mut count = 0usize;
+        let mut mosaic = Vec::new();
+        for id in &playlist.track_ids {
+            let art = if let Some((missing, art)) = found.get(id) {
+                if *missing {
+                    continue;
+                }
+                count += 1;
+                art.as_ref()
+            } else if let Some(art) = videos.get(id) {
+                count += 1;
+                art.as_ref()
+            } else {
+                continue;
+            };
+            if need_art
+                && mosaic.len() < 4
+                && let Some(art) = art
+                && !mosaic.contains(art)
+            {
+                mosaic.push(art.clone());
+            }
+        }
+        let first = mosaic.first().cloned();
+        Ok((count, first, mosaic))
     }
 
     pub fn playlist_available_page(
@@ -379,41 +685,40 @@ impl Library {
             .collect()
     }
     pub fn playlist_by_id(&self, id: &str) -> Result<Option<Playlist>> {
-        Self::playlist_on(&self.connection()?, id)
+        Self::playlist_on(&*self.connection()?, id)
     }
     pub(crate) fn playlist_on(db: &Connection, id: &str) -> Result<Option<Playlist>> {
         let json: Option<String> = db
-            .query_row("SELECT data FROM playlists WHERE id=?", [id], |r| r.get(0))
+            .prepare_cached("SELECT data FROM playlists WHERE id=?")?
+            .query_row([id], |r| r.get(0))
             .optional()?;
         Ok(json.map(|s| serde_json::from_str(&s)).transpose()?)
     }
     pub fn track(&self, id: &str) -> Result<Option<Track>> {
         Ok(self
             .connection()?
-            .query_row(
+            .prepare_cached(
                 "SELECT data,rating,play_count,last_played,missing FROM tracks WHERE id=?",
-                [id],
-                Self::row_track,
-            )
+            )?
+            .query_row([id], Self::row_track)
             .optional()?)
     }
     pub fn track_by_path(&self, path: &str) -> Result<Option<Track>> {
-        Self::track_by_path_on(&self.connection()?, path)
+        Self::track_by_path_on(&*self.connection()?, path)
     }
     pub fn track_by_path_on(db: &Connection, path: &str) -> Result<Option<Track>> {
         Ok(db
-            .query_row(
+            .prepare_cached(
                 "SELECT data,rating,play_count,last_played,missing FROM tracks WHERE path=?",
-                [path],
-                Self::row_track,
-            )
+            )?
+            .query_row([path], Self::row_track)
             .optional()?)
     }
     pub fn moved_track(&self, hash: &str) -> Result<Option<Track>> {
-        Self::moved_track_on(&self.connection()?, hash)
+        Self::moved_track_on(&*self.connection()?, hash)
     }
     pub fn moved_track_on(db: &Connection, hash: &str) -> Result<Option<Track>> {
-        let mut stmt = db.prepare(
+        let mut stmt = db.prepare_cached(
             "SELECT data,rating,play_count,last_played,missing FROM tracks WHERE content_hash=?",
         )?;
         for track in stmt.query_map([hash], Self::row_track)? {
@@ -429,8 +734,8 @@ impl Library {
     pub fn count(&self) -> Result<usize> {
         Ok(self
             .connection()?
-            .query_row("SELECT count(*) FROM tracks", [], |r| r.get::<_, i64>(0))?
-            as usize)
+            .prepare_cached("SELECT count(*) FROM tracks")?
+            .query_row([], |r| r.get::<_, i64>(0))? as usize)
     }
     pub fn rate(&self, id: &str, rating: i64) -> Result<()> {
         if !(0..=5).contains(&rating) {
@@ -533,7 +838,7 @@ impl Library {
         Ok(settings)
     }
     pub fn get_json<T: serde::de::DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
-        Self::get_json_on(&self.connection()?, key)
+        Self::get_json_on(&*self.connection()?, key)
     }
     pub(crate) fn get_json_on<T: serde::de::DeserializeOwned>(
         db: &Connection,
@@ -555,7 +860,7 @@ impl Library {
         Ok(())
     }
     pub fn set_json<T: serde::Serialize>(&self, key: &str, value: &T) -> Result<()> {
-        Self::set_json_on(&self.connection()?, key, value)
+        Self::set_json_on(&*self.connection()?, key, value)
     }
     pub(crate) fn set_json_on<T: serde::Serialize>(
         db: &Connection,
@@ -569,7 +874,7 @@ impl Library {
         Ok(())
     }
     pub fn playlists(&self) -> Result<Vec<Playlist>> {
-        Self::playlists_on(&self.connection()?)
+        Self::playlists_on(&*self.connection()?)
     }
     pub(crate) fn playlists_on(db: &Connection) -> Result<Vec<Playlist>> {
         let mut stmt = db.prepare("SELECT data FROM playlists ORDER BY name COLLATE NOCASE")?;
@@ -754,7 +1059,7 @@ impl Library {
     }
     /// Save a playlist as it is (the server playlists' sync).
     pub(crate) fn store_playlist(&self, playlist: &Playlist) -> Result<()> {
-        Self::store_playlist_on(&self.connection()?, playlist)
+        Self::store_playlist_on(&*self.connection()?, playlist)
     }
     pub(crate) fn store_playlist_on(db: &Connection, playlist: &Playlist) -> Result<()> {
         db.execute("INSERT INTO playlists VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,data=excluded.data", params![playlist.id,playlist.name,serde_json::to_string(playlist)?])?;
@@ -816,21 +1121,75 @@ impl Library {
     /// The library rows with these ids, in order; a playlist's music video (see
     /// [`Library::keep_playlist_video`]) is there too. Ids of neither are left out.
     pub fn tracks_by_ids(&self, ids: &[String]) -> Result<Vec<Track>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
         let db = self.connection()?;
-        let mut statement = db.prepare_cached(
-            "SELECT data,rating,play_count,last_played,missing FROM tracks WHERE id=?",
-        )?;
-        let mut video = db.prepare_cached("SELECT data FROM playlist_videos WHERE id=?")?;
+        if ids.len() <= 4 {
+            let mut statement = db.prepare_cached(
+                "SELECT data,rating,play_count,last_played,missing FROM tracks WHERE id=?",
+            )?;
+            let mut video = db.prepare_cached("SELECT data FROM playlist_videos WHERE id=?")?;
+            let mut out = Vec::with_capacity(ids.len());
+            for id in ids {
+                if let Some(track) = statement.query_row([id], Self::row_track).optional()? {
+                    out.push(track);
+                } else if let Some(data) = video
+                    .query_row([id], |r| r.get::<_, String>(0))
+                    .optional()?
+                    && let Ok(track) = serde_json::from_str::<Track>(&data)
+                {
+                    out.push(track);
+                }
+            }
+            return Ok(out);
+        }
+        let ids_json = serde_json::to_string(ids)?;
+        let mut by_id: HashMap<String, Track> = HashMap::with_capacity(ids.len());
+        {
+            let mut stmt = db.prepare_cached(
+                "SELECT data,rating,play_count,last_played,missing FROM tracks
+                 WHERE id IN (SELECT DISTINCT value FROM json_each(?1))",
+            )?;
+            for row in stmt.query_map([&ids_json], Self::row_track)? {
+                let track = row?;
+                by_id.insert(track.id.clone(), track);
+            }
+        }
+        let missing: Vec<&str> = ids
+            .iter()
+            .map(String::as_str)
+            .filter(|id| !by_id.contains_key(*id))
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        if !missing.is_empty() {
+            let vjson = serde_json::to_string(&missing)?;
+            let mut vstmt = db.prepare_cached(
+                "SELECT data FROM playlist_videos
+                 WHERE id IN (SELECT DISTINCT value FROM json_each(?1))",
+            )?;
+            let mut rows = vstmt.query([&vjson])?;
+            while let Some(row) = rows.next()? {
+                if let Ok(track) = serde_json::from_str::<Track>(row.get_ref(0)?.as_str()?) {
+                    by_id.insert(track.id.clone(), track);
+                }
+            }
+        }
         let mut out = Vec::with_capacity(ids.len());
-        for id in ids {
-            if let Some(track) = statement.query_row([id], Self::row_track).optional()? {
-                out.push(track);
-            } else if let Some(data) = video
-                .query_row([id], |r| r.get::<_, String>(0))
-                .optional()?
-                && let Ok(track) = serde_json::from_str::<Track>(&data)
-            {
-                out.push(track);
+        // If each id appears once, move tracks out of the map without cloning.
+        let unique_count = ids.iter().collect::<HashSet<_>>().len();
+        if unique_count == ids.len() {
+            for id in ids {
+                if let Some(track) = by_id.remove(id) {
+                    out.push(track);
+                }
+            }
+        } else {
+            for id in ids {
+                if let Some(track) = by_id.get(id) {
+                    out.push(track.clone());
+                }
             }
         }
         Ok(out)
@@ -840,7 +1199,7 @@ impl Library {
     /// songs and videos), and it plays as a video item. Never a library row: Songs, Albums and
     /// Artists do not show it.
     pub fn keep_playlist_video(&self, track: &Track) -> Result<()> {
-        Self::keep_playlist_video_on(&self.connection()?, track)
+        Self::keep_playlist_video_on(&*self.connection()?, track)
     }
     pub(crate) fn keep_playlist_video_on(db: &Connection, track: &Track) -> Result<()> {
         if !crate::video::is_video(track) {

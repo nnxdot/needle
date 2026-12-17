@@ -128,10 +128,12 @@ object VideoShow {
 
     fun follow(playback: Playback?) {
         // Test builds: each change of the item or of the switch, with its time (the numbers).
-        val seen = "${playback?.current?.id}|${playback?.current?.isVideo}|${playback?.switchState}|${playback?.otherVersion?.still?.isNotEmpty()}"
-        if (fyi.nnx.needle.BuildConfig.TEST_LOG && seen != lastSeen) {
-            lastSeen = seen
-            PictureEngine.note("state: video=${playback?.current?.isVideo} switch=${playback?.switchState} still=${playback?.otherVersion?.still?.isNotEmpty()} playing=${playback?.playing}")
+        if (fyi.nnx.needle.BuildConfig.TEST_LOG) {
+            val seen = "${playback?.current?.id}|${playback?.current?.isVideo}|${playback?.switchState}|${playback?.otherVersion?.still?.isNotEmpty()}"
+            if (seen != lastSeen) {
+                lastSeen = seen
+                PictureEngine.note("state: video=${playback?.current?.isVideo} switch=${playback?.switchState} still=${playback?.otherVersion?.still?.isNotEmpty()} playing=${playback?.playing}")
+            }
         }
         this.playback = playback
         decide()

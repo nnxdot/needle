@@ -676,7 +676,7 @@ private fun LazyListScope.sourceGroups(shown: List<CatalogueGroup>, waiting: Lis
             val list = if (all) group.songs else group.songs.take(5)
             val rows = list.map { it.asSong() }
             items(list.size, key = { "src-song-$id-$it-${list[it].key}" }) { i ->
-                val playingNow = NeedleApp.instance.playback.collectAsState().value?.current
+                val playingNow = NeedleApp.instance.currentSong.collectAsState().value
                 SongRow(rows[i], playing = playingNow?.isPlayingAs(list[i]) == true, lit = lit) { playSourceSongs(group.songs, i) }
             }
             if (group.songs.size > 5) item(key = "src-songs-more-$id") {

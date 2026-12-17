@@ -56,7 +56,26 @@ struct Restored {
 }
 impl Session {
     fn resolve(&self, library: &Library) -> Restored {
-        self.resolve_with(|id| library.track(id).ok().flatten())
+        let mut unique = std::collections::HashSet::new();
+        let mut ids = Vec::new();
+        for (id, _) in self
+            .current
+            .iter()
+            .chain(self.queue.iter())
+            .chain(self.previous.iter())
+            .chain(self.cycle.iter())
+        {
+            if unique.insert(id.as_str()) {
+                ids.push(id.clone());
+            }
+        }
+        let fetched: HashMap<String, Track> = library
+            .tracks_by_ids(&ids)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| (t.id.clone(), t))
+            .collect();
+        self.resolve_with(|id| fetched.get(id).cloned())
     }
     fn resolve_with(&self, lookup: impl Fn(&str) -> Option<Track>) -> Restored {
         let kept: HashMap<&str, &Track> =

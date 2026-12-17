@@ -140,66 +140,82 @@ fun DetailFrame(art: String?, title: String, scrolled: () -> Float, menu: (() ->
     CoverTheme(if (app.coverColors) art else null) {
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
             content()
-            // The header folds into the bar: as the big title scrolls away, the bar fills and its
-            // title rises into place with the scroll (Reduce motion: a plain fade at one point).
-            val density = androidx.compose.ui.platform.LocalDensity.current
-            val start = with(density) { 240.dp.toPx() }
-            val span = with(density) { 110.dp.toPx() }
-            val rise = with(density) { 14.dp.toPx() }
-            val reduce = reduceMotion()
-            val solid by remember { derivedStateOf { scrolled() > start + span } }
-            val faded by animateFloatAsState(if (solid) 1f else 0f, tween(220), label = "bar")
-            val folded by remember { derivedStateOf { ((scrolled() - start) / span).coerceIn(0f, 1f) } }
-            val fill = if (reduce) faded else folded
-            val back = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current
-            val scheme = MaterialTheme.colorScheme
-            // Glass: the bar is the page's own colour (no band), and the rows going up under it
-            // fade into it over 18 dp rather than stop at a hard line (as under a Page's title
-            // bar). The Material style: its raised bar, plainly.
-            val glassLook = !materialStyle()
-            val barColor = if (glassLook) scheme.background else scheme.surfaceContainer
-            if (glassLook) {
-                Box(
-                    Modifier
-                        .statusBarsPadding()
-                        .padding(top = 56.dp)
-                        .fillMaxWidth()
-                        .height(18.dp)
-                        .then(Modifier.drawBehind { if (fill > 0f) drawRect(Brush.verticalGradient(listOf(barColor.copy(alpha = fill), barColor.copy(alpha = 0f)))) }),
-                )
+            DetailTopBar(title, scrolled, menu)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun DetailTopBar(title: String, scrolled: () -> Float, menu: (() -> Unit)?) {
+    // The header folds into the bar: as the big title scrolls away, the bar fills and its
+    // title rises into place with the scroll (Reduce motion: a plain fade at one point).
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val start = with(density) { 240.dp.toPx() }
+    val span = with(density) { 110.dp.toPx() }
+    val rise = with(density) { 14.dp.toPx() }
+    val reduce = reduceMotion()
+    val solid by remember { derivedStateOf { scrolled() > start + span } }
+    val faded = animateFloatAsState(if (solid) 1f else 0f, tween(220), label = "bar")
+    val folded = remember { derivedStateOf { ((scrolled() - start) / span).coerceIn(0f, 1f) } }
+    val fillState = if (reduce) faded else folded
+    val back = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current
+    val scheme = MaterialTheme.colorScheme
+    // Glass: the bar is the page's own colour (no band), and the rows going up under it
+    // fade into it over 18 dp rather than stop at a hard line (as under a Page's title
+    // bar). The Material style: its raised bar, plainly.
+    val glassLook = !materialStyle()
+    val barColor = if (glassLook) scheme.background else scheme.surfaceContainer
+    if (glassLook) {
+        val fadeBrush = remember(barColor) { Brush.verticalGradient(listOf(barColor, barColor.copy(alpha = 0f))) }
+        Box(
+            Modifier
+                .statusBarsPadding()
+                .padding(top = 56.dp)
+                .fillMaxWidth()
+                .height(18.dp)
+                .drawBehind {
+                    val f = fillState.value
+                    if (f > 0f) drawRect(fadeBrush, alpha = f)
+                },
+        )
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .drawBehind {
+                val f = fillState.value
+                if (f > 0f) drawRect(barColor, alpha = f)
             }
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .background(barColor.copy(alpha = fill))
-                    .statusBarsPadding()
-                    .height(56.dp)
-                    .padding(horizontal = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // Over the cover, the buttons sit on soft circles so they always read.
-                val round = IconButtonDefaults.filledTonalIconButtonColors(
-                    containerColor = scheme.surfaceContainerHighest.copy(alpha = 0.55f * (1f - fill)),
-                    contentColor = scheme.onSurface,
-                )
-                FilledTonalIconButton(onClick = { back?.onBackPressedDispatcher?.onBackPressed() }, colors = round, shapes = IconButtonDefaults.shapes()) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-                }
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleLarge,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp).graphicsLayer {
-                        alpha = fill
-                        translationY = if (reduce) 0f else (1f - fill) * rise
-                    },
-                )
-                if (menu != null) {
-                    FilledTonalIconButton(onClick = menu, colors = round, shapes = IconButtonDefaults.shapes()) {
-                        Icon(Icons.Rounded.MoreVert, contentDescription = "More")
-                    }
-                }
+            .statusBarsPadding()
+            .height(56.dp)
+            .padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // Over the cover, the buttons sit on soft circles so they always read.
+        // Quantized to 5% steps so button colors do not recompose on every single scroll pixel.
+        val buttonStep by remember(fillState) { derivedStateOf { (kotlin.math.round(fillState.value * 20f) / 20f) } }
+        val round = IconButtonDefaults.filledTonalIconButtonColors(
+            containerColor = scheme.surfaceContainerHighest.copy(alpha = 0.55f * (1f - buttonStep)),
+            contentColor = scheme.onSurface,
+        )
+        FilledTonalIconButton(onClick = { back?.onBackPressedDispatcher?.onBackPressed() }, colors = round, shapes = IconButtonDefaults.shapes()) {
+            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+        }
+        Text(
+            title,
+            style = MaterialTheme.typography.titleLarge,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(horizontal = 8.dp).graphicsLayer {
+                val f = fillState.value
+                alpha = f
+                translationY = if (reduce) 0f else (1f - f) * rise
+            },
+        )
+        if (menu != null) {
+            FilledTonalIconButton(onClick = menu, colors = round, shapes = IconButtonDefaults.shapes()) {
+                Icon(Icons.Rounded.MoreVert, contentDescription = "More")
             }
         }
     }

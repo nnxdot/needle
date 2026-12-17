@@ -580,7 +580,7 @@ pub fn import_one(library: &Library, path: &Path) -> Result<bool> {
     {
         return Ok(false);
     }
-    match read_track(library, &library.connection()?, path)? {
+    match read_track(library, &*library.connection()?, path)? {
         Some(track) => {
             library.upsert(&track)?;
             Ok(true)

@@ -26,18 +26,20 @@ try {
         if ($LASTEXITCODE) { throw 'Clippy failed.' }
     }
     $version = (Select-String -LiteralPath (Join-Path $workspace 'Cargo.toml') -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+    $targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $workspace 'target' }
+    $releaseDir = Join-Path $targetDir 'release'
     & $cargoExecutable build --release -p needle --locked
     if ($LASTEXITCODE) { throw 'Release build failed.' }
     $package = Join-Path $workspace 'dist\Needle'
     New-Item -ItemType Directory -Path $package -Force | Out-Null
-    Copy-Item -LiteralPath (Join-Path $workspace 'target\release\needle-desktop.exe') -Destination (Join-Path $package 'Needle.exe')
-    Copy-Item -LiteralPath (Join-Path $workspace 'target\release\needle.exe') -Destination (Join-Path $package 'needle-cli.exe')
+    Copy-Item -LiteralPath (Join-Path $releaseDir 'needle-desktop.exe') -Destination (Join-Path $package 'Needle.exe')
+    Copy-Item -LiteralPath (Join-Path $releaseDir 'needle.exe') -Destination (Join-Path $package 'needle-cli.exe')
     # Needle's FFmpeg, for Dolby Digital (Plus) and Atmos music (scripts/build-ffmpeg.sh).
     $ffmpeg = Join-Path $workspace 'third-party\ffmpeg\needle-ffmpeg.exe'
     if (-not (Test-Path -LiteralPath $ffmpeg)) { throw 'third-party\ffmpeg\needle-ffmpeg.exe is missing. Build it with scripts/build-ffmpeg.sh in MSYS2.' }
     Copy-Item -LiteralPath $ffmpeg -Destination (Join-Path $package 'needle-ffmpeg.exe')
     # Runtime libraries the build placed next to the executables (ONNX Runtime's DirectML).
-    Get-ChildItem -Path (Join-Path $workspace 'target\release') -Filter '*.dll' | Copy-Item -Destination $package
+    Get-ChildItem -Path $releaseDir -Filter '*.dll' | Copy-Item -Destination $package
     foreach ($document in @('README.md','PROPOSAL.md','IMPLEMENTATION.md','VALIDATION.md','THIRD-PARTY-NOTICES.md')) {
         Copy-Item -LiteralPath (Join-Path $workspace $document) -Destination $package
     }
