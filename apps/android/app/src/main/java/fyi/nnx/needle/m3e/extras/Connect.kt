@@ -106,9 +106,10 @@ private fun pc(work: () -> Unit) {
 fun ConnectScreen(onBack: (() -> Unit)? = LocalNav.current.backOrNull()) {
     val scope = rememberCoroutineScope()
     var connected by remember { mutableStateOf(runCatching { core.pcConnected() }.getOrDefault(false)) }
-    var busy by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(!connected) }
     var state by remember { mutableStateOf<PcState?>(null) }
     fun connect(address: String) {
+        if (busy) return
         busy = true
         scope.launch {
             val result = withContext(Dispatchers.IO) { runCatching { core.connectPc(address.trim()) } }
@@ -117,7 +118,12 @@ fun ConnectScreen(onBack: (() -> Unit)? = LocalNav.current.backOrNull()) {
                 .onFailure { showMessage(it.message ?: "Could not connect") }
         }
     }
-    LaunchedEffect(Unit) { if (!connected) connected = withContext(Dispatchers.IO) { runCatching { core.reconnectPc() }.getOrDefault(false) } }
+    LaunchedEffect(Unit) {
+        if (!connected) {
+            connected = withContext(Dispatchers.IO) { runCatching { core.reconnectPc() }.getOrDefault(false) }
+            busy = false
+        }
+    }
     LaunchedEffect(connected) {
         while (connected) {
             state = withContext(Dispatchers.IO) { runCatching { core.pcState() }.getOrNull() }

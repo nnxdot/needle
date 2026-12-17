@@ -104,7 +104,9 @@ import java.util.Date
  * players, the theme editor, and choosing several speakers.
  */
 
-private fun refresh() {
+private fun refresh() = refreshWrittenFiles()
+
+internal fun refreshWrittenFiles() {
     NeedleApp.instance.libraryChanged()
     // The written files, shown again to every app (both builds): after Needle's copy replaces a
     // song, Android keeps the song in its media list as "pending" (seen by Needle only, hidden

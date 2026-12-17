@@ -377,7 +377,7 @@ fun ArtistsKind(padding: PaddingValues, top: @Composable () -> Unit = {}, line: 
                 item(key = "top") { top() }
                 item(key = "line") { line(counted) }
                 if (load.loading) items(8) { RowPlaceholder() }
-                items(list, key = { it.name }) { a ->
+                items(list, key = { "artist:" + it.name }) { a ->
                     val picture = rememberArtistPicture(a.name, a.artwork)
                     Row(
                         Modifier.fillMaxWidth().padding(end = gutter).padding(horizontal = 8.dp).clip(RoundedCornerShape(20.dp))
@@ -416,7 +416,7 @@ fun ArtistsKind(padding: PaddingValues, top: @Composable () -> Unit = {}, line: 
                     }
                 }
                 if (load.loading) items(9) { TilePlaceholder(shape = CircleShape) }
-                items(list.size, key = { list[it].name }) { i -> ArtistTile(list[i]) }
+                items(list.size, key = { "artist:" + list[it].name }) { i -> ArtistTile(list[i]) }
                 if (artists != null && list.isEmpty()) full("empty") { QuietLine("No artists yet.") }
             }
             if (alphabetical) {

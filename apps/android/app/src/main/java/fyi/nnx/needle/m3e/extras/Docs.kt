@@ -283,7 +283,7 @@ private fun readDoc(html: String, skip: Set<String>): Pair<String, List<DocBlock
     val title = strip(Regex("<h1[^>]*>(.*?)</h1>", RegexOption.DOT_MATCHES_ALL).find(body)?.groupValues?.get(1) ?: "")
     val blocks = mutableListOf<DocBlock>()
     var skipping = false
-    val tag = Regex("<(h2|h3|dt|dd|p|li)[^>]*>(.*?)</\\1>", RegexOption.DOT_MATCHES_ALL)
+    val tag = Regex("<(h2|h3|dt|dd|p|li|td)[^>]*>(.*?)</\\1>", RegexOption.DOT_MATCHES_ALL)
     var question: String? = null
     tag.findAll(body.substringAfter("</h1>")).forEach { m ->
         val (name, inner) = m.destructured
@@ -295,7 +295,7 @@ private fun readDoc(html: String, skip: Set<String>): Pair<String, List<DocBlock
             "h3" -> if (!skipping) blocks += DocBlock.Sub(strip(inner))
             "dt" -> question = strip(inner)
             "dd" -> if (!skipping && question !in skip) blocks += DocBlock.Question(question ?: "", inner.trim()).also { question = null }
-            "p" -> if (!skipping) blocks += DocBlock.Para(inner.trim())
+            "p", "td" -> if (!skipping) blocks += DocBlock.Para(inner.trim())
             "li" -> if (!skipping) blocks += DocBlock.Item(inner.trim())
         }
     }

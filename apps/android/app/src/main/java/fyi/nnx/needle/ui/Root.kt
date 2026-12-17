@@ -260,7 +260,13 @@ fun NeedleRoot(showAppearance: Boolean = false) {
 
     LaunchedEffect(playerOpen) { if (playerOpen) playerThrown = false }
     LaunchedEffect(Unit) { Ui.showPlayer.collect { if (hasSong) playerOpen = true } }
-    LaunchedEffect(Unit) { Ui.openRoute.collect { open(it) } }
+    LaunchedEffect(Unit) {
+        Ui.welcomeDestination?.let { route ->
+            Ui.welcomeDestination = null
+            open(route)
+        }
+        Ui.openRoute.collect { open(it) }
+    }
     // A change that went to a copy of a playlist: its page, where it shows, becomes the copy's.
     LaunchedEffect(Unit) {
         Ui.toCopy.collect { (from, copy) ->

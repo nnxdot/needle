@@ -100,6 +100,12 @@ fun WelcomeHost(showing: Boolean, onClose: () -> Unit) {
         step = 0
         onClose()
     }
+    fun finishAt(route: Route) {
+        val switching = UiStyle.entries[style] != UiStyle.Material
+        if (switching) Ui.welcomeDestination = route
+        finish()
+        if (!switching) nav.open(route)
+    }
     fun addFolder(path: String) {
         NeedleApp.instance.scope.launch(Dispatchers.IO) {
             runCatching { core.addFolder(path) }
@@ -157,10 +163,10 @@ fun WelcomeHost(showing: Boolean, onClose: () -> Unit) {
                                 }
                                 SettingsGroup("Somewhere else") {
                                     linkRow(Icons.Rounded.Dns, "On my Navidrome or Subsonic server", "Streamed, with your plays and stars") {
-                                        finish(); nav.open(Route.SettingsPage(SettingsSection.Servers))
+                                        finishAt(Route.SettingsPage(SettingsSection.Servers))
                                     }
                                     linkRow(Icons.Rounded.Computer, "On my computer, in Needle", "Control it from here, or play its music here") {
-                                        finish(); nav.open(Route.Connect)
+                                        finishAt(Route.Connect)
                                     }
                                 }
                                 TextButton(onClick = { step = 2 }, modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) { Text("Skip for now") }

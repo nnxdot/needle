@@ -473,7 +473,7 @@ internal fun LazyListScope.appleMusicItems() {
             when {
                 blocked != null && !view.signingIn -> SettingsGroup(null) {
                     infoRow(AppleMusicMark, "Not available", blocked, trailing = {
-                        if (AppleMusicToken.state == TokenState.NoNetwork) TextButton(onClick = { AppleMusicToken.again() }) { Text("Try again") }
+                        if (AppleMusicToken.state == TokenState.NoNetwork) TextButton(onClick = { AppleMusicToken.again(); AppleMusicHost.signIn() }) { Text("Try again") }
                     })
                 }
                 !s.signedIn -> {

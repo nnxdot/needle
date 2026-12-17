@@ -137,7 +137,13 @@ fun ArtistScreen(route: Route.Artist) {
     val more = rememberMoreFromSources(name, top, albums)
     val shown = name.ifBlank { "Unknown artist" }
     val gone = name.isNotBlank() && top != null && albums != null && songs.isEmpty() && albums.orEmpty().isEmpty() && more.isEmpty()
-    fun play(shuffle: Boolean) = playSongs(songs.map { it.id }.let { if (shuffle) it.shuffled() else it })
+    fun play(shuffle: Boolean) {
+        NeedleApp.instance.scope.launch {
+            offMain { core.artistAllSongs(name).map { it.id } }
+                .onSuccess { ids -> playSongs(if (shuffle) ids.shuffled() else ids) }
+                .onFailure { showMessage(it.message ?: "Could not load the artist's songs") }
+        }
+    }
     DetailPage(face, shown, seed = shown, round = true, onPlay = if (songs.isEmpty()) null else ({ play(false) }), onMenu = { menu = true }) {
         item(key = "head") {
             DetailHead(
@@ -497,7 +503,7 @@ fun SourceArtistScreen(route: Route.SourceArtist) {
             is SourceLoad.Failed -> item(key = "failed") { SourceLine(plainSourceError(sourceName, load.sentence), page.retry) }
             is SourceLoad.Came -> {
                 val c = load.value
-                if (songs.isEmpty() && c.albums.isEmpty() && c.singles.isEmpty()) {
+                if (songs.isEmpty() && c.albums.isEmpty() && c.singles.isEmpty() && c.appearsOn.isEmpty() && c.videos.isEmpty()) {
                     item(key = "none") { SourceLine("$sourceName gave nothing for this artist.", null, openIn(sourceName, c.artist.webUrl)) }
                 } else {
                     if (rows.isNotEmpty()) {

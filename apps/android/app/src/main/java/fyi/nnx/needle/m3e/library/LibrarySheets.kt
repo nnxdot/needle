@@ -2,7 +2,6 @@ package fyi.nnx.needle.m3e.library
 
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -71,7 +70,8 @@ import fyi.nnx.needle.ui.Sheet
 import fyi.nnx.needle.ui.SourceRowPrefix
 import fyi.nnx.needle.ui.Sources
 import fyi.nnx.needle.ui.Ui
-import fyi.nnx.needle.ui.canChangeFiles
+import fyi.nnx.needle.ui.rememberFileAccess
+import fyi.nnx.needle.ui.refreshWrittenFiles
 import fyi.nnx.needle.ui.core
 import fyi.nnx.needle.ui.count
 import fyi.nnx.needle.ui.folderName
@@ -247,7 +247,7 @@ private fun PlaylistForm(editing: String?, ids: List<String>, smartAtFirst: Bool
     SheetButtons(
         if (editing == null) "Make it" else "Save",
         // Once only: a second tap while it saves would make the playlist twice.
-        enabled = !saving && name.isNotBlank() && (!smart || (rule.isNotBlank() && problem == null)),
+        enabled = !saving && (editing == null || detail != null) && name.isNotBlank() && (!smart || (rule.isNotBlank() && problem == null)),
     ) {
         saving = true
         if (folder != null) return@SheetButtons FolderWork.make(folder, name.trim(), follow, failed = { saving = false }) { close() }
@@ -280,7 +280,7 @@ fun EditTagsSheet(sheet: Sheet.EditTags) {
     var backups by remember { mutableStateOf<List<fyi.nnx.needle.core.TagBackupInfo>>(emptyList()) }
     var identifying by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
-    val access = rememberChangeFiles(ids)
+    val access = rememberFileAccess(ids)
     LaunchedEffect(ids) {
         val tags = withContext(Dispatchers.IO) { ids.mapNotNull { runCatching { core.songTags(it) }.getOrNull() } }
         fun shared(f: (fyi.nnx.needle.core.SongTags) -> String) = tags.map(f).distinct().singleOrNull() ?: ""
@@ -300,6 +300,11 @@ fun EditTagsSheet(sheet: Sheet.EditTags) {
     }
     fun changed(key: String) = now[key] != start[key]
     fun text(key: String) = now[key]?.takeIf { changed(key) }
+    fun invalidNumber(key: String): Boolean {
+        if (key != "year" && key != "track") return false
+        val raw = now[key]?.trim().orEmpty()
+        return changed(key) && raw.isNotEmpty() && raw.toUIntOrNull() == null
+    }
     fun number(key: String) = now[key]?.takeIf { changed(key) }?.let { it.trim().toUIntOrNull() ?: 0u }
     SheetTitle(if (ids.size == 1) "Edit tags" else "Edit ${ids.size} songs", "Needle keeps a copy of each file before changing it.")
     if (!loaded) {
@@ -320,6 +325,7 @@ fun EditTagsSheet(sheet: Sheet.EditTags) {
             OutlinedTextField(
                 value = now[key] ?: "",
                 onValueChange = { now[key] = it },
+                isError = invalidNumber(key),
                 label = { Text(label) },
                 placeholder = { if (ids.size > 1 && start[key].isNullOrEmpty()) Text("As each song has it") },
                 singleLine = true,
@@ -351,7 +357,7 @@ fun EditTagsSheet(sheet: Sheet.EditTags) {
             }
         }
     }
-    SheetButtons(if (saving) "Saving…" else "Save", enabled = !saving && now.keys.any(::changed)) {
+    SheetButtons(if (saving) "Saving…" else "Save", enabled = !saving && now.keys.any(::changed) && now.keys.none(::invalidNumber)) {
         access {
             val change = TagChange(
                 title = text("title").takeIf { ids.size == 1 },
@@ -372,9 +378,6 @@ fun EditTagsSheet(sheet: Sheet.EditTags) {
     if (identifying) IdentifyDialog(ids[0], access) { identifying = false; if (it) close() }
 }
 
-/** The files a write is about to change, scanned after it so other apps see the new tags. */
-private var writtenFiles = emptyList<String>()
-
 /** Runs a file change off the main thread, then `done` with its result (or says what went wrong); then the library is read again. */
 private fun <T> fileWork(work: () -> T, finished: () -> Unit = {}, done: (T) -> Unit) {
     NeedleApp.instance.scope.launch(Dispatchers.Main) {
@@ -382,51 +385,7 @@ private fun <T> fileWork(work: () -> T, finished: () -> Unit = {}, done: (T) -> 
             .onSuccess(done)
             .onFailure { showMessage(it.message ?: "It did not work") }
         finished()
-        NeedleApp.instance.libraryChanged()
-        val written = writtenFiles.also { writtenFiles = emptyList() }
-        if (written.isNotEmpty()) android.media.MediaScannerConnection.scanFile(NeedleApp.instance, written.toTypedArray(), null, null)
-    }
-}
-
-/**
- * Before a change to music files: Android's "All files access" when it is missing (explained
- * first, then its page in Settings); the songs' files are noted so they are scanned after.
- * This build is never the Play build, whose per-file question is not needed here.
- */
-@Composable
-private fun rememberChangeFiles(songIds: List<String>): (then: () -> Unit) -> Unit {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var asking by remember { mutableStateOf(false) }
-    if (asking) AlertDialog(
-        onDismissRequest = { asking = false },
-        title = { Text("Let Needle change your music files?") },
-        text = { Text("To write tags, Android needs to let Needle change files in your music folders. Needle keeps a copy of each file before it changes it.") },
-        confirmButton = {
-            TextButton(onClick = {
-                asking = false
-                if (Build.VERSION.SDK_INT >= 30) {
-                    val opened = tryOpen("page in Settings for this") {
-                        context.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${context.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    }
-                    if (opened) showMessage("Turn on Needle, then come back and try again")
-                } else {
-                    tryOpen("app settings") {
-                        context.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    }
-                }
-            }) { Text("Open settings") }
-        },
-        dismissButton = { TextButton(onClick = { asking = false }) { Text("Not now") } },
-    )
-    return { then ->
-        scope.launch {
-            val private = withContext(Dispatchers.IO) { songIds.isNotEmpty() && runCatching { core.songsArePrivate(songIds) }.getOrDefault(false) }
-            if (canChangeFiles(context) || private) {
-                writtenFiles = withContext(Dispatchers.IO) { runCatching { core.songFiles(songIds).filter { it.isNotEmpty() } }.getOrDefault(emptyList()) }
-                then()
-            } else asking = true
-        }
+        refreshWrittenFiles()
     }
 }
 

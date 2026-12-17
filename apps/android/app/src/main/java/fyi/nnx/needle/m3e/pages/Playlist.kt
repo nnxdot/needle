@@ -339,6 +339,7 @@ fun SourcePlaylistScreen(route: Route.SourcePlaylist) {
     val first = (load as? SourceLoad.Came)?.value
     // Later pages come at the end, so nothing shown moves.
     var later by remember(first) { mutableStateOf(emptyList<CataloguePlaylistRow>()) }
+    var complete by remember(first) { mutableStateOf(first?.more == false) }
     var unavailable by remember(first) { mutableStateOf(first?.unavailable ?: 0u) }
     LaunchedEffect(first) {
         var more = first?.more == true
@@ -348,6 +349,7 @@ fun SourcePlaylistScreen(route: Route.SourcePlaylist) {
             later = later + next.items()
             if (next.unavailable > 0u) unavailable = next.unavailable
             more = next.more
+            complete = !more
             at++
         }
     }
@@ -370,7 +372,7 @@ fun SourcePlaylistScreen(route: Route.SourcePlaylist) {
     val playingNow = NeedleApp.instance.currentSong.collectAsState().value
     var menu by remember { mutableStateOf(false) }
     val canPlay = songs.any { it.playable } || videos.isNotEmpty()
-    if (menu && playlist != null) SourcePlaylistMenu(playlist, items) { menu = false }
+    if (menu && playlist != null) SourcePlaylistMenu(playlist, items.takeIf { complete }) { menu = false }
     DetailPage(art, title, seed = title, onPlay = if (canPlay) ({ playSourceRows(items) }) else null, onMenu = if (playlist != null) ({ menu = true }) else null) {
         item(key = "head") {
             DetailHead(

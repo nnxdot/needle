@@ -247,7 +247,7 @@ fun SourceAlbumScreen(route: Route.SourceAlbum) {
     val playable = songs.any { it.playable }
     if (menu && album != null) SourceAlbumMenu(album, songs) { menu = false }
     CompositionLocalProvider(LocalSourceAlbumHere provides route.id) {
-        DetailPage(art, title, seed = title + artist, onPlay = if (playable) ({ playSourceSongs(songs) }) else null, onMenu = if (album != null) ({ menu = true }) else null) {
+        DetailPage(art, title, seed = title + artist, onPlay = if (playable) ({ playSourceSongs(songs.filter { it.playable }) }) else null, onMenu = if (album != null) ({ menu = true }) else null) {
             item(key = "head") {
                 DetailHead(
                     cover = { m -> HeadCover(art, title + artist, m) },
@@ -262,7 +262,7 @@ fun SourceAlbumScreen(route: Route.SourceAlbum) {
                     ).joinToString(" · "),
                     note = name,
                     buttons = if (!playable) null else ({
-                        PlayButtons({ playSourceSongs(songs) }, { playSourceSongs(songs.filter { it.playable }.shuffled()) }) {
+                        PlayButtons({ playSourceSongs(songs.filter { it.playable }) }, { playSourceSongs(songs.filter { it.playable }.shuffled()) }) {
                             // The rest of it into the library at once: one press.
                             val missing = songs.filter { it.libraryId == null && it.playable }
                             if (missing.isNotEmpty()) RoundButton(Icons.Rounded.LibraryAdd, "Add to library") { addSourceSongs(missing) }

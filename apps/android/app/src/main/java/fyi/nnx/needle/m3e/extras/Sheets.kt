@@ -509,7 +509,7 @@ fun SourceAlbumMenu(album: fyi.nnx.needle.core.CatalogueAlbum, songs: List<fyi.n
     }
     MenuSheet(album.cover.ifEmpty { null }, album.title.ifBlank { "Unknown album" }, album.artist.ifBlank { null }, onDismiss, seed = album.title + album.artist) { act ->
         MenuGroup {
-            row(Icons.Rounded.PlayArrow, "Play") { act { withSongs { playSourceSongs(it) } } }
+            row(Icons.Rounded.PlayArrow, "Play") { act { withSongs { playSourceSongs(it.filter { s -> s.playable }) } } }
             row(Icons.Rounded.Shuffle, "Shuffle") { act { withSongs { playSourceSongs(it.filter { s -> s.playable }.shuffled()) } } }
         }
         MenuGroup {
@@ -537,7 +537,7 @@ fun SourcePlaylistMenu(playlist: fyi.nnx.needle.core.CataloguePlaylist, rows: Li
     fun withRows(then: (List<fyi.nnx.needle.core.CataloguePlaylistRow>) -> Unit) {
         if (rows != null) return then(rows)
         NeedleApp.instance.scope.launch {
-            offMain { fyi.nnx.needle.ui.Sources.api.playlist(playlist.source.id, playlist.id, 0u) }.map { it.items() }
+            offMain { fyi.nnx.needle.ui.allSourcePlaylistRows(playlist) }
                 .onSuccess(then).onFailure { showMessage(fyi.nnx.needle.ui.plainSourceError(playlist.source.name, it.message ?: "")) }
         }
     }

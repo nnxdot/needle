@@ -263,7 +263,7 @@ private fun AddPlugins() {
                 updating = true
                 scope.launch {
                     offMain { core.updateLinkedPlugins() }.onSuccess { u ->
-                        waiting = (waiting + u.waiting).distinctBy { it.id }
+                        waiting = u.waiting
                         showMessage(updatesLine(u.applied, u.failed, u.waiting.size))
                         Sources.refreshSoon()
                     }.onFailure { showMessage(it.message ?: "Could not look for updates") }

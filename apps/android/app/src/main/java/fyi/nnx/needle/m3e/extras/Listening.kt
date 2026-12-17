@@ -453,7 +453,10 @@ fun CrateScreen() {
                 val side = minOf(maxWidth * 0.78f, maxHeight * 0.55f, 420.dp)
                 VerticalPager(
                     state = pager,
-                    contentPadding = PaddingValues(top = 24.dp, bottom = maxHeight - side - 24.dp),
+                    contentPadding = PaddingValues(
+                        top = minOf(24.dp, maxHeight - side),
+                        bottom = (maxHeight - side - 24.dp).coerceAtLeast(0.dp),
+                    ),
                     pageSpacing = -(side * 0.82f),
                     beyondViewportPageCount = 4,
                     modifier = Modifier.fillMaxSize(),

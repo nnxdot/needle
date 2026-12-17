@@ -276,6 +276,16 @@ private fun sourceLength(songs: List<Song>): String? {
 fun fyi.nnx.needle.core.CataloguePlaylistPage.items(): List<CataloguePlaylistRow> =
     rows.ifEmpty { songs.map { CataloguePlaylistRow.Song(it) } + videos.map { CataloguePlaylistRow.Video(it) } }
 
+/** A long press can come from a shelf, before the playlist has even opened. */
+internal fun allSourcePlaylistRows(playlist: CataloguePlaylist): List<CataloguePlaylistRow> = buildList {
+    var index = 0u
+    do {
+        check(index < 200u) { "The source returned too many playlist pages." }
+        val page = Sources.api.playlist(playlist.source.id, playlist.id, index++)
+        addAll(page.items())
+    } while (page.more)
+}
+
 /** "12 songs", "9 videos", or "3 songs · 9 videos": what a source's playlist holds, counted. */
 fun playlistItemsLine(items: List<CataloguePlaylistRow>): String? {
     if (items.isEmpty()) return null
@@ -310,6 +320,7 @@ fun SourcePlaylistScreen(route: Route.SourcePlaylist, open: (Route) -> Unit) {
     val first = (load as? SourceLoad.Came)?.value
     // Later pages come at the end, so nothing shown moves: songs and videos alike, in order.
     var later by remember(first) { mutableStateOf(emptyList<CataloguePlaylistRow>()) }
+    var complete by remember(first) { mutableStateOf(first?.more == false) }
     var unavailable by remember(first) { mutableStateOf(first?.unavailable ?: 0u) }
     LaunchedEffect(first) {
         var more = first?.more == true
@@ -319,6 +330,7 @@ fun SourcePlaylistScreen(route: Route.SourcePlaylist, open: (Route) -> Unit) {
             later = later + next.items()
             if (next.unavailable > 0u) unavailable = next.unavailable
             more = next.more
+            complete = !more
             at++
         }
     }
@@ -346,7 +358,7 @@ fun SourcePlaylistScreen(route: Route.SourcePlaylist, open: (Route) -> Unit) {
     val buttons: (@Composable () -> Unit)? = if (songs.none { it.playable } && videos.isEmpty()) null else {
         { PlayRow(rows, inline = wide, onPlay = { shuffle -> playSourceRows(if (shuffle) items.shuffled() else items) }) }
     }
-    if (menu && playlist != null) SourcePlaylistSheet(playlist, items) { menu = false }
+    if (menu && playlist != null) SourcePlaylistSheet(playlist, items.takeIf { complete }) { menu = false }
     DetailFrame(art, title, { state.headerScroll() }, if (playlist != null) ({ menu = true }) else null) {
         LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(bottom = 32.dp + LocalBottomInset.current)) {
             item {
@@ -1157,7 +1169,7 @@ fun SourceAlbumSheet(album: CatalogueAlbum, songs: List<CatalogueSong>?, open: (
     }
     ActionSheet(album.cover.ifEmpty { null }, album.title.ifBlank { "Unknown album" }, album.artist, onDismiss) { act ->
         MenuGroup {
-            MenuRow(Icons.Rounded.PlayArrow, "Play") { act { withSongs { playSourceSongs(it) } } }
+            MenuRow(Icons.Rounded.PlayArrow, "Play") { act { withSongs { playSourceSongs(it.filter { s -> s.playable }) } } }
             MenuRow(Icons.Rounded.Shuffle, "Shuffle") { act { withSongs { playSourceSongs(it.filter { s -> s.playable }.shuffled()) } } }
         }
         MenuGroup {
@@ -1177,11 +1189,11 @@ fun SourceAlbumSheet(album: CatalogueAlbum, songs: List<CatalogueSong>?, open: (
 /** A source playlist's menu: Play, Shuffle, Add its songs to library, Open in <source>. */
 @Composable
 fun SourcePlaylistSheet(playlist: CataloguePlaylist, rows: List<CataloguePlaylistRow>?, onDismiss: () -> Unit) {
-    // Its rows (songs and videos, in order): the page's, else its first page asked now.
+    // Its rows (songs and videos, in order): the page's, else fetch the complete list now.
     fun withRows(then: (List<CataloguePlaylistRow>) -> Unit) {
         if (rows != null) return then(rows)
         NeedleApp.instance.scope.launch {
-            offMain { Sources.api.playlist(playlist.source.id, playlist.id, 0u).items() }
+            offMain { allSourcePlaylistRows(playlist) }
                 .onSuccess(then).onFailure { showMessage(plainSourceError(playlist.source.name, it.message ?: "")) }
         }
     }
