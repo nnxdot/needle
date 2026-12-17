@@ -1729,7 +1729,8 @@ fun SearchScreen(open: (Route) -> Unit) {
     val duo = wide && LocalPageWidth.current >= 672.dp
     // How many genre tiles go across (as gridColumns(210.dp) below).
     val across = if (wide) (LocalPageWidth.current / 210.dp).toInt().coerceAtLeast(2) else 2
-    Page("Search", pinned = true) { padding, scroll ->
+    val compact = compactSearchInput()
+    Page("Search", pinned = true, hideHeading = compact) { padding, scroll ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             // The field and the kinds stay at the top while the results scroll.
             RemoteTyping(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) { field ->
@@ -1759,7 +1760,7 @@ fun SearchScreen(open: (Route) -> Unit) {
             }
             // Typing a smart rule (rating >= 4, genre = "K-pop"): what can come next, with
             // the library's own names.
-            if (hints.isNotEmpty()) {
+            if (!compact && hints.isNotEmpty()) {
                 androidx.compose.foundation.lazy.LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1773,7 +1774,7 @@ fun SearchScreen(open: (Route) -> Unit) {
                     }
                 }
             }
-            if (kinds) Box(Modifier.padding(top = 8.dp)) { SearchKinds(found, kind) { kind = it } }
+            if (!compact && kinds) Box(Modifier.padding(top = 8.dp)) { SearchKinds(found, kind) { kind = it } }
             // Two genres across on a phone, more on a tablet; the rows run to the edges.
             LazyVerticalGrid(
                 columns = gridColumns(210.dp),

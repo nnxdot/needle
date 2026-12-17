@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Needle M3E (M3E.md), merged over the main manifest: its own icon and labels, so it is told
+     apart from Needle beside it, and no installing of updates (it never updates itself). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" tools:node="remove" />
+
+    <application
+        android:icon="@mipmap/ic_launcher_m3e"
+        android:roundIcon="@mipmap/ic_launcher_m3e_round"
+        tools:replace="android:icon,android:roundIcon">
+        <service android:name="fyi.nnx.needle.NeedleTile" android:label="Needle M3E" tools:replace="android:label" />
+        <receiver android:name="fyi.nnx.needle.NowPlayingReceiver" android:label="Needle M3E: now playing" tools:replace="android:label" />
+        <receiver android:name="fyi.nnx.needle.RecentReceiver" android:label="Needle M3E: recently added" tools:replace="android:label" />
+        <receiver android:name="fyi.nnx.needle.PlaylistsReceiver" android:label="Needle M3E: playlists" tools:replace="android:label" />
+        <receiver android:name="fyi.nnx.needle.RadioReceiver" android:label="Needle M3E: my radio" tools:replace="android:label" />
+        <receiver android:name="fyi.nnx.needle.StatsReceiver" android:label="Needle M3E: listening" tools:replace="android:label" />
+    </application>
+</manifest>

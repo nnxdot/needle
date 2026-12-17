@@ -240,7 +240,7 @@ fun CoverBackdrop(path: String?, modifier: Modifier = Modifier, dim: Float = 0.3
                 val context = androidx.compose.ui.platform.LocalContext.current
                 // Fixed for each cover: a header that grows or shrinks as the page scrolls would
                 // otherwise make a new blur (and a blink) at each change of size.
-                val radius = androidx.compose.runtime.remember(art, app.backdropBlur) {
+                val radius = androidx.compose.runtime.remember(art, app.backdropBlur, side) {
                     kotlin.math.round(app.backdropBlur.coerceIn(20f, 120f) / side.value * 100f) / 100f
                 }
                 // Where it had turned to: it rests there (the player over it), and turns on from it.

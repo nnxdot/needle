@@ -143,11 +143,15 @@ enum class Tab(val label: String, val icon: ImageVector, val root: Route) {
 
 @OptIn(ExperimentalSharedTransitionApi::class, androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-fun NeedleRoot() {
+fun NeedleRoot(showAppearance: Boolean = false) {
     var tab by rememberSaveable { mutableStateOf(Tab.Home) }
     // Each tab keeps its own pages, as in Apple Music; kept too when Android stops Needle in the
     // background and starts it again (StacksSaver).
-    val stacks = rememberSaveable(saver = StacksSaver) { mutableStateMapOf<Tab, List<Route>>() }
+    val stacks = rememberSaveable(saver = StacksSaver) {
+        mutableStateMapOf<Tab, List<Route>>().apply {
+            if (showAppearance) this[Tab.Home] = listOf(Tab.Home.root, Route.Settings, Route.SettingsPage(SettingsSection.Appearance))
+        }
+    }
     // The pages the side bar put in a tab (by their key). Each sits on its tab's first page, in
     // every layout: with the side bar it is the tab's place (no Back on it, shown at once);
     // with a phone's tabs it is a page with a way back. So when the side bar comes or goes (a
@@ -870,7 +874,7 @@ private val StacksSaver = androidx.compose.runtime.saveable.Saver<androidx.compo
     },
 )
 
-private fun routeJson(route: Route): org.json.JSONObject {
+internal fun routeJson(route: Route): org.json.JSONObject {
     val o = org.json.JSONObject()
     fun kind(k: String, vararg fields: Pair<String, Any?>) {
         o.put("k", k)
@@ -921,7 +925,7 @@ private fun routeJson(route: Route): org.json.JSONObject {
     return o
 }
 
-private fun routeFrom(o: org.json.JSONObject?): Route? {
+internal fun routeFrom(o: org.json.JSONObject?): Route? {
     o ?: return null
     fun str(name: String) = if (o.has(name) && !o.isNull(name)) o.getString(name) else null
     fun int(name: String) = if (o.has(name) && !o.isNull(name)) o.getInt(name) else null

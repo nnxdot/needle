@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Needle M3E: calm, round 2</title>
+<link href="https://fonts.googleapis.com/css2?family=Google+Sans+Flex:opsz,wdth,wght,ROND@6..144,25..151,1..1000,0..100&family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200&display=block" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#0d0c0b;color:#e9e4de;font-family:"Google Sans Flex",system-ui,sans-serif;font-variation-settings:"ROND" 60;padding:44px 44px 70px;width:1500px}
+.ms{font-family:"Material Symbols Rounded";font-weight:400;font-variation-settings:"FILL" 0,"wght" 400,"opsz" 24;font-size:24px;line-height:1;display:inline-block}
+.ms.f{font-variation-settings:"FILL" 1,"wght" 500,"opsz" 24}
+.num{font-variant-numeric:tabular-nums}
+h1{font-size:48px;font-weight:800;color:#f3be6a;letter-spacing:-.01em}
+.lead{font-size:17px;color:#cfc6bb;max-width:1200px;margin:12px 0 30px;line-height:1.5}
+.lead b{color:#fff}
+h2{font-size:26px;font-weight:750;margin:10px 0 16px}
+.row{display:flex;gap:30px;align-items:flex-start;margin-bottom:46px}
+.cap{width:330px;margin-top:14px;font-size:13.5px;line-height:1.5;color:#bdb3a7}
+.cap b{display:block;color:#fff;font-size:15px;margin-bottom:3px}
+.cap ol{margin:6px 0 0 18px;color:#cfc6bb}
+.cap li{margin:2px 0}
+.cap li::marker{color:#f3be6a;font-weight:700}
+
+.phone{width:330px;height:714px;border-radius:42px;position:relative;overflow:hidden;box-shadow:0 0 0 8px #1c1b1a,0 0 0 9px #363431,0 24px 70px #000b;background:var(--surf);color:var(--on)}
+.amber{--surf:#17130e;--c1:#1f1b16;--c2:#252019;--c3:#2f2a23;--c4:#3a342d;--on:#ece1d6;--onv:#cfc4b4;--outv:#4b4337;--p:#efbd6e;--onp:#432c00;--pc:#5f4100;--onpc:#ffddb0;--sc:#55452f;--onsc:#f8dfc4;--tc:#3a4b2c;--ontc:#d4ecbd;--tb:#2f2a23}
+.pink{--surf:#1a1016;--c1:#22161d;--c2:#2a1c24;--c3:#36252f;--c4:#42303a;--on:#f2dde6;--onv:#d8bfca;--outv:#53404a;--p:#ffb0cc;--onp:#5e1133;--pc:#7b2949;--onpc:#ffd9e3;--sc:#5a3a46;--onsc:#ffd9e3;--tb:#36252f}
+.orange{--surf:#19120e;--c1:#221a15;--c2:#271e18;--c3:#322822;--c4:#3d322b;--on:#efe0d8;--onv:#d8c2b6;--outv:#53433a;--p:#ffb68e;--onp:#532200;--pc:#723610;--onpc:#ffdbca;--sc:#5c4031;--onsc:#ffdbca;--tb:#322822}
+.pinkL{--surf:#fff8f9;--c1:#fcf0f3;--c2:#f6eaee;--c3:#f0e4e8;--c4:#eadee3;--on:#22191c;--onv:#514347;--outv:#d6c2c7;--p:#8e3a5c;--onp:#ffffff;--pc:#ffd9e3;--onpc:#6f2245;--sc:#ffd9e3;--onsc:#5a3a46;--tb:#f0e4e8}
+
+.st{height:34px;display:flex;justify-content:space-between;align-items:center;padding:0 24px;font-size:13px;font-weight:600;position:relative;z-index:4}
+.cover{flex-shrink:0;position:relative;overflow:hidden}
+.cover:after{content:"";position:absolute;inset:0;background:radial-gradient(120% 80% at 20% 10%,#ffffff26,transparent 60%)}
+.c1{background:radial-gradient(circle at 70% 30%,#ffb38a 0 18%,transparent 19%),linear-gradient(150deg,#ff7a59,#c3306e 60%,#3b1a5a)}
+.c2{background:radial-gradient(circle at 30% 70%,#9ff0e0 0 22%,transparent 23%),linear-gradient(170deg,#3fb8c9,#2a5fb0 60%,#18214a)}
+.c3{background:radial-gradient(circle at 50% 46%,#fff1b8 0 16%,#ffd45e 17% 28%,transparent 29%),linear-gradient(180deg,#f7a33b,#e2621c 60%,#7a2a0c)}
+.c4{background:radial-gradient(ellipse 70% 30% at 50% 75%,#a99bff 0 40%,transparent 41%),linear-gradient(160deg,#cbbcff,#6a55d6 50%,#221a4d)}
+.c5{background:repeating-linear-gradient(135deg,#ffffff10 0 8px,transparent 8px 16px),linear-gradient(150deg,#b6ec6a,#3a9d5a 55%,#0f3326)}
+.c6{background:radial-gradient(circle at 62% 38%,#ffe0ef 0 9%,transparent 10%),radial-gradient(circle at 40% 62%,#ff7ab8 0 22%,transparent 23%),linear-gradient(140deg,#ff9ad0,#b13ab5 55%,#3a0f4a)}
+.cookie{clip-path:url(#cookie)}
+
+.iconbtn{width:44px;height:44px;border-radius:22px;display:grid;place-items:center;color:var(--onv)}
+.title{font-size:30px;font-weight:700;letter-spacing:-.005em}
+.sec{display:flex;justify-content:space-between;align-items:center;padding:16px 20px 10px;font-size:18px;font-weight:650}
+.sec .ms{font-size:22px;color:var(--onv)}
+.btn{height:48px;border-radius:24px;display:flex;align-items:center;justify-content:center;gap:8px;font-size:15px;font-weight:600;padding:0 16px;white-space:nowrap}
+.btn.f{background:var(--p);color:var(--onp)}
+.btn.tn{background:var(--sc);color:var(--onsc)}
+.btn.q{background:var(--c3);color:var(--on)}
+/* foot: floating toolbar + cookie FAB */
+.scrim{position:absolute;left:0;right:0;bottom:0;height:130px;background:linear-gradient(0deg,var(--surf) 30%,transparent);pointer-events:none;z-index:2}
+.tb{position:absolute;left:16px;bottom:18px;height:64px;border-radius:32px;background:var(--tb);display:flex;align-items:center;gap:4px;padding:0 8px;box-shadow:0 6px 20px #0007;z-index:3}
+.tb div{width:46px;height:48px;border-radius:24px;display:grid;place-items:center;color:var(--onv)}
+.tb div.on{background:var(--onsc);color:var(--sc);width:60px}
+.fab{position:absolute;right:14px;bottom:12px;width:76px;height:76px;z-index:3}
+.fab .cover{position:absolute;inset:9px}
+.fab svg{position:absolute;inset:0}
+.fab .ring{fill:none;stroke:#ffb0cc;stroke-width:3.6;stroke-linecap:round}
+.fab .trk{fill:none;stroke:#ffffff22;stroke-width:3.6}
+/* lists */
+.track{display:flex;align-items:center;gap:14px;padding:0 12px 0 16px;height:56px;margin:0 8px;border-radius:16px}
+.track .n{width:22px;text-align:center;color:var(--onv);font-size:14px;font-weight:600}
+.track .tx{flex:1;min-width:0}
+.track .tx b{display:block;font-size:15px;font-weight:550;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.track .tx span{font-size:12.5px;color:var(--onv)}
+.track .d{font-size:13px;color:var(--onv)}
+.track.on{background:var(--pc);color:var(--onpc)}
+.track.on .n,.track.on .tx span,.track.on .d{color:var(--onpc)}
+.conn{display:flex;gap:2px}
+.conn div{height:40px;padding:0 15px;display:flex;align-items:center;gap:6px;font-size:14px;font-weight:600;background:var(--c3);color:var(--on);white-space:nowrap}
+.conn div:first-child{border-radius:20px 8px 8px 20px}
+.conn div:last-child{border-radius:8px 20px 20px 8px}
+.conn div.on{background:var(--p);color:var(--onp);border-radius:20px}
+.conn.sm div{height:32px;padding:0 11px;font-size:12.5px;background:#ffffff16;color:var(--on)}
+.conn.sm div:first-child{border-radius:16px 6px 6px 16px}.conn.sm div:last-child{border-radius:6px 16px 16px 6px}
+.conn.sm div.on{background:var(--p);color:var(--onp);border-radius:16px}
+/* player bits */
+.pbg{position:absolute;inset:0}
+.ttl{font-size:23px;font-weight:700}
+.wave path{fill:none;stroke-linecap:round}
+.ctrls{display:flex;justify-content:center;align-items:center;gap:8px}
+.ctrls .s{width:64px;height:64px;border-radius:32px;background:#ffffff18;color:var(--on);display:grid;place-items:center}
+.ctrls .m{width:104px;height:76px;border-radius:26px;background:var(--p);color:var(--onp);display:grid;place-items:center}
+.tools{display:flex;justify-content:space-between;margin:0 18px;height:56px;border-radius:28px;background:#ffffff12;align-items:center;padding:0 6px;color:var(--onv)}
+.tools div{width:44px;height:44px;border-radius:22px;display:grid;place-items:center}
+.tools div.lit{background:var(--p);color:var(--onp);border-radius:14px}
+.sheet{position:absolute;left:0;right:0;bottom:0;background:var(--c1);border-radius:28px 28px 0 0;z-index:5}
+.handle{width:32px;height:4px;border-radius:2px;background:var(--onv);opacity:.5;margin:12px auto 10px}
+.seg{margin:0 14px;display:flex;flex-direction:column;gap:2px}
+.seg .li{background:var(--c2);min-height:60px;padding:0 16px;display:flex;align-items:center;gap:14px;border-radius:6px}
+.seg .li:first-child{border-radius:24px 24px 6px 6px}.seg .li:last-child{border-radius:6px 6px 24px 24px}.seg .li:only-child{border-radius:24px}
+.sw{width:52px;height:32px;border-radius:16px;background:var(--p);position:relative;flex-shrink:0}
+.sw:after{content:"\e5ca";font-family:"Material Symbols Rounded";position:absolute;right:4px;top:4px;width:24px;height:24px;border-radius:12px;background:var(--onp);color:var(--p);font-size:16px;display:grid;place-items:center}
+/* polish board */
+.board{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:46px;max-width:1412px}
+.pc{background:#1a1713;border-radius:22px;padding:16px 18px}
+.pc h3{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#f3be6a;margin-bottom:8px}
+.pc li{list-style:none;font-size:13.5px;line-height:1.42;color:#cfc6bb;padding:6px 0;border-top:1px solid #2a2520}
+.pc li:first-of-type{border-top:0}
+.pc li b{color:#fff}
+/* storyboard */
+.story{display:flex;gap:18px;align-items:flex-start;margin-bottom:46px}
+.fr{width:200px;height:432px;border-radius:28px;position:relative;overflow:hidden;box-shadow:0 0 0 6px #1c1b1a,0 0 0 7px #363431}
+.arrow{color:#f3be6a;font-size:30px;margin-top:200px}
+.fcap{font-size:13px;color:#bdb3a7;margin-top:10px;width:200px;line-height:1.4}
+.fcap b{color:#fff}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute"><defs><clipPath id="cookie" clipPathUnits="objectBoundingBox"><path id="pck"/></clipPath></defs></svg>
+
+<h1>Needle M3E · calm, round 2</h1>
+<p class="lead">The calm look, with your two picks. <b>The cookie now means "what's playing"</b>: the song that plays is the only thing ever drawn in that shape, in the mini player at the foot and in the player. Everything else stays rounded squares and circles. Navigation is a <b>floating toolbar</b> with the playing cover beside it. The player gets the <b>Cover / Record / Lyrics / Visual</b> switch and a tools bar where <b>a tool lights up while it's on</b>.</p>
+
+<div class="row">
+<!-- HOME -->
+<div><div class="phone amber">
+  <div class="st"><span>9:41</span><span class="ms f" style="font-size:16px">signal_cellular_alt</span></div>
+  <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px 0 20px">
+    <div class="title">Good evening</div>
+    <div style="display:flex;gap:2px"><div class="iconbtn"><span class="ms">search</span></div><div class="iconbtn" style="background:var(--tc);color:var(--ontc);font-weight:700;font-size:16px">A</div></div>
+  </div>
+  <div style="display:flex;gap:8px;padding:14px 16px 0">
+    <div class="btn tn" style="flex:1.2"><span class="ms f" style="font-size:20px">shuffle</span>Shuffle all</div>
+    <div class="btn q" style="flex:1"><span class="ms" style="font-size:20px">favorite</span>Liked</div>
+    <div class="btn q" style="width:48px;flex:none;padding:0"><span class="ms" style="font-size:20px">history</span></div>
+  </div>
+  <div class="sec">Recently played <span class="ms">chevron_right</span></div>
+  <div style="display:flex;gap:12px;padding:0 20px">
+    <div><div class="cover c3" style="width:120px;height:120px;border-radius:18px"></div><div style="font-size:14px;font-weight:600;margin-top:8px">Gold Hour</div><div style="font-size:12.5px;color:var(--onv)">Lumen</div></div>
+    <div><div class="cover c4" style="width:120px;height:120px;border-radius:18px"></div><div style="font-size:14px;font-weight:600;margin-top:8px">Night Index</div><div style="font-size:12.5px;color:var(--onv)">Aurel Dane</div></div>
+    <div><div class="cover c2" style="width:120px;height:120px;border-radius:18px"></div></div>
+  </div>
+  <div style="margin:14px 16px 0;border-radius:28px;background:var(--tc);color:var(--ontc);padding:14px 14px 14px 20px;display:flex;align-items:center;gap:12px">
+    <div style="flex:1"><div style="font-size:12px;font-weight:700;letter-spacing:.04em;opacity:.85">YOUR 2026</div><div style="font-size:17px;font-weight:650;margin-top:2px"><span class="num">412</span> hours of music</div></div>
+    <div class="btn" style="background:var(--ontc);color:var(--tc);height:40px;font-size:14px">Play the story</div>
+  </div>
+  <div class="sec">Your artists <span class="ms">chevron_right</span></div>
+  <div style="display:flex;gap:16px;padding:0 20px">
+    <div class="cover c6" style="width:62px;height:62px;border-radius:31px"></div><div class="cover c1" style="width:62px;height:62px;border-radius:31px"></div><div class="cover c5" style="width:62px;height:62px;border-radius:31px"></div><div class="cover c2" style="width:62px;height:62px;border-radius:31px"></div>
+  </div>
+  <div class="scrim"></div>
+  <div class="tb"><div class="on"><span class="ms f">home</span></div><div><span class="ms">library_music</span></div><div><span class="ms">search</span></div><div><span class="ms">radio</span></div></div>
+  <div class="fab"><div class="cover c6 cookie"></div><svg viewBox="0 0 76 76"><circle cx="38" cy="38" r="35" class="trk"/><path class="ring" data-frac=".56"/></svg></div>
+</div>
+<div class="cap"><b>Home</b><ol><li>Floating toolbar: Home, Library, Search, Radio. The open tab's pill grows from the middle on a spring.</li><li>The playing cover sits beside it in the cookie, with a wavy ring of progress. The wave flattens when paused.</li><li>The page fades out under the toolbar, so text never hits it.</li><li>Your picture opens Settings and your account.</li></ol></div></div>
+
+<!-- LIBRARY -->
+<div><div class="phone amber">
+  <div class="st"><span>9:41</span><span class="ms f" style="font-size:16px">signal_cellular_alt</span></div>
+  <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px 0 20px"><div class="title">Library</div><div style="display:flex"><div class="iconbtn"><span class="ms">search</span></div><div class="iconbtn"><span class="ms">sort</span></div></div></div>
+  <div class="conn" style="padding:14px 16px 6px"><div>Playlists</div><div class="on"><span class="ms f" style="font-size:18px">check</span>Albums</div><div>Artists</div><div>Songs</div></div>
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px 12px;padding:12px 16px">
+    <div><div class="cover c3" style="width:100%;aspect-ratio:1;border-radius:18px"></div><div style="font-size:14px;font-weight:600;margin-top:8px">Gold Hour</div><div style="font-size:12.5px;color:var(--onv)">Lumen</div></div>
+    <div><div class="cover c4" style="width:100%;aspect-ratio:1;border-radius:18px"></div><div style="font-size:14px;font-weight:600;margin-top:8px">Night Index</div><div style="font-size:12.5px;color:var(--onv)">Aurel Dane</div></div>
+    <div><div class="cover c5" style="width:100%;aspect-ratio:1;border-radius:18px"></div><div style="font-size:14px;font-weight:600;margin-top:8px">Fern Static</div><div style="font-size:12.5px;color:var(--onv)">The Fennels</div></div>
+    <div style="position:relative"><div class="cover c6" style="width:100%;aspect-ratio:1;border-radius:18px;outline:3px solid var(--p);outline-offset:-3px"></div><div style="position:absolute;right:8px;top:8px;width:30px;height:30px;border-radius:15px;background:var(--p);color:var(--onp);display:grid;place-items:center"><span class="ms f" style="font-size:18px">graphic_eq</span></div><div style="font-size:14px;font-weight:700;margin-top:8px;color:var(--p)">Koi Harbor</div><div style="font-size:12.5px;color:var(--onv)">Koi Harbor</div></div>
+  </div>
+  <div class="scrim"></div>
+  <div class="tb"><div><span class="ms">home</span></div><div class="on"><span class="ms f">library_music</span></div><div><span class="ms">search</span></div><div><span class="ms">radio</span></div></div>
+  <div class="fab"><div class="cover c6 cookie"></div><svg viewBox="0 0 76 76"><circle cx="38" cy="38" r="35" class="trk"/><path class="ring" data-frac=".56"/></svg></div>
+</div>
+<div class="cap"><b>Library</b><ol><li>One connected group picks the kind (Genres and Folders scroll in from the right). The picked one gets a check and goes fully round.</li><li>The album that plays is marked: a thin accent edge, a small bars badge, its title in the accent.</li><li>Scroll down and the toolbar tucks away; the cookie stays.</li></ol></div></div>
+
+<!-- ALBUM -->
+<div><div class="phone orange">
+  <div style="position:absolute;inset:0 0 auto 0;height:330px;background:linear-gradient(180deg,#5a2a0e 0%,transparent 100%)"></div>
+  <div style="position:relative">
+  <div class="st"><span>9:41</span><span class="ms f" style="font-size:16px">signal_cellular_alt</span></div>
+  <div style="display:flex;justify-content:space-between;padding:4px 8px"><div class="iconbtn" style="color:var(--on)"><span class="ms">arrow_back</span></div><div style="display:flex"><div class="iconbtn" style="color:var(--on)"><span class="ms">favorite</span></div><div class="iconbtn" style="color:var(--on)"><span class="ms">more_vert</span></div></div></div>
+  <div style="display:flex;justify-content:center;padding-top:6px"><div class="cover c3" style="width:212px;height:212px;border-radius:28px;box-shadow:0 18px 40px #00000070"></div></div>
+  <div style="padding:18px 22px 0"><div style="font-size:26px;font-weight:700">Gold Hour</div><div style="font-size:15px;color:var(--p);font-weight:600;margin-top:2px">Lumen</div><div style="font-size:13px;color:var(--onv);margin-top:2px">Album · 2026 · 9 songs, 38 min</div></div>
+  <div style="display:flex;gap:8px;padding:14px 18px 8px;align-items:center">
+    <div class="btn f" style="flex:1;height:56px;border-radius:28px;font-size:16px"><span class="ms f">play_arrow</span>Play</div>
+    <div class="btn tn" style="flex:1;height:56px;border-radius:28px;font-size:16px"><span class="ms">shuffle</span>Shuffle</div>
+    <div class="iconbtn" style="width:56px;height:56px;border-radius:28px;background:var(--c3);color:var(--on)"><span class="ms">download</span></div>
+  </div>
+  <div class="track"><div class="n">1</div><div class="tx"><b>Morning Glass</b></div><div class="d num">3:12</div></div>
+  <div class="track"><div class="n">2</div><div class="tx"><b>Amber Line</b></div><div class="d num">4:05</div></div>
+  <div class="track" style="background:var(--c3)"><div class="n">3</div><div class="tx"><b>Slow Sun</b></div><div class="d num">3:48</div></div>
+  <div class="track"><div class="n">4</div><div class="tx"><b>Copper</b></div><div class="d num">2:59</div></div>
+  </div>
+  <div class="scrim"></div>
+  <div class="tb"><div><span class="ms">home</span></div><div class="on"><span class="ms f">library_music</span></div><div><span class="ms">search</span></div><div><span class="ms">radio</span></div></div>
+  <div class="fab"><div class="cover c6 cookie"></div><svg viewBox="0 0 76 76"><circle cx="38" cy="38" r="35" class="trk"/><path class="ring" data-frac=".56"/></svg></div>
+</div>
+<div class="cap"><b>Album</b><ol><li>The page takes the album cover's colours; the cookie and its ring keep the colour of the song that plays.</li><li>Play and Shuffle as two equal buttons; each squashes a little under your thumb.</li><li>A pressed row (Slow Sun) gets a soft rounded fill, not a flat ripple.</li><li>Times in even-width numbers, so they line up.</li></ol></div></div>
+
+<!-- PLAYER -->
+<div><div class="phone pink">
+  <div class="pbg" style="background:radial-gradient(130% 60% at 50% 20%,#5a2346 0%,#1a1016 70%)"></div>
+  <div style="position:relative">
+  <div class="st"><span>9:41</span><span class="ms f" style="font-size:16px">signal_cellular_alt</span></div>
+  <div style="display:flex;justify-content:space-between;align-items:center;padding:4px 8px">
+    <div class="iconbtn" style="color:var(--on)"><span class="ms">keyboard_arrow_down</span></div>
+    <div class="conn sm"><div class="on">Cover</div><div>Record</div><div>Lyrics</div><div>Visual</div></div>
+    <div class="iconbtn" style="color:var(--on)"><span class="ms">more_vert</span></div>
+  </div>
+  <div style="display:flex;justify-content:center;padding:20px 0 0"><div class="cover c6 cookie" id="bigcookie" style="width:272px;height:272px"></div></div>
+  <div style="display:flex;align-items:center;padding:22px 20px 0 24px">
+    <div style="flex:1"><div class="ttl">Paper Satellites</div><div style="font-size:15.5px;color:var(--onv);margin-top:2px">Koi Harbor</div></div>
+    <div class="iconbtn" style="width:48px;height:48px;border-radius:16px;background:var(--pc);color:var(--onpc)"><span class="ms f">favorite</span></div>
+  </div>
+  <svg width="290" height="26" class="wave" style="display:block;margin:12px 20px 0"><path d="M3 13 q4.5 -6 9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0" stroke="var(--p)" stroke-width="4"/><rect x="157" y="2" width="5" height="22" rx="2.5" fill="var(--p)"/><path d="M170 13 L287 13" stroke="#ffffff2a" stroke-width="4"/></svg>
+  <div class="num" style="display:flex;justify-content:space-between;padding:2px 24px 0;font-size:12.5px;color:var(--onv);font-weight:550"><span>1:58</span><span style="color:var(--p);font-weight:700">×1.25</span><span>3:31</span></div>
+  <div class="ctrls" style="padding-top:12px"><div class="s"><span class="ms f" style="font-size:30px">skip_previous</span></div><div class="m"><span class="ms f" style="font-size:40px">pause</span></div><div class="s"><span class="ms f" style="font-size:30px">skip_next</span></div></div>
+  <div class="tools" style="margin-top:16px"><div><span class="ms">lyrics</span></div><div><span class="ms">queue_music</span></div><div class="lit"><span class="ms f">speed</span></div><div><span class="ms">equalizer</span></div><div><span class="ms">bedtime</span></div><div><span class="ms">speaker_group</span></div></div>
+  </div>
+</div>
+<div class="cap"><b>Player</b><ol><li>The cookie grows out of the mini player (see the motion below). It turns very slowly while playing and comes to rest on pause.</li><li>Cover / Record / Lyrics / Visual: a small connected group at the top.</li><li>Speed is lit because it's at ×1.25, and the speed shows between the times. EQ and Sleep light up the same way when they're on.</li><li>Play is a rounded square while it plays and turns round on pause.</li></ol></div></div>
+</div>
+
+<div class="row">
+<!-- SPEED SHEET -->
+<div><div class="phone pink">
+  <div class="pbg" style="background:radial-gradient(130% 60% at 50% 20%,#5a2346 0%,#1a1016 70%)"></div>
+  <div style="position:relative">
+    <div class="st"><span>9:41</span><span class="ms f" style="font-size:16px">signal_cellular_alt</span></div>
+    <div style="display:flex;justify-content:center;padding:44px 0 0"><div class="cover c6 cookie" style="width:200px;height:200px;opacity:.5"></div></div>
+  </div>
+  <div style="position:absolute;inset:0;background:#0000006a;z-index:4"></div>
+  <div class="sheet" style="top:300px">
+    <div class="handle"></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;padding:2px 20px 0 22px"><div style="font-size:20px;font-weight:700">Speed</div><div style="font-size:14px;font-weight:650;color:var(--p)">Reset</div></div>
+    <div class="num" style="text-align:center;font-size:52px;font-weight:750;margin-top:8px;color:var(--p)">1.25×</div>
+    <div style="margin:10px 22px 0;height:44px;position:relative">
+      <div style="position:absolute;left:0;right:0;top:14px;height:16px;border-radius:8px;background:var(--c3)"></div>
+      <div style="position:absolute;left:0;width:46%;top:14px;height:16px;border-radius:8px 3px 3px 8px;background:var(--p)"></div>
+      <div style="position:absolute;left:calc(46% + 4px);top:2px;width:4px;height:40px;border-radius:2px;background:var(--p)"></div>
+      <div style="position:absolute;left:24%;top:20px;width:4px;height:4px;border-radius:2px;background:var(--onp)"></div>
+      <div style="position:absolute;left:70%;top:20px;width:4px;height:4px;border-radius:2px;background:var(--onv)"></div>
+      <div style="position:absolute;left:92%;top:20px;width:4px;height:4px;border-radius:2px;background:var(--onv)"></div>
+    </div>
+    <div style="font-size:13px;color:var(--onv);padding:12px 22px 8px;font-weight:600">Your speed buttons</div>
+    <div class="conn" style="padding:0 16px"><div>0.75</div><div>1.0</div><div class="on">1.25</div><div>1.5</div><div>2.0</div></div>
+    <div class="seg" style="margin-top:16px"><div class="li"><div style="flex:1"><div style="font-size:15px;font-weight:550">Keep the pitch</div><div style="font-size:12.5px;color:var(--onv)">Voices stay natural at any speed</div></div><div class="sw"></div></div><div class="li"><div style="flex:1;font-size:15px;font-weight:550">Edit your speed buttons</div><span class="ms" style="color:var(--onv)">chevron_right</span></div></div>
+  </div>
+</div>
+<div class="cap"><b>A tool open: Speed</b><ol><li>Every tool opens as the same kind of sheet: title, Reset, one big value, the control.</li><li>A thick slider with stops; it ticks with a light haptic at each stop.</li><li>Your own speed buttons as one connected group.</li><li>EQ, Sleep, Crossfade, A–B loop and the rest use the same sheet.</li></ol></div></div>
+
+<!-- LYRICS LOOK -->
+<div><div class="phone pink">
+  <div class="pbg" style="background:linear-gradient(180deg,#4a1c3a 0%,#22131c 100%)"></div>
+  <div style="position:relative;height:100%">
+  <div class="st"><span>9:41</span><span class="ms f" style="font-size:16px">signal_cellular_alt</span></div>
+  <div style="display:flex;justify-content:space-between;align-items:center;padding:4px 8px">
+    <div class="iconbtn" style="color:var(--on)"><span class="ms">keyboard_arrow_down</span></div>
+    <div class="conn sm"><div>Cover</div><div>Record</div><div class="on">Lyrics</div><div>Visual</div></div>
+    <div class="iconbtn" style="color:var(--on)"><span class="ms">more_vert</span></div>
+  </div>
+  <div style="padding:20px 24px 0;font-size:26px;line-height:1.28;font-weight:700">
+    <div style="color:#ffffff45">We folded the map</div>
+    <div style="color:#ffffff45;margin-top:12px">into paper satellites</div>
+    <div style="margin-top:12px">and threw them past<br>the roofline</div>
+    <div style="color:#ffffff8a;margin-top:12px">into the night</div>
+    <div style="color:#ffffff5c;margin-top:12px">every one a little light</div>
+  </div>
+  <div style="position:absolute;left:0;right:0;bottom:16px">
+    <div style="display:flex;align-items:center;gap:12px;padding:0 20px 0 22px"><div class="cover c6 cookie" style="width:48px;height:48px"></div><div style="flex:1"><div style="font-size:16px;font-weight:700">Paper Satellites</div><div style="font-size:13px;color:var(--onv)">Koi Harbor</div></div><div style="height:32px;padding:0 12px;border-radius:10px;background:var(--sc);color:var(--onsc);display:flex;align-items:center;gap:6px;font-size:13px;font-weight:600"><span class="ms" style="font-size:18px">translate</span>EN</div></div>
+    <svg width="290" height="22" class="wave" style="display:block;margin:12px 20px 0"><path d="M3 11 q4.5 -5 9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0" stroke="var(--p)" stroke-width="4"/><rect x="157" y="1" width="5" height="20" rx="2.5" fill="var(--p)"/><path d="M170 11 L287 11" stroke="#ffffff2a" stroke-width="4"/></svg>
+    <div class="ctrls" style="padding-top:10px"><div class="s" style="width:56px;height:56px"><span class="ms f">skip_previous</span></div><div class="m" style="width:92px;height:60px;border-radius:22px"><span class="ms f" style="font-size:34px">pause</span></div><div class="s" style="width:56px;height:56px"><span class="ms f">skip_next</span></div></div>
+    <div class="tools" style="margin-top:12px"><div class="lit"><span class="ms f">lyrics</span></div><div><span class="ms">queue_music</span></div><div><span class="ms">speed</span></div><div><span class="ms">equalizer</span></div><div><span class="ms">bedtime</span></div><div><span class="ms">speaker_group</span></div></div>
+  </div>
+  </div>
+</div>
+<div class="cap"><b>Lyrics look</b><ol><li>The same switch at the top; the cookie shrinks to the corner and the lines take its place.</li><li>The line that plays is bright, the next is half bright; it scrolls on a soft spring.</li><li>Translation is a chip with the language; tap a line to jump there.</li></ol></div></div>
+
+<!-- UP NEXT -->
+<div><div class="phone pink">
+  <div class="pbg" style="background:radial-gradient(130% 60% at 50% 20%,#5a2346 0%,#1a1016 70%)"></div>
+  <div style="position:relative"><div class="st"><span>9:41</span><span class="ms f" style="font-size:16px">signal_cellular_alt</span></div><div style="display:flex;justify-content:center;padding:30px 0 0"><div class="cover c6 cookie" style="width:150px;height:150px;opacity:.5"></div></div></div>
+  <div style="position:absolute;inset:0;background:#0000006a;z-index:4"></div>
+  <div class="sheet" style="top:150px">
+    <div class="handle"></div>
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:4px 16px 12px 22px">
+      <div style="font-size:20px;font-weight:700">Up next</div>
+      <div style="display:flex;gap:6px"><div style="width:44px;height:40px;border-radius:12px;background:var(--p);color:var(--onp);display:grid;place-items:center"><span class="ms f" style="font-size:20px">shuffle</span></div><div style="width:44px;height:40px;border-radius:20px;background:var(--c3);display:grid;place-items:center"><span class="ms" style="font-size:20px">repeat</span></div></div>
+    </div>
+    <div class="track on" style="height:64px"><div class="cover c6 cookie" style="width:44px;height:44px"></div><div class="tx"><b style="font-weight:700">Paper Satellites</b><span>Koi Harbor · playing</span></div><span class="ms f" style="font-size:20px">graphic_eq</span></div>
+    <div class="track" style="height:64px"><div class="cover c2" style="width:44px;height:44px;border-radius:12px"></div><div class="tx"><b>Tidewater</b><span>Lumen</span></div><span class="ms" style="color:var(--onv)">drag_handle</span></div>
+    <div class="track" style="height:64px;background:var(--c4);box-shadow:0 10px 24px #0009;margin:2px 4px;border-radius:22px;transform:scale(1.02)"><div class="cover c5" style="width:44px;height:44px;border-radius:12px"></div><div class="tx"><b>Fern Static</b><span>The Fennels</span></div><span class="ms" style="color:var(--on)">drag_handle</span></div>
+    <div class="track" style="height:64px"><div class="cover c1" style="width:44px;height:44px;border-radius:12px"></div><div class="tx"><b>Late Bloom</b><span>Mara Ventis</span></div><span class="ms" style="color:var(--onv)">drag_handle</span></div>
+    <div class="track" style="height:64px"><div class="cover c4" style="width:44px;height:44px;border-radius:12px"></div><div class="tx"><b>Glass Harbour</b><span>Aurel Dane</span></div><span class="ms" style="color:var(--onv)">drag_handle</span></div>
+    <div class="track" style="height:64px"><div class="cover c3" style="width:44px;height:44px;border-radius:12px"></div><div class="tx"><b>Slow Sun</b><span>Lumen</span></div><span class="ms" style="color:var(--onv)">drag_handle</span></div>
+  </div>
+</div>
+<div class="cap"><b>Up next</b><ol><li>Only the playing song is a cookie, so you find it at a glance.</li><li>Shuffle and Repeat are toggle buttons: square when on.</li><li>A dragged song lifts, grows slightly and gets rounder corners; the others slide aside on springs.</li><li>Swipe a song away to remove it, with Undo.</li></ol></div></div>
+
+<!-- PLAYER LIGHT -->
+<div><div class="phone pinkL">
+  <div class="pbg" style="background:radial-gradient(130% 60% at 50% 20%,#ffd6e5 0%,#fff8f9 70%)"></div>
+  <div style="position:relative">
+  <div class="st"><span>9:41</span><span class="ms f" style="font-size:16px">signal_cellular_alt</span></div>
+  <div style="display:flex;justify-content:space-between;align-items:center;padding:4px 8px">
+    <div class="iconbtn" style="color:var(--on)"><span class="ms">keyboard_arrow_down</span></div>
+    <div class="conn sm"><div class="on">Cover</div><div style="background:#8e3a5c14">Record</div><div style="background:#8e3a5c14">Lyrics</div><div style="background:#8e3a5c14">Visual</div></div>
+    <div class="iconbtn" style="color:var(--on)"><span class="ms">more_vert</span></div>
+  </div>
+  <div style="display:flex;justify-content:center;padding:20px 0 0"><div class="cover c6 cookie" style="width:272px;height:272px"></div></div>
+  <div style="display:flex;align-items:center;padding:22px 20px 0 24px">
+    <div style="flex:1"><div class="ttl">Paper Satellites</div><div style="font-size:15.5px;color:var(--onv);margin-top:2px">Koi Harbor</div></div>
+    <div class="iconbtn" style="width:48px;height:48px;border-radius:16px;background:var(--pc);color:var(--onpc)"><span class="ms f">favorite</span></div>
+  </div>
+  <svg width="290" height="26" class="wave" style="display:block;margin:12px 20px 0"><path d="M3 13 q4.5 -6 9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0" stroke="var(--p)" stroke-width="4"/><rect x="157" y="2" width="5" height="22" rx="2.5" fill="var(--p)"/><path d="M170 13 L287 13" stroke="#8e3a5c30" stroke-width="4"/></svg>
+  <div class="num" style="display:flex;justify-content:space-between;padding:2px 24px 0;font-size:12.5px;color:var(--onv);font-weight:550"><span>1:58</span><span style="color:var(--p);font-weight:700">×1.25</span><span>3:31</span></div>
+  <div class="ctrls" style="padding-top:12px"><div class="s" style="background:var(--sc);color:var(--onsc)"><span class="ms f" style="font-size:30px">skip_previous</span></div><div class="m"><span class="ms f" style="font-size:40px">pause</span></div><div class="s" style="background:var(--sc);color:var(--onsc)"><span class="ms f" style="font-size:30px">skip_next</span></div></div>
+  <div class="tools" style="margin-top:16px;background:var(--c3)"><div><span class="ms">lyrics</span></div><div><span class="ms">queue_music</span></div><div class="lit"><span class="ms f">speed</span></div><div><span class="ms">equalizer</span></div><div><span class="ms">bedtime</span></div><div><span class="ms">speaker_group</span></div></div>
+  </div>
+</div>
+<div class="cap"><b>Player, light</b>The same player in light mode: deep rose text on soft rose buttons, where Expressive's colour is richest.</div></div>
+</div>
+
+<h2>The one big motion: mini player into the player</h2>
+<div class="story">
+  <div><div class="fr amber" style="background:#17130e">
+    <div style="position:absolute;left:12px;right:12px;top:24px;height:14px;border-radius:7px;background:#2f2a23"></div>
+    <div style="position:absolute;left:12px;top:56px;width:80px;height:80px;border-radius:12px" class="c3"></div><div style="position:absolute;left:100px;top:56px;width:80px;height:80px;border-radius:12px" class="c4"></div>
+    <div style="position:absolute;left:12px;right:12px;top:150px;height:50px;border-radius:18px;background:#3a4b2c"></div>
+    <div style="position:absolute;left:10px;bottom:12px;height:40px;width:118px;border-radius:20px;background:#2f2a23"></div>
+    <div class="cover c6 cookie" style="position:absolute;right:12px;bottom:10px;width:44px;height:44px"></div>
+  </div><div class="fcap"><b>1 · Tap the cookie.</b> It presses in a little, with a light haptic.</div></div>
+  <div class="arrow ms">arrow_forward</div>
+  <div><div class="fr" style="background:#1a1016">
+    <div style="position:absolute;inset:0;background:radial-gradient(130% 60% at 50% 40%,#5a234680 0%,#17130e 80%)"></div>
+    <div style="position:absolute;left:10px;bottom:-20px;height:40px;width:118px;border-radius:20px;background:#2f2a23;opacity:.4"></div>
+    <div class="cover c6 cookie" style="position:absolute;left:44px;top:150px;width:112px;height:112px;transform:rotate(12deg)"></div>
+  </div><div class="fcap"><b>2 · It grows and rises</b> on a spring, turning a little. The page behind fades into the cover's colour; the toolbar drops away.</div></div>
+  <div class="arrow ms">arrow_forward</div>
+  <div><div class="fr" style="background:#1a1016">
+    <div style="position:absolute;inset:0;background:radial-gradient(130% 60% at 50% 20%,#5a2346 0%,#1a1016 70%)"></div>
+    <div class="cover c6 cookie" style="position:absolute;left:24px;top:46px;width:152px;height:152px"></div>
+    <div style="position:absolute;left:16px;top:216px;width:110px;height:12px;border-radius:6px;background:#f2dde6"></div>
+    <div style="position:absolute;left:16px;top:236px;width:70px;height:9px;border-radius:5px;background:#d8bfca80"></div>
+    <div style="position:absolute;left:16px;right:16px;top:262px;height:4px;border-radius:2px;background:#ffb0cc"></div>
+    <div style="position:absolute;left:62px;top:290px;width:76px;height:50px;border-radius:18px;background:#ffb0cc"></div>
+    <div style="position:absolute;left:16px;right:16px;top:362px;height:36px;border-radius:18px;background:#ffffff12"></div>
+  </div><div class="fcap"><b>3 · It lands as the player's cover</b> with a small overshoot. The controls fade up after it. Swipe down and it all runs backwards into the corner.</div></div>
+  <div style="width:340px;margin-left:14px;margin-top:150px;font-size:14px;line-height:1.55;color:#cfc6bb">This is the app's one hero moment. Everything else moves quietly: pages slide, colours fade with no bounce, lists move aside on springs. With "Reduce motion" on, the cookie simply fades between the two places.</div>
+</div>
+
+<h2>Polish in this round</h2>
+<div class="board">
+  <div class="pc"><h3>Motion</h3><ul>
+    <li><b>Cookie handoff</b> from the mini player into the player and back, on one spring.</li>
+    <li><b>Wave follows the music:</b> the ring and the seek line wave while playing and flatten when paused.</li>
+    <li><b>The cookie turns</b> very slowly while playing, about one turn a minute, and settles on pause.</li>
+    <li><b>Toolbar tucks away</b> on scroll down and returns on scroll up or at the top.</li>
+    <li><b>Colours never bounce:</b> springs only move things, fades are smooth.</li>
+  </ul></div>
+  <div class="pc"><h3>Touch</h3><ul>
+    <li><b>Press squash:</b> every button shrinks about 4% and its corners square a little while held.</li>
+    <li><b>Haptics:</b> a light tick for toggles, slider stops, seek start, and a dragged song passing a row.</li>
+    <li><b>Big targets:</b> every control is at least 48 dp, Play 104 × 76.</li>
+    <li><b>Row press</b> gives a soft rounded fill, not a flat edge-to-edge ripple.</li>
+    <li><b>Swipe</b> a song in Up next away to remove it, with Undo.</li>
+  </ul></div>
+  <div class="pc"><h3>State you can see</h3><ul>
+    <li><b>Only what plays is a cookie</b>, everywhere: mini player, player, Up next.</li>
+    <li><b>Tools light up while on:</b> speed not 1×, EQ on, sleep timer running, A–B loop set.</li>
+    <li><b>The speed shows</b> between the times when it isn't 1×.</li>
+    <li><b>What plays is marked</b> in grids and lists: accent edge, bars badge, accent title.</li>
+    <li><b>Toggles go square</b> when on (heart, shuffle, repeat).</li>
+  </ul></div>
+  <div class="pc"><h3>Layout and type</h3><ul>
+    <li><b>Even-width numbers</b> for times, counts and speed, so nothing jitters as it changes.</li>
+    <li><b>Page fades under the toolbar</b>, so text never collides with it.</li>
+    <li><b>One title per page</b> at 30; the playing song in bold, the rest regular.</li>
+    <li><b>Same sheet for every tool:</b> title, Reset, one big value, the control.</li>
+    <li><b>Light mode designed</b>, with deep text on soft colour, not just inverted.</li>
+  </ul></div>
+</div>
+
+<script>
+function scaled(p){let mx=1e9,Mx=-1e9,my=1e9,My=-1e9;p.forEach(([x,y])=>{mx=Math.min(mx,x);Mx=Math.max(Mx,x);my=Math.min(my,y);My=Math.max(My,y)});return p.map(([x,y])=>[(x-mx)/(Mx-mx),(y-my)/(My-my)]);}
+function blob(n,d){const p=[];for(let i=0;i<=720;i++){const a=i/720*2*Math.PI;const r=1+d*Math.cos(n*a);p.push([r*Math.cos(a),r*Math.sin(a)]);}return scaled(p);}
+function path(p){return "M"+p.map(q=>q[0].toFixed(4)+" "+q[1].toFixed(4)).join(" L")+" Z";}
+document.getElementById("pck").setAttribute("d",path(blob(12,0.055)));
+function wavyArc(cx,cy,r,amp,waves,frac,start){let d="";const N=400;for(let i=0;i<=N*frac;i++){const t=i/N;const a=start+t*2*Math.PI;const rr=r+amp*Math.sin(t*waves*2*Math.PI);d+=(i?" L":"M")+(cx+rr*Math.cos(a)).toFixed(2)+" "+(cy+rr*Math.sin(a)).toFixed(2);}return d;}
+document.querySelectorAll(".ring").forEach(e=>e.setAttribute("d",wavyArc(38,38,35,1.5,16,parseFloat(e.dataset.frac),-Math.PI/2)));
+</script>
+</body>
+</html>

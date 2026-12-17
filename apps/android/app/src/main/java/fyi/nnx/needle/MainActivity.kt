@@ -1,5 +1,10 @@
 package fyi.nnx.needle
 
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.SideEffect
+import fyi.nnx.needle.ui.UiStyle
+import fyi.nnx.needle.ui.isTv
 import android.Manifest
 import android.content.ComponentName
 import android.content.Intent
@@ -56,8 +61,20 @@ class MainActivity : ComponentActivity() {
         systemBars()
         askPermissions()
         setContent {
-            NeedleTheme {
-                NeedleRoot()
+            // Keep the service, activity and app state alive. Only the UI tree changes.
+            val app = NeedleApp.instance.app.collectAsState()
+            val expressive = !isTv() && UiStyle.of(app.value.uiStyle) == UiStyle.Material
+            // A switch in Appearance stays there. Choosing a style while finishing the
+            // first-run guide goes straight to Home. Cold starts restore the saved stack.
+            val previous = remember { androidx.compose.runtime.mutableStateOf(app.value) }
+            val switching = remember(expressive) {
+                previous.value.welcomed && previous.value.uiStyle != app.value.uiStyle
+            }
+            SideEffect { previous.value = app.value }
+            if (expressive) {
+                fyi.nnx.needle.m3e.M3eApp(switching)
+            } else NeedleTheme {
+                NeedleRoot(switching)
             }
         }
         // Test builds: the frames drawn, for "Video facts" (the glass trial). After the content:

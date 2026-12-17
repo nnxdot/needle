@@ -747,7 +747,7 @@ private class GenreBubble(val name: String, val share: Float, val r: Float, var 
 private val BubbleTints = listOf(0xFFE2B46C, 0xFFF3F1EE, 0xFF9FC6E8, 0xFFE49AB3, 0xFFB9D8B0, 0xFFF0C89A).map { Color(it) }
 
 @Composable
-internal fun SoundPage(s: StoryScene) {
+internal fun SoundPage(s: StoryScene, material: Boolean = false) {
     val story = s.story
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val w = constraints.maxWidth.toFloat()
@@ -880,7 +880,8 @@ internal fun SoundPage(s: StoryScene) {
             for (b in bubbles) {
                 val r = b.r * b.s
                 val center = Offset(b.x, b.y)
-                drawCircle(Brush.radialGradient(listOf(b.color, b.color.copy(alpha = .2f)), Offset(b.x - r * .35f, b.y - r * .4f), r * 1.25f), r, center)
+                if (material) drawCircle(b.color, r, center)
+                else drawCircle(Brush.radialGradient(listOf(b.color, b.color.copy(alpha = .2f)), Offset(b.x - r * .35f, b.y - r * .4f), r * 1.25f), r, center)
                 drawCircle(Color.White.copy(alpha = .35f), r, center, style = Stroke(1.dp.toPx()))
                 val big = r > 34 * d
                 val label = measurer.measure(

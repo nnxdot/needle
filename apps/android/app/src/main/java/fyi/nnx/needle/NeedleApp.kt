@@ -318,8 +318,9 @@ class NeedleApp : Application() {
             }
         }
         // A newer Needle, asked about once a day when that is on (Settings › About). Never in
-        // the Play build: Google Play updates it, and Needle asks nobody.
-        if (!BuildConfig.PLAY) scope.launch(Dispatchers.IO) {
+        // the Play build: Google Play updates it, and Needle asks nobody. Never in Needle M3E: a
+        // test build beside Needle, it must never offer the normal Needle.
+        if (!BuildConfig.PLAY && !BuildConfig.M3E) scope.launch(Dispatchers.IO) {
             val prefs = getSharedPreferences("needle", MODE_PRIVATE)
             val last = prefs.getLong("lastUpdateCheck", 0L)
             val now = System.currentTimeMillis()

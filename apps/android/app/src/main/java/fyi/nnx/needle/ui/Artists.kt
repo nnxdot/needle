@@ -183,7 +183,7 @@ fun ArtistGrid(
  * goes, as a phone's contacts do. Each letter is its own button to TalkBack.
  */
 @Composable
-private fun AlphabetBar(letters: List<String>, modifier: Modifier, onLetter: (String) -> Unit) {
+internal fun AlphabetBar(letters: List<String>, modifier: Modifier, onLetter: (String) -> Unit) {
     var height by remember { mutableIntStateOf(1) }
     var last by remember { mutableStateOf<String?>(null) }
     // Where the finger is, for the bubble beside the bar (as the quick scroll's).

@@ -36,12 +36,13 @@ import java.io.File
  * - `signed-out`: Apple Music here, not signed in (Search and Home ask it nothing);
  * - `not-set-up`: the token service has no key;
  * - `no-network`: the token service cannot be reached.
+ * Add `stream-only` after `signed-in` to skip seeding library rows.
  * A second line `rows` also adds made-up library rows from a music server, so lists show marks
- * of three sources. Covers come from the made-up test site on this PC (10.0.2.2:8765).
+ * of three sources. Covers come from the made-up test site on this PC (adb reverse tcp:8765 tcp:8765).
  * A release build has none of this.
  */
 object DemoSources {
-    private const val BASE = "http://10.0.2.2:8765"
+    private const val BASE = "http://127.0.0.1:8765"
     private const val AM = "apple-music"
 
     @JvmStatic
@@ -83,7 +84,7 @@ object DemoSources {
         Sources.api = api
         Sources.appleSignedIn.value = signedIn
         AppleMusicToken.gate.signedIn = false
-        if (signedIn) {
+        if (signedIn && "stream-only" !in lines) {
             // The library: two songs of "Paper Comets" (so the album is partly added) and one
             // of "Night Bus", as a sync of the listener's Apple Music library would bring.
             val rows = listOf(api.songs[0], api.songs[2], api.songs[5])

@@ -73,9 +73,10 @@ import java.io.File
 fun WelcomeGuide(open: (Route) -> Unit) {
     val app by NeedleApp.instance.app.collectAsState()
     var step by rememberSaveable { mutableIntStateOf(0) }
+    var style by rememberSaveable { androidx.compose.runtime.mutableStateOf(app.uiStyle) }
     fun finish() {
         Ui.welcome.value = false
-        NeedleApp.instance.updateApp { it.copy(welcomed = true) }
+        NeedleApp.instance.updateApp { it.copy(welcomed = true, uiStyle = style) }
     }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         val path = uri?.let(::treePath) ?: return@rememberLauncherForActivityResult
@@ -148,6 +149,10 @@ fun WelcomeGuide(open: (Route) -> Unit) {
                         Text("Everything here, and much more, is in Settings › Appearance.", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp, bottom = 20.dp))
                         // Needle's looks as the cards of Settings › Appearance › Look.
                         Column(Modifier.clip(RoundedCornerShape(24.dp)).background(groupColor())) {
+                            if (!isTv()) {
+                                StyleRow(style) { style = it }
+                                Divider()
+                            }
                             LookCards(BuiltInLooks, app.theme) { id -> NeedleApp.instance.updateApp { it.copy(theme = id) } }
                             Divider()
                             SwitchRow("Colors from the music", "The whole app takes the song's colors", app.ambientColors, icon = androidx.compose.material.icons.Icons.Rounded.AutoAwesome) { on ->

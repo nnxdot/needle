@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Needle M3E: the mini player, four plans</title>
+<link href="https://fonts.googleapis.com/css2?family=Google+Sans+Flex:opsz,wdth,wght,ROND@6..144,25..151,1..1000,0..100&family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200&display=block" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#0d0c0b;color:#e9e4de;font-family:"Google Sans Flex",system-ui,sans-serif;font-variation-settings:"ROND" 60;padding:44px 44px 70px;width:1500px}
+.ms{font-family:"Material Symbols Rounded";font-weight:400;font-variation-settings:"FILL" 0,"wght" 400,"opsz" 24;font-size:24px;line-height:1;display:inline-block}
+.ms.f{font-variation-settings:"FILL" 1,"wght" 500,"opsz" 24}
+h1{font-size:44px;font-weight:800;color:#f3be6a}
+.lead{font-size:17px;color:#cfc6bb;max-width:1200px;margin:12px 0 10px;line-height:1.5}
+.lead b{color:#fff}
+.need{display:flex;gap:10px;margin:14px 0 40px}
+.need div{background:#1a1713;border-radius:16px;padding:10px 16px;font-size:14px;color:#cfc6bb}
+.need b{color:#fff}
+.plan{margin-bottom:54px}
+.ph{display:flex;align-items:baseline;gap:16px;margin-bottom:6px}
+.ph .n{font-size:64px;font-weight:900;color:#f3be6a;line-height:.9;font-stretch:150%;font-variation-settings:"wdth" 151}
+.ph h2{font-size:30px;font-weight:780}
+.ph .rec{font-size:13px;font-weight:750;background:#f3be6a;color:#3a2600;padding:6px 12px;border-radius:12px;letter-spacing:.03em}
+.pd{font-size:15px;color:#bdb3a7;max-width:1100px;line-height:1.5;margin:0 0 16px 0}
+.pd b{color:#fff}
+.frames{display:flex;gap:18px;align-items:flex-start}
+.fw{width:330px}
+.fr{width:330px;height:190px;border-radius:0 0 34px 34px;position:relative;overflow:hidden;background:#17130e;box-shadow:0 0 0 6px #1c1b1a,0 0 0 7px #363431}
+.fr .page{position:absolute;inset:0}
+.fr .page .r{position:absolute;left:20px;display:flex;gap:12px}
+.fr .page .r div{width:120px;height:120px;border-radius:18px}
+.scrim{position:absolute;left:0;right:0;bottom:0;height:120px;background:linear-gradient(0deg,#17130e 35%,#17130e00)}
+.fc{font-size:13px;color:#bdb3a7;line-height:1.45;margin-top:12px}
+.fc b{color:#fff}
+.pros{display:flex;gap:10px;margin-top:16px;max-width:1400px}
+.pros div{border-radius:16px;padding:10px 14px;font-size:13.5px;line-height:1.45;flex:1}
+.pros .g{background:#1d2617;color:#cfe3bf}.pros .b{background:#2a1a18;color:#ecc7c1}
+.pros b{color:#fff}
+
+.cover{position:relative;overflow:hidden;flex-shrink:0}
+.cover:after{content:"";position:absolute;inset:0;background:radial-gradient(120% 80% at 20% 10%,#ffffff26,transparent 60%)}
+.c3{background:radial-gradient(circle at 50% 46%,#fff1b8 0 16%,#ffd45e 17% 28%,transparent 29%),linear-gradient(180deg,#f7a33b,#e2621c 60%,#7a2a0c)}
+.c4{background:radial-gradient(ellipse 70% 30% at 50% 75%,#a99bff 0 40%,transparent 41%),linear-gradient(160deg,#cbbcff,#6a55d6 50%,#221a4d)}
+.c2{background:radial-gradient(circle at 30% 70%,#9ff0e0 0 22%,transparent 23%),linear-gradient(170deg,#3fb8c9,#2a5fb0 60%,#18214a)}
+.c6{background:radial-gradient(circle at 62% 38%,#ffe0ef 0 9%,transparent 10%),radial-gradient(circle at 40% 62%,#ff7ab8 0 22%,transparent 23%),linear-gradient(140deg,#ff9ad0,#b13ab5 55%,#3a0f4a)}
+.c5{background:repeating-linear-gradient(135deg,#ffffff10 0 8px,transparent 8px 16px),linear-gradient(150deg,#b6ec6a,#3a9d5a 55%,#0f3326)}
+.cookie{clip-path:url(#cookie)}
+/* toolbar */
+.tb{position:absolute;bottom:16px;height:64px;border-radius:32px;background:#2f2a23;display:flex;align-items:center;gap:4px;padding:0 8px;box-shadow:0 6px 20px #0007}
+.tb .t{width:46px;height:48px;border-radius:24px;display:grid;place-items:center;color:#cfc4b4}
+.tb .t.on{background:#f8dfc4;color:#55452f;width:60px}
+.fab{position:absolute;bottom:10px;width:76px;height:76px}
+.fab .cover{position:absolute;inset:9px}
+.fab svg{position:absolute;inset:0}
+.ring{fill:none;stroke:#ffb0cc;stroke-width:3.6;stroke-linecap:round}
+.trk{fill:none;stroke:#ffffff22;stroke-width:3.6}
+/* song-coloured surfaces */
+.song{background:#3d2733;color:#f2dde6}
+.pp{width:48px;height:48px;border-radius:16px;background:#ffb0cc;color:#5e1133;display:grid;place-items:center;flex-shrink:0}
+.pp.round{border-radius:24px}
+.tx b{display:block;font-size:14.5px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tx span{font-size:12.5px;color:#d8bfca;white-space:nowrap}
+.wv{position:absolute;left:14px;right:14px;bottom:5px}
+table{border-collapse:separate;border-spacing:0 4px;width:1412px;font-size:14px}
+th,td{padding:12px 14px;text-align:left}
+th{font-size:12px;letter-spacing:.07em;text-transform:uppercase;color:#f3be6a}
+td{background:#1a1713;color:#cfc6bb}
+td:first-child{border-radius:14px 0 0 14px;color:#fff;font-weight:700;width:300px}
+td:last-child{border-radius:0 14px 14px 0}
+.y{color:#b9e39a;font-weight:700}.n{color:#f0a49a;font-weight:700}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute"><defs><clipPath id="cookie" clipPathUnits="objectBoundingBox"><path id="pck"/></clipPath></defs></svg>
+
+<h1>The mini player: four plans</h1>
+<p class="lead">The cookie beside the toolbar looks good, but it's a <b>picture only</b>. You can't see the song's name, and you can't pause without opening the player. A music app's mini player has three jobs. Each plan below is judged on them.</p>
+<div class="need"><div><b>1 · See</b> what plays, at a glance</div><div><b>2 · Pause and skip</b> with one tap, from any page</div><div><b>3 · Open</b> the player, and get back to the tabs fast</div></div>
+
+<!-- PLAN 1 -->
+<div class="plan">
+  <div class="ph"><div class="n">1</div><h2>Morphing bar</h2><div class="rec">MY PICK</div></div>
+  <p class="pd">Toolbar and player are <b>one floating bar that changes shape</b>. While you browse, the tabs are open and the player is the cookie. Once you scroll down a page, the tabs fold into one icon and <b>the cookie stretches into a full mini player</b>: name, Play, a wavy line. Scroll back up, or tap the folded icon, and the tabs open again. This is Material's own floating toolbar behaviour (expanded and collapsed on scroll), used for music.</p>
+  <div class="frames">
+    <div class="fw"><div class="fr"><div class="page"><div class="r" style="top:10px"><div class="cover c3"></div><div class="cover c4"></div><div class="cover c2"></div></div></div><div class="scrim"></div>
+      <div class="tb" style="left:16px"><div class="t on"><span class="ms f">home</span></div><div class="t"><span class="ms">library_music</span></div><div class="t"><span class="ms">search</span></div><div class="t"><span class="ms">radio</span></div></div>
+      <div class="fab" style="right:14px"><div class="cover c6 cookie"></div><svg viewBox="0 0 76 76"><circle cx="38" cy="38" r="35" class="trk"/><path class="ring wr" data-frac=".56"/></svg></div>
+    </div><div class="fc"><b>A · Browsing.</b> At the top of a page: tabs open, the playing song is the cookie with its ring.</div></div>
+
+    <div class="fw"><div class="fr"><div class="page"><div class="r" style="top:-60px"><div class="cover c3"></div><div class="cover c4"></div><div class="cover c2"></div></div></div><div class="scrim"></div>
+      <div class="tb" style="left:16px;width:64px;padding:0 8px"><div class="t on" style="width:48px"><span class="ms f">home</span></div></div>
+      <div class="song" style="position:absolute;left:88px;right:14px;bottom:16px;height:64px;border-radius:32px;display:flex;align-items:center;gap:10px;padding:0 8px 0 6px;box-shadow:0 6px 20px #0007;overflow:hidden">
+        <div class="cover c6 cookie" style="width:52px;height:52px"></div>
+        <div class="tx" style="flex:1;min-width:0"><b>Paper Satellites</b><span>Koi Harbor</span></div>
+        <div class="pp"><span class="ms f">pause</span></div>
+        <svg class="wv" height="6" viewBox="0 0 200 6" preserveAspectRatio="none" style="left:70px;right:64px;bottom:4px"><path d="M0 3 q3 -2.4 6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0" fill="none" stroke="#ffb0cc" stroke-width="2.2" stroke-linecap="round"/><path d="M112 3 L200 3" stroke="#ffffff22" stroke-width="2.2"/></svg>
+      </div>
+    </div><div class="fc"><b>B · Scrolled.</b> The tabs fold into the open tab's icon; the cookie stretches into the player: name, Play, and the wave along its foot.</div></div>
+
+    <div class="fw"><div class="fr"><div class="page"><div class="r" style="top:-60px"><div class="cover c3"></div><div class="cover c4"></div><div class="cover c2"></div></div></div><div class="scrim"></div>
+      <div class="tb" style="left:16px;width:64px;padding:0 8px"><div class="t on" style="width:48px"><span class="ms f">home</span></div></div>
+      <div class="song" style="position:absolute;left:88px;right:14px;bottom:16px;height:64px;border-radius:32px;display:flex;align-items:center;gap:10px;padding:0 8px 0 6px;box-shadow:0 6px 20px #0007;overflow:hidden">
+        <div class="cover c6 cookie" style="width:52px;height:52px;opacity:.75"></div>
+        <div class="tx" style="flex:1;min-width:0"><b>Paper Satellites</b><span>Paused · 1:58</span></div>
+        <div class="pp round"><span class="ms f">play_arrow</span></div>
+        <svg class="wv" height="6" viewBox="0 0 200 6" preserveAspectRatio="none" style="left:70px;right:64px;bottom:4px"><path d="M0 3 L112 3" fill="none" stroke="#ffb0cc" stroke-width="2.2" stroke-linecap="round"/><path d="M112 3 L200 3" stroke="#ffffff22" stroke-width="2.2"/></svg>
+      </div>
+    </div><div class="fc"><b>C · Paused.</b> Play turns round, the wave lies flat, the line under the name says "Paused" and where.</div></div>
+
+    <div class="fw"><div class="fr"><div class="page"><div class="r" style="top:-60px"><div class="cover c3"></div><div class="cover c4"></div><div class="cover c2"></div></div></div><div class="scrim"></div>
+      <div class="tb" style="left:16px;width:64px;padding:0 8px"><div class="t on" style="width:48px"><span class="ms f">home</span></div></div>
+      <div class="song" style="position:absolute;left:88px;right:14px;bottom:16px;height:64px;border-radius:32px;display:flex;align-items:center;gap:10px;padding:0 8px 0 6px;box-shadow:0 6px 20px #0007;overflow:hidden">
+        <div class="cover c6 cookie" style="width:52px;height:52px;position:absolute;left:-30px;top:6px;opacity:.45"></div>
+        <div class="cover c5 cookie" style="width:52px;height:52px;margin-left:18px"></div>
+        <div class="tx" style="flex:1;min-width:0"><b>Fern Static</b><span>The Fennels</span></div>
+        <div class="pp"><span class="ms f">pause</span></div>
+      </div>
+    </div><div class="fc"><b>D · Swipe the bar</b> sideways for the next or last song. The covers slide and the name crossfades. Tap the bar to open the player.</div></div>
+  </div>
+  <div class="pros"><div class="g"><b>Good:</b> the name and Play are there most of the time, and the tabs return with one scroll up or tap. Uses Material's own expanding toolbar. Keeps your cookie as the start of the shape.</div><div class="b"><b>Watch:</b> the bar changing shape must feel calm. It changes only when you start scrolling, never in the middle of a tap, and never more than once per scroll.</div></div>
+</div>
+
+<!-- PLAN 2 -->
+<div class="plan">
+  <div class="ph"><div class="n">2</div><h2>Split cookie</h2></div>
+  <p class="pd">The cookie gets a <b>Play half</b> attached, like Material's split button. Tap the cover to open the player, tap the Play half to pause. The name <b>peeks out</b> beside it for a few seconds when a new song starts, then tucks away.</p>
+  <div class="frames"><div class="fw"><div class="fr"><div class="page"><div class="r" style="top:10px"><div class="cover c3"></div><div class="cover c4"></div><div class="cover c2"></div></div></div><div class="scrim"></div><div class="tb" style="left:10px;gap:1px;padding:0 6px"><div class="t on" style="width:50px"><span class="ms f">home</span></div><div class="t" style="width:40px"><span class="ms">library_music</span></div><div class="t" style="width:40px"><span class="ms">search</span></div><div class="t" style="width:40px"><span class="ms">radio</span></div></div><div style="position:absolute;right:10px;bottom:16px;display:flex;gap:3px;align-items:center"><div style="position:relative;width:64px;height:64px;border-radius:32px 10px 10px 32px;background:#7b2949;box-shadow:0 6px 20px #0007"><div class="cover c6 cookie" style="position:absolute;left:12px;top:12px;width:40px;height:40px"></div><svg viewBox="0 0 64 64" style="position:absolute;inset:0"><circle cx="32" cy="32" r="27" fill="none" stroke="#ffffff26" stroke-width="3"/><path class="ring wr2" data-frac=".56" data-r="27" data-c="32"/></svg></div><div style="width:48px;height:64px;border-radius:10px 32px 32px 10px;background:#ffb0cc;color:#5e1133;display:grid;place-items:center;box-shadow:0 6px 20px #0007"><span class="ms f" style="font-size:26px">pause</span></div></div></div><div class="fc"><b>A · At rest.</b> Two halves, clearly split. <b>Cover half</b> (the cookie, with the wavy ring of progress): opens the player. <b>Play half</b>: pause and play, always one tap.</div></div><div class="fw"><div class="fr"><div class="page"><div class="r" style="top:10px"><div class="cover c3"></div><div class="cover c4"></div><div class="cover c2"></div></div></div><div class="scrim"></div><div class="tb" style="left:10px;gap:1px;padding:0 6px;opacity:.3"><div class="t on" style="width:50px"><span class="ms f">home</span></div><div class="t" style="width:40px"><span class="ms">library_music</span></div><div class="t" style="width:40px"><span class="ms">search</span></div><div class="t" style="width:40px"><span class="ms">radio</span></div></div><div style="position:absolute;right:10px;bottom:16px;display:flex;gap:3px;align-items:center"><div style="position:relative;height:64px;border-radius:32px 10px 10px 32px;background:#7b2949;display:flex;align-items:center;gap:10px;padding:0 16px 0 12px;box-shadow:0 6px 20px #0007"><div class="cover c5 cookie" style="width:40px;height:40px"></div><div class="tx"><b style="color:#ffd9e3">Fern Static</b><span style="color:#ffd9e3cc">The Fennels</span></div></div><div style="width:48px;height:64px;border-radius:10px 32px 32px 10px;background:#ffb0cc;color:#5e1133;display:grid;place-items:center;box-shadow:0 6px 20px #0007"><span class="ms f" style="font-size:26px">pause</span></div></div></div><div class="fc"><b>B · New song.</b> The cover half widens over the toolbar for 3 seconds to show the name, then shrinks back into the cookie.</div></div><div class="fw"><div class="fr"><div class="page"><div class="r" style="top:10px"><div class="cover c3"></div><div class="cover c4"></div><div class="cover c2"></div></div></div><div class="scrim"></div><div class="tb" style="left:10px;gap:1px;padding:0 6px"><div class="t on" style="width:50px"><span class="ms f">home</span></div><div class="t" style="width:40px"><span class="ms">library_music</span></div><div class="t" style="width:40px"><span class="ms">search</span></div><div class="t" style="width:40px"><span class="ms">radio</span></div></div><div style="position:absolute;right:10px;bottom:16px;display:flex;gap:3px;align-items:center"><div style="position:relative;width:64px;height:64px;border-radius:32px 10px 10px 32px;background:#7b2949;box-shadow:0 6px 20px #0007"><div class="cover c6 cookie" style="position:absolute;left:12px;top:12px;width:40px;height:40px;opacity:.6"></div><svg viewBox="0 0 64 64" style="position:absolute;inset:0"><circle cx="32" cy="32" r="27" fill="none" stroke="#ffffff26" stroke-width="3"/><path class="ring flat" data-frac=".56" data-r="27" data-c="32"/></svg></div><div style="width:48px;height:64px;border-radius:10px 32px 32px 10px;background:#ffb0cc;color:#5e1133;display:grid;place-items:center;box-shadow:0 6px 20px #0007"><span class="ms f" style="font-size:26px">play_arrow</span></div></div></div><div class="fc"><b>C · Paused.</b> The Play half shows play, the ring goes flat, the cover dims a little.</div></div><div class="fw"><div class="fr"><div class="page"><div class="r" style="top:10px"><div class="cover c3"></div><div class="cover c4"></div><div class="cover c2"></div></div></div><div class="scrim"></div><div class="tb" style="left:10px;gap:1px;padding:0 6px"><div class="t on" style="width:50px"><span class="ms f">home</span></div><div class="t" style="width:40px"><span class="ms">library_music</span></div><div class="t" style="width:40px"><span class="ms">search</span></div><div class="t" style="width:40px"><span class="ms">radio</span></div></div><div style="position:absolute;right:10px;bottom:16px;display:flex;gap:3px;align-items:center"><div style="position:relative;width:64px;height:64px;border-radius:32px 10px 10px 32px;background:#7b2949;box-shadow:0 6px 20px #0007"><div class="cover c6 cookie" style="position:absolute;left:12px;top:12px;width:40px;height:40px"></div><svg viewBox="0 0 64 64" style="position:absolute;inset:0"><circle cx="32" cy="32" r="27" fill="none" stroke="#ffffff26" stroke-width="3"/><path class="ring wr2" data-frac=".56" data-r="27" data-c="32"/></svg></div><div style="width:48px;height:64px;border-radius:24px;background:#ffb0cc;color:#5e1133;display:grid;place-items:center;transform:scale(.94);box-shadow:0 6px 20px #0007"><span class="ms f" style="font-size:26px">pause</span></div></div></div><div class="fc"><b>D · Pressed.</b> The half you press squashes and its inner corners round off, so it is clear which half you hit. Swipe the cover half to skip.</div></div></div>
+  <div class="pros"><div class="g"><b>Good:</b> pause is always one tap away; the tabs never move; small and tidy.</div><div class="b"><b>Watch:</b> the name only shows when a song starts, so on a quiet page you see just the cover. No skip button without opening the player (swipe on the cover does skip).</div></div>
+</div>
+
+<!-- PLAN 3 -->
+<div class="plan">
+  <div class="ph"><div class="n">3</div><h2>Player over the toolbar</h2></div>
+  <p class="pd">The familiar layout, done in Expressive: a <b>full-width floating player</b> (cookie, name, Play, Next, the wave along its foot) sitting just above a <b>smaller centred toolbar</b> of tabs. Both float; the page runs under them.</p>
+  <div class="frames">
+    <div class="fw"><div class="fr" style="height:230px"><div class="page"><div class="r" style="top:10px"><div class="cover c3"></div><div class="cover c4"></div><div class="cover c2"></div></div></div><div class="scrim" style="height:170px"></div>
+      <div class="song" style="position:absolute;left:12px;right:12px;bottom:88px;height:64px;border-radius:24px;display:flex;align-items:center;gap:10px;padding:0 8px 0 6px;box-shadow:0 6px 20px #0007;overflow:hidden">
+        <div class="cover c6 cookie" style="width:52px;height:52px"></div><div class="tx" style="flex:1;min-width:0"><b>Paper Satellites</b><span>Koi Harbor</span></div><span class="ms f" style="color:#d8bfca">skip_next</span><div class="pp"><span class="ms f">pause</span></div>
+        <svg class="wv" height="6" viewBox="0 0 200 6" preserveAspectRatio="none"><path d="M0 3 q3 -2.4 6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0" fill="none" stroke="#ffb0cc" stroke-width="2.2" stroke-linecap="round"/><path d="M112 3 L200 3" stroke="#ffffff22" stroke-width="2.2"/></svg>
+      </div>
+      <div class="tb" style="left:50%;transform:translateX(-50%)"><div class="t on"><span class="ms f">home</span></div><div class="t"><span class="ms">library_music</span></div><div class="t"><span class="ms">search</span></div><div class="t"><span class="ms">radio</span></div></div>
+    </div><div class="fc"><b>A · Always.</b> Name, Next and Play always visible; tabs always one tap away.</div></div>
+    <div class="fw"><div class="fr" style="height:230px"><div class="page"><div class="r" style="top:-40px"><div class="cover c3"></div><div class="cover c4"></div><div class="cover c2"></div></div></div><div class="scrim" style="height:170px"></div>
+      <div class="song" style="position:absolute;left:12px;right:12px;bottom:16px;height:64px;border-radius:24px;display:flex;align-items:center;gap:10px;padding:0 8px 0 6px;box-shadow:0 6px 20px #0007;overflow:hidden">
+        <div class="cover c6 cookie" style="width:52px;height:52px"></div><div class="tx" style="flex:1;min-width:0"><b>Paper Satellites</b><span>Koi Harbor</span></div><span class="ms f" style="color:#d8bfca">skip_next</span><div class="pp"><span class="ms f">pause</span></div>
+      </div>
+    </div><div class="fc"><b>B · Scrolled down.</b> The toolbar slides away and the player drops into its place; it comes back on scroll up.</div></div>
+  </div>
+  <div class="pros"><div class="g"><b>Good:</b> the most familiar and the clearest: everything visible, nothing to learn.</div><div class="b"><b>Watch:</b> two floating things take the most room at the foot; it's the closest of the four to today's Needle.</div></div>
+</div>
+
+<!-- PLAN 4 -->
+<div class="plan">
+  <div class="ph"><div class="n">4</div><h2>Cookie, smarter</h2></div>
+  <p class="pd">Keep the layout you picked exactly, and teach the cookie gestures. <b>Tap</b> opens the player. <b>Press and hold</b> pauses or plays, with a haptic, and a pause mark shows on the cover. <b>Swipe</b> left or right skips. A name chip peeks out when a song changes.</p>
+  <div class="frames">
+    <div class="fw"><div class="fr"><div class="page"><div class="r" style="top:10px"><div class="cover c3"></div><div class="cover c4"></div><div class="cover c2"></div></div></div><div class="scrim"></div>
+      <div class="tb" style="left:16px"><div class="t on"><span class="ms f">home</span></div><div class="t"><span class="ms">library_music</span></div><div class="t"><span class="ms">search</span></div><div class="t"><span class="ms">radio</span></div></div>
+      <div class="fab" style="right:14px"><div class="cover c6 cookie"></div><svg viewBox="0 0 76 76"><circle cx="38" cy="38" r="35" class="trk"/><path class="ring wr" data-frac=".56"/></svg></div>
+    </div><div class="fc"><b>A · As now.</b> The cookie with its ring.</div></div>
+    <div class="fw"><div class="fr"><div class="page"><div class="r" style="top:10px"><div class="cover c3"></div><div class="cover c4"></div><div class="cover c2"></div></div></div><div class="scrim"></div>
+      <div class="tb" style="left:16px"><div class="t on"><span class="ms f">home</span></div><div class="t"><span class="ms">library_music</span></div><div class="t"><span class="ms">search</span></div><div class="t"><span class="ms">radio</span></div></div>
+      <div class="fab" style="right:14px"><div class="cover c6 cookie" style="filter:brightness(.55)"></div><div style="position:absolute;inset:0;display:grid;place-items:center;color:#fff"><span class="ms f" style="font-size:30px">pause</span></div><svg viewBox="0 0 76 76"><circle cx="38" cy="38" r="35" class="trk"/><path d="" class="ring flat" data-frac=".56"/></svg></div>
+    </div><div class="fc"><b>B · Held: paused.</b> The cover darkens with a pause mark; the ring goes flat.</div></div>
+    <div class="fw"><div class="fr"><div class="page"><div class="r" style="top:10px"><div class="cover c3"></div><div class="cover c4"></div><div class="cover c2"></div></div></div><div class="scrim"></div>
+      <div class="tb" style="left:16px;opacity:.3"><div class="t on"><span class="ms f">home</span></div><div class="t"><span class="ms">library_music</span></div><div class="t"><span class="ms">search</span></div><div class="t"><span class="ms">radio</span></div></div>
+      <div class="song" style="position:absolute;right:52px;bottom:24px;height:48px;border-radius:24px 6px 6px 24px;display:flex;align-items:center;padding:0 40px 0 18px"><div class="tx"><b>Fern Static</b><span>The Fennels</span></div></div>
+      <div class="fab" style="right:14px"><div class="cover c5 cookie"></div><svg viewBox="0 0 76 76"><circle cx="38" cy="38" r="35" class="trk"/><path class="ring wr" data-frac=".04"/></svg></div>
+    </div><div class="fc"><b>C · New song.</b> A name chip slides out of the cookie for 3 seconds, then tucks back.</div></div>
+  </div>
+  <div class="pros"><div class="g"><b>Good:</b> exactly the look you liked; very clean.</div><div class="b"><b>Watch:</b> pause by holding is hidden; people won't find it without being told. The name is only visible when a song starts.</div></div>
+</div>
+
+<h2 style="font-size:28px;font-weight:750;margin:10px 0 12px">Side by side</h2>
+<table>
+<tr><th></th><th>1 Morphing bar</th><th>2 Split cookie</th><th>3 Player over toolbar</th><th>4 Cookie, smarter</th></tr>
+<tr><td>See the song's name</td><td><span class="y">Yes</span>, whenever you scroll</td><td>When a song starts</td><td><span class="y">Always</span></td><td>When a song starts</td></tr>
+<tr><td>Pause with one tap</td><td><span class="y">Yes</span> (once scrolled)</td><td><span class="y">Always</span></td><td><span class="y">Always</span></td><td><span class="n">No</span>: press and hold</td></tr>
+<tr><td>Skip</td><td>Swipe the bar</td><td>Swipe the cover</td><td>Next button, swipe</td><td>Swipe the cookie</td></tr>
+<tr><td>Tabs always visible</td><td>One scroll up or tap</td><td><span class="y">Always</span> (a little narrower)</td><td>Hide on scroll down</td><td><span class="y">Always</span></td></tr>
+<tr><td>Room it takes</td><td>One bar</td><td>One bar</td><td>Two bars</td><td>One bar</td></tr>
+<tr><td>Keeps your cookie look</td><td><span class="y">Yes</span>, it grows out of it</td><td><span class="y">Yes</span></td><td>Inside the player</td><td><span class="y">Exactly</span></td></tr>
+</table>
+
+<script>
+function scaled(p){let mx=1e9,Mx=-1e9,my=1e9,My=-1e9;p.forEach(([x,y])=>{mx=Math.min(mx,x);Mx=Math.max(Mx,x);my=Math.min(my,y);My=Math.max(My,y)});return p.map(([x,y])=>[(x-mx)/(Mx-mx),(y-my)/(My-my)]);}
+function blob(n,d){const p=[];for(let i=0;i<=720;i++){const a=i/720*2*Math.PI;const r=1+d*Math.cos(n*a);p.push([r*Math.cos(a),r*Math.sin(a)]);}return scaled(p);}
+function path(p){return "M"+p.map(q=>q[0].toFixed(4)+" "+q[1].toFixed(4)).join(" L")+" Z";}
+document.getElementById("pck").setAttribute("d",path(blob(12,0.055)));
+function arc(cx,cy,r,amp,waves,frac,start){let d="";const N=400;for(let i=0;i<=N*frac;i++){const t=i/N;const a=start+t*2*Math.PI;const rr=r+amp*Math.sin(t*waves*2*Math.PI);d+=(i?" L":"M")+(cx+rr*Math.cos(a)).toFixed(2)+" "+(cy+rr*Math.sin(a)).toFixed(2);}return d;}
+document.querySelectorAll(".ring.wr").forEach(e=>e.setAttribute("d",arc(38,38,35,1.5,16,parseFloat(e.dataset.frac),-Math.PI/2)));
+document.querySelectorAll(".ring.wr2").forEach(e=>e.setAttribute("d",arc(32,32,27,1.3,14,parseFloat(e.dataset.frac),-Math.PI/2)));
+document.querySelectorAll(".ring.flat").forEach(e=>{const c=e.dataset.c?+e.dataset.c:38,r=e.dataset.r?+e.dataset.r:35;e.setAttribute("d",arc(c,c,r,0,16,parseFloat(e.dataset.frac),-Math.PI/2));});
+</script>
+</body>
+</html>

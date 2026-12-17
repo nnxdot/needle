@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Needle M3E: tablet and foldable</title>
+<link href="https://fonts.googleapis.com/css2?family=Google+Sans+Flex:opsz,wdth,wght,ROND@6..144,25..151,1..1000,0..100&family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200&display=block" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#0d0c0b;color:#e9e4de;font-family:"Google Sans Flex",system-ui,sans-serif;font-variation-settings:"ROND" 60;padding:44px 44px 70px;width:1500px}
+.ms{font-family:"Material Symbols Rounded";font-weight:400;font-variation-settings:"FILL" 0,"wght" 400,"opsz" 24;font-size:24px;line-height:1;display:inline-block}
+.ms.fl{font-variation-settings:"FILL" 1,"wght" 500,"opsz" 24}
+.num{font-variant-numeric:tabular-nums}
+h1{font-size:46px;font-weight:800;color:#f3be6a}
+.lead{font-size:17px;color:#cfc6bb;max-width:1200px;margin:12px 0 34px;line-height:1.5}
+.lead b{color:#fff}
+h2{font-size:24px;font-weight:750;margin:0 0 16px;color:#fff}
+h2 span{font-size:15px;font-weight:500;color:#9c958c;margin-left:10px}
+.row{display:flex;gap:30px;align-items:flex-start;margin-bottom:50px}
+.cap{width:330px;margin-top:14px;font-size:13.5px;line-height:1.5;color:#bdb3a7}
+.cap b{display:block;color:#fff;font-size:15px;margin-bottom:3px}
+.cap ol{margin:4px 0 0 18px;color:#cfc6bb}
+.cap li{margin:2px 0}
+.cap li::marker{color:#f3be6a;font-weight:700}
+
+.phone{width:330px;height:714px;border-radius:42px;position:relative;overflow:hidden;box-shadow:0 0 0 8px #1c1b1a,0 0 0 9px #363431,0 24px 70px #000b;background:var(--surf);color:var(--on)}
+.amber{--surf:#17130e;--c1:#1f1b16;--c2:#252019;--c3:#2f2a23;--c4:#3a342d;--on:#ece1d6;--onv:#cfc4b4;--outv:#4b4337;--p:#efbd6e;--onp:#432c00;--pc:#5f4100;--onpc:#ffddb0;--sc:#55452f;--onsc:#f8dfc4;--tc:#3a4b2c;--ontc:#d4ecbd;--tb:#2f2a23}
+.pink{--surf:#1a1016;--c1:#22161d;--c2:#2a1c24;--c3:#36252f;--c4:#42303a;--on:#f2dde6;--onv:#d8bfca;--outv:#53404a;--p:#ffb0cc;--onp:#5e1133;--pc:#7b2949;--onpc:#ffd9e3;--sc:#5a3a46;--onsc:#ffd9e3;--tb:#36252f}
+.orange{--surf:#19120e;--c1:#221a15;--c2:#271e18;--c3:#322822;--c4:#3d322b;--on:#efe0d8;--onv:#d8c2b6;--outv:#53433a;--p:#ffb68e;--onp:#532200;--pc:#723610;--onpc:#ffdbca;--sc:#5c4031;--onsc:#ffdbca;--tb:#322822}
+.teal{--surf:#0f1515;--c1:#161d1d;--c2:#1b2222;--c3:#252d2d;--c4:#303838;--on:#dde4e3;--onv:#bec9c8;--outv:#3f4948;--p:#82d3e0;--onp:#00363d;--pc:#004f58;--onpc:#9eeffd;--sc:#334b4f;--onsc:#cde7ec;--tb:#252d2d}
+.green{--surf:#11140f;--c1:#191d16;--c2:#1d211a;--c3:#272b24;--c4:#32362e;--on:#e1e4d9;--onv:#c3c8bb;--outv:#43483e;--p:#a9d48a;--onp:#173807;--pc:#2d4f1b;--onpc:#c4f0a4;--sc:#3c4b33;--onsc:#d9e7cb;--tb:#272b24}
+
+.st{height:34px;display:flex;justify-content:space-between;align-items:center;padding:0 24px;font-size:13px;font-weight:600;position:relative;z-index:4}
+.cover{flex-shrink:0;position:relative;overflow:hidden}
+.a-afterglow-arcade{background:url(real/covers/afterglow-arcade.jpg) center/cover}.p-afterglow-arcade{background:url(real/covers/afterglow-arcade-plain.jpg) center/cover}
+.a-berry-season{background:url(real/covers/berry-season.jpg) center/cover}.p-berry-season{background:url(real/covers/berry-season-plain.jpg) center/cover}
+.a-bloom-season{background:url(real/covers/bloom-season.jpg) center/cover}.p-bloom-season{background:url(real/covers/bloom-season-plain.jpg) center/cover}
+.a-grey-weather{background:url(real/covers/grey-weather.jpg) center/cover}.p-grey-weather{background:url(real/covers/grey-weather-plain.jpg) center/cover}
+.a-harbor-lights{background:url(real/covers/harbor-lights.jpg) center/cover}.p-harbor-lights{background:url(real/covers/harbor-lights-plain.jpg) center/cover}
+.a-low-desert{background:url(real/covers/low-desert.jpg) center/cover}.p-low-desert{background:url(real/covers/low-desert-plain.jpg) center/cover}
+.a-middle-distance{background:url(real/covers/middle-distance.jpg) center/cover}.p-middle-distance{background:url(real/covers/middle-distance-plain.jpg) center/cover}
+.a-night-ferry{background:url(real/covers/night-ferry.jpg) center/cover}.p-night-ferry{background:url(real/covers/night-ferry-plain.jpg) center/cover}
+.a-red-light-only{background:url(real/covers/red-light-only.jpg) center/cover}.p-red-light-only{background:url(real/covers/red-light-only-plain.jpg) center/cover}
+.a-single-needle{background:url(real/covers/single-needle.jpg) center/cover}.p-single-needle{background:url(real/covers/single-needle-plain.jpg) center/cover}
+.a-tidewater{background:url(real/covers/tidewater.jpg) center/cover}.p-tidewater{background:url(real/covers/tidewater-plain.jpg) center/cover}
+.a-understory{background:url(real/covers/understory.jpg) center/cover}.p-understory{background:url(real/covers/understory-plain.jpg) center/cover}
+.mix{width:120px;height:80px;border-radius:18px;display:flex;align-items:flex-end;padding:9px 11px}
+.mix:before{content:"";position:absolute;inset:0;background:linear-gradient(0deg,#000a,transparent 70%)}
+.mix b{position:relative;color:#fff;font-size:13px;font-weight:700;line-height:1.15}
+.c1{background:radial-gradient(circle at 70% 30%,#ffb38a 0 18%,transparent 19%),linear-gradient(150deg,#ff7a59,#c3306e 60%,#3b1a5a)}
+.c2{background:radial-gradient(circle at 30% 70%,#9ff0e0 0 22%,transparent 23%),linear-gradient(170deg,#3fb8c9,#2a5fb0 60%,#18214a)}
+.c3{background:radial-gradient(circle at 50% 46%,#fff1b8 0 16%,#ffd45e 17% 28%,transparent 29%),linear-gradient(180deg,#f7a33b,#e2621c 60%,#7a2a0c)}
+.c4{background:radial-gradient(ellipse 70% 30% at 50% 75%,#a99bff 0 40%,transparent 41%),linear-gradient(160deg,#cbbcff,#6a55d6 50%,#221a4d)}
+.c5{background:repeating-linear-gradient(135deg,#ffffff10 0 8px,transparent 8px 16px),linear-gradient(150deg,#b6ec6a,#3a9d5a 55%,#0f3326)}
+.c6{background:radial-gradient(circle at 62% 38%,#ffe0ef 0 9%,transparent 10%),radial-gradient(circle at 40% 62%,#ff7ab8 0 22%,transparent 23%),linear-gradient(140deg,#ff9ad0,#b13ab5 55%,#3a0f4a)}
+.c7{background:radial-gradient(circle at 50% 120%,#ffd29a 0 40%,transparent 41%),linear-gradient(180deg,#2a3c7a,#7a4a9a 70%,#e08a6a)}
+.c8{background:linear-gradient(90deg,#1b2a2a 0 50%,transparent 50%),radial-gradient(circle at 75% 50%,#7fe3d0 0 22%,transparent 23%),linear-gradient(160deg,#2f8f8a,#123c44)}
+.cookie{clip-path:url(#cookie)}
+
+.iconbtn{width:44px;height:44px;border-radius:22px;display:grid;place-items:center;color:var(--onv);flex-shrink:0}
+.title{font-size:30px;font-weight:700;letter-spacing:-.005em}
+.sec{display:flex;justify-content:space-between;align-items:center;padding:16px 20px 10px;font-size:18px;font-weight:650}
+.sec .ms{font-size:22px;color:var(--onv)}
+.btn{height:48px;border-radius:24px;display:flex;align-items:center;justify-content:center;gap:8px;font-size:15px;font-weight:600;padding:0 16px;white-space:nowrap}
+.btn.f{background:var(--p);color:var(--onp)}
+.btn.tn{background:var(--sc);color:var(--onsc)}
+.btn.q{background:var(--c3);color:var(--on)}
+.smbar{display:flex;align-items:center;gap:6px;padding:4px 10px 6px 8px;position:relative;z-index:3;background:var(--c1)}
+.smbar .t{flex:1;font-size:18px;font-weight:650}
+/* morphing bar */
+.scrim{position:absolute;left:0;right:0;bottom:0;height:130px;background:linear-gradient(0deg,var(--surf) 30%,transparent);pointer-events:none;z-index:2}
+.tb{position:absolute;left:16px;bottom:18px;height:64px;border-radius:32px;background:var(--tb);display:flex;align-items:center;gap:4px;padding:0 8px;box-shadow:0 6px 20px #0007;z-index:3}
+.tb div{width:46px;height:48px;border-radius:24px;display:grid;place-items:center;color:var(--onv)}
+.tb div.on{background:var(--onsc);color:var(--sc);width:60px}
+.tb.fold{width:64px;padding:0 8px}
+.tb.fold div.on{width:48px}
+.fab{position:absolute;right:14px;bottom:12px;width:76px;height:76px;z-index:3}
+.fab .cover{position:absolute;inset:9px}
+.fab svg{position:absolute;inset:0}
+.ring{fill:none;stroke:#ffb0cc;stroke-width:3.6;stroke-linecap:round}
+.trk{fill:none;stroke:#ffffff22;stroke-width:3.6}
+.mp{position:absolute;left:88px;right:14px;bottom:18px;height:64px;border-radius:32px;background:#3d2733;color:#f2dde6;display:flex;align-items:center;gap:10px;padding:0 8px 0 6px;box-shadow:0 6px 20px #0007;overflow:hidden;z-index:3}
+.mp .tx{flex:1;min-width:0}
+.mp b{display:block;font-size:14.5px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mp .tx span{font-size:12.5px;color:#d8bfca;white-space:nowrap}
+.mp .pp{width:48px;height:48px;border-radius:16px;background:#ffb0cc;color:#5e1133;display:grid;place-items:center;flex-shrink:0}
+.mp svg{position:absolute;left:70px;right:64px;bottom:4px}
+/* lists */
+.track{display:flex;align-items:center;gap:14px;padding:0 12px 0 16px;height:56px;margin:0 8px;border-radius:16px}
+.track .n{width:22px;text-align:center;color:var(--onv);font-size:14px;font-weight:600}
+.track .tx{flex:1;min-width:0}
+.track .tx b{display:block;font-size:15px;font-weight:550;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.track .tx span{font-size:12.5px;color:var(--onv);white-space:nowrap}
+.track .d{font-size:13px;color:var(--onv)}
+.track.on{background:var(--pc);color:var(--onpc)}
+.track.on .n,.track.on .tx span,.track.on .d{color:var(--onpc)}
+.conn{display:flex;gap:2px}
+.conn div{height:40px;padding:0 15px;display:flex;align-items:center;gap:6px;font-size:14px;font-weight:600;background:var(--c3);color:var(--on);white-space:nowrap}
+.conn div:first-child{border-radius:20px 8px 8px 20px}
+.conn div:last-child{border-radius:8px 20px 20px 8px}
+.conn div.on{background:var(--p);color:var(--onp);border-radius:20px}
+.conn.tight div{padding:0 12px}
+.conn.sm div{height:32px;padding:0 11px;font-size:12.5px;background:#ffffff16;color:var(--on)}
+.conn.sm div:first-child{border-radius:16px 6px 6px 16px}.conn.sm div:last-child{border-radius:6px 16px 16px 6px}
+.conn.sm div.on{background:var(--p);color:var(--onp);border-radius:16px}
+.chips{display:flex;gap:8px;padding:0 16px;overflow:hidden;-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 56px),transparent calc(100% - 8px));mask-image:linear-gradient(90deg,#000 calc(100% - 56px),transparent calc(100% - 8px))}
+.chip{height:32px;padding:0 12px;border-radius:10px;border:1px solid var(--outv);display:flex;align-items:center;gap:6px;font-size:13px;font-weight:600;color:var(--onv);white-space:nowrap}
+.chip.on{background:var(--sc);color:var(--onsc);border-color:transparent}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px 12px;padding:12px 16px}
+.tile .cover{width:100%;aspect-ratio:1;border-radius:18px}
+.tile b{display:block;font-size:14px;font-weight:600;margin-top:8px}
+.tile span{font-size:12.5px;color:var(--onv)}
+.seg{margin:0 14px;display:flex;flex-direction:column;gap:2px}
+.seg .li{background:var(--c2);min-height:62px;padding:0 16px;display:flex;align-items:center;gap:14px;border-radius:6px}
+.seg .li:first-child{border-radius:24px 24px 6px 6px}.seg .li:last-child{border-radius:6px 6px 24px 24px}.seg .li:only-child{border-radius:24px}
+.seg .ic{width:40px;height:40px;border-radius:20px;background:var(--sc);color:var(--onsc);display:grid;place-items:center;flex-shrink:0}
+.seg .ic .ms{font-size:21px}
+.seg .tx{flex:1;min-width:0}
+.seg .tx b{display:block;font-size:15px;font-weight:550}
+.seg .tx span{font-size:12.5px;color:var(--onv)}
+.grp{font-size:13.5px;font-weight:650;color:var(--p);padding:16px 30px 8px}
+.sw{width:52px;height:32px;border-radius:16px;background:var(--p);position:relative;flex-shrink:0}
+.sw:after{content:"\e5ca";font-family:"Material Symbols Rounded";position:absolute;right:4px;top:4px;width:24px;height:24px;border-radius:12px;background:var(--onp);color:var(--p);font-size:16px;display:grid;place-items:center}
+.sw.off{background:var(--c4);box-shadow:inset 0 0 0 2px var(--onv)}
+.sw.off:after{content:"";left:7px;right:auto;top:8px;width:16px;height:16px;border-radius:8px;background:var(--onv)}
+/* player */
+.pbg{position:absolute;inset:0}
+.wave path{fill:none;stroke-linecap:round}
+.ctrls{display:flex;justify-content:center;align-items:center;gap:8px}
+.ctrls .s{width:64px;height:64px;border-radius:32px;background:#ffffff18;color:var(--on);display:grid;place-items:center}
+.ctrls .m{width:104px;height:76px;border-radius:26px;background:var(--p);color:var(--onp);display:grid;place-items:center}
+.tools{display:flex;justify-content:space-between;margin:0 18px;height:56px;border-radius:28px;background:#ffffff12;align-items:center;padding:0 6px;color:var(--onv)}
+.tools div{width:44px;height:44px;border-radius:22px;display:grid;place-items:center}
+.tools div.lit{background:var(--p);color:var(--onp);border-radius:14px}
+.sheet{position:absolute;left:0;right:0;bottom:0;background:var(--c1);border-radius:28px 28px 0 0;z-index:5}
+.phdr{display:flex;justify-content:space-between;align-items:center;padding:2px 4px}
+.phdr .iconbtn{width:40px;height:40px;color:var(--on)}
+.ttl{display:flex;align-items:center;gap:8px;padding:6px 18px 0 24px}
+.ttl .tt{font-size:23px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ttl .ta{font-size:14.5px;color:var(--onv);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tog{width:48px;height:48px;border-radius:16px;background:var(--pc);color:var(--onpc);display:grid;place-items:center;flex-shrink:0}
+.djc{height:40px;padding:0 14px 0 11px;border-radius:12px;border:1px solid var(--outv);color:var(--on);display:flex;align-items:center;gap:5px;font-size:13.5px;font-weight:650;flex-shrink:0}
+.times{display:flex;justify-content:space-between;padding:4px 22px 0;font-size:12.5px;color:var(--onv);font-weight:600}
+.gpill{position:absolute;left:50%;bottom:8px;width:108px;margin-left:-54px;height:4px;border-radius:2px;background:var(--on);opacity:.4;z-index:6}
+.conn.fit div{flex:1;justify-content:center;padding:0 4px}
+.conn.fit div.on{flex:1.3}
+.handle{width:32px;height:4px;border-radius:2px;background:var(--onv);opacity:.5;margin:12px auto 10px}
+
+.phone,.tablet,.fdev{--trk:#ffffff2a}
+.mono{--surf:#131314;--c1:#1b1b1c;--c2:#1f1f20;--c3:#2a2a2b;--c4:#353536;--on:#e5e2e1;--onv:#c4c7c5;--outv:#444748;--p:#d9d6d5;--onp:#2f2f2f;--pc:#474746;--onpc:#e5e2e1;--sc:#3a3a3b;--onsc:#e3e3e3;--tb:#2a2a2b}
+.ygreen{--surf:#0f1a0b;--c1:#16210f;--c2:#1b2613;--c3:#25301c;--c4:#2f3a26;--on:#e0edd2;--onv:#bfcdb0;--outv:#3f4a35;--p:#b5e08f;--onp:#1c3a05;--pc:#2e5216;--onpc:#d0f5aa;--sc:#3a4a2e;--onsc:#d6e8c4;--tb:#25301c}
+.ysand{--surf:#1a130c;--c1:#221a12;--c2:#271f16;--c3:#32291f;--c4:#3d3329;--on:#f0e0d0;--onv:#d6c3b0;--outv:#52443a;--p:#ffb874;--onp:#4a2800;--pc:#6a3c0c;--onpc:#ffdcbe;--sc:#57432f;--onsc:#fbdec3;--tb:#32291f}
+.purple{--surf:#13111a;--c1:#1b1823;--c2:#1f1c28;--c3:#2a2633;--c4:#35313e;--on:#e6e0ee;--onv:#cac3d6;--outv:#48454f;--p:#cdbdff;--onp:#33275e;--pc:#4a3e76;--onpc:#e7deff;--sc:#4a4458;--onsc:#e8def8;--tb:#2a2633}
+.lamber{--surf:#fff8f2;--c1:#fbf1e7;--c2:#f6ece2;--c3:#efe5da;--c4:#e8ddd2;--on:#1f1b16;--onv:#4f4539;--outv:#d3c4b4;--p:#7d5800;--onp:#ffffff;--pc:#ffdeaa;--onpc:#281900;--sc:#f4dfc5;--onsc:#271904;--tc:#cfe9b6;--ontc:#0d2000;--tb:#efe5da}
+.lpink{--surf:#fff8f8;--c1:#fcf0f3;--c2:#f6eaee;--c3:#f0e2e7;--c4:#e9dbe0;--on:#22191c;--onv:#514347;--outv:#d5c2c6;--p:#a0406a;--onp:#ffffff;--pc:#ffd9e3;--onpc:#3e001f;--sc:#f8dbe2;--onsc:#2b151c;--tb:#f0e2e7}
+.lorange{--surf:#fff8f5;--c1:#fcf0ea;--c2:#f6eae4;--c3:#f0e2da;--c4:#eadbd2;--on:#221a15;--onv:#53443b;--outv:#d8c2b7;--p:#9a4a1c;--onp:#ffffff;--pc:#ffdbca;--onpc:#341100;--sc:#f9dccf;--onsc:#2c160c;--tb:#f0e2da}
+.lt{--trk:#0000001f}
+.lt .ring{stroke:#a0406a}.lt .trk{stroke:#a0406a26}
+.lt .mp{background:#ffd9e3;color:#3e001f}.lt .mp .tx span{color:#7b2949}.lt .mp .pp{background:#a0406a;color:#fff}
+.lt .ctrls .s{background:#a0406a14;color:var(--on)}.lt .tools{background:#0000000a}.lt .tb{box-shadow:0 6px 18px #0000001f}.lt .tb div.on{background:var(--sc);color:var(--onsc)}
+.lt .gpill{background:#000;opacity:.35}.lt .phdr .iconbtn{color:var(--on)}
+.lt .conn.sm div{background:#0000000d;color:var(--on)}.lt .conn.sm div.on{background:var(--p);color:var(--onp)}
+.wide{font-variation-settings:"ROND" 60,"wdth" 125}
+.segs{display:flex;gap:4px;padding:4px 14px 0}.segs i{flex:1;height:4px;border-radius:2px;background:#ffffff2e}.segs i.d{background:var(--on)}.segs i.h{background:linear-gradient(90deg,var(--on) 45%,#ffffff2e 45%)}
+#months div{flex:1;border-radius:8px;background:var(--pc)}#months div.top{background:var(--p)}
+#months+div span{flex:1;text-align:center}
+.tbox{width:104px;height:84px;border-radius:18px;background:var(--c3);color:var(--on);font-size:54px;font-weight:600;display:grid;place-items:center}
+.tbox.on{background:var(--pc);color:var(--onpc);box-shadow:inset 0 0 0 2px var(--p)}
+.day{width:36px;height:36px;border-radius:18px;display:grid;place-items:center;font-size:13px;font-weight:700;background:var(--c3);color:var(--onv)}
+.day.on{border-radius:12px;background:var(--p);color:var(--onp)}
+.fld{background:var(--c3);border-radius:16px 16px 4px 4px;padding:9px 16px;border-bottom:2px solid var(--p);font-size:16px}
+.fld label{display:block;font-size:12px;font-weight:600;color:var(--p);margin-bottom:2px}
+.fld.idle{border-bottom:1px solid var(--onv)}.fld.idle label{color:var(--onv)}
+.tablet{width:1120px;height:700px;border-radius:36px;position:relative;overflow:hidden;box-shadow:0 0 0 10px #1c1b1a,0 0 0 11px #363431,0 24px 70px #000b;background:var(--surf);color:var(--on);display:flex}
+.rail{width:96px;display:flex;flex-direction:column;align-items:center;padding-top:22px;gap:16px}
+.ri{display:flex;flex-direction:column;align-items:center;gap:4px;font-size:12px;font-weight:600;color:var(--onv)}
+.ri .pill{width:56px;height:32px;border-radius:16px;display:grid;place-items:center}
+.ri.on{color:var(--on)}.ri.on .pill{background:var(--onsc);color:var(--sc)}
+.tmain{flex:1;padding:0 20px 0 6px;overflow:hidden}
+.grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:18px 16px;padding-top:18px}
+.grid4 .tile .cover{border-radius:18px}
+.tpane{width:316px;margin:12px 12px 12px 0;border-radius:28px;background:radial-gradient(120% 50% at 50% 20%,#4a1f3b 0%,#1a1016 75%);color:var(--on);overflow:hidden;position:relative}
+.fdev{width:680px;height:640px;border-radius:30px;position:relative;overflow:hidden;box-shadow:0 0 0 9px #1c1b1a,0 0 0 10px #363431,0 24px 70px #000b;background:var(--surf);color:var(--on);display:flex}
+.fpane{flex:1;position:relative;overflow:hidden;background:var(--surf);color:var(--on)}
+.hinge{width:10px;flex-shrink:0;background:linear-gradient(90deg,#0000,#0000008a,#0000);position:relative;z-index:5}
+.fdev.table{flex-direction:column}.fhalf{flex:1;position:relative;overflow:hidden}
+.hinge.h{width:auto;height:10px;background:linear-gradient(180deg,#0000,#0000008a,#0000)}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute"><defs><clipPath id="cookie" clipPathUnits="objectBoundingBox"><path id="pck"/></clipPath></defs></svg>
+<h1>Needle M3E · tablet and foldable</h1>
+<p class="lead">Bigger screens keep the same parts and rules. The morphing bar becomes a <b>navigation rail</b>, and the player gets its own pane once there's room, so the cookie still marks what's playing. Two panes split at the fold. Half open on a table, the picture goes up and your hands go down.</p>
+
+<h2>Tablet, landscape <span>rail, page, and the player pane</span></h2>
+<div class="row" style="flex-direction:column;gap:0">
+<div class="tablet amber">
+  <div class="rail">
+    <div class="iconbtn" style="color:var(--on);margin-bottom:18px"><span class="ms">menu</span></div>
+    <div class="ri"><div class="pill"><span class="ms">home</span></div>Home</div>
+    <div class="ri on"><div class="pill"><span class="ms fl">library_music</span></div>Library</div>
+    <div class="ri"><div class="pill"><span class="ms">search</span></div>Search</div>
+    <div class="ri"><div class="pill"><span class="ms">radio</span></div>Radio</div>
+    <div style="flex:1"></div>
+    <div class="iconbtn" style="background:var(--tc);color:var(--ontc);font-weight:700;font-size:16px;margin-bottom:22px">J</div>
+  </div>
+  <div class="tmain">
+    <div style="display:flex;justify-content:space-between;align-items:center;padding:26px 8px 0 0"><div class="title">Library</div><div style="display:flex"><div class="iconbtn"><span class="ms">search</span></div><div class="iconbtn"><span class="ms">sort</span></div></div></div>
+    <div style="display:flex;align-items:center;gap:16px;padding-top:12px"><div class="conn fit" style="width:420px"><div>Playlists</div><div class="on"><span class="ms fl" style="font-size:18px">check</span>Albums</div><div>Artists</div><div>Songs</div></div><div class="num" style="font-size:13px;color:var(--onv);font-weight:600">184 albums · Recently added</div></div>
+    <div class="grid4">
+      <div class="tile"><div class="cover a-understory"></div><b>Understory</b><span>Fern &amp; Field</span></div>
+      <div class="tile"><div class="cover a-berry-season"></div><b>Berry Season</b><span>Juniper Bay</span></div>
+      <div class="tile"><div class="cover a-bloom-season"></div><b>Bloom Season</b><span>Hana Mori</span></div>
+      <div class="tile"><div class="cover a-red-light-only"></div><b>Red Light Only</b><span>Darkroom</span></div>
+      <div class="tile"><div class="cover a-tidewater"></div><b>Tidewater</b><span>Mara Quinn</span></div>
+      <div class="tile"><div class="cover a-single-needle"></div><b>Single Needle</b><span>The Pressings</span></div>
+      <div class="tile"><div class="cover a-grey-weather"></div><b>Grey Weather</b><span>Low Ceiling</span></div>
+      <div class="tile"><div class="cover a-night-ferry"></div><b>Night Ferry</b><span>Oda Lind</span></div>
+    </div>
+  </div>
+  <div class="tpane pink">
+    <div style="display:flex;justify-content:center;padding-top:16px"><div class="conn sm"><div class="on">Cover</div><div>Record</div><div>Lyrics</div><div>Visual</div></div></div>
+    <div style="display:flex;justify-content:center;padding-top:18px"><div class="cover p-bloom-season cookie" style="width:196px;height:196px"></div></div>
+    <div class="ttl" style="padding:16px 14px 0 20px"><div style="flex:1;min-width:0"><div class="tt" style="font-size:21px">Paper Lanterns</div><div class="ta">Hana Mori · Bloom Season</div></div><div class="tog" style="width:44px;height:44px"><span class="ms fl">favorite</span></div></div>
+    <svg width="276" height="22" class="wave" style="display:block;margin:10px 18px 0"><path d="M3 11 q4.5 -5 9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0" stroke="var(--p)" stroke-width="4" fill="none" stroke-linecap="round"/><rect x="148" y="1" width="5" height="20" rx="2.5" fill="var(--p)"/><path d="M161 11 L273 11" stroke="#ffffff2a" stroke-width="4" stroke-linecap="round"/><circle cx="273" cy="11" r="2" fill="var(--p)"/></svg>
+    <div class="times num" style="padding:4px 18px 0"><span>2:16</span><span>4:12</span></div>
+    <div class="ctrls" style="padding-top:6px;transform:scale(.88)"><div class="s"><span class="ms fl" style="font-size:30px">skip_previous</span></div><div class="m"><span class="ms fl" style="font-size:40px">pause</span></div><div class="s"><span class="ms fl" style="font-size:30px">skip_next</span></div></div>
+    <div class="tools" style="margin:2px 12px 0;height:50px"><div><span class="ms">lyrics</span></div><div><span class="ms">queue_music</span></div><div><span class="ms">speed</span></div><div class="lit"><span class="ms fl">equalizer</span></div><div><span class="ms">bedtime</span></div><div><span class="ms">speaker</span></div></div>
+    <div style="padding:14px 20px 6px;font-size:14px;font-weight:650;color:var(--onv)">Up next</div>
+    <div class="track" style="margin:0 6px;height:50px"><div class="cover a-night-ferry" style="width:38px;height:38px;border-radius:10px"></div><div class="tx"><b>Last Crossing</b><span>Oda Lind</span></div><div class="d num">5:03</div></div>
+    <div class="track" style="margin:0 6px;height:50px"><div class="cover a-grey-weather" style="width:38px;height:38px;border-radius:10px"></div><div class="tx"><b>Overcast</b><span>Low Ceiling</span></div><div class="d num">3:51</div></div>
+  </div>
+</div>
+<div class="cap" style="width:1120px;columns:3;column-gap:30px"><b>Tablet, landscape</b><ol><li>The floating bar becomes Material's navigation rail: the same four tabs, the open one in its pill. Your picture at the foot opens Settings.</li><li>From about 1000 dp wide, the player stays open as its own pane in the song's colours, so the page and the player sit side by side. Narrower tablets keep the morphing bar.</li><li>The pane has the full player: looks, the cookie, title row, seek, tools, then Up next. Tap the cookie to open the full-screen player with the hero motion.</li><li>Covers keep the same corners; the grid goes to four columns and never smaller than 150 dp.</li></ol></div>
+</div>
+
+<h2>Foldable <span>open flat, and half open on a table</span></h2>
+<div class="row">
+<div><div class="fdev amber">
+  <div class="fpane">
+    <div style="display:flex;justify-content:space-between;align-items:center;padding:26px 8px 0 20px"><div class="title">Library</div><div class="iconbtn"><span class="ms">search</span></div></div>
+    <div class="conn fit" style="padding:12px 14px 6px"><div>Playlists</div><div class="on"><span class="ms fl" style="font-size:18px">check</span>Albums</div><div>Artists</div></div>
+    <div class="track" style="height:64px"><div class="cover a-understory" style="width:48px;height:48px;border-radius:14px"></div><div class="tx"><b>Understory</b><span>Fern &amp; Field</span></div></div>
+    <div class="track" style="height:64px"><div class="cover a-bloom-season" style="width:48px;height:48px;border-radius:14px"></div><div class="tx"><b>Bloom Season</b><span>Hana Mori</span></div></div>
+    <div class="track" style="height:64px;background:var(--sc);color:var(--onsc)"><div class="cover a-night-ferry" style="width:48px;height:48px;border-radius:14px"></div><div class="tx"><b>Night Ferry</b><span style="color:var(--onsc)">Oda Lind</span></div></div>
+    <div class="track" style="height:64px"><div class="cover a-tidewater" style="width:48px;height:48px;border-radius:14px"></div><div class="tx"><b>Tidewater</b><span>Mara Quinn</span></div></div>
+    <div class="track" style="height:64px"><div class="cover a-grey-weather" style="width:48px;height:48px;border-radius:14px"></div><div class="tx"><b>Grey Weather</b><span>Low Ceiling</span></div></div>
+    <div class="track" style="height:64px"><div class="cover a-single-needle" style="width:48px;height:48px;border-radius:14px"></div><div class="tx"><b>Single Needle</b><span>The Pressings</span></div></div>
+    <div class="scrim"></div><div class="tb"><div><span class="ms">home</span></div><div class="on"><span class="ms fl">library_music</span></div><div><span class="ms">search</span></div><div><span class="ms">radio</span></div></div><div class="fab"><div class="cover p-bloom-season cookie"></div><svg viewBox="0 0 76 76"><circle cx="38" cy="38" r="35" class="trk"/><path class="ring"/></svg></div>
+  </div>
+  <div class="hinge"></div>
+  <div class="fpane purple" style="background:var(--surf)">
+    <div style="position:absolute;inset:0 0 auto 0;height:260px;background:linear-gradient(180deg,#2c2450 0%,transparent 100%)"></div>
+    <div style="position:relative">
+    <div style="display:flex;justify-content:flex-end;padding:18px 8px 0"><div class="iconbtn" style="color:var(--on)"><span class="ms">more_vert</span></div></div>
+    <div style="display:flex;gap:18px;align-items:flex-end;padding:0 22px"><div class="cover a-night-ferry" style="width:124px;height:124px;border-radius:22px;box-shadow:0 16px 36px #0009"></div><div><div style="font-size:12px;font-weight:700;letter-spacing:.05em;color:var(--onv)">ALBUM · 2024</div><div style="font-size:26px;font-weight:700;line-height:1.1;margin-top:4px">Night Ferry</div><div style="font-size:14.5px;font-weight:600;color:var(--p);margin-top:2px">Oda Lind</div><div class="num" style="font-size:12.5px;color:var(--onv);margin-top:4px">10 songs · 44 min</div></div></div>
+    <div style="display:flex;gap:8px;padding:16px 20px 6px"><div class="btn f" style="flex:1;height:48px"><span class="ms fl">play_arrow</span>Play</div><div class="btn tn" style="flex:1;height:48px"><span class="ms">shuffle</span>Shuffle</div><div class="iconbtn" style="width:48px;height:48px;border-radius:24px;background:var(--c3);color:var(--on)"><span class="ms">favorite</span></div></div>
+    <div class="track"><div class="n">1</div><div class="tx"><b>Last Crossing</b></div><div class="d num">5:03</div></div>
+    <div class="track"><div class="n">2</div><div class="tx"><b>Low Tide</b></div><div class="d num">4:18</div></div>
+    <div class="track"><div class="n">3</div><div class="tx"><b>Pier Nine</b></div><div class="d num">3:47</div></div>
+    <div class="track"><div class="n">4</div><div class="tx"><b>Ferry Bell</b></div><div class="d num">4:02</div></div>
+    <div class="track"><div class="n">5</div><div class="tx"><b>Stern Light</b></div><div class="d num">5:21</div></div>
+    </div>
+  </div>
+</div>
+<div class="cap" style="width:680px"><b>Open flat: list and detail at the fold</b><ol><li>The panes split at the hinge, never across it. The list stays in the app's colours; the open album takes its cover's purple.</li><li>The picked album is a tonal row, the same shape as a playing row.</li><li>The morphing bar floats over the list pane only, so the album's buttons are never covered.</li></ol></div></div>
+
+<div><div class="fdev table pink">
+  <div class="fhalf" style="background:radial-gradient(90% 90% at 50% 60%,#5a2346 0%,#1a1016 80%)">
+    <div style="display:flex;align-items:center;gap:30px;padding:34px 40px 0">
+      <div class="cover p-bloom-season cookie" style="width:220px;height:220px;flex-shrink:0"></div>
+      <div style="flex:1;min-width:0"><div class="conn sm" style="width:fit-content"><div class="on">Cover</div><div>Record</div><div>Lyrics</div><div>Visual</div></div><div style="font-size:30px;font-weight:700;margin-top:22px">Paper Lanterns</div><div style="font-size:16px;color:var(--onv);margin-top:4px">Hana Mori · Bloom Season</div><div style="font-size:14px;color:var(--onv);margin-top:18px;line-height:1.5;opacity:.85">“…hang a little light in the window<br>and I'll find my way home”</div></div>
+    </div>
+  </div>
+  <div class="hinge h"></div>
+  <div class="fhalf" style="background:var(--c1)">
+    <svg width="600" height="24" class="wave" style="display:block;margin:30px 40px 0"><path d="M3 12 q4.5 -5 9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0" stroke="var(--p)" stroke-width="4" fill="none" stroke-linecap="round"/><rect x="301" y="2" width="5" height="20" rx="2.5" fill="var(--p)"/><path d="M314 12 L597 12" stroke="#ffffff2a" stroke-width="4" stroke-linecap="round"/><circle cx="597" cy="12" r="2" fill="var(--p)"/></svg>
+    <div class="times num" style="padding:4px 40px 0"><span>2:16</span><span>4:12</span></div>
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:18px 40px 0">
+      <div class="ctrls"><div class="s"><span class="ms fl" style="font-size:30px">skip_previous</span></div><div class="m" style="width:120px"><span class="ms fl" style="font-size:40px">pause</span></div><div class="s"><span class="ms fl" style="font-size:30px">skip_next</span></div></div>
+      <div class="tools" style="margin:0;width:318px"><div><span class="ms">lyrics</span></div><div><span class="ms">queue_music</span></div><div><span class="ms">speed</span></div><div class="lit"><span class="ms fl">equalizer</span></div><div><span class="ms">bedtime</span></div><div><span class="ms">speaker</span></div></div>
+    </div>
+  </div>
+</div>
+<div class="cap" style="width:680px"><b>Half open on a table</b><ol><li>Fold it halfway and the player splits at the hinge: the picture and the words up, the controls down where your thumbs are.</li><li>The top half shows the current look (Cover, Record, Lyrics, Visual, or the video).</li><li>Open it flat again and it moves back to one screen with no jump: one spring, the same hero motion.</li></ol></div></div>
+</div>
+
+<div style="margin-top:6px;width:1430px;border-radius:24px;background:#1f1b16;padding:20px 26px;color:#cfc6bb;font-size:15px;line-height:1.5"><b style="color:#f3be6a">Still to decide with you: Android TV.</b> Keep today's TV look in this build, or redesign it in M3E too (rail on the left, large focus rings, no floating bar, the cookie in the corner as the only "now playing").</div>
+
+<script>
+function scaled(p){let mx=1e9,Mx=-1e9,my=1e9,My=-1e9;p.forEach(([x,y])=>{mx=Math.min(mx,x);Mx=Math.max(Mx,x);my=Math.min(my,y);My=Math.max(My,y)});return p.map(([x,y])=>[(x-mx)/(Mx-mx),(y-my)/(My-my)]);}
+function blob(n,d){const p=[];for(let i=0;i<=720;i++){const a=i/720*2*Math.PI;const r=1+d*Math.cos(n*a);p.push([r*Math.cos(a),r*Math.sin(a)]);}return scaled(p);}
+function path(p){return "M"+p.map(q=>q[0].toFixed(4)+" "+q[1].toFixed(4)).join(" L")+" Z";}
+document.getElementById("pck").setAttribute("d",path(blob(12,0.055)));
+function arc(cx,cy,r,amp,waves,frac,start){let d="";const N=400;for(let i=0;i<=N*frac;i++){const t=i/N;const a=start+t*2*Math.PI;const rr=r+amp*Math.sin(t*waves*2*Math.PI);d+=(i?" L":"M")+(cx+rr*Math.cos(a)).toFixed(2)+" "+(cy+rr*Math.sin(a)).toFixed(2);}return d;}
+document.querySelectorAll(".ring").forEach(e=>e.setAttribute("d",arc(38,38,35,1.5,16,.56,-Math.PI/2)));
+(function(){const m=document.getElementById("months");if(!m)return;const v=[22,25,31,28,30,27,33,36,38,52,47,43];
+m.innerHTML=v.map((x,i)=>`<div class="${i==9?'top':''}" style="height:${(x/52*100).toFixed(0)}%"></div>`).join("");})();
+</script>
+</body>
+</html>

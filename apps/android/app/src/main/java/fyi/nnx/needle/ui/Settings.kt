@@ -1440,7 +1440,7 @@ private fun androidx.activity.compose.ManagedActivityResultLauncher<Array<String
 
 /** One font in a [FontRow]: its name in itself, and a check when it is the one in use. */
 @Composable
-private fun FontChoice(label: String, family: androidx.compose.ui.text.font.FontFamily, weight: FontWeight, chosen: Boolean, onClick: () -> Unit) {
+internal fun FontChoice(label: String, family: androidx.compose.ui.text.font.FontFamily, weight: FontWeight, chosen: Boolean, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RowShape).selectable(chosen, role = Role.RadioButton, onClick = onClick).padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1454,7 +1454,7 @@ private fun FontChoice(label: String, family: androidx.compose.ui.text.font.Font
  * Keeps a chosen font file in Needle's own files, under its own name, after checking Android
  * can read it as a font. Returns where it is kept.
  */
-private fun keepFont(context: android.content.Context, uri: android.net.Uri?, temp: String): String {
+internal fun keepFont(context: android.content.Context, uri: android.net.Uri?, temp: String): String {
     val shown = uri?.let { u ->
         context.contentResolver.query(u, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
             if (c.moveToFirst()) c.getString(0) else null
@@ -1763,8 +1763,8 @@ private fun AboutPage(open: (Route) -> Unit) {
     }
     var playback by remember { mutableStateOf<PlaybackSettings?>(null) }
     LaunchedEffect(Unit) { playback = withContext(Dispatchers.IO) { runCatching { core.playbackSettings() }.getOrNull() } }
-    // The Play build has no update part: Google Play updates Needle.
-    if (!fyi.nnx.needle.BuildConfig.PLAY) Group("Updates") {
+    // The Play build has no update part: Google Play updates Needle. Nor has Needle M3E (TV).
+    if (!fyi.nnx.needle.BuildConfig.PLAY && !fyi.nnx.needle.BuildConfig.M3E) Group("Updates") {
         UpdatesRow()
         playback?.let { p ->
             Divider()

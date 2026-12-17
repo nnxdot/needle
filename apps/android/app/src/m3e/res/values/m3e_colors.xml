@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Needle M3E's launcher: Needle's record on a deep rose, the player's colour in the drawings. -->
+    <color name="icon_background_m3e">#6E2448</color>
+</resources>

@@ -1,0 +1,488 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Needle M3E: the main pages, with a real-looking library</title>
+<link href="https://fonts.googleapis.com/css2?family=Google+Sans+Flex:opsz,wdth,wght,ROND@6..144,25..151,1..1000,0..100&family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200&display=block" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#0d0c0b;color:#e9e4de;font-family:"Google Sans Flex",system-ui,sans-serif;font-variation-settings:"ROND" 60;padding:44px 44px 70px;width:1500px}
+.ms{font-family:"Material Symbols Rounded";font-weight:400;font-variation-settings:"FILL" 0,"wght" 400,"opsz" 24;font-size:24px;line-height:1;display:inline-block}
+.ms.fl{font-variation-settings:"FILL" 1,"wght" 500,"opsz" 24}
+.num{font-variant-numeric:tabular-nums}
+h1{font-size:46px;font-weight:800;color:#f3be6a}
+.lead{font-size:17px;color:#cfc6bb;max-width:1200px;margin:12px 0 34px;line-height:1.5}
+.lead b{color:#fff}
+h2{font-size:24px;font-weight:750;margin:0 0 16px;color:#fff}
+h2 span{font-size:15px;font-weight:500;color:#9c958c;margin-left:10px}
+.row{display:flex;gap:30px;align-items:flex-start;margin-bottom:50px}
+.cap{width:330px;margin-top:14px;font-size:13.5px;line-height:1.5;color:#bdb3a7}
+.cap b{display:block;color:#fff;font-size:15px;margin-bottom:3px}
+.cap ol{margin:4px 0 0 18px;color:#cfc6bb}
+.cap li{margin:2px 0}
+.cap li::marker{color:#f3be6a;font-weight:700}
+
+.phone{width:330px;height:714px;border-radius:42px;position:relative;overflow:hidden;box-shadow:0 0 0 8px #1c1b1a,0 0 0 9px #363431,0 24px 70px #000b;background:var(--surf);color:var(--on)}
+.amber{--surf:#17130e;--c1:#1f1b16;--c2:#252019;--c3:#2f2a23;--c4:#3a342d;--on:#ece1d6;--onv:#cfc4b4;--outv:#4b4337;--p:#efbd6e;--onp:#432c00;--pc:#5f4100;--onpc:#ffddb0;--sc:#55452f;--onsc:#f8dfc4;--tc:#3a4b2c;--ontc:#d4ecbd;--tb:#2f2a23}
+.pink{--surf:#1a1016;--c1:#22161d;--c2:#2a1c24;--c3:#36252f;--c4:#42303a;--on:#f2dde6;--onv:#d8bfca;--outv:#53404a;--p:#ffb0cc;--onp:#5e1133;--pc:#7b2949;--onpc:#ffd9e3;--sc:#5a3a46;--onsc:#ffd9e3;--tb:#36252f}
+.orange{--surf:#19120e;--c1:#221a15;--c2:#271e18;--c3:#322822;--c4:#3d322b;--on:#efe0d8;--onv:#d8c2b6;--outv:#53433a;--p:#ffb68e;--onp:#532200;--pc:#723610;--onpc:#ffdbca;--sc:#5c4031;--onsc:#ffdbca;--tb:#322822}
+.teal{--surf:#0f1515;--c1:#161d1d;--c2:#1b2222;--c3:#252d2d;--c4:#303838;--on:#dde4e3;--onv:#bec9c8;--outv:#3f4948;--p:#82d3e0;--onp:#00363d;--pc:#004f58;--onpc:#9eeffd;--sc:#334b4f;--onsc:#cde7ec;--tb:#252d2d}
+.green{--surf:#11140f;--c1:#191d16;--c2:#1d211a;--c3:#272b24;--c4:#32362e;--on:#e1e4d9;--onv:#c3c8bb;--outv:#43483e;--p:#a9d48a;--onp:#173807;--pc:#2d4f1b;--onpc:#c4f0a4;--sc:#3c4b33;--onsc:#d9e7cb;--tb:#272b24}
+
+.st{height:34px;display:flex;justify-content:space-between;align-items:center;padding:0 24px;font-size:13px;font-weight:600;position:relative;z-index:4}
+.cover{flex-shrink:0;position:relative;overflow:hidden}
+.a-afterglow-arcade{background:url(real/covers/afterglow-arcade.jpg) center/cover}.p-afterglow-arcade{background:url(real/covers/afterglow-arcade-plain.jpg) center/cover}
+.a-berry-season{background:url(real/covers/berry-season.jpg) center/cover}.p-berry-season{background:url(real/covers/berry-season-plain.jpg) center/cover}
+.a-bloom-season{background:url(real/covers/bloom-season.jpg) center/cover}.p-bloom-season{background:url(real/covers/bloom-season-plain.jpg) center/cover}
+.a-grey-weather{background:url(real/covers/grey-weather.jpg) center/cover}.p-grey-weather{background:url(real/covers/grey-weather-plain.jpg) center/cover}
+.a-harbor-lights{background:url(real/covers/harbor-lights.jpg) center/cover}.p-harbor-lights{background:url(real/covers/harbor-lights-plain.jpg) center/cover}
+.a-low-desert{background:url(real/covers/low-desert.jpg) center/cover}.p-low-desert{background:url(real/covers/low-desert-plain.jpg) center/cover}
+.a-middle-distance{background:url(real/covers/middle-distance.jpg) center/cover}.p-middle-distance{background:url(real/covers/middle-distance-plain.jpg) center/cover}
+.a-night-ferry{background:url(real/covers/night-ferry.jpg) center/cover}.p-night-ferry{background:url(real/covers/night-ferry-plain.jpg) center/cover}
+.a-red-light-only{background:url(real/covers/red-light-only.jpg) center/cover}.p-red-light-only{background:url(real/covers/red-light-only-plain.jpg) center/cover}
+.a-single-needle{background:url(real/covers/single-needle.jpg) center/cover}.p-single-needle{background:url(real/covers/single-needle-plain.jpg) center/cover}
+.a-tidewater{background:url(real/covers/tidewater.jpg) center/cover}.p-tidewater{background:url(real/covers/tidewater-plain.jpg) center/cover}
+.a-understory{background:url(real/covers/understory.jpg) center/cover}.p-understory{background:url(real/covers/understory-plain.jpg) center/cover}
+.mix{width:120px;height:80px;border-radius:18px;display:flex;align-items:flex-end;padding:9px 11px}
+.mix:before{content:"";position:absolute;inset:0;background:linear-gradient(0deg,#000a,transparent 70%)}
+.mix b{position:relative;color:#fff;font-size:13px;font-weight:700;line-height:1.15}
+.c1{background:radial-gradient(circle at 70% 30%,#ffb38a 0 18%,transparent 19%),linear-gradient(150deg,#ff7a59,#c3306e 60%,#3b1a5a)}
+.c2{background:radial-gradient(circle at 30% 70%,#9ff0e0 0 22%,transparent 23%),linear-gradient(170deg,#3fb8c9,#2a5fb0 60%,#18214a)}
+.c3{background:radial-gradient(circle at 50% 46%,#fff1b8 0 16%,#ffd45e 17% 28%,transparent 29%),linear-gradient(180deg,#f7a33b,#e2621c 60%,#7a2a0c)}
+.c4{background:radial-gradient(ellipse 70% 30% at 50% 75%,#a99bff 0 40%,transparent 41%),linear-gradient(160deg,#cbbcff,#6a55d6 50%,#221a4d)}
+.c5{background:repeating-linear-gradient(135deg,#ffffff10 0 8px,transparent 8px 16px),linear-gradient(150deg,#b6ec6a,#3a9d5a 55%,#0f3326)}
+.c6{background:radial-gradient(circle at 62% 38%,#ffe0ef 0 9%,transparent 10%),radial-gradient(circle at 40% 62%,#ff7ab8 0 22%,transparent 23%),linear-gradient(140deg,#ff9ad0,#b13ab5 55%,#3a0f4a)}
+.c7{background:radial-gradient(circle at 50% 120%,#ffd29a 0 40%,transparent 41%),linear-gradient(180deg,#2a3c7a,#7a4a9a 70%,#e08a6a)}
+.c8{background:linear-gradient(90deg,#1b2a2a 0 50%,transparent 50%),radial-gradient(circle at 75% 50%,#7fe3d0 0 22%,transparent 23%),linear-gradient(160deg,#2f8f8a,#123c44)}
+.cookie{clip-path:url(#cookie)}
+
+.iconbtn{width:44px;height:44px;border-radius:22px;display:grid;place-items:center;color:var(--onv);flex-shrink:0}
+.title{font-size:30px;font-weight:700;letter-spacing:-.005em}
+.sec{display:flex;justify-content:space-between;align-items:center;padding:16px 20px 10px;font-size:18px;font-weight:650}
+.sec .ms{font-size:22px;color:var(--onv)}
+.btn{height:48px;border-radius:24px;display:flex;align-items:center;justify-content:center;gap:8px;font-size:15px;font-weight:600;padding:0 16px;white-space:nowrap}
+.btn.f{background:var(--p);color:var(--onp)}
+.btn.tn{background:var(--sc);color:var(--onsc)}
+.btn.q{background:var(--c3);color:var(--on)}
+.smbar{display:flex;align-items:center;gap:6px;padding:4px 10px 6px 8px;position:relative;z-index:3;background:var(--c1)}
+.smbar .t{flex:1;font-size:18px;font-weight:650}
+/* morphing bar */
+.scrim{position:absolute;left:0;right:0;bottom:0;height:130px;background:linear-gradient(0deg,var(--surf) 30%,transparent);pointer-events:none;z-index:2}
+.tb{position:absolute;left:16px;bottom:18px;height:64px;border-radius:32px;background:var(--tb);display:flex;align-items:center;gap:4px;padding:0 8px;box-shadow:0 6px 20px #0007;z-index:3}
+.tb div{width:46px;height:48px;border-radius:24px;display:grid;place-items:center;color:var(--onv)}
+.tb div.on{background:var(--onsc);color:var(--sc);width:60px}
+.tb.fold{width:64px;padding:0 8px}
+.tb.fold div.on{width:48px}
+.fab{position:absolute;right:14px;bottom:12px;width:76px;height:76px;z-index:3}
+.fab .cover{position:absolute;inset:9px}
+.fab svg{position:absolute;inset:0}
+.ring{fill:none;stroke:#ffb0cc;stroke-width:3.6;stroke-linecap:round}
+.trk{fill:none;stroke:#ffffff22;stroke-width:3.6}
+.mp{position:absolute;left:88px;right:14px;bottom:18px;height:64px;border-radius:32px;background:#3d2733;color:#f2dde6;display:flex;align-items:center;gap:10px;padding:0 8px 0 6px;box-shadow:0 6px 20px #0007;overflow:hidden;z-index:3}
+.mp .tx{flex:1;min-width:0}
+.mp b{display:block;font-size:14.5px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mp .tx span{font-size:12.5px;color:#d8bfca;white-space:nowrap}
+.mp .pp{width:48px;height:48px;border-radius:16px;background:#ffb0cc;color:#5e1133;display:grid;place-items:center;flex-shrink:0}
+.mp svg{position:absolute;left:70px;right:64px;bottom:4px}
+/* lists */
+.track{display:flex;align-items:center;gap:14px;padding:0 12px 0 16px;height:56px;margin:0 8px;border-radius:16px}
+.track .n{width:22px;text-align:center;color:var(--onv);font-size:14px;font-weight:600}
+.track .tx{flex:1;min-width:0}
+.track .tx b{display:block;font-size:15px;font-weight:550;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.track .tx span{font-size:12.5px;color:var(--onv);white-space:nowrap}
+.track .d{font-size:13px;color:var(--onv)}
+.track.on{background:var(--pc);color:var(--onpc)}
+.track.on .n,.track.on .tx span,.track.on .d{color:var(--onpc)}
+.conn{display:flex;gap:2px}
+.conn div{height:40px;padding:0 15px;display:flex;align-items:center;gap:6px;font-size:14px;font-weight:600;background:var(--c3);color:var(--on);white-space:nowrap}
+.conn div:first-child{border-radius:20px 8px 8px 20px}
+.conn div:last-child{border-radius:8px 20px 20px 8px}
+.conn div.on{background:var(--p);color:var(--onp);border-radius:20px}
+.conn.tight div{padding:0 12px}
+.conn.sm div{height:32px;padding:0 11px;font-size:12.5px;background:#ffffff16;color:var(--on)}
+.conn.sm div:first-child{border-radius:16px 6px 6px 16px}.conn.sm div:last-child{border-radius:6px 16px 16px 6px}
+.conn.sm div.on{background:var(--p);color:var(--onp);border-radius:16px}
+.chips{display:flex;gap:8px;padding:0 16px;overflow:hidden;-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 56px),transparent calc(100% - 8px));mask-image:linear-gradient(90deg,#000 calc(100% - 56px),transparent calc(100% - 8px))}
+.chip{height:32px;padding:0 12px;border-radius:10px;border:1px solid var(--outv);display:flex;align-items:center;gap:6px;font-size:13px;font-weight:600;color:var(--onv);white-space:nowrap}
+.chip.on{background:var(--sc);color:var(--onsc);border-color:transparent}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px 12px;padding:12px 16px}
+.tile .cover{width:100%;aspect-ratio:1;border-radius:18px}
+.tile b{display:block;font-size:14px;font-weight:600;margin-top:8px}
+.tile span{font-size:12.5px;color:var(--onv)}
+.seg{margin:0 14px;display:flex;flex-direction:column;gap:2px}
+.seg .li{background:var(--c2);min-height:62px;padding:0 16px;display:flex;align-items:center;gap:14px;border-radius:6px}
+.seg .li:first-child{border-radius:24px 24px 6px 6px}.seg .li:last-child{border-radius:6px 6px 24px 24px}.seg .li:only-child{border-radius:24px}
+.seg .ic{width:40px;height:40px;border-radius:20px;background:var(--sc);color:var(--onsc);display:grid;place-items:center;flex-shrink:0}
+.seg .ic .ms{font-size:21px}
+.seg .tx{flex:1;min-width:0}
+.seg .tx b{display:block;font-size:15px;font-weight:550}
+.seg .tx span{font-size:12.5px;color:var(--onv)}
+.grp{font-size:13.5px;font-weight:650;color:var(--p);padding:16px 30px 8px}
+.sw{width:52px;height:32px;border-radius:16px;background:var(--p);position:relative;flex-shrink:0}
+.sw:after{content:"\e5ca";font-family:"Material Symbols Rounded";position:absolute;right:4px;top:4px;width:24px;height:24px;border-radius:12px;background:var(--onp);color:var(--p);font-size:16px;display:grid;place-items:center}
+.sw.off{background:var(--c4);box-shadow:inset 0 0 0 2px var(--onv)}
+.sw.off:after{content:"";left:7px;right:auto;top:8px;width:16px;height:16px;border-radius:8px;background:var(--onv)}
+/* player */
+.pbg{position:absolute;inset:0}
+.wave path{fill:none;stroke-linecap:round}
+.ctrls{display:flex;justify-content:center;align-items:center;gap:8px}
+.ctrls .s{width:64px;height:64px;border-radius:32px;background:#ffffff18;color:var(--on);display:grid;place-items:center}
+.ctrls .m{width:104px;height:76px;border-radius:26px;background:var(--p);color:var(--onp);display:grid;place-items:center}
+.tools{display:flex;justify-content:space-between;margin:0 18px;height:56px;border-radius:28px;background:#ffffff12;align-items:center;padding:0 6px;color:var(--onv)}
+.tools div{width:44px;height:44px;border-radius:22px;display:grid;place-items:center}
+.tools div.lit{background:var(--p);color:var(--onp);border-radius:14px}
+.sheet{position:absolute;left:0;right:0;bottom:0;background:var(--c1);border-radius:28px 28px 0 0;z-index:5}
+.phdr{display:flex;justify-content:space-between;align-items:center;padding:2px 4px}
+.phdr .iconbtn{width:40px;height:40px;color:var(--on)}
+.ttl{display:flex;align-items:center;gap:8px;padding:6px 18px 0 24px}
+.ttl .tt{font-size:23px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ttl .ta{font-size:14.5px;color:var(--onv);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tog{width:48px;height:48px;border-radius:16px;background:var(--pc);color:var(--onpc);display:grid;place-items:center;flex-shrink:0}
+.djc{height:40px;padding:0 14px 0 11px;border-radius:12px;border:1px solid var(--outv);color:var(--on);display:flex;align-items:center;gap:5px;font-size:13.5px;font-weight:650;flex-shrink:0}
+.times{display:flex;justify-content:space-between;padding:4px 22px 0;font-size:12.5px;color:var(--onv);font-weight:600}
+.gpill{position:absolute;left:50%;bottom:8px;width:108px;margin-left:-54px;height:4px;border-radius:2px;background:var(--on);opacity:.4;z-index:6}
+.conn.fit div{flex:1;justify-content:center;padding:0 4px}
+.conn.fit div.on{flex:1.3}
+.handle{width:32px;height:4px;border-radius:2px;background:var(--onv);opacity:.5;margin:12px auto 10px}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute"><defs><clipPath id="cookie" clipPathUnits="objectBoundingBox"><path id="pck"/></clipPath><clipPath id="cookie2" clipPathUnits="objectBoundingBox"><path id="pck2"/></clipPath></defs></svg>
+
+<h1>Needle M3E · the main pages, with a real-looking library</h1>
+<p class="lead">The calm look with the <b>morphing bar</b> on every page: at the top of a page, the tabs are open and the playing song is the cookie. Once you scroll, the tabs fold into one icon and the cookie stretches into the mini player. Each album, artist and playlist page takes its cover's colours; the cookie and its bar keep the colours of the song that plays. Settings open from your picture on Home. <b>This version fills the pages with a full library</b>: photo covers with their own type, real-sounding albums, artists and songs (the made-up demo library from the website, nothing of yours). What plays: <b>Paper Lanterns</b> by Hana Mori.</p>
+
+<h2>The tabs <span>Home · Library · Search · Radio</span></h2>
+<div class="row">
+<!-- HOME -->
+<div><div class="phone amber">
+  <div class="st"><span>9:41</span><span class="ms fl" style="font-size:16px">signal_cellular_alt</span></div>
+  <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px 0 20px">
+    <div class="title">Good evening</div>
+    <div class="iconbtn" style="background:var(--tc);color:var(--ontc);font-weight:700;font-size:16px">J</div>
+  </div>
+  <div style="display:flex;gap:8px;padding:14px 16px 0">
+    <div class="btn tn" style="flex:1.2"><span class="ms fl" style="font-size:20px">shuffle</span>Shuffle all</div>
+    <div class="btn q" style="flex:1"><span class="ms" style="font-size:20px">favorite</span>Liked</div>
+    <div class="btn q" style="width:48px;flex:none;padding:0"><span class="ms" style="font-size:20px">history</span></div>
+  </div>
+  <div class="sec">Recently played <span class="ms">chevron_right</span></div>
+  <div style="display:flex;gap:12px;padding:0 20px">
+    <div class="tile" style="width:120px"><div class="cover a-low-desert"></div><b>Low Desert</b><span>Sol Arden</span></div>
+    <div class="tile" style="width:120px"><div class="cover a-night-ferry"></div><b>Night Ferry</b><span>Oda Lind</span></div>
+    <div class="tile" style="width:120px"><div class="cover a-tidewater"></div><b>Tidewater</b><span>Mara Quinn</span></div>
+  </div>
+  <div style="margin:14px 16px 0;border-radius:28px;background:var(--tc);color:var(--ontc);padding:14px 14px 14px 20px;display:flex;align-items:center;gap:12px">
+    <div style="flex:1"><div style="font-size:12px;font-weight:700;letter-spacing:.04em;opacity:.85">YOUR 2026</div><div style="font-size:17px;font-weight:650;margin-top:2px"><span class="num">412</span> hours of music</div></div>
+    <div class="btn" style="background:var(--ontc);color:var(--tc);height:40px;font-size:14px">Play the story</div>
+  </div>
+  <div class="sec">Made from your music <span class="ms">chevron_right</span></div>
+  <div style="display:flex;gap:12px;padding:0 20px">
+    <div class="cover mix p-understory"><b>Slow<br>mornings</b></div><div class="cover mix p-red-light-only"><b>Late-night<br>mix</b></div><div class="cover mix p-grey-weather"><b>Rainy<br>day</b></div>
+  </div>
+  <div class="scrim"></div><div class="tb"><div class="on"><span class="ms fl">home</span></div><div><span class="ms">library_music</span></div><div><span class="ms">search</span></div><div><span class="ms">radio</span></div></div><div class="fab"><div class="cover p-bloom-season cookie"></div><svg viewBox="0 0 76 76"><circle cx="38" cy="38" r="35" class="trk"/><path class="ring"/></svg></div>
+</div>
+<div class="cap"><b>Home, at the top</b><ol><li>Tabs open; the playing song is the cookie beside them.</li><li>Your picture opens Settings and your account.</li><li>Three quick buttons, then shelves. The year card is the only coloured block.</li></ol></div></div>
+
+<!-- LIBRARY SCROLLED -->
+<div><div class="phone amber">
+  <div class="st" style="background:var(--c1)"><span>9:41</span><span class="ms fl" style="font-size:16px">signal_cellular_alt</span></div>
+  <div class="smbar"><div class="t" style="padding-left:12px">Library</div><div class="iconbtn"><span class="ms">search</span></div><div class="iconbtn"><span class="ms">sort</span></div></div>
+  <div class="conn fit" style="padding:6px 16px 10px;background:var(--c1);position:relative;z-index:3"><div>Playlists</div><div class="on"><span class="ms fl" style="font-size:18px">check</span>Albums</div><div>Artists</div><div>Songs</div></div>
+  <div class="grid2" style="margin-top:-60px">
+    <div class="tile"><div class="cover a-understory"></div><b>Understory</b><span>Fern &amp; Field</span></div>
+    <div class="tile"><div class="cover a-berry-season"></div><b>Berry Season</b><span>Juniper Bay</span></div>
+    <div class="tile"><div class="cover a-bloom-season"></div><b>Bloom Season</b><span>Hana Mori</span></div>
+    <div class="tile"><div class="cover a-tidewater"></div><b>Tidewater</b><span>Mara Quinn</span></div>
+    <div class="tile"><div class="cover a-red-light-only"></div><b>Red Light Only</b><span>Darkroom</span></div>
+    <div class="tile"><div class="cover a-single-needle"></div><b>Single Needle</b><span>The Pressings</span></div>
+  </div>
+  <div style="position:absolute;right:4px;top:200px;width:4px;height:60px;border-radius:2px;background:var(--onv);opacity:.5;z-index:3"></div>
+  <div class="scrim"></div><div class="tb fold"><div class="on"><span class="ms fl">library_music</span></div></div><div class="mp"><div class="cover p-bloom-season cookie" style="width:52px;height:52px"></div><div class="tx"><b>Paper Lanterns</b><span>Hana Mori</span></div><div class="pp"><span class="ms fl">pause</span></div><svg height="6" viewBox="0 0 200 6" preserveAspectRatio="none"><path d="M0 3 q3 -2.4 6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0" fill="none" stroke="#ffb0cc" stroke-width="2.2" stroke-linecap="round"/><path d="M112 3 L200 3" stroke="#ffffff22" stroke-width="2.2"/></svg></div>
+</div>
+<div class="cap"><b>Library, scrolled</b><ol><li>The big title has folded into the top bar; the kind picker stays pinned under it.</li><li>The tabs fold into one Library icon, and the cookie stretches into the mini player: name, Play, wave.</li><li>Tap the folded icon, or scroll up, to open the tabs again.</li></ol></div></div>
+
+<!-- SEARCH -->
+<div><div class="phone amber">
+  <div class="st"><span>9:41</span><span class="ms fl" style="font-size:16px">signal_cellular_alt</span></div>
+  <div style="margin:8px 16px 0;height:56px;border-radius:28px;background:var(--c3);display:flex;align-items:center;gap:12px;padding:0 8px 0 18px">
+    <span class="ms">arrow_back</span><div style="flex:1;font-size:16px">tide</div><div class="iconbtn" style="width:40px;height:40px;color:var(--on)"><span class="ms">close</span></div>
+  </div>
+  <div class="chips" style="padding-top:12px"><div class="chip on"><span class="ms" style="font-size:17px">check</span>All</div><div class="chip">Songs</div><div class="chip">Albums</div><div class="chip">Artists</div><div class="chip">Lyrics</div></div>
+  <div style="margin:14px 16px 0;border-radius:28px;background:var(--c2);padding:14px;display:flex;align-items:center;gap:14px">
+    <div class="cover a-tidewater" style="width:72px;height:72px;border-radius:18px"></div>
+    <div style="flex:1"><div style="font-size:12px;font-weight:700;color:var(--onv);letter-spacing:.04em">TOP RESULT</div><div style="font-size:20px;font-weight:700;margin-top:2px">Tidewater</div><div style="font-size:12.5px;color:var(--onv)">Mara Quinn · 2024</div></div>
+    <div style="width:52px;height:52px;border-radius:26px;background:var(--p);color:var(--onp);display:grid;place-items:center"><span class="ms fl">play_arrow</span></div>
+  </div>
+  <div class="sec" style="padding-top:14px">Songs <span style="font-size:13px;color:var(--p);font-weight:650">All 9</span></div>
+  <div class="track" style="margin:0"><div class="cover a-tidewater" style="width:44px;height:44px;border-radius:12px"></div><div class="tx"><b>Tidewater</b><span>Mara Quinn · Tidewater</span></div><span class="ms" style="color:var(--onv)">more_vert</span></div>
+  <div class="track" style="margin:0"><div class="cover a-night-ferry" style="width:44px;height:44px;border-radius:12px"></div><div class="tx"><b>Low Tide</b><span>Oda Lind · Night Ferry</span></div><span class="ms" style="color:var(--onv)">more_vert</span></div>
+  <div class="sec" style="padding-top:12px">In lyrics</div>
+  <div class="track" style="margin:0"><div class="cover a-night-ferry" style="width:44px;height:44px;border-radius:12px"></div><div class="tx"><b>Last Crossing</b><span>“…the <b style="display:inline;color:var(--p);font-weight:700">tide</b> won’t wait for us”</span></div></div>
+  <div class="scrim"></div><div class="tb"><div><span class="ms">home</span></div><div><span class="ms">library_music</span></div><div class="on"><span class="ms fl">search</span></div><div><span class="ms">radio</span></div></div><div class="fab"><div class="cover p-bloom-season cookie"></div><svg viewBox="0 0 76 76"><circle cx="38" cy="38" r="35" class="trk"/><path class="ring"/></svg></div>
+</div>
+<div class="cap"><b>Search</b><ol><li>A tall search bar; filter chips for All, Songs, Albums, Artists, Lyrics.</li><li>A top result card with its own Play.</li><li>Lyric hits show the line, with the word in the accent.</li><li>Before you type: recent searches, and Browse by genre and decade.</li></ol></div></div>
+
+<!-- RADIO -->
+<div><div class="phone amber">
+  <div class="st"><span>9:41</span><span class="ms fl" style="font-size:16px">signal_cellular_alt</span></div>
+  <div style="padding:10px 20px 0" class="title">Radio</div>
+  <div style="margin:14px 16px 0;height:176px;border-radius:28px;position:relative;overflow:hidden" class="cover p-bloom-season">
+    <div style="position:absolute;inset:0;background:linear-gradient(90deg,#3a0f2ccc,#3a0f2c22)"></div>
+    <div style="position:absolute;left:20px;top:20px;right:20px;color:#fff">
+      <div style="font-size:12px;font-weight:700;letter-spacing:.06em;opacity:.85">YOUR STATION</div>
+      <div style="font-size:22px;font-weight:700;margin-top:4px">From Paper Lanterns</div>
+      <div style="font-size:13.5px;opacity:.85">Hana Mori, and music like it</div>
+    </div>
+    <div class="btn" style="position:absolute;left:20px;bottom:18px;background:#fff;color:#5e1133"><span class="ms fl">play_arrow</span>Start</div>
+  </div>
+  <div class="sec">Quick mixes</div>
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:0 16px">
+    <div style="height:72px;border-radius:22px;background:var(--sc);color:var(--onsc);padding:12px 14px;display:flex;flex-direction:column;justify-content:space-between"><span class="ms fl" style="font-size:22px">shuffle</span><b style="font-size:14px">Shuffle all</b></div>
+    <div style="height:72px;border-radius:22px;background:var(--c3);padding:12px 14px;display:flex;flex-direction:column;justify-content:space-between"><span class="ms" style="font-size:22px">favorite</span><b style="font-size:14px">Favorites</b></div>
+    <div style="height:72px;border-radius:22px;background:var(--c3);padding:12px 14px;display:flex;flex-direction:column;justify-content:space-between"><span class="ms" style="font-size:22px">auto_awesome</span><b style="font-size:14px">New to you</b></div>
+    <div style="height:72px;border-radius:22px;background:var(--c3);padding:12px 14px;display:flex;flex-direction:column;justify-content:space-between"><span class="ms" style="font-size:22px">bubble_chart</span><b style="font-size:14px">Genre map</b></div>
+  </div>
+  <div class="sec">Stations from your favorites</div>
+  <div style="display:flex;gap:12px;padding:0 20px">
+    <div class="cover p-harbor-lights" style="width:96px;height:96px;border-radius:48px"></div><div class="cover p-single-needle" style="width:96px;height:96px;border-radius:48px"></div><div class="cover p-red-light-only" style="width:96px;height:96px;border-radius:48px"></div>
+  </div>
+  <div class="scrim"></div><div class="tb"><div><span class="ms">home</span></div><div><span class="ms">library_music</span></div><div><span class="ms">search</span></div><div class="on"><span class="ms fl">radio</span></div></div><div class="fab"><div class="cover p-bloom-season cookie"></div><svg viewBox="0 0 76 76"><circle cx="38" cy="38" r="35" class="trk"/><path class="ring"/></svg></div>
+</div>
+<div class="cap"><b>Radio</b><ol><li>Your station is the one big card, in its seed song's colours, with Start.</li><li>Quick mixes: Shuffle all, Favorites, New to you, Genre map (Your listening is on History).</li><li>Stations from your favourite artists, as circles.</li></ol></div></div>
+</div>
+
+<h2>Albums, artists, playlists, history <span>each page in its cover's colours</span></h2>
+<div class="row">
+<!-- ALBUM SCROLLED -->
+<div><div class="phone orange">
+  <div class="st" style="background:var(--c1)"><span>9:41</span><span class="ms fl" style="font-size:16px">signal_cellular_alt</span></div>
+  <div class="smbar"><div class="iconbtn" style="color:var(--on)"><span class="ms">arrow_back</span></div><div class="cover a-low-desert" style="width:32px;height:32px;border-radius:8px"></div><div class="t" style="font-size:17px">Low Desert</div><div class="iconbtn" style="width:40px;height:40px;background:var(--p);color:var(--onp)"><span class="ms fl">play_arrow</span></div><div class="iconbtn" style="color:var(--on)"><span class="ms">more_vert</span></div></div>
+  <div class="track"><div class="n">3</div><div class="tx"><b>Heat Mirage</b></div><div class="d num">3:48</div></div>
+  <div class="track"><div class="n">4</div><div class="tx"><b>Copper Canyon</b></div><div class="d num">2:59</div></div>
+  <div class="track"><div class="n">5</div><div class="tx"><b>Long Shadows</b></div><div class="d num">4:21</div></div>
+  <div class="track"><div class="n">6</div><div class="tx"><b>Mile Marker 9</b></div><div class="d num">3:30</div></div>
+  <div class="track"><div class="n">7</div><div class="tx"><b>Dry Lightning</b></div><div class="d num">5:02</div></div>
+  <div class="track"><div class="n">8</div><div class="tx"><b>Salt Flats</b></div><div class="d num">3:17</div></div>
+  <div class="track"><div class="n">9</div><div class="tx"><b>Low Desert</b></div><div class="d num">4:44</div></div>
+  <div style="padding:14px 24px 0;font-size:12.5px;color:var(--onv);line-height:1.5">9 songs, 38 min · 2018<br>FLAC 24/96 · From your Navidrome</div>
+  <div class="sec" style="padding-top:12px">More by Sol Arden</div>
+  <div class="scrim"></div><div class="tb fold"><div class="on"><span class="ms fl">library_music</span></div></div><div class="mp"><div class="cover p-bloom-season cookie" style="width:52px;height:52px"></div><div class="tx"><b>Paper Lanterns</b><span>Hana Mori</span></div><div class="pp"><span class="ms fl">pause</span></div><svg height="6" viewBox="0 0 200 6" preserveAspectRatio="none"><path d="M0 3 q3 -2.4 6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0" fill="none" stroke="#ffb0cc" stroke-width="2.2" stroke-linecap="round"/><path d="M112 3 L200 3" stroke="#ffffff22" stroke-width="2.2"/></svg></div>
+</div>
+<div class="cap"><b>Album, scrolled</b><ol><li>(The top of this page is in round 2.) Scrolled, the cover, title and a small Play fold into the top bar.</li><li>The foot of the page: length, year, format, and where it's from.</li><li>The bar keeps the playing song's pink while the page is orange, so the two never get confused.</li></ol></div></div>
+
+<!-- ARTIST -->
+<div><div class="phone teal">
+  <div style="position:absolute;inset:0 0 auto 0;height:300px;background:linear-gradient(180deg,#123c44 0%,transparent 100%)"></div>
+  <div style="position:relative">
+  <div class="st"><span>9:41</span><span class="ms fl" style="font-size:16px">signal_cellular_alt</span></div>
+  <div style="display:flex;justify-content:space-between;padding:4px 8px"><div class="iconbtn" style="color:var(--on)"><span class="ms">arrow_back</span></div><div class="iconbtn" style="color:var(--on)"><span class="ms">more_vert</span></div></div>
+  <div style="display:flex;justify-content:center"><div class="cover p-grey-weather" style="width:150px;height:150px;border-radius:75px;box-shadow:0 16px 40px #0008"></div></div>
+  <div style="text-align:center;padding-top:14px"><div style="font-size:28px;font-weight:700">Low Ceiling</div><div style="font-size:13px;color:var(--onv);margin-top:2px">2 albums · 23 songs · 18 h played</div></div>
+  <div style="display:flex;gap:8px;padding:14px 18px 6px">
+    <div class="btn f" style="flex:1;height:52px;border-radius:26px"><span class="ms fl">play_arrow</span>Play</div>
+    <div class="btn tn" style="flex:1;height:52px;border-radius:26px"><span class="ms">shuffle</span>Shuffle</div>
+    <div class="iconbtn" style="width:52px;height:52px;border-radius:26px;background:var(--c3);color:var(--on)"><span class="ms">radio</span></div>
+  </div>
+  <div class="sec" style="padding-top:10px">Top songs</div>
+  <div class="track"><div class="n">1</div><div class="cover a-grey-weather" style="width:40px;height:40px;border-radius:10px"></div><div class="tx"><b>Overcast</b><span class="num">212 plays</span></div></div>
+  <div class="track"><div class="n">2</div><div class="cover a-grey-weather" style="width:40px;height:40px;border-radius:10px"></div><div class="tx"><b>Small Rain</b><span class="num">168 plays</span></div></div>
+  <div class="track"><div class="n">3</div><div class="cover a-middle-distance" style="width:40px;height:40px;border-radius:10px"></div><div class="tx"><b>Coast Road</b><span class="num">with Mara Quinn · 97 plays</span></div></div>
+  </div>
+  <div class="scrim"></div><div class="tb"><div><span class="ms">home</span></div><div class="on"><span class="ms fl">library_music</span></div><div><span class="ms">search</span></div><div><span class="ms">radio</span></div></div><div class="fab"><div class="cover p-bloom-season cookie"></div><svg viewBox="0 0 76 76"><circle cx="38" cy="38" r="35" class="trk"/><path class="ring"/></svg></div>
+</div>
+<div class="cap"><b>Artist</b><ol><li>Artists are always circles, never cookies.</li><li>Play, Shuffle, and Radio (a station from this artist).</li><li>Top songs by your own plays; then albums, appears on, and similar artists below.</li></ol></div></div>
+
+<!-- PLAYLIST -->
+<div><div class="phone green">
+  <div style="position:absolute;inset:0 0 auto 0;height:300px;background:linear-gradient(180deg,#1f3a14 0%,transparent 100%)"></div>
+  <div style="position:relative">
+  <div class="st"><span>9:41</span><span class="ms fl" style="font-size:16px">signal_cellular_alt</span></div>
+  <div style="display:flex;justify-content:space-between;padding:4px 8px"><div class="iconbtn" style="color:var(--on)"><span class="ms">arrow_back</span></div><div style="display:flex"><div class="iconbtn" style="color:var(--on)"><span class="ms">edit</span></div><div class="iconbtn" style="color:var(--on)"><span class="ms">more_vert</span></div></div></div>
+  <div style="display:flex;gap:16px;padding:6px 20px 0;align-items:flex-end">
+    <div style="width:120px;height:120px;border-radius:24px;overflow:hidden;display:grid;grid-template-columns:1fr 1fr;flex-shrink:0;box-shadow:0 14px 30px #0008"><div class="a-understory"></div><div class="a-grey-weather"></div><div class="a-tidewater"></div><div class="a-middle-distance"></div></div>
+    <div><div style="font-size:12px;font-weight:700;color:var(--p);letter-spacing:.04em">SMART PLAYLIST</div><div style="font-size:24px;font-weight:700;line-height:1.1;margin-top:4px">Rainy day</div><div style="font-size:12.5px;color:var(--onv);margin-top:4px">42 songs · 2 h 51 min<br>Keeps itself up to date</div></div>
+  </div>
+  <div class="chips" style="padding:14px 20px 0;flex-wrap:wrap;row-gap:6px"><div class="chip" style="color:var(--on)">Genre is Ambient</div><div class="chip" style="color:var(--on)">Rated ★★★★+</div><div class="chip" style="color:var(--on)"><span class="ms" style="font-size:16px">dns</span>Synced</div></div>
+  <div style="display:flex;gap:8px;padding:14px 18px 6px">
+    <div class="btn f" style="flex:1;height:52px;border-radius:26px"><span class="ms fl">play_arrow</span>Play</div>
+    <div class="btn tn" style="flex:1;height:52px;border-radius:26px"><span class="ms">shuffle</span>Shuffle</div>
+  </div>
+  <div class="track" style="margin:0"><div class="cover a-understory" style="width:44px;height:44px;border-radius:12px"></div><div class="tx"><b>Pine Needles</b><span>Fern &amp; Field</span></div><span class="ms" style="color:var(--onv)">more_vert</span></div>
+  <div class="track" style="margin:0"><div class="cover a-grey-weather" style="width:44px;height:44px;border-radius:12px"></div><div class="tx"><b>Overcast</b><span>Low Ceiling</span></div><span class="ms" style="color:var(--onv)">more_vert</span></div>
+  <div class="track" style="margin:0"><div class="cover a-tidewater" style="width:44px;height:44px;border-radius:12px"></div><div class="tx"><b>Tidewater</b><span>Mara Quinn</span></div><span class="ms" style="color:var(--onv)">more_vert</span></div>
+  </div>
+  <div class="scrim"></div><div class="tb"><div><span class="ms">home</span></div><div class="on"><span class="ms fl">library_music</span></div><div><span class="ms">search</span></div><div><span class="ms">radio</span></div></div><div class="fab"><div class="cover p-bloom-season cookie"></div><svg viewBox="0 0 76 76"><circle cx="38" cy="38" r="35" class="trk"/><path class="ring"/></svg></div>
+</div>
+<div class="cap"><b>Playlist</b><ol><li>A four-cover tile; "Smart playlist" and its rules as chips you can tap to edit.</li><li>"Synced" when it lives on your Navidrome too.</li><li>Edit opens reorder, rename, and the rules.</li></ol></div></div>
+
+<!-- HISTORY -->
+<div><div class="phone amber">
+  <div class="st"><span>9:41</span><span class="ms fl" style="font-size:16px">signal_cellular_alt</span></div>
+  <div style="display:flex;justify-content:space-between;padding:4px 8px"><div class="iconbtn" style="color:var(--on)"><span class="ms">arrow_back</span></div></div>
+  <div style="padding:0 20px" class="title">History</div>
+  <div style="margin:14px 16px 0;border-radius:28px;background:var(--tc);color:var(--ontc);padding:18px 20px;position:relative;overflow:hidden">
+    <div style="font-size:12px;font-weight:700;letter-spacing:.05em;opacity:.85">YOUR YEAR IN MUSIC</div>
+    <div class="num" style="font-size:40px;font-weight:750;margin-top:4px">412 <span style="font-size:18px;font-weight:600">hours</span></div>
+    <div style="font-size:13.5px;opacity:.9">Top artist Mara Quinn · top month October</div>
+    <div class="btn" style="margin-top:12px;background:var(--ontc);color:var(--tc);height:40px;width:fit-content;font-size:14px"><span class="ms fl" style="font-size:20px">play_arrow</span>Play the story</div>
+  </div>
+  <div style="display:flex;gap:8px;padding:12px 16px 0">
+    <div style="flex:1;border-radius:20px;background:var(--c2);padding:12px 14px"><div class="num" style="font-size:22px;font-weight:700">14 h</div><div style="font-size:12px;color:var(--onv)">this week</div></div>
+    <div style="flex:1;border-radius:20px;background:var(--c2);padding:12px 14px"><div class="num" style="font-size:22px;font-weight:700">186</div><div style="font-size:12px;color:var(--onv)">songs</div></div>
+    <div style="flex:1;border-radius:20px;background:var(--c2);padding:12px 14px"><div class="num" style="font-size:22px;font-weight:700">23</div><div style="font-size:12px;color:var(--onv)">artists</div></div>
+  </div>
+  <div class="sec" style="padding-top:14px">Today</div>
+  <div class="track" style="margin:0"><div class="cover p-bloom-season cookie" style="width:44px;height:44px"></div><div class="tx"><b style="font-weight:700">Paper Lanterns</b><span>Hana Mori · now</span></div><span class="ms fl" style="color:var(--p);font-size:20px">graphic_eq</span></div>
+  <div class="track" style="margin:0"><div class="cover a-night-ferry" style="width:44px;height:44px;border-radius:12px"></div><div class="tx"><b>Last Crossing</b><span class="num">Oda Lind · 21:04</span></div></div>
+  <div class="track" style="margin:0"><div class="cover a-low-desert" style="width:44px;height:44px;border-radius:12px"></div><div class="tx"><b>Heat Mirage</b><span class="num">Sol Arden · 20:58</span></div></div>
+  <div class="scrim"></div><div class="tb"><div class="on"><span class="ms fl">home</span></div><div><span class="ms">library_music</span></div><div><span class="ms">search</span></div><div><span class="ms">radio</span></div></div><div class="fab"><div class="cover p-bloom-season cookie"></div><svg viewBox="0 0 76 76"><circle cx="38" cy="38" r="35" class="trk"/><path class="ring"/></svg></div>
+</div>
+<div class="cap"><b>History</b><ol><li>The year card leads, with Play the story.</li><li>Three small numbers for this week.</li><li>Plays by day; the one that plays now is the cookie.</li><li>Numbers, Mood map and Crate open from here too.</li></ol></div></div>
+</div>
+
+<h2>The player's other looks, and a tool <span>polished: one title row, times and tools on every look</span></h2>
+<div class="row">
+<!-- RECORD -->
+<div><div class="phone pink">
+  <div class="pbg" style="background:radial-gradient(130% 60% at 50% 22%,#5a2346 0%,#1a1016 70%)"></div>
+  <div style="position:relative">
+  <div class="st"><span>9:41</span><span class="ms fl" style="font-size:16px">signal_cellular_alt</span></div>
+  <div class="phdr">
+    <div class="iconbtn"><span class="ms">keyboard_arrow_down</span></div>
+    <div class="conn sm"><div>Cover</div><div class="on">Record</div><div>Lyrics</div><div>Visual</div></div>
+    <div class="iconbtn"><span class="ms">more_vert</span></div>
+  </div>
+  <div style="position:relative;height:290px">
+    <div style="position:absolute;left:14px;top:8px;width:268px;height:268px;border-radius:50%;background:repeating-radial-gradient(circle,#141014 0 2px,#1d171c 2px 4px);box-shadow:0 22px 50px #000b,inset 0 0 0 3px #2a2228"></div>
+    <div style="position:absolute;left:14px;top:8px;width:268px;height:268px;border-radius:50%;background:conic-gradient(from 210deg,transparent 0 20deg,#ffffff12 32deg,transparent 52deg,transparent 200deg,#ffffff0d 215deg,transparent 236deg)"></div>
+    <div style="position:absolute;left:82px;top:76px;width:132px;height:132px;border-radius:50%;background:#0f0b0e"></div>
+    <div class="cover p-bloom-season cookie" style="position:absolute;left:92px;top:86px;width:112px;height:112px"></div>
+    <div style="position:absolute;left:144px;top:138px;width:8px;height:8px;border-radius:4px;background:#1a1016;box-shadow:0 0 0 2px #ffffff30"></div>
+    <svg width="330" height="290" style="position:absolute;inset:0">
+      <defs><linearGradient id="arm" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#efe3e9"/><stop offset="1" stop-color="#a8949e"/></linearGradient></defs>
+      <path d="M300 24 L306 10" stroke="#5a4a53" stroke-width="15" stroke-linecap="round"/>
+      <path d="M296 34 L241 166 Q236 180 226 190" fill="none" stroke="#00000066" stroke-width="9" stroke-linecap="round" transform="translate(3 6)"/>
+      <path d="M296 34 L241 166 Q236 180 226 190" fill="none" stroke="url(#arm)" stroke-width="6" stroke-linecap="round"/>
+      <circle cx="296" cy="34" r="20" fill="#2f2329" stroke="#4a3a43" stroke-width="2"/>
+      <circle cx="296" cy="34" r="9" fill="#cdb9c3"/><circle cx="296" cy="34" r="3" fill="#6b5a63"/>
+      <g transform="translate(222 198) rotate(32)"><rect x="-9" y="-14" width="18" height="28" rx="5" fill="#e6d8df"/><rect x="9" y="-12" width="10" height="3.5" rx="1.75" fill="#cdb9c3"/><rect x="-4" y="11" width="8" height="5" rx="2" fill="#6b5a63"/></g>
+    </svg>
+    <div class="djc" style="position:absolute;right:16px;bottom:6px"><span class="ms" style="font-size:18px">swipe</span>DJ</div>
+  </div>
+  <div class="ttl">
+    <div style="flex:1;min-width:0"><div class="tt">Paper Lanterns</div><div class="ta">Hana Mori · Bloom Season</div></div>
+    <div class="tog"><span class="ms fl">favorite</span></div>
+  </div>
+  <svg width="286" height="22" class="wave" style="display:block;margin:12px 22px 0"><path d="M3 11 q4.5 -5 9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0" stroke="var(--p)" stroke-width="4"/><rect x="157" y="1" width="5" height="20" rx="2.5" fill="var(--p)"/><path d="M170 11 L283 11" stroke="#ffffff2a" stroke-width="4" stroke-linecap="round"/><circle cx="283" cy="11" r="2" fill="var(--p)"/></svg><div class="times num"><span>2:16</span><span>4:12</span></div>
+  <div class="ctrls" style="padding-top:8px"><div class="s"><span class="ms fl" style="font-size:30px">skip_previous</span></div><div class="m"><span class="ms fl" style="font-size:40px">pause</span></div><div class="s"><span class="ms fl" style="font-size:30px">skip_next</span></div></div>
+  <div class="tools" style="margin:16px 18px 0"><div><span class="ms">lyrics</span></div><div><span class="ms">queue_music</span></div><div><span class="ms">speed</span></div><div class="lit"><span class="ms fl">equalizer</span></div><div><span class="ms">bedtime</span></div><div><span class="ms">speaker</span></div></div>
+  </div>
+  <div class="gpill"></div>
+</div>
+<div class="cap"><b>Record look, with DJ mode</b><ol><li>The cookie is the record's label, so what plays keeps its shape. A real arm: pivot, counterweight, and a head that rests in the grooves.</li><li>Drag the record to scratch; lift the arm to stop. DJ is a toggle in the free corner of the deck, so the title never gets cut.</li><li>Same title row, times and tools on every look, so switching looks moves only the picture.</li></ol></div></div>
+
+<!-- VISUAL -->
+<div><div class="phone pink">
+  <div class="pbg" style="background:radial-gradient(90% 50% at 50% 33%,#6a2350 0%,#1a1016 75%)"></div>
+  <div style="position:relative">
+  <div class="st"><span>9:41</span><span class="ms fl" style="font-size:16px">signal_cellular_alt</span></div>
+  <div class="phdr">
+    <div class="iconbtn"><span class="ms">keyboard_arrow_down</span></div>
+    <div class="conn sm"><div>Cover</div><div>Record</div><div>Lyrics</div><div class="on">Visual</div></div>
+    <div class="iconbtn"><span class="ms">more_vert</span></div>
+  </div>
+  <div style="position:relative;height:290px">
+    <svg id="viz" width="330" height="290" style="position:absolute;inset:0"></svg>
+    <div class="cover p-bloom-season" style="clip-path:url(#cookie2);position:absolute;left:99px;top:79px;width:132px;height:132px"></div>
+  </div>
+  <div class="ttl">
+    <div style="flex:1;min-width:0"><div class="tt">Paper Lanterns</div><div class="ta">Hana Mori · Bloom Season</div></div>
+    <div class="tog"><span class="ms fl">favorite</span></div>
+  </div>
+  <svg width="286" height="22" class="wave" style="display:block;margin:12px 22px 0"><path d="M3 11 q4.5 -5 9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0 t9 0" stroke="var(--p)" stroke-width="4"/><rect x="157" y="1" width="5" height="20" rx="2.5" fill="var(--p)"/><path d="M170 11 L283 11" stroke="#ffffff2a" stroke-width="4" stroke-linecap="round"/><circle cx="283" cy="11" r="2" fill="var(--p)"/></svg><div class="times num"><span>2:16</span><span>4:12</span></div>
+  <div class="ctrls" style="padding-top:8px"><div class="s"><span class="ms fl" style="font-size:30px">skip_previous</span></div><div class="m"><span class="ms fl" style="font-size:40px">pause</span></div><div class="s"><span class="ms fl" style="font-size:30px">skip_next</span></div></div>
+  <div class="tools" style="margin:16px 18px 0"><div><span class="ms">lyrics</span></div><div><span class="ms">queue_music</span></div><div><span class="ms">speed</span></div><div class="lit"><span class="ms fl">equalizer</span></div><div><span class="ms">bedtime</span></div><div><span class="ms">speaker</span></div></div>
+  </div>
+  <div class="gpill"></div>
+</div>
+<div class="cap"><b>Visual look</b><ol><li>The spectrum as one smooth ring, mirrored left and right: bass at the bottom, treble at the top.</li><li>The cookie's lobes breathe with the bass: the one place a shape moves by itself, because it follows the sound.</li><li>With a music video, the video takes this place instead.</li></ol></div></div>
+
+<!-- EQ SHEET -->
+<div><div class="phone pink">
+  <div class="pbg" style="background:radial-gradient(130% 60% at 50% 20%,#5a2346 0%,#1a1016 70%)"></div>
+  <div style="position:relative"><div class="st"><span>9:41</span><span class="ms fl" style="font-size:16px">signal_cellular_alt</span></div><div style="display:flex;justify-content:center;padding:30px 0 0"><div class="cover p-bloom-season cookie" style="width:170px;height:170px;opacity:.5"></div></div></div>
+  <div style="position:absolute;inset:0;background:#0000006a;z-index:4"></div>
+  <div class="sheet" style="top:206px">
+    <div class="handle"></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;padding:0 20px 0 22px"><div style="font-size:16px;font-weight:650;color:var(--onv)">Equalizer</div><div class="sw"></div></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;padding:0 18px 0 22px"><div style="font-size:38px;font-weight:750;color:var(--p);line-height:1.15">Warm</div><div class="btn q" style="height:36px;font-size:13.5px;padding:0 14px 0 10px;gap:6px"><span class="ms" style="font-size:18px">restart_alt</span>Reset</div></div>
+    <div class="conn sm fit" style="padding:12px 16px 0"><div>Flat</div><div class="on">Warm</div><div>Bass</div><div>Vocal</div><div>Yours</div></div>
+    <div id="eq" style="position:relative;display:flex;justify-content:space-between;margin:22px 22px 0;height:176px"></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 22px 0"><div style="font-size:15px;font-weight:550">Bass boost</div><div class="num" style="font-size:14px;color:var(--p);font-weight:700">+3 dB</div></div>
+    <div style="margin:12px 22px 0;height:16px;position:relative">
+      <div style="position:absolute;left:0;top:0;bottom:0;width:calc(38% - 6px);border-radius:8px 3px 3px 8px;background:var(--p)"></div>
+      <div style="position:absolute;left:calc(38% + 6px);right:0;top:0;bottom:0;border-radius:3px 8px 8px 3px;background:var(--c3)"></div>
+      <div style="position:absolute;right:6px;top:6px;width:4px;height:4px;border-radius:2px;background:var(--p)"></div>
+      <div style="position:absolute;left:calc(38% - 2px);top:-12px;width:4px;height:40px;border-radius:2px;background:var(--p)"></div>
+    </div>
+    <div style="padding:20px 16px 0"><div class="btn" style="background:#ffffff10;color:#f2dde661">Save as Yours</div></div>
+  </div>
+  <div class="gpill"></div>
+</div>
+<div class="cap"><b>A tool: Equalizer</b><ol><li>The shared tool sheet: title and switch, one big value (the preset), Reset at the top, then the control.</li><li>Ten M3E sliders: a gap around each handle, a dashed 0 dB line across all bands, labels centred under each band.</li><li>Save stays dim until you change a band; then the preset becomes "Yours" and Save lights.</li></ol></div></div>
+
+<!-- SETTINGS APPEARANCE -->
+<div><div class="phone amber">
+  <div class="st" style="background:var(--c1)"><span>9:41</span><span class="ms fl" style="font-size:16px">signal_cellular_alt</span></div>
+  <div class="smbar"><div class="iconbtn" style="color:var(--on)"><span class="ms">arrow_back</span></div><div class="t">Appearance</div></div>
+  <div class="grp">Theme</div>
+  <div class="conn tight" style="padding:0 16px"><div>Day</div><div class="on"><span class="ms fl" style="font-size:18px">check</span>Night</div><div>Midnight</div><div>Auto</div></div>
+  <div class="grp">Colour</div>
+  <div class="seg">
+    <div class="li"><div class="ic"><span class="ms">color_lens</span></div><div class="tx"><b>Colours from covers</b><span>Albums, playlists, artists</span></div><div class="sw"></div></div>
+    <div class="li"><div class="ic"><span class="ms">auto_awesome</span></div><div class="tx"><b>Colours from the music</b><span>The whole app takes the song's colours</span></div><div class="sw off"></div></div>
+    <div class="li"><div class="ic"><span class="ms">wallpaper</span></div><div class="tx"><b>Wallpaper colours</b><span>Android 12 and newer</span></div><div class="sw off"></div></div>
+  </div>
+  <div class="grp">Player</div>
+  <div class="seg">
+    <div class="li"><div class="ic"><span class="ms">movie</span></div><div class="tx"><b>Moving covers</b><span>cover.mp4, .webp or .gif</span></div><div class="sw"></div></div>
+    <div class="li"><div class="ic"><span class="ms">high_quality</span></div><div class="tx"><b>Song format</b><span>Such as FLAC 24/48</span></div><div class="sw"></div></div>
+    <div class="li"><div class="ic"><span class="ms">swipe</span></div><div class="tx"><b>Swipe the cover to skip</b><span>Left for next, right for back</span></div><div class="sw"></div></div>
+  </div>
+  <div class="scrim"></div><div class="tb fold"><div class="on"><span class="ms fl">home</span></div></div><div class="mp"><div class="cover p-bloom-season cookie" style="width:52px;height:52px"></div><div class="tx"><b>Paper Lanterns</b><span>Hana Mori</span></div><div class="pp"><span class="ms fl">pause</span></div><svg height="6" viewBox="0 0 200 6" preserveAspectRatio="none"><path d="M0 3 q3 -2.4 6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0 t6 0" fill="none" stroke="#ffb0cc" stroke-width="2.2" stroke-linecap="round"/><path d="M112 3 L200 3" stroke="#ffffff22" stroke-width="2.2"/></svg></div>
+</div>
+<div class="cap"><b>Settings › Appearance</b><ol><li>Few choices: a connected group (Day, Night, Midnight, Auto).</li><li>On or off: switches with a check mark, in short groups.</li><li>Every setting from today stays; all 12 sections keep their pages.</li></ol></div></div>
+</div>
+
+<script>
+function scaled(p){let mx=1e9,Mx=-1e9,my=1e9,My=-1e9;p.forEach(([x,y])=>{mx=Math.min(mx,x);Mx=Math.max(Mx,x);my=Math.min(my,y);My=Math.max(My,y)});return p.map(([x,y])=>[(x-mx)/(Mx-mx),(y-my)/(My-my)]);}
+function blob(n,d){const p=[];for(let i=0;i<=720;i++){const a=i/720*2*Math.PI;const r=1+d*Math.cos(n*a);p.push([r*Math.cos(a),r*Math.sin(a)]);}return scaled(p);}
+function path(p){return "M"+p.map(q=>q[0].toFixed(4)+" "+q[1].toFixed(4)).join(" L")+" Z";}
+document.getElementById("pck").setAttribute("d",path(blob(12,0.055)));document.getElementById("pck2").setAttribute("d",path(blob(12,0.085)));
+function arc(cx,cy,r,amp,waves,frac,start){let d="";const N=400;for(let i=0;i<=N*frac;i++){const t=i/N;const a=start+t*2*Math.PI;const rr=r+amp*Math.sin(t*waves*2*Math.PI);d+=(i?" L":"M")+(cx+rr*Math.cos(a)).toFixed(2)+" "+(cy+rr*Math.sin(a)).toFixed(2);}return d;}
+document.querySelectorAll(".ring").forEach(e=>e.setAttribute("d",arc(38,38,35,1.5,16,.56,-Math.PI/2)));
+// visualiser: one smooth mirrored spectrum ring, bass at the bottom
+(function(){const s=document.getElementById("viz");const cx=165,cy=145;
+let h=`<defs><radialGradient id="glow"><stop offset="0" stop-color="#ff9ec2" stop-opacity=".34"/><stop offset="1" stop-color="#ff9ec2" stop-opacity="0"/></radialGradient></defs><circle cx="${cx}" cy="${cy}" r="138" fill="url(#glow)"/>`;
+h+=`<circle cx="${cx}" cy="${cy}" r="76" fill="none" stroke="#ffb0cc" stroke-opacity=".22" stroke-width="1.5"/>`;
+const N=60;for(let i=0;i<N;i++){const a=i/N*2*Math.PI-Math.PI/2;const k=Math.min(i,N-i)/(N/2);
+const v=Math.max(0.08,Math.min(1,0.04+0.72*Math.pow(k,1.8)+0.34*(0.5+0.5*Math.sin(k*7.2+1.1))+0.07*Math.sin(k*27)));
+const r1=82,r2=r1+5+v*50;
+h+=`<line x1="${(cx+r1*Math.cos(a)).toFixed(1)}" y1="${(cy+r1*Math.sin(a)).toFixed(1)}" x2="${(cx+r2*Math.cos(a)).toFixed(1)}" y2="${(cy+r2*Math.sin(a)).toFixed(1)}" stroke="#ffb0cc" stroke-opacity="${(0.4+0.6*v).toFixed(2)}" stroke-width="5" stroke-linecap="round"/>`;}
+s.innerHTML=h;})();
+// EQ: M3E vertical sliders with a gap round each handle, a 0 dB line, centred labels
+(function(){const e=document.getElementById("eq");const v=[3,4,3,1,0,-1,0,1,2,2];const f=["32","64","125","250","500","1k","2k","4k","8k","16k"];
+const H=150,mid=75,px=11,g=6;let h=`<div style="position:absolute;left:-4px;right:-4px;top:${mid}px;border-top:1.5px dashed var(--outv)"></div>`;
+v.forEach((x,i)=>{const y=mid-x*px;let t="";
+const seg=(a,b,c,r)=>{if(b-a>0.5)t+=`<div style="position:absolute;left:0;right:0;top:${a}px;height:${b-a}px;background:${c};border-radius:${r}"></div>`;};
+if(x>0){seg(0,y-g,"var(--c3)","9px 9px 3px 3px");seg(y+g,mid,"var(--p)","3px 3px 2px 2px");seg(mid,H,"var(--c3)","2px 2px 9px 9px");}
+else if(x<0){seg(0,mid,"var(--c3)","9px 9px 2px 2px");seg(mid,y-g,"var(--p)","2px 2px 3px 3px");seg(y+g,H,"var(--c3)","3px 3px 9px 9px");}
+else{seg(0,y-g,"var(--c3)","9px 9px 3px 3px");seg(y+g,H,"var(--c3)","3px 3px 9px 9px");}
+t+=`<div style="position:absolute;left:-5px;right:-5px;top:${y-2}px;height:4px;border-radius:2px;background:var(--p)"></div>`;
+t+=`<div class="num" style="position:absolute;left:50%;top:${H+10}px;transform:translateX(-50%);font-size:10.5px;font-weight:600;color:var(--onv)">${f[i]}</div>`;
+h+=`<div style="position:relative;width:18px;height:${H}px">${t}</div>`;});
+e.innerHTML=h;})();
+</script>
+</body>
+</html>

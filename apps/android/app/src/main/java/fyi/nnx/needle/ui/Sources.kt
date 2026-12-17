@@ -331,6 +331,7 @@ fun addSourceSongs(songs: List<CatalogueSong>) {
         runCatching { Sources.api.addToLibrary(songs) }
             .onSuccess {
                 showMessage(if (songs.size == 1) "Added 1 song to your library." else "Added ${songs.size} songs to your library.")
+                SourceMarks.read(force = true)
                 NeedleApp.instance.libraryChanged()
             }
             .onFailure { showMessage(it.message ?: "Could not add them") }
@@ -397,7 +398,13 @@ fun CatalogueAlbum.asAlbum() = fyi.nnx.needle.core.Album(
 class SourceIndex(
     private val albums: Map<Pair<String, String>, Pair<SongSource?, Int>> = emptyMap(),
     private val artists: Map<String, Pair<SongSource?, Int>> = emptyMap(),
+    private val libraryIds: Map<String, String> = emptyMap(),
 ) {
+    // A Home or search result can outlive a library change. Match the provider's stable
+    // key, never the title, so a different recording can't inherit these actions.
+    fun resolve(song: CatalogueSong): CatalogueSong =
+        if (song.libraryId != null) song else libraryIds[song.key]?.let { song.copy(libraryId = it) } ?: song
+
     /** A library album's source, when every one of its `songs` is from it. */
     fun album(title: String, artist: String, songs: Int): SongSource? =
         albums[title.lowercase() to artist.lowercase()]?.takeIf { songs == 0 || it.second >= songs }?.first
@@ -412,6 +419,7 @@ class SourceIndex(
         fun of(songs: List<Song>): SourceIndex {
             val albums = HashMap<Pair<String, String>, Pair<SongSource?, Int>>()
             val artists = HashMap<String, Pair<SongSource?, Int>>()
+            val libraryIds = HashMap<String, String>()
             fun <K> add(map: HashMap<K, Pair<SongSource?, Int>>, key: K, source: SongSource?) {
                 val now = map[key]
                 map[key] = when {
@@ -422,10 +430,13 @@ class SourceIndex(
             }
             songs.forEach { s ->
                 val source = s.source ?: return@forEach
+                if (s.sourceItemId.isNotEmpty() && !s.isSourceRow() && (source.kind == "catalogue" || source.kind == "built_in")) {
+                    libraryIds[source.id + ":" + s.sourceItemId] = s.id
+                }
                 add(albums, s.album.lowercase() to s.artist.lowercase(), source)
                 add(artists, s.artist.lowercase(), source)
             }
-            return SourceIndex(albums, artists)
+            return SourceIndex(albums, artists, libraryIds)
         }
     }
 }
@@ -435,9 +446,9 @@ object SourceMarks {
     val index = MutableStateFlow(SourceIndex.Empty)
     @Volatile private var readAt = 0L
 
-    fun read() {
+    fun read(force: Boolean = false) {
         val now = android.os.SystemClock.uptimeMillis()
-        if (now - readAt < 3000 && index.value !== SourceIndex.Empty) return
+        if (!force && now - readAt < 3000 && index.value !== SourceIndex.Empty) return
         readAt = now
         NeedleApp.instance.scope.launch(Dispatchers.IO) {
             val all = ArrayList<Song>()
@@ -448,7 +459,8 @@ object SourceMarks {
                     if (page.size < 1000) break
                 }
             }
-            index.value = SourceIndex.of(all)
+            val latest = SourceIndex.of(all)
+            if (now == readAt) index.value = latest
         }
     }
 }

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
@@ -282,6 +283,7 @@ fun Page(
     actions: @Composable RowScope.() -> Unit = {},
     navigation: @Composable () -> Unit = {},
     pinned: Boolean = false,
+    hideHeading: Boolean = false,
     content: @Composable (padding: PaddingValues, scroll: Modifier) -> Unit,
 ) {
     val behavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -289,7 +291,7 @@ fun Page(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0),
         topBar = {
-            MediumFlexibleTopAppBar(
+            if (!hideHeading) MediumFlexibleTopAppBar(
                 // One bold title (DESIGN.md), the page's only large words.
                 title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold) },
                 navigationIcon = { if (LocalCanGoBack.current) BackButton() else navigation() },
@@ -465,7 +467,7 @@ fun startRadioFrom(song: Song) {
  * `act(then, work)`: see [SongSheet].
  */
 @Composable
-fun SongFileRows(song: Song, act: (Boolean, () -> Unit) -> Unit, row: @Composable (ImageVector, String, () -> Unit) -> Unit) {
+fun SongFileRows(song: Song, act: (Boolean, () -> Unit) -> Unit, fromPlayer: Boolean = false, row: @Composable (ImageVector, String, () -> Unit) -> Unit) {
     if (song.fromServer()) {
         val kept by androidx.compose.runtime.produceState<Boolean?>(null, song.id) {
             value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { core.isKept(song.id) }.getOrDefault(false) }
@@ -480,7 +482,21 @@ fun SongFileRows(song: Song, act: (Boolean, () -> Unit) -> Unit, row: @Composabl
             }
         }
     } else if (filesChangeable) {
-        row(Icons.Rounded.Edit, "Edit tags") { act(true) { Ui.sheet.value = Sheet.EditTags(listOf(song.id)) } }
+        // The player puts this beside playback tools. A stray tap should keep the menu open.
+        var confirming by remember(song.id) { mutableStateOf(false) }
+        fun edit() = act(true) { Ui.sheet.value = Sheet.EditTags(listOf(song.id)) }
+        row(Icons.Rounded.Edit, "Edit tags") { if (fromPlayer) confirming = true else edit() }
+        if (confirming) androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirming = false },
+            title = { Text("Edit tags?") },
+            text = { Text(song.title.ifBlank { "Unknown song" } + " · " + song.artist.ifBlank { "Unknown artist" }) },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { confirming = false }) { Text("Cancel") }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = { confirming = false; edit() }) { Text("Open editor") }
+            },
+        )
     }
 }
 
@@ -649,4 +665,13 @@ fun PlaylistSheet(
             MenuRow(Icons.Rounded.Delete, "Delete playlist", tint = MaterialTheme.colorScheme.error) { act(onDelete) }
         }
     }
+}
+
+/** Leave the search field and results in place when a landscape keyboard takes most of the window. */
+@Composable
+internal fun compactSearchInput(): Boolean {
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val keyboard = WindowInsets.ime.getBottom(density)
+    val height = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp
+    return keyboard > 0 && height - with(density) { keyboard.toDp() } < 280.dp
 }
