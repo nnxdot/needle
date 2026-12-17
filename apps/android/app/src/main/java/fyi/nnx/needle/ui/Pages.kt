@@ -1647,6 +1647,7 @@ private fun HomeEmpty(scanning: Boolean, read: UInt, open: (Route) -> Unit) {
 
 /** The last search and what it found (see [SearchScreen]). */
 private var lastSearch: SearchAnswer? = null
+private val sourceSession = fyi.nnx.needle.ui.SearchSession()
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1694,41 +1695,10 @@ fun SearchScreen(open: (Route) -> Unit) {
             }
         }
     }
-    // The catalogue sources (Apple Music when signed in, plugins): one group each, each on its
-    // own, once typing pauses. An answer for an older text is never shown.
-    val answers = remember { SourceAnswers() }
-    val sourceUi = remember { SourceSearchUi() }
-    var sourceTick by remember { androidx.compose.runtime.mutableIntStateOf(0) }
-    // A source's sign-in or sign-out asks it again at once (its answers are the account's now).
-    val accounts = accountsKey()
-    LaunchedEffect(query, accounts) {
-        sourceUi.expanded.clear()
-        if (query.isBlank()) {
-            answers.clear()
-            sourceTick++
-            return@LaunchedEffect
-        }
-        delay(350)
-        // Which sources are on now (a plugin turned on a moment ago searches too).
-        val asked = Sources.searching(withContext(Dispatchers.IO) { runCatching { Sources.api.sources() }.getOrNull() } ?: Sources.list.value)
-        val generation = answers.begin(asked, android.os.SystemClock.uptimeMillis())
-        sourceTick++
-        if (asked.isEmpty()) return@LaunchedEffect
-        // The placeholders of the sources still out, 300 ms after they were asked.
-        launch { delay(SourceAnswers.PLACE_AFTER_MS); sourceTick++ }
-        val words = query
-        // Each source on its own: a slow one does not hold back the others. A new text
-        // cancels these, and an answer that still comes is for an older text: dropped.
-        asked.map { source ->
-            launch {
-                val group = withContext(Dispatchers.IO) { runCatching { Sources.api.searchSource(source.id, words) }.getOrNull() }
-                if (group != null && answers.arrive(generation, group)) sourceTick++
-                else if (group == null && answers.waiting.removeAll { it.id == source.id }) sourceTick++
-            }
-        }.forEach { it.join() }
-    }
-    val sourcesShown = remember(sourceTick) { answers.shown.toList() }
-    val sourcesOut = remember(sourceTick) { answers.placeholders(android.os.SystemClock.uptimeMillis()) }
+    val answers = sourceSession.results(query)
+    val sourceUi = sourceSession.ui
+    val sourcesShown = answers.shown
+    val sourcesOut = remember(answers) { answers.placeholders(android.os.SystemClock.uptimeMillis()) }
     val sourcesHave = sourcesShown.any { it.hasAny() } || sourcesOut.isNotEmpty() || answers.waiting.isNotEmpty()
     val reduce = reduceMotion()
     // Off the main thread, as each letter is typed.

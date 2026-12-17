@@ -71,6 +71,7 @@ fun M3Page(
     containerColor: Color = MaterialTheme.colorScheme.background,
     compactTitle: (@Composable () -> Unit)? = null,
     hideHeading: Boolean = false,
+    scrolledContent: (() -> Boolean)? = null,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     val singleRow = onBack == null && subtitle == null
@@ -84,7 +85,7 @@ fun M3Page(
         topBar = {
             if (hideHeading) return@Scaffold
             if (singleRow) {
-                val scrolled by remember(scroll) { derivedStateOf { scroll.state.contentOffset < -1f } }
+                val scrolled by remember(scroll, scrolledContent) { derivedStateOf { scrolledContent?.invoke() ?: (scroll.state.contentOffset < -1f) } }
                 val height by animateDpAsState(if (scrolled) 60.dp else 76.dp, label = "header")
                 TopAppBar(
                     title = compactTitle ?: {

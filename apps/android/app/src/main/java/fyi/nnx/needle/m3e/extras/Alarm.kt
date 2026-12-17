@@ -1,5 +1,9 @@
 package fyi.nnx.needle.m3e.extras
 
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.imePadding
 import android.content.Intent
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.animateColorAsState
@@ -94,7 +98,7 @@ private fun WakeAlarm.Setting.whatLine() = when (what) {
 }
 
 /** Route.Alarm. */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AlarmScreen() {
     val context = LocalContext.current
@@ -132,6 +136,8 @@ fun AlarmScreen() {
     val shown = draft.copy(hour = clock.hour, minute = clock.minute)
     M3Page(
         "Wake up to music",
+        modifier = Modifier.imePadding(),
+        hideHeading = WindowInsets.isImeVisible,
         actions = {
             // On and off take effect at once; the rest waits for Set.
             CheckSwitch(saved.on, { on -> save(saved.copy(on = on)); draft = draft.copy(on = on) }, Modifier.padding(end = 12.dp).semantics { contentDescription = "Alarm on" })
@@ -139,15 +145,15 @@ fun AlarmScreen() {
     ) { padding ->
         LazyColumn(contentPadding = padding) {
             if (!allowed) item(key = "allow") {
-                NoticeCard("Allow alarms", "Android must let Needle ring on time.") {
-                    TextButton(onClick = {
+                NoticeCard("Alarm permission needed", "Let Needle ring at the time you set.") {
+                    FilledTonalButton(onClick = {
                         tryOpen("alarm settings") {
                             context.startActivity(
                                 Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, android.net.Uri.parse("package:${context.packageName}"))
                                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                             )
                         }
-                    }) { Text("Allow alarms") }
+                    }) { Text("Open settings") }
                 }
             }
             item(key = "time") {

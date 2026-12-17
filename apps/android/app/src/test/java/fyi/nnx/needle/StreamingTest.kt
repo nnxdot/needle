@@ -164,6 +164,35 @@ class StreamingTest {
     // ---- Search: each source on its own; an answer for an older text is dropped
 
     @Test
+    fun backRestoresAppleResultsAndExpandedPartsAndResumesOnlyMissingSources() {
+        val session = fyi.nnx.needle.ui.SearchSession()
+        val apple = source(am, true)
+        val slow = source(lantern, false)
+        val accounts = listOf(apple.id to 1uL, slow.id to 0uL)
+        val first = session.select("Sky", accounts, true)
+        first.arrive(first.begin(listOf(apple, slow), 0), group(apple, "Sky"))
+        session.ui.expanded.add("apple-music/songs")
+        val back = session.select("Sky", accounts, true)
+        back.begin(listOf(apple, slow), 100, resume = true)
+        assertEquals("Sky", back.shown.single().songs.single().title)
+        assertEquals(listOf(slow), back.waiting)
+        assertEquals(listOf("apple-music/songs"), session.ui.expanded.toList())
+        assertTrue(session.select("Sky", accounts, false).shown.isEmpty())
+        assertTrue(session.ui.expanded.isEmpty())
+        assertFalse(session.select("New", accounts, true) === first)
+        assertFalse(session.select("Sky", listOf(apple.id to 2uL), true) === first)
+    }
+
+    @Test
+    fun customTidyNamesRequireSafeRelativeFoldersAndKnownTags() {
+        fun valid(value: String) = fyi.nnx.needle.m3e.settings.validTidyPattern(value)
+        assertTrue(valid("{album_artist}/{year} {album}/{disc-}{track} {title}"))
+        for (pattern in listOf("/bad/{title}", "../{title}", "{missing}/{title}", "{title}/", "{artist}")) {
+            assertFalse(valid(pattern))
+        }
+    }
+
+    @Test
     fun aLateSearchAnswerForAnOlderTextIsDropped() {
         val apple = source(am, builtIn = true)
         val plugin = source(lantern, builtIn = false)

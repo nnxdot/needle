@@ -217,9 +217,13 @@ fun MenuSheet(
 
 /** The rows a group holds, for [MenuGroup] to give each its corners. */
 class MenuRows {
-    internal val rows = mutableListOf<Triple<ImageVector, String, Pair<Boolean, () -> Unit>>>()
+    internal data class Item(val icon: ImageVector, val label: String, val danger: Boolean, val checked: Boolean?, val onClick: () -> Unit)
+    internal val rows = mutableListOf<Item>()
+    fun choice(icon: ImageVector, label: String, checked: Boolean, onClick: () -> Unit) {
+        rows += Item(icon, label, false, checked, onClick)
+    }
     fun row(icon: ImageVector, label: String, danger: Boolean = false, onClick: () -> Unit) {
-        rows += Triple(icon, label, danger to onClick)
+        rows += Item(icon, label, danger, null, onClick)
     }
 }
 
@@ -232,25 +236,26 @@ fun MenuGroup(build: MenuRows.() -> Unit) {
     val rows = MenuRows().apply(build).rows
     if (rows.isEmpty()) return
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        rows.forEachIndexed { i, (icon, label, rest) ->
-            val (danger, onClick) = rest
+        rows.forEachIndexed { i, (icon, label, danger, checked, onClick) ->
             val top = if (i == 0) 20.dp else 6.dp
             val bottom = if (i == rows.lastIndex) 20.dp else 6.dp
             val shape = RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom)
-            val color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+            val color = if (checked == true) MaterialTheme.colorScheme.onPrimaryContainer else if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
             Row(
                 Modifier
                     .fillMaxWidth()
                     .clip(shape)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                    .clickable(role = Role.Button, onClick = onClick)
+                    .background(if (checked == true) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .semantics { if (checked != null) selected = checked }
+                    .clickable(role = if (checked != null) Role.RadioButton else Role.Button, onClick = onClick)
                     .heightIn(min = 56.dp)
                     .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                Icon(icon, null, tint = if (danger) color else MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(label, style = MaterialTheme.typography.bodyLarge, color = color)
+                Icon(icon, null, tint = if (danger || checked == true) color else MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(label, Modifier.weight(1f).padding(vertical = 10.dp), style = MaterialTheme.typography.bodyLarge, color = color)
+                if (checked != null) androidx.compose.material3.RadioButton(selected = checked, onClick = null)
             }
         }
     }

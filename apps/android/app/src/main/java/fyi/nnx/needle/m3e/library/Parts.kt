@@ -286,7 +286,11 @@ fun SongRow(
                 if (playing) Icon(Icons.Rounded.GraphicEq, null, Modifier.size(20.dp), tint = scheme.primary)
                 else Text(number, style = MaterialTheme.typography.bodyLarge.tabular, color = scheme.onSurfaceVariant, maxLines = 1, softWrap = false)
             }
-            cookie && playing -> CookieCover(song.shownCover, Modifier.size(rows.cover))
+            playing -> Box(Modifier.size(rows.cover)) {
+                if (cookie) CookieCover(song.shownCover, Modifier.size(rows.cover))
+                else Cover(song.shownCover, song.album.ifBlank { song.title }, Modifier.size(rows.cover), M3Corners.Thumb)
+                PlayingBadge(Modifier.align(Alignment.BottomEnd).size(22.dp))
+            }
             else -> Cover(song.shownCover, song.album.ifBlank { song.title }, Modifier.size(rows.cover), M3Corners.Thumb)
         }
         Column(Modifier.weight(1f)) {
@@ -307,7 +311,6 @@ fun SongRow(
             )
         }
         if (number == null) SongMark(song.source ?: if (song.fromServer()) ServerSource else null)
-        if (playing && number == null) PlayingBadge()
         if (time && song.duration > 0) Text(clock(song.duration), style = MaterialTheme.typography.bodyMedium.tabular, color = scheme.onSurfaceVariant, modifier = Modifier.padding(end = 10.dp))
         if (trailing != null) trailing()
         else if (remove != null && !choosing) IconButton(onClick = remove) { Icon(Icons.Rounded.RemoveCircleOutline, "Remove from this playlist", tint = scheme.onSurfaceVariant) }

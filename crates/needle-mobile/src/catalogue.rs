@@ -7,7 +7,7 @@ use crate::{Needle, NeedleError, Result};
 use needle_core::{
     audio::{Command, QueueItem},
     catalogue::{self as core, ItemSource, Kind, Seed, SignIn, SourceKind, SourceResults},
-    plugin_link,
+    plugin_link::{self, repositories},
     plugins::{PluginEvent, PluginHost},
 };
 
@@ -572,6 +572,24 @@ pub struct PluginWarning {
     pub text: String,
 }
 
+#[derive(Clone, uniffi::Record)]
+pub struct PluginRepository {
+    pub name: String,
+    pub link: String,
+    pub plugins: Vec<RepositoryPlugin>,
+}
+#[derive(Clone, uniffi::Record)]
+pub struct RepositoryPlugin {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub author: String,
+    pub description: String,
+    pub url: String,
+    pub mark: Option<String>,
+    pub installed: Option<String>,
+}
+
 /// The words for an unverified plugin (`PluginItem::verified` / `PluginOffer::verified` false).
 #[uniffi::export]
 pub fn plugin_warning() -> PluginWarning {
@@ -1070,6 +1088,56 @@ impl Needle {
         };
         self.player.send(command);
         songs.len() as u32
+    }
+
+    pub fn open_plugin_source(
+        &self,
+        link: String,
+        expected: Option<String>,
+        refresh: bool,
+    ) -> Result<Option<PluginOffer>> {
+        Ok(repositories::open(
+            &self.library.directory.join("plugins"),
+            &link,
+            expected.as_deref(),
+            refresh,
+        )?
+        .map(Into::into))
+    }
+    pub fn plugin_repositories(&self) -> Vec<PluginRepository> {
+        repositories::list(&self.library.directory.join("plugins"))
+            .into_iter()
+            .map(|r| PluginRepository {
+                name: r.name,
+                link: r.link,
+                plugins: r
+                    .plugins
+                    .into_iter()
+                    .map(|p| RepositoryPlugin {
+                        id: p.id,
+                        name: p.name,
+                        author: p.author,
+                        version: p.version,
+                        description: p.description,
+                        url: p.url,
+                        mark: p.mark,
+                        installed: p.installed,
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+    pub fn remove_plugin_repository(&self, link: String) -> Result<()> {
+        Ok(repositories::remove(
+            &self.library.directory.join("plugins"),
+            &link,
+        )?)
+    }
+    pub fn uninstall_linked_plugin(&self, id: String, link: String) -> Result<()> {
+        repositories::uninstall(&self.library.directory.join("plugins"), &id, &link)?;
+        self.plugins.send(PluginEvent::Enable(id, false));
+        self.plugins.send(PluginEvent::Reload);
+        Ok(())
     }
 
     // ---------- A plugin from a link

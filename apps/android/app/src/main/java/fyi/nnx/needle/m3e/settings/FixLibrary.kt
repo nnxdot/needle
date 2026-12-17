@@ -1,5 +1,8 @@
 package fyi.nnx.needle.m3e.settings
 
+import androidx.compose.material3.RadioButton
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.layout.imePadding
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -309,7 +312,7 @@ fun FixLibraryScreen() {
     val tab = tabs.indexOf(tabName).coerceAtLeast(0)
     val health by rememberLoaded { org.json.JSONObject(libraryHealthJson()) }
     var confirmForget by remember { mutableStateOf(false) }
-    M3Page("Fix my library") { padding ->
+    M3Page("Fix my library", Modifier.imePadding()) { padding ->
         LazyColumn(contentPadding = padding) {
             health?.let { h -> if (h.optInt("songs") > 0) item(key = "health") { Health(h, onTab = { tabName = it }, onForget = { confirmForget = true }) } }
             item(key = "tabs") {
@@ -654,6 +657,16 @@ private fun ReleaseDialog(album: AlbumProblem, onDone: (Boolean) -> Unit) {
     )
 }
 
+private val tidyPlanLock = Any()
+private val tidyTokens = listOf("{album_artist}", "{artist}", "{album}", "{year}", "{disc}", "{disc-}", "{track}", "{title}")
+
+internal fun validTidyPattern(pattern: String): Boolean {
+    val literal = tidyTokens.fold(pattern) { text, token -> text.replace(token, "") }
+    return pattern.length <= 240 && pattern.substringAfterLast('/').contains("{title}") &&
+        literal.none { it in "{}\\:*?\"<>|" || it.isISOControl() } &&
+        pattern.split('/').all { it.isNotBlank() && it.trim() !in listOf(".", "..") }
+}
+
 @Composable
 private fun Tidy() {
     val patterns = remember { runCatching { core.tidyPatterns() }.getOrDefault(emptyList()) }
@@ -664,14 +677,48 @@ private fun Tidy() {
     var failures by remember { mutableStateOf<List<FileFailure>>(emptyList()) }
     var round by remember { mutableIntStateOf(0) }
     val access = rememberFileAccess()
-    val plannedLoad = rememberLoaded(pattern, round) { planTidy(pattern) }
+    var custom by rememberSaveable { mutableStateOf(false) }
+    var draft by rememberSaveable { mutableStateOf(patterns.first()) }
+    val valid = validTidyPattern(draft.trim())
+    val previewed = !custom || (valid && pattern == draft.trim())
+    val plannedLoad = rememberLoaded(pattern, round, cache = false) { synchronized(tidyPlanLock) { planTidy(pattern) } }
     val plan by plannedLoad
-    Explain("Puts files in folders by artist and album, inside your music folders. It can be undone.")
-    FadingChipRow {
-        patterns.forEach { p -> M3FilterChip(p.replace("{", "").replace("}", ""), p == pattern, { pattern = p }) }
+    Explain("Choose how to name files inside each music folder. You can undo the move.")
+    SettingsGroup("Folder and file names") {
+        (patterns + "Custom").forEach { option ->
+            val isCustom = option == "Custom"
+            val selected = if (isCustom) custom else !custom && option == pattern
+            row { shapes ->
+                val scheme = MaterialTheme.colorScheme
+                Row(
+                    Modifier.fillMaxWidth().clip(shapes.shape)
+                        .background(if (selected) scheme.secondaryContainer else scheme.surfaceContainer)
+                        .selectable(selected, enabled = !busy, role = Role.RadioButton) {
+                            custom = isCustom
+                            if (!isCustom) pattern = option
+                        }.padding(horizontal = 16.dp, vertical = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = selected, onClick = null)
+                    Text(option.replace("{", "").replace("}", "").replace("album_artist", "album artist").replace("/", " / "),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (selected) scheme.onSecondaryContainer else scheme.onSurface)
+                }
+            }
+        }
     }
-    val p = plan
-    if (plannedLoad.loading) Loading("Working it out…") else if (p != null) Card {
+    if (custom) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+            TextField(draft, { draft = it }, label = { Text("Custom pattern") }, enabled = !busy,
+                isError = !valid, modifier = Modifier.fillMaxWidth(),
+                supportingText = { Text(if (valid) "Use / between folders. Tags include {artist}, {album_artist}, {album}, {year}, {disc}, {disc-}, {track} and {title}."
+                    else "Use known tags and include {title} in the filename. Keep folders relative.") })
+            if (!previewed) Button(enabled = valid && !busy, onClick = { pattern = draft.trim() }) { Text("Preview changes") }
+        }
+    }
+    val p = plan.takeIf { previewed }
+    if (previewed && plannedLoad.loading) Loading("Working it out…") else if (p != null) Card {
         Text(if (p.moves == 0u) "Everything is where it should be." else "${count(p.moves.toInt(), "file")} to move", style = MaterialTheme.typography.titleMedium)
         Text("${p.inPlace} already in place${if (p.skipped > 0u) ", ${p.skipped} left alone" else ""}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         p.examples.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis) }

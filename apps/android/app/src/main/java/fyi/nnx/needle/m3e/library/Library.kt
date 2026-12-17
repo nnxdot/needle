@@ -1,5 +1,8 @@
 package fyi.nnx.needle.m3e.library
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.widthIn
 import fyi.nnx.needle.m3e.adaptive.LocalNavRail
@@ -181,11 +184,19 @@ fun LibraryScreen() {
                         Kind.Playlists -> CountLine(counted, null, false, {}) { }
                     }
                 }
-                when (kind) {
-                    Kind.Albums -> AlbumsKind(inner, albumOrder, top = { Shortcuts() }, line = orderLine)
-                    Kind.Artists -> ArtistsKind(inner, top = { Shortcuts() }, line = orderLine)
-                    Kind.Songs -> SongsKind(inner, songOrder, top = { Shortcuts() }, line = orderLine)
-                    Kind.Playlists -> PlaylistsKind(inner, top = { Shortcuts() }, line = orderLine)
+                val background = MaterialTheme.colorScheme.background
+                Box(Modifier.weight(1f).fillMaxWidth().drawWithContent {
+                    drawContent()
+                    val edge = 12.dp.toPx()
+                    drawRect(Brush.verticalGradient(listOf(background, Color.Transparent), endY = edge),
+                        size = size.copy(height = edge))
+                }) {
+                    when (kind) {
+                        Kind.Albums -> AlbumsKind(inner, albumOrder, top = { Shortcuts() }, line = orderLine)
+                        Kind.Artists -> ArtistsKind(inner, top = { Shortcuts() }, line = orderLine)
+                        Kind.Songs -> SongsKind(inner, songOrder, top = { Shortcuts() }, line = orderLine)
+                        Kind.Playlists -> PlaylistsKind(inner, top = { Shortcuts() }, line = orderLine)
+                    }
                 }
             }
         }

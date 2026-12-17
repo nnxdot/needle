@@ -1,6 +1,5 @@
 package fyi.nnx.needle.m3e.extras
 
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -14,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
@@ -37,7 +35,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -50,8 +47,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import fyi.nnx.needle.NeedleApp
@@ -225,34 +220,27 @@ private fun soonSwitch(plugin: PluginItem): Pair<Boolean, (Boolean) -> Unit> {
 private fun AddPlugins() {
     val scope = rememberCoroutineScope()
     var open by remember { mutableStateOf(false) }
-    var link by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var updating by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var offer by remember { mutableStateOf<PluginOffer?>(null) }
     var waiting by remember { mutableStateOf(emptyList<PluginOffer>()) }
     LaunchedEffect(Unit) { waiting = offMain { core.waitingPluginUpdates() }.getOrDefault(emptyList()) }
     fun forget(o: PluginOffer) { scope.launch { offMain { core.forgetPluginOffer(o.token) } } }
-    fun install(o: PluginOffer, update: Boolean) {
+    fun install(o: PluginOffer) {
         busy = true
         scope.launch {
             offMain { core.installPluginOffer(o.token) }
                 .onSuccess {
                     waiting = waiting.filter { it.id != o.id }
-                    if (update) showMessage("${o.name} is updated.") else {
-                        offer = null
-                        open = false
-                        link = ""
-                        showMessage("Added ${o.name}. It is off until you turn it on.")
-                    }
+                    showMessage("${o.name} is updated.")
                     Sources.refreshSoon()
                 }
                 .onFailure { error = it.message ?: "It could not be added." }
             busy = false
         }
     }
-    Column(Modifier.animateContentSize()) {
-        waiting.forEach { w -> OfferCard(w, update = true, busy = busy, onYes = { install(w, true) }, onNo = { forget(w); waiting = waiting - w }) }
+    Column(Modifier.padding(top = 12.dp)) {
+        waiting.forEach { w -> OfferCard(w, update = true, busy = busy, onYes = { install(w) }, onNo = { forget(w); waiting = waiting - w }) }
         FilledTonalButton(
             onClick = {
                 scope.launch {
@@ -269,7 +257,7 @@ private fun AddPlugins() {
         FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = { open = true; error = null }, enabled = !open) {
                 Icon(Icons.Rounded.Link, null, Modifier.size(18.dp).padding(end = 4.dp))
-                Text("Add from a link…")
+                Text("Plugins and repositories…")
             }
             TextButton(enabled = !updating, onClick = {
                 updating = true
@@ -286,44 +274,15 @@ private fun AddPlugins() {
                 Text(if (updating) "Updating…" else "Update now")
             }
         }
-        if (open) {
-            Column(
-                Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth().clip(M3Corners.Card).background(MaterialTheme.colorScheme.surfaceContainer).padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text("Add a plugin from a link", style = MaterialTheme.typography.titleMedium)
-                TextField(
-                    value = link,
-                    onValueChange = { link = it },
-                    label = { Text("Link") },
-                    placeholder = { Text("https://…/plugin.json") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Text("Needle shows what the plugin is and what it may do. Nothing is added or run until you say yes.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                error?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton(onClick = {
-                        offer?.let(::forget)
-                        offer = null
-                        open = false
-                        error = null
-                    }, modifier = Modifier.weight(1f)) { Text("Cancel") }
-                    Button(enabled = !busy && link.isNotBlank(), modifier = Modifier.weight(1f), onClick = {
-                        busy = true
-                        error = null
-                        offer?.let(::forget)
-                        offer = null
-                        val asked = link.trim()
-                        scope.launch {
-                            offMain { core.lookAtPluginLink(asked) }.onSuccess { offer = it }.onFailure { error = it.message ?: "Nothing could be read at that link." }
-                            busy = false
-                        }
-                    }) { Text(if (busy && offer == null) "Looking…" else "Look") }
-                }
-            }
-            offer?.let { o -> OfferCard(o, update = false, busy = busy, onYes = { install(o, false) }, onNo = { forget(o); offer = null }) }
+        if (!open) error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp)) }
+        if (open) fyi.nnx.needle.ui.PluginBrowser(
+            close = { open = false },
+            changed = { id ->
+                waiting = waiting.filterNot { it.id == id }
+                Sources.refreshSoon()
+            },
+        ) { plugin, working, yes, no ->
+            OfferCard(plugin, update = plugin.installedVersion != null, busy = working, onYes = yes, onNo = no)
         }
     }
 }
@@ -376,7 +335,7 @@ private fun OfferCard(offer: PluginOffer, update: Boolean, busy: Boolean, onYes:
         if (offer.heavy) Text(offer.heavyText, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
         Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilledTonalButton(onClick = onNo, modifier = Modifier.weight(1f)) { Text(if (update) "Not now" else "Cancel") }
-            Button(enabled = !busy, onClick = onYes, modifier = Modifier.weight(1f)) { Text(if (update) "Update" else "Add") }
+            Button(enabled = !busy, onClick = onYes, modifier = Modifier.weight(1f)) { Text(if (offer.installedVersion == offer.version) "Reinstall" else if (update) "Update" else "Add") }
         }
         if (!update) Text("It comes turned off. Turn it on in the list.", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
     }

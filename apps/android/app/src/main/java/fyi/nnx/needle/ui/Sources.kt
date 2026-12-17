@@ -21,6 +21,12 @@ import androidx.compose.runtime.getValue
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.withContext
 import androidx.core.net.toUri
 import java.util.concurrent.ConcurrentHashMap
@@ -159,13 +165,15 @@ class SourceAnswers {
         private set
 
     /** The text changed: what was shown stays until each source answers again. */
-    fun begin(asked: List<CatalogueSource>, now: Long): Int {
+    fun begin(asked: List<CatalogueSource>, now: Long, resume: Boolean = false): Int {
         generation++
         askedAt = now
         // A source turned off since: its group goes.
         shown.retainAll { g -> asked.any { it.id == g.source.id } }
         waiting.clear()
-        waiting += asked
+        waiting += if (!resume) asked else asked.filterNot { source ->
+            shown.any { it.source.id == source.id && it.error == null }
+        }
         return generation
     }
 
@@ -515,4 +523,63 @@ fun Song.asCatalogueSong(): CatalogueSong? {
         cover = artwork?.takeIf { it.startsWith("http") }.orEmpty(), year = 0, track = trackNumber, disc = 0,
         format = format, explicit = false, libraryId = null, webUrl = webUrl,
     )
+}
+
+
+/** Only the current query is retained, in memory. A new account must never see old results. */
+internal class SearchSession {
+    private var key: Triple<String, List<Pair<String, ULong>>, Boolean>? = null
+    var answers = SourceAnswers()
+        private set
+    var ui = SourceSearchUi()
+        private set
+
+    fun select(query: String, accounts: List<Pair<String, ULong>>, signedIn: Boolean): SourceAnswers {
+        val next = Triple(query, accounts, signedIn)
+        if (key != next) {
+            key = next
+            answers = SourceAnswers()
+            ui = SourceSearchUi()
+        }
+        return answers
+    }
+
+    @Composable
+    fun results(query: String): SourceAnswers {
+        val accounts = accountsKey()
+        val signedIn by Sources.appleSignedIn.collectAsState()
+        val current = remember(query, accounts, signedIn) { select(query, accounts, signedIn) }
+        var tick by remember(current) { mutableIntStateOf(0) }
+        LaunchedEffect(current) {
+            if (query.isBlank()) return@LaunchedEffect
+            val resume = current.generation > 0
+            if (resume && current.waiting.isEmpty() && current.shown.isNotEmpty() &&
+                current.shown.all { it.error == null }) return@LaunchedEffect
+            if (!resume) delay(350)
+            val asked = Sources.searching(withContext(Dispatchers.IO) {
+                runCatching { Sources.api.sources() }.getOrNull()
+            } ?: Sources.list.value)
+            val generation = current.begin(asked, android.os.SystemClock.uptimeMillis(), resume)
+            tick++
+            if (current.waiting.isEmpty()) return@LaunchedEffect
+            launch { delay(SourceAnswers.PLACE_AFTER_MS); tick++ }
+            current.waiting.toList().forEach { source ->
+                launch {
+                    val group = withContext(Dispatchers.IO) {
+                        runCatching { Sources.api.searchSource(source.id, query) }.getOrNull()
+                    }
+                    if (group != null) current.arrive(generation, group)
+                    else if (generation == current.generation) current.waiting.removeAll { it.id == source.id }
+                    tick++
+                }
+            }
+        }
+        // Return a snapshot so in-place arrivals invalidate the caller in both styles.
+        return remember(current, tick) {
+            SourceAnswers().apply {
+                begin(current.waiting, current.askedAt)
+                shown.addAll(current.shown)
+            }
+        }
+    }
 }

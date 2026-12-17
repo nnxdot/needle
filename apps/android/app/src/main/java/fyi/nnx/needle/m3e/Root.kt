@@ -1,5 +1,9 @@
 package fyi.nnx.needle.m3e
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import fyi.nnx.needle.m3e.adaptive.LocalWindowSize
 import fyi.nnx.needle.m3e.adaptive.playerPaneWidth
 import fyi.nnx.needle.m3e.home.LocalSourceHome
@@ -279,18 +283,21 @@ private fun Message(data: androidx.compose.material3.SnackbarData) {
         if (swipe.currentValue != androidx.compose.material3.SwipeToDismissBoxValue.Settled) data.dismiss()
     }
     androidx.compose.material3.SwipeToDismissBox(swipe, backgroundContent = {}) {
-        androidx.compose.material3.Snackbar(
-            data,
-            Modifier
-                .padding(horizontal = 16.dp)
+        androidx.compose.material3.Surface(
+            modifier = Modifier.widthIn(max = 520.dp).padding(horizontal = 16.dp)
                 .clickable(onClickLabel = "Dismiss") { data.dismiss() }
                 .semantics { liveRegion = LiveRegionMode.Polite },
             shape = RoundedCornerShape(20.dp),
-            containerColor = MaterialTheme.colorScheme.primaryContainer,
+            color = MaterialTheme.colorScheme.primaryContainer,
             contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            actionColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            dismissActionContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-        )
+            shadowElevation = 4.dp,
+        ) {
+            androidx.compose.material3.Text(
+                data.visuals.message.trim().replace(Regex("\\s+"), " "),
+                modifier = Modifier.heightIn(max = 168.dp).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 14.dp),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
     }
 }
 

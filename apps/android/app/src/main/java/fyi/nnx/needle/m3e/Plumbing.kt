@@ -76,7 +76,7 @@ fun MessagesEffect(snackbar: SnackbarHostState) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             Ui.messages.receiveAsFlow().collectLatest { (at, text) ->
                 if (android.os.SystemClock.uptimeMillis() - at < 30_000) {
-                    withTimeoutOrNull(2500) { snackbar.showSnackbar(text, duration = SnackbarDuration.Indefinite) }
+                    withTimeoutOrNull((text.length * 55L).coerceIn(3000L, 12000L)) { snackbar.showSnackbar(text, duration = SnackbarDuration.Indefinite) }
                 }
             }
         }

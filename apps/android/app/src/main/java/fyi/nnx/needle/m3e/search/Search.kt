@@ -97,9 +97,7 @@ import fyi.nnx.needle.ui.BrowseBy
 import fyi.nnx.needle.ui.Route
 import fyi.nnx.needle.ui.SearchAnswer
 import fyi.nnx.needle.ui.SearchKind
-import fyi.nnx.needle.ui.SourceAnswers
 import fyi.nnx.needle.ui.Sources
-import fyi.nnx.needle.ui.accountsKey
 import fyi.nnx.needle.ui.asSong
 import fyi.nnx.needle.ui.core
 import fyi.nnx.needle.ui.count
@@ -130,9 +128,7 @@ import kotlinx.coroutines.withContext
 
 /** The last search and what it found: back on the page, it shows at once. */
 private var lastSearch: SearchAnswer? = null
-
-/** A source group's parts opened with "All N" (source id + part). */
-private class SourceParts { val expanded = mutableStateListOf<String>() }
+private val sourceSession = fyi.nnx.needle.ui.SearchSession()
 
 /** Route.Search. */
 @Composable
@@ -177,35 +173,10 @@ fun SearchScreen() {
             }
         }
     }
-    // The catalogue sources (Apple Music when signed in, plugins): one group each, once typing pauses.
-    val answers = remember { SourceAnswers() }
-    val parts = remember { SourceParts() }
-    var sourceTick by remember { mutableIntStateOf(0) }
-    val accounts = accountsKey()
-    LaunchedEffect(query, accounts) {
-        parts.expanded.clear()
-        if (query.isBlank()) {
-            answers.clear()
-            sourceTick++
-            return@LaunchedEffect
-        }
-        delay(350)
-        val asked = Sources.searching(withContext(Dispatchers.IO) { runCatching { Sources.api.sources() }.getOrNull() } ?: Sources.list.value)
-        val generation = answers.begin(asked, android.os.SystemClock.uptimeMillis())
-        sourceTick++
-        if (asked.isEmpty()) return@LaunchedEffect
-        launch { delay(SourceAnswers.PLACE_AFTER_MS); sourceTick++ }
-        val words = query
-        asked.map { source ->
-            launch {
-                val group = withContext(Dispatchers.IO) { runCatching { Sources.api.searchSource(source.id, words) }.getOrNull() }
-                if (group != null && answers.arrive(generation, group)) sourceTick++
-                else if (group == null && answers.waiting.removeAll { it.id == source.id }) sourceTick++
-            }
-        }.forEach { it.join() }
-    }
-    val sourcesShown = remember(sourceTick) { answers.shown.toList() }
-    val sourcesOut = remember(sourceTick) { answers.placeholders(android.os.SystemClock.uptimeMillis()) }
+    val answers = sourceSession.results(query)
+    val parts = sourceSession.ui
+    val sourcesShown = answers.shown
+    val sourcesOut = remember(answers) { answers.placeholders(android.os.SystemClock.uptimeMillis()) }
     val sourcesHave = sourcesShown.any { it.hasAny() } || sourcesOut.isNotEmpty() || answers.waiting.isNotEmpty()
     // Typing a smart rule (rating >= 4): what can come next, with the library's own names.
     val hints by produceState(emptyList<fyi.nnx.needle.core.Suggestion>(), query) {
@@ -217,7 +188,7 @@ fun SearchScreen() {
     val rule = shown?.let { looksLikeRule(it.query, hints.isNotEmpty()) } ?: false
     val state = rememberLazyListState()
     val compact = fyi.nnx.needle.ui.compactSearchInput()
-    M3Page("Search", Modifier.imePadding(), hideHeading = compact) { padding ->
+    M3Page("Search", Modifier.imePadding(), hideHeading = compact, scrolledContent = { state.canScrollBackward }) { padding ->
         Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
             // The field and the kinds stay at the top while the results scroll.
             TextField(
@@ -659,7 +630,7 @@ private fun NothingFor(query: String) {
  * (5, or all), Albums, Artists, Playlists and Videos as shelves. A source still out shows quiet
  * rows once 300 ms have passed.
  */
-private fun LazyListScope.sourceGroups(shown: List<CatalogueGroup>, waiting: List<CatalogueSource>, parts: SourceParts, lit: String?) {
+private fun LazyListScope.sourceGroups(shown: List<CatalogueGroup>, waiting: List<CatalogueSource>, parts: fyi.nnx.needle.ui.SourceSearchUi, lit: String?) {
     shown.forEach { group ->
         val id = group.source.id
         item(key = "src-head-$id") { SectionTitle(group.source.name, detail = if (group.source.streamOnly) "Streaming" else "From your sources") }

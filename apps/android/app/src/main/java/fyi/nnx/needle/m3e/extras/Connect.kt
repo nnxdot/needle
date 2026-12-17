@@ -1,5 +1,6 @@
 package fyi.nnx.needle.m3e.extras
 
+import androidx.compose.foundation.layout.imePadding
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -332,7 +333,7 @@ fun SyncScreen(onBack: (() -> Unit)? = LocalNav.current.backOrNull()) {
         }
     }
     val ready = !busy && passphrase.length >= 12
-    M3Page("Sync", onBack = onBack) { padding ->
+    M3Page("Sync", Modifier.imePadding(), onBack = onBack) { padding ->
         LazyColumn(contentPadding = padding) {
             item(key = "about") {
                 Text(
@@ -342,20 +343,16 @@ fun SyncScreen(onBack: (() -> Unit)? = LocalNav.current.backOrNull()) {
                 )
             }
             item(key = "pass") {
-                SettingsGroup("Passphrase") {
-                    blockRow {
-                        TextField(
-                            passphrase, { passphrase = it },
-                            label = { Text("Passphrase") },
-                            singleLine = true,
-                            visualTransformation = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
-                            trailingIcon = { IconButton(onClick = { shown = !shown }) { Icon(if (shown) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, if (shown) "Hide the passphrase" else "Show the passphrase") } },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                            supportingText = { Text("At least 12 characters. Use the same one on both.") },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
+                TextField(
+                    passphrase, { passphrase = it },
+                    label = { Text("Passphrase") },
+                    singleLine = true,
+                    visualTransformation = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = { IconButton(onClick = { shown = !shown }) { Icon(if (shown) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, if (shown) "Hide the passphrase" else "Show the passphrase") } },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    supportingText = { Text("At least 12 characters. Use the same one on both.") },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                )
             }
             item(key = "do") {
                 SettingsGroup(null) {

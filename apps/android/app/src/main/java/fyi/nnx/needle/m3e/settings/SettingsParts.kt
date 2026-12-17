@@ -1,10 +1,14 @@
 package fyi.nnx.needle.m3e.settings
 
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.clickable
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.ui.platform.LocalDensity
 import fyi.nnx.needle.m3e.kit.M3FilterChip
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -150,29 +154,29 @@ internal fun SettingsGroupScope.expandRow(
     row { shapes ->
         var open by rememberSaveable(title) { mutableStateOf(startOpen) }
         val turn by animateFloatAsState(if (open) 180f else 0f, label = "open")
-        SegmentedListItem(
-            onClick = { open = !open },
-            shapes = shapes,
-            enabled = enabled,
-            modifier = Modifier.semantics { stateDescription = if (open) "Open" else "Closed" }.animateContentSize(),
-            leadingContent = { SettingsIcon(icon) },
-            trailingContent = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (value != null && !open) Text(value, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                    Icon(Icons.Rounded.ExpandMore, null, Modifier.rotate(turn))
+        // Keep the header out of the growing supporting slot so its baseline never moves.
+        Column(Modifier.fillMaxWidth().clip(shapes.shape).background(MaterialTheme.colorScheme.surfaceContainer)) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 64.dp)
+                    .semantics { stateDescription = if (open) "Open" else "Closed" }
+                    .clickable(enabled = enabled) { open = !open }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                SettingsIcon(icon)
+                Column(Modifier.weight(1f)) {
+                    Text(title, style = MaterialTheme.typography.bodyLarge)
+                    if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-            },
-            supportingContent = {
-                Column {
-                    if (subtitle != null) Text(subtitle)
-                    if (open) {
-                        Spacer(Modifier.height(10.dp))
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { content { open = false } }
-                    }
-                }
-            },
-            colors = rowColors(),
-        ) { Text(title) }
+                if (value != null) Text(value, Modifier.widthIn(max = 104.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Icon(Icons.Rounded.ExpandMore, null, Modifier.rotate(turn))
+            }
+            AnimatedVisibility(visible = open) {
+                Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) { content { open = false } }
+            }
+        }
     }
 }
 

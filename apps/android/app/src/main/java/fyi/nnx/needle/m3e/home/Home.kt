@@ -1,5 +1,6 @@
 package fyi.nnx.needle.m3e.home
 
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FolderOpen
 import fyi.nnx.needle.m3e.pages.isAlbumRun
 import fyi.nnx.needle.ui.SourceHome
@@ -525,11 +526,21 @@ private fun HomeEmpty(scanning: Boolean, read: UInt) {
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(top = 8.dp, bottom = 24.dp),
         )
-        if (!scanning) Button(onClick = pick) {
-            Text("Choose a music folder")
-        }
         val nav = LocalNav.current
-        TextButton(onClick = { nav.open(Route.Plugins) }) { Text("Sources and plugins") }
+        val action = Modifier.widthIn(max = 360.dp).fillMaxWidth().heightIn(min = 56.dp)
+        if (!scanning) {
+            Button(onClick = pick, modifier = action) {
+                Icon(Icons.Rounded.FolderOpen, null, Modifier.size(22.dp))
+                Spacer(Modifier.width(10.dp))
+                Text("Choose a music folder", textAlign = TextAlign.Center)
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+        FilledTonalButton(onClick = { nav.open(Route.Plugins) }, modifier = action) {
+            Icon(Icons.Rounded.Extension, null, Modifier.size(22.dp))
+            Spacer(Modifier.width(10.dp))
+            Text("Sources and plugins", textAlign = TextAlign.Center)
+        }
     }
 }
 

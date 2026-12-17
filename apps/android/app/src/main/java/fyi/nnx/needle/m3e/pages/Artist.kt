@@ -354,9 +354,9 @@ private fun ArtistPictures(name: String, shown: Boolean, onShown: (Boolean) -> U
                         }
                     }
                 }
-                row(Icons.AutoMirrored.Rounded.CallSplit, (if (choice == "separate") "✓ " else "") + "Split into separate artists") { choose("separate", "Split into separate artists") }
-                row(Icons.Rounded.Person, (if (choice == "one") "✓ " else "") + "This is one artist: $name") { choose("one", "Kept as one artist") }
-                row(Icons.Rounded.AutoAwesome, (if (choice.isEmpty()) "✓ " else "") + "Let Needle decide") { choose("", "Needle decides") }
+                choice(Icons.AutoMirrored.Rounded.CallSplit, "Split into separate artists", choice == "separate") { choose("separate", "Split into separate artists") }
+                choice(Icons.Rounded.Person, "This is one artist: $name", choice == "one") { choose("one", "Kept as one artist") }
+                choice(Icons.Rounded.AutoAwesome, "Let Needle decide", choice.isEmpty()) { choose("", "Needle decides") }
             }
         }
         PictureKinds.forEach { (kind, label) ->

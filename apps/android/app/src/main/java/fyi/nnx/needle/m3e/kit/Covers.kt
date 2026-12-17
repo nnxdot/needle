@@ -43,7 +43,7 @@ fun CoverImage(path: String?, modifier: Modifier = Modifier, shape: Shape = M3Co
         val request = if (path.isNullOrBlank()) null else coverRequest(fileUri(path))
         var failed by remember(request) { mutableStateOf(false) }
         if (request == null || failed) {
-            if (fallback != null) fallback() else Icon(Icons.Rounded.MusicNote, contentDescription, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (fallback != null) fallback() else Icon(Icons.Rounded.MusicNote, contentDescription, Modifier.fillMaxSize(0.44f), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
             AsyncImage(request, contentDescription, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, onError = { failed = true })
         }
