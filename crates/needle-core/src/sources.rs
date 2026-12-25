@@ -614,13 +614,8 @@ fn note_rest(source: &str, error: &anyhow::Error) {
     if let Some(error) = source_error(error)
         && let Some(seconds) = error.retry_after.filter(|s| *s > 0)
     {
-        RESTING.lock().unwrap_or_else(|e| e.into_inner()).insert(
-            source.to_string(),
-            (
-                Instant::now() + Duration::from_secs(seconds.min(86_400)),
-                error.message.clone(),
-            ),
-        );
+        // Concurrent downloads may finish in any order. Preserve the longest delay.
+        rest(source, seconds, &error.message);
     }
 }
 
@@ -1687,6 +1682,17 @@ fn waits_for_network(error: &anyhow::Error) -> bool {
     crate::network::seems_down() && source_error(error).is_none()
 }
 
+/// A media server can throttle a range request even after the plugin returned a
+/// usable link. Honor delta seconds and HTTP dates, as for a catalogue response.
+fn media_retry_delay(value: Option<&str>) -> Option<u64> {
+    let text = value?.trim();
+    let seconds = text.parse::<u64>().ok().or_else(|| {
+        let at = chrono::DateTime::parse_from_rfc2822(text).ok()?;
+        u64::try_from(at.timestamp() - chrono::Utc::now().timestamp()).ok()
+    })?;
+    Some(seconds.clamp(1, 86_400))
+}
+
 /// The web client of every stream: ONE for the run, so a stream's parts, its fresh links and
 /// the next song reuse its connections (and their TLS). `timeout` bounds each read of an
 /// answer, so a server that goes quiet ends the download (and frees its place for the next
@@ -1752,6 +1758,9 @@ impl Fresh {
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
+        }
+        if let Some(pause) = job.source.as_deref().and_then(resting) {
+            return Err(NoFresh::NotNow(pause.into()));
         }
         self.at = Some(Instant::now());
         let fresh = ask(status).map_err(NoFresh::NotNow)?;
@@ -1885,6 +1894,35 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
             }
         };
         let status = response.status();
+        if job.source.is_some() && matches!(status.as_u16(), 429 | 503) {
+            let delay = media_retry_delay(
+                response
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok()),
+            );
+            if status.as_u16() == 429 || delay.is_some() {
+                crate::request_cap::answered(
+                    number,
+                    "sound",
+                    &link.url,
+                    &range,
+                    Some(status.as_u16()),
+                    0,
+                    asked_at,
+                );
+                return Err(SourceError {
+                    message: if status.as_u16() == 429 {
+                        "The music service is limiting requests. Try again later."
+                    } else {
+                        "The music service is temporarily unavailable. Try again later."
+                    }
+                    .into(),
+                    retry_after: Some(delay.unwrap_or(300)),
+                }
+                .into());
+            }
+        }
         if status == reqwest::StatusCode::FORBIDDEN {
             job.lock().forbidden += 1;
         }
