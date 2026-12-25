@@ -1027,7 +1027,8 @@ pub mod checks {
             assert!(
                 after.playing && after.position > at,
                 "{trouble:?}: playback failed to advance from {at} (now {}, error {:?})",
-                after.position, after.error
+                after.position,
+                after.error
             );
         }
 
