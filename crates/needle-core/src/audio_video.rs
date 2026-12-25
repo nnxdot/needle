@@ -84,7 +84,7 @@ impl Worker {
     /// How far the sound is behind its position: what the app said, else what the output knows
     /// (Windows: WASAPI's shared period, or the exclusive output's buffer; elsewhere 0, not
     /// known; a speaker on the network: in the position already).
-    fn output_latency(&self) -> f64 {
+    pub(super) fn output_latency(&self) -> f64 {
         // The app's own output (Needle's USB DAC driver) says its buffer: only it knows it.
         if self.platform.is_some()
             && let Some(own) = crate::platform_output::latency()

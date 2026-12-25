@@ -17,6 +17,17 @@ class PlaybackPollingTest {
     private val song = Song("a", "A", "Artist", "Album", 180.0, 1, "FLAC", null, 0)
     private val playing = Playback(song, true, 0.0, 1f, RepeatMode.OFF, false, 0u, 1uL, false, null)
 
+    @Test fun onlyIdleBackgroundNotificationsSlowDown() {
+        val paused = playing.copy(playing = false)
+        assertEquals(2000L, NotificationTick.interval(paused, true, false))
+        assertEquals(500L, NotificationTick.interval(paused, false, false))
+        assertEquals(500L, NotificationTick.interval(paused, true, true))
+        for (state in listOf(playing, paused.copy(loading = true), paused.copy(networkOutput = true),
+            paused.copy(switchState = "getting_ready"), null)) {
+            assertEquals(500L, NotificationTick.interval(state, true, false))
+        }
+    }
+
     @Test fun eightHoursOfLocalTicksReadOnceEachAndKeepUpdatingPosition() {
         val ticks = 8 * 60 * 60 * 2
         var reads = 0

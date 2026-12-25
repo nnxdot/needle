@@ -55,10 +55,19 @@ impl Output {
         }
     }
 }
+impl Output {
+    pub(crate) fn wake(&self) {
+        if let Some(thread) = &self.thread {
+            thread.thread().unpark();
+        }
+    }
+}
+
 impl Drop for Output {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(thread) = self.thread.take() {
+            thread.thread().unpark();
             let _ = thread.join();
         }
     }
@@ -188,7 +197,12 @@ fn render(
                     let _ = source.next();
                 }
             }
-            std::thread::sleep(Duration::from_millis(10));
+            // Resume/close signal the thread directly. Allow paused seeks to finish.
+            std::thread::park_timeout(Duration::from_millis(if sink.is_paused() {
+                80
+            } else {
+                10
+            }));
             continue;
         }
         if first.is_none() {

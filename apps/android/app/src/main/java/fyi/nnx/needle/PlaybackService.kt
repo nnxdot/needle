@@ -440,6 +440,12 @@ fun songItem(song: Song, id: String, queued: Boolean = false, playing: Boolean =
  * a pending command. In either case the buttons still get their own fresh local read.
  */
 internal class NotificationTick(private val readLocal: () -> Playback) {
+    companion object {
+        fun interval(state: Playback?, backgroundIdle: Boolean, remote: Boolean): Long =
+            if (backgroundIdle && !remote && state != null && !state.playing && !state.loading &&
+                !state.networkOutput && state.switchState == "none") 2000L else 500L
+    }
+
     private var collecting = false
     private var local: Playback? = null
 
@@ -473,8 +479,9 @@ private class NeedlePlayer(
 
     private val tick = object : Runnable {
         override fun run() {
-            onTick(notification.refresh { invalidateState() })
-            handler.postDelayed(this, 500)
+            val local = notification.refresh { invalidateState() }
+            onTick(local)
+            handler.postDelayed(this, NotificationTick.interval(local, NeedleApp.instance.backgroundIdle, onComputer()))
         }
     }
 

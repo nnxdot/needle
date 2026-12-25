@@ -1023,9 +1023,11 @@ pub mod checks {
                 return;
             }
             std::thread::sleep(Duration::from_millis(800));
+            let after = needle.playback();
             assert!(
-                needle.playback().position > at,
-                "{trouble:?}: the song went on"
+                after.playing && after.position > at,
+                "{trouble:?}: playback failed to advance from {at} (now {}, error {:?})",
+                after.position, after.error
             );
         }
 

@@ -10,7 +10,6 @@ use rodio::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    any::Any,
     collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -114,7 +113,7 @@ impl Session {
     }
 }
 /// Written every few seconds; the full session is rewritten only when the queue changes.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct PositionMark {
     track_id: String,
     position: f64,
@@ -292,6 +291,8 @@ mod lyrics_run;
 
 #[path = "audio_deck.rs"]
 mod deck_run;
+#[path = "audio_idle.rs"]
+mod idle;
 #[path = "audio_queue_recovery.rs"]
 mod queue_recovery;
 #[cfg(test)]
@@ -1184,14 +1185,14 @@ impl<S: Source> Source for Marked<S> {
 }
 
 /// A shared-mode output: a sink the device pulls from, and a slot the device
-/// fills when it fails. `_stream` keeps the device stream open.
+/// fills when it fails. `stream` controls the device lifetime.
 struct OpenOutput {
     sink: Arc<Sink>,
     name: String,
     rate: u32,
     channels: u16,
     failure: Arc<Mutex<Option<String>>>,
-    _stream: Box<dyn Any>,
+    stream: Box<dyn idle::OutputGuard>,
     /// For a speaker on the network.
     network: Option<Arc<crate::cast::output::Control>>,
     /// Seconds the device plays behind what it is given, as far as the output knows (0: not
@@ -1223,7 +1224,7 @@ impl OutputOpener for SystemOutput {
                 rate: network.rate,
                 channels: network.channels,
                 failure: network.failure,
-                _stream: Box::new(network.guard),
+                stream: Box::new(network.guard),
                 network: Some(network.control),
                 // The speaker's delay is taken off the position already (its lag).
                 latency: 0.,
@@ -1244,27 +1245,33 @@ impl OutputOpener for SystemOutput {
         };
         let name = device.name().unwrap_or_else(|_| "System output".into());
         let failure = Arc::new(Mutex::new(None));
-        let slot = failure.clone();
-        let mut builder = OutputStreamBuilder::from_device(device)?;
-        if let Some(format) = *STREAM_FORMAT.lock().unwrap_or_else(|e| e.into_inner()) {
-            builder = builder
-                .with_channels(2)
-                .with_sample_rate(format.rate)
-                .with_sample_format(match format.sample {
-                    StreamSample::Int16 => rodio::cpal::SampleFormat::I16,
-                    StreamSample::Int32 => rodio::cpal::SampleFormat::I32,
-                    StreamSample::Float32 => rodio::cpal::SampleFormat::F32,
-                });
-        }
-        let mut stream = builder
-            .with_error_callback(move |error| {
-                if let Ok(mut slot) = slot.lock() {
-                    slot.get_or_insert_with(|| format!("Audio device error: {error}"));
-                }
-            })
-            .open_stream()?;
-        stream.log_on_drop(false);
-        let sink = Sink::connect_new(stream.mixer());
+        let format = *STREAM_FORMAT.lock().unwrap_or_else(|e| e.into_inner());
+        let errors = failure.clone();
+        let open = move || -> Result<rodio::OutputStream> {
+            let slot = errors.clone();
+            let mut builder = OutputStreamBuilder::from_device(device.clone())?;
+            if let Some(format) = format {
+                builder = builder
+                    .with_channels(2)
+                    .with_sample_rate(format.rate)
+                    .with_sample_format(match format.sample {
+                        StreamSample::Int16 => rodio::cpal::SampleFormat::I16,
+                        StreamSample::Int32 => rodio::cpal::SampleFormat::I32,
+                        StreamSample::Float32 => rodio::cpal::SampleFormat::F32,
+                    });
+            }
+            let mut stream = builder
+                .with_error_callback(move |error| {
+                    if let Ok(mut slot) = slot.lock() {
+                        slot.get_or_insert_with(|| format!("Audio device error: {error}"));
+                    }
+                })
+                .open_stream()?;
+            stream.log_on_drop(false);
+            Ok(stream)
+        };
+        let stream = open()?;
+        let (sink, source) = Sink::new();
         // What the system tells of the shared output's delay: WASAPI's device period on
         // Windows; elsewhere the output layer does not say (the app may: `video`).
         #[cfg(windows)]
@@ -1277,7 +1284,7 @@ impl OutputOpener for SystemOutput {
             rate: stream.config().sample_rate(),
             channels: stream.config().channel_count(),
             failure,
-            _stream: Box::new(stream),
+            stream: Box::new(idle::LocalStream::new(stream, source, open)),
             network: None,
             latency,
         }))
@@ -1293,6 +1300,8 @@ struct Worker {
     settings: Settings,
     opener: Box<dyn OutputOpener + Send>,
     output: Option<OpenOutput>,
+    // The final hardware or speaker buffer can outlive the final decoded sample.
+    draining: Option<(Instant, OpenOutput)>,
     sink: Option<Arc<Sink>>,
     queue: Queue,
     recovery: Arc<Mutex<queue_recovery::Recovery>>,
@@ -1310,6 +1319,10 @@ struct Worker {
     epoch: u64,
     listen: Option<Listen>,
     last_tick: Instant,
+    last_audible: Instant,
+    // Keep the final song on screen after dropping its device. Play restarts it.
+    ended_at: Option<f64>,
+    saved_position: Option<PositionMark>,
     playing: bool,
     loop_range: Option<(f64, f64)>,
     /// The song the A–B loop belongs to: another song playing ends it.
@@ -1507,6 +1520,7 @@ impl Worker {
             settings,
             opener,
             output: None,
+            draining: None,
             sink: None,
             queue,
             recovery: Arc::default(),
@@ -1520,6 +1534,9 @@ impl Worker {
             listen: None,
             loading: None,
             last_tick: Instant::now(),
+            last_audible: Instant::now(),
+            ended_at: None,
+            saved_position: None,
             playing: false,
             loop_range: None,
             loop_track: None,
@@ -1574,6 +1591,9 @@ impl Worker {
             .unwrap_or_else(|| sink.get_pos().as_secs_f64())
     }
     fn position(&self) -> f64 {
+        if let Some(at) = self.ended_at {
+            return at;
+        }
         if let Some(position) = self.outside_position() {
             return position;
         }
@@ -1600,18 +1620,20 @@ impl Worker {
                 .set_json("playback_session", &self.queue.session(position))?;
             self.saved_version = self.queue.version;
         }
-        self.library.set_json(
-            "playback_position",
-            &PositionMark {
-                track_id: self
-                    .queue
-                    .active
-                    .as_ref()
-                    .map(|i| i.track.id.clone())
-                    .unwrap_or_default(),
-                position,
-            },
-        )
+        let mark = PositionMark {
+            track_id: self
+                .queue
+                .active
+                .as_ref()
+                .map(|i| i.track.id.clone())
+                .unwrap_or_default(),
+            position,
+        };
+        if self.saved_position.as_ref() != Some(&mark) {
+            self.library.set_json("playback_position", &mark)?;
+            self.saved_position = Some(mark);
+        }
+        Ok(())
     }
     fn fail(&mut self, error: anyhow::Error) {
         crate::logfile::error(format!("Playback: {error:#}"));
@@ -1629,6 +1651,8 @@ impl Worker {
     }
     /// Drops the output device without touching the queue.
     fn release(&mut self) {
+        self.ended_at = None;
+        self.draining = None;
         // The output's queued songs go with it, and their endings too.
         self.endings.clear();
         self.active_ending = None;
@@ -1791,6 +1815,7 @@ impl Worker {
         self.output.as_ref().and_then(|o| o.network.clone())
     }
     fn open(&mut self) -> Result<()> {
+        self.last_audible = Instant::now();
         // An output the app brought (Needle's own USB driver on Android) plays everything
         // while it is set, bit-perfect, as exclusive output does.
         if let Some(output) = self.platform_output() {
@@ -1867,6 +1892,9 @@ impl Worker {
         Ok(())
     }
     fn play(&mut self, items: Vec<QueueItem>) -> Result<()> {
+        self.start_queue(items, false)
+    }
+    fn start_queue(&mut self, items: Vec<QueueItem>, restoring: bool) -> Result<()> {
         crate::video::clear_picture_state_of(items.iter().map(|i| i.track.id.as_str()));
         self.close();
         self.loading = None;
@@ -1888,6 +1916,12 @@ impl Worker {
             let items = self.queue.pending.drain(..).collect();
             self.queue.hold(items);
             return Err(error);
+        }
+        // During a route handoff let Feed::idle service the seek before the
+        // DAC takes its first packet. A driver that fails on opening must not
+        // strand the seek waiting for a callback that can no longer run.
+        if restoring && self.platform.is_some() {
+            self.sink.as_ref().unwrap().pause();
         }
         self.playing = true;
         self.state.lock().unwrap().error = None;
@@ -1919,7 +1953,7 @@ impl Worker {
         let listen = self.listen.take();
         // An outside song that starts at once starts there, playing or paused.
         self.outside.resume = Some((position, playing));
-        let played = self.play(items.clone());
+        let played = self.start_queue(items.clone(), true);
         self.outside.resume = None;
         if let Err(error) = played {
             self.listen = listen;
@@ -1935,8 +1969,19 @@ impl Worker {
             if position > 0.0 {
                 let _ = self.seek(position);
             }
+            self.resume_platform_after_seek();
         }
         Ok(())
+    }
+    fn resume_platform_after_seek(&self) {
+        if self.playing
+            && self.platform.is_some()
+            && self.clock.hold.is_none()
+            && let Some(sink) = &self.sink
+        {
+            sink.play();
+            self.wake_renderer();
+        }
     }
     /// Seeks without trusting the device: a dead stream never acknowledges
     /// Rodio's seek, so give up after a timeout and treat the output as lost.
@@ -1959,6 +2004,12 @@ impl Worker {
             opening.seek = Some(position);
             self.pending_seek = Some((position, Instant::now()));
             return Ok(());
+        }
+        // A paused seek is acknowledged by the device callback.
+        self.wake_renderer();
+        if let Err(e) = self.wake_output() {
+            self.lost = Some(format!("Could not resume audio output: {e}"));
+            return Err(e);
         }
         let (tx, rx) = crossbeam_channel::bounded(1);
         std::thread::spawn(move || {
@@ -2146,9 +2197,15 @@ impl Worker {
             match opened.source {
                 Ok(source) => {
                     let item = self.queue.pending.pop_front().unwrap();
+                    // A stream may have opened asynchronously after restart.
+                    if opening.seek.is_some() && self.platform.is_some() {
+                        self.sink.as_ref().unwrap().pause();
+                    }
                     self.append(item, source);
                     if let Some(position) = opening.seek {
-                        self.seek(position)?;
+                        let result = self.seek(position);
+                        self.resume_platform_after_seek();
+                        result?;
                     }
                 }
                 Err(error) => {
@@ -2219,6 +2276,7 @@ impl Worker {
         }
         self.queue.staged.push_back(item);
         self.sink.as_ref().unwrap().append(marked);
+        self.wake_renderer();
     }
     /// Blend the start of `track` over the previous song's ending, and set up its own ending
     /// for the next song. Off on exclusive output, which stays bit-exact, and between
@@ -2593,8 +2651,9 @@ impl Worker {
             Command::Previous => {
                 // After the queue has finished, the sink is empty and seeking cannot restart
                 // anything. An empty sink still opening a stream can accept a seek.
-                let finished =
-                    self.opening.is_none() && self.sink.as_ref().is_some_and(|sink| sink.empty());
+                let finished = self.ended_at.is_some()
+                    || (self.opening.is_none()
+                        && self.sink.as_ref().is_some_and(|sink| sink.empty()));
                 if !self.playing && !finished {
                     // Paused (or waiting for Play): it stays paused, as Next does.
                     if self.position() > RESTART_AFTER {
@@ -2652,6 +2711,7 @@ impl Worker {
                 if self.sink.is_some() {
                     self.seek(seconds)?;
                 } else {
+                    self.ended_at = None;
                     self.resume_position = seconds;
                 }
             }
@@ -2926,6 +2986,7 @@ impl Worker {
                 self.loop_track = self.queue.active.as_ref().map(|i| i.track.id.clone());
             }
         }
+        self.wake_renderer();
         Ok(true)
     }
     /// Up next becomes `queue`, and the song playing goes on as it is: the songs queued on the
@@ -3012,6 +3073,13 @@ impl Worker {
         let mut items = vec![];
         items.extend(self.queue.active.clone());
         items.extend(self.queue.tail());
+        // A paused route change must not start a second device even briefly.
+        // In particular a newly attached USB driver may pull its first packet
+        // before restart() can pause the sink. Resolve the route on Play.
+        if !playing && !self.scrub_resume && self.loading.is_none() && self.queue.active.is_some() {
+            self.suspend(items, position);
+            return Ok(());
+        }
         let cycle = self.queue.cycle.clone();
         self.release();
         let result = self.restart(items, position, playing);
@@ -3034,6 +3102,14 @@ impl Worker {
             return;
         }
         match self.reopen() {
+            Ok(()) if self.sink.is_none() => {
+                // A deferred route change has no open attempt to report a lost device.
+                if self.platform_output().is_none() && self.opener.default_name().is_none() {
+                    self.state.lock().unwrap().error = Some(format!("{reason}. Playback paused."));
+                } else {
+                    self.state.lock().unwrap().output_notice = Some(reason);
+                }
+            }
             Ok(()) => {
                 let mut state = self.state.lock().unwrap();
                 let name = state.output.clone();
@@ -3222,6 +3298,13 @@ impl Worker {
         }
     }
     fn tick(&mut self) -> Result<()> {
+        if self
+            .draining
+            .as_ref()
+            .is_some_and(|(until, _)| Instant::now() >= *until)
+        {
+            self.draining = None;
+        }
         self.expire_queue_undo();
         let elapsed = self.last_tick.elapsed().as_secs_f64();
         if elapsed > 1.0 {
@@ -3305,6 +3388,7 @@ impl Worker {
         self.switch_tick();
         self.lyrics_tick();
         self.outside_tick()?;
+        self.idle_output();
         if self.last_session_save.elapsed() > Duration::from_secs(10) {
             self.save_session()?;
             self.last_session_save = Instant::now();
@@ -3412,6 +3496,24 @@ impl Worker {
     fn played_to_end(&mut self) -> Result<()> {
         self.finish_listen();
         let next = self.queue.after_end();
+        // There is no decoder left to resume. Close every kind of endpoint,
+        // including a network speaker or DAC, without clearing the song or history.
+        if next.is_empty() && self.sink.is_some() {
+            let end = self.position();
+            let delay = self
+                .network()
+                .map_or_else(|| self.output_latency(), |c| c.lag());
+            let grace = Duration::from_secs_f64(if delay.is_finite() {
+                delay.clamp(0.3, 10.) + 0.1
+            } else {
+                0.4
+            });
+            let draining = self.output.take().map(|out| (Instant::now() + grace, out));
+            self.release();
+            self.draining = draining;
+            self.resume_position = 0.;
+            self.ended_at = Some(end);
+        }
         if self.playing && self.sleep.as_ref().is_some_and(|s| s.deadline.is_none()) {
             // The sleep timer was waiting for this end: no Repeat, no Autoplay.
             self.playing = false;
@@ -3443,7 +3545,7 @@ impl Worker {
     }
     fn run(mut self, rx: Receiver<Command>) {
         loop {
-            match rx.recv_timeout(Duration::from_millis(25)) {
+            match rx.recv_timeout(self.tick_delay()) {
                 Ok(command) => {
                     // Dragging the seek bar or the volume sends a command for every step; only
                     // the last of a run matters, and doing each one in turn made the audio stutter
@@ -3992,6 +4094,7 @@ mod tests {
     #[derive(Clone, Default)]
     pub(super) struct FakeOpener(Arc<Mutex<Hardware>>);
     struct Running(Arc<AtomicBool>);
+    impl idle::OutputGuard for Running {}
     impl Drop for Running {
         fn drop(&mut self) {
             self.0.store(false, Ordering::Relaxed);
@@ -4035,7 +4138,7 @@ mod tests {
                 rate: 48000,
                 channels: 2,
                 failure,
-                _stream: Box::new(Running(running)),
+                stream: Box::new(Running(running)),
                 network: None,
                 latency: 0.,
             }))
@@ -4368,6 +4471,27 @@ mod tests {
         let mut expected: Vec<String> = names[11..].to_vec();
         expected.push("x".into());
         assert_eq!(ids(rig.state().queue.iter()), expected);
+    }
+
+    #[test]
+    fn paused_route_change_waits_for_play_before_opening_the_new_device() {
+        let opener = FakeOpener::with(&["Speakers"], Some("Speakers"));
+        let mut rig = rig(opener.clone(), Settings::default());
+        rig.run(Command::Play(rig.items(&["one", "two"])));
+        rig.until_active("one");
+        rig.run(Command::Toggle);
+        std::thread::sleep(Duration::from_millis(20));
+        let position = rig.worker.position();
+        opener.set(&["USB DAC"], Some("USB DAC"));
+        rig.worker.tick().unwrap();
+        assert!(rig.worker.sink.is_none() && !rig.worker.playing);
+        assert_eq!(opener.opened(), ["Speakers"]);
+        assert_eq!(rig.worker.position(), position);
+        assert_eq!(ids(rig.state().queue.iter()), ["two"]);
+        rig.run(Command::Toggle);
+        rig.until_active("one");
+        assert_eq!(opener.opened(), ["Speakers", "USB DAC"]);
+        assert!(rig.worker.playing);
     }
 
     #[test]
@@ -5201,7 +5325,7 @@ mod tests {
                 rate: 48000,
                 channels: 2,
                 failure: Arc::new(Mutex::new(None)),
-                _stream: Box::new(Running(running)),
+                stream: Box::new(Running(running)),
                 network: None,
                 latency: 0.,
             }))

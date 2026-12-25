@@ -11,7 +11,7 @@ pub(super) struct DeckRun {
     pub(super) control: Arc<DeckControl>,
     /// The output pauses then: the record has come to rest (the arm lifted, or let go while
     /// paused).
-    pause_at: Option<Instant>,
+    pub(super) pause_at: Option<Instant>,
 }
 
 impl Default for DeckRun {

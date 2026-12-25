@@ -108,6 +108,8 @@ class NeedleApp : Application() {
 
     /** How many of Needle's screens are on view (0 when it is in the background). */
     @Volatile private var visible = 0
+    internal val backgroundIdle: Boolean
+        get() = visible == 0 && android.os.SystemClock.uptimeMillis() - wokeAt >= 2000
 
     /**
      * Done when someone first opens Needle. A start with no screen (the phone's restart, a
@@ -284,6 +286,7 @@ class NeedleApp : Application() {
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: android.app.Activity) {
                 visible++
+                wake()
                 fyi.nnx.needle.video.VideoShow.foreground(true)
                 opened.complete(Unit)
             }
@@ -343,8 +346,7 @@ class NeedleApp : Application() {
                 wasScanning = scan.running
                 // Nothing to follow closely while Needle is out of sight and nothing plays.
                 // Just after a widget's press too, so the widget shows it at once.
-                val busy = visible > 0 || playback.playing || scan.running ||
-                    android.os.SystemClock.uptimeMillis() - wokeAt < 2000
+                val busy = !backgroundIdle || playback.playing || scan.running
                 kotlinx.coroutines.withTimeoutOrNull(if (busy) 200L else 2000L) { wakeUp.receive() }
             }
         }
