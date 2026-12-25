@@ -1,3 +1,20 @@
+# 2.2.1 [windows]
+Less work while paused and smoother streaming recovery.
+! **Quieter when idle.** Needle releases the audio output after a pause or the last song. Your queue and place are kept when you pause.
+- **Streaming recovery.** Needle remembers your position during short disconnects and respects wait times requested by music services.
+- **Video playback.** Delayed video can catch up with the soundtrack without racing through missed frames.
+
+# 2.2.1 [linux]
+Less work while paused and smoother streaming recovery.
+! **Quieter when idle.** Needle releases the audio output after a pause or the last song. Your queue and place are kept when you pause.
+- **Streaming recovery.** Needle remembers your position during short disconnects and respects wait times requested by music services.
+
+# 2.2.1 [macos]
+Less work while paused and smoother streaming recovery.
+! **Quieter when idle.** Needle releases the audio output after a pause or the last song. Your queue and place are kept when you pause.
+- **Streaming recovery.** Needle remembers your position during short disconnects and respects wait times requested by music services.
+- **Video playback.** Delayed video can catch up with the soundtrack without racing through missed frames.
+
 # 2.2.0 [windows]
 Plugin repositories and faster browsing.
 ! **Plugin repositories.** Paste a repository link in Settings, browse its plugins and choose which to install. Review each plugin’s permissions before adding it. Existing plugins and direct links keep working.

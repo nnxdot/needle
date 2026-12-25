@@ -1,3 +1,10 @@
+# 2.2.1
+Less work while paused and smoother streaming recovery.
+! **Quieter when idle.** Needle releases the audio output after a pause or the last song. Your queue and place are kept when you pause.
+- **Streaming recovery.** Needle remembers your position during short disconnects and respects wait times requested by music services.
+- **Video playback.** Delayed video can catch up with the soundtrack without racing through missed frames.
+- **Player details.** Audio quality stays visible with speed or pitch adjustments, playback errors are easier to read and translation status is clearer.
+
 # 2.2.0
 Material Expressive, plugin repositories and faster browsing.
 ! **Choose your look.** New installations on phones, tablets and foldables start in Material. Keep Glass or switch at any time in Settings → Appearance. Your music and playback stay with you.

@@ -15,7 +15,7 @@ val playBuild = providers.gradleProperty("needlePlayBuild").orNull?.let {
     requireNotNull(it.toIntOrNull()?.takeIf { n -> n in 1..999 }) { "needlePlayBuild must be a number from 1 to 999" }
 } ?: 1
 // The website's version code; the Play build's follows from it (2.1.1: 16 and 16001).
-val siteVersionCode = 18
+val siteVersionCode = 19
 
 // The optional isolated preview shares both styles with the regular app. Only its
 // package, launcher and update policy differ.
@@ -41,7 +41,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = if (play) siteVersionCode * 1000 + playBuild else siteVersionCode
-        versionName = "2.2.0"
+        versionName = "2.2.1"
         // The Play build: no update check, and nothing that needs "All files access".
         buildConfigField("boolean", "PLAY", play.toString())
         // Needle M3E: isolated test identity, no update check.
