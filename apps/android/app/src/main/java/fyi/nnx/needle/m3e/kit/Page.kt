@@ -36,6 +36,8 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.style.TextAlign
@@ -49,6 +51,16 @@ import fyi.nnx.needle.m3e.LocalNav
  * rail). [M3Page] adds it to its content padding; a page drawn without M3Page adds it itself.
  */
 val LocalBarRoom = compositionLocalOf { 0.dp }
+
+/** Blend scrolling content into the pinned controls above it without moving the list. */
+internal fun Modifier.topEdgeFade(background: Color) = drawWithCache {
+    val edge = 12.dp.toPx()
+    val fade = Brush.verticalGradient(listOf(background, background.copy(alpha = 0f)), endY = edge)
+    onDrawWithContent {
+        drawContent()
+        drawRect(fade, size = size.copy(height = minOf(edge, size.height)))
+    }
+}
 
 /**
  * A page: its one title at 30 sp (rule 5), which folds into a small top bar as the page scrolls
@@ -72,6 +84,7 @@ fun M3Page(
     compactTitle: (@Composable () -> Unit)? = null,
     hideHeading: Boolean = false,
     scrolledContent: (() -> Boolean)? = null,
+    scrolledBarColor: Color = MaterialTheme.colorScheme.surfaceContainer,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     val singleRow = onBack == null && subtitle == null
@@ -102,7 +115,7 @@ fun M3Page(
                     actions = actions,
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = containerColor,
-                        scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        scrolledContainerColor = scrolledBarColor,
                     ),
                 )
             } else MediumFlexibleTopAppBar(
@@ -114,7 +127,7 @@ fun M3Page(
                 actions = actions,
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = containerColor,
-                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    scrolledContainerColor = scrolledBarColor,
                 ),
                 scrollBehavior = scroll,
             )

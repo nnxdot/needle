@@ -1,6 +1,7 @@
 package fyi.nnx.needle.m3e.player
 
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.shape.CircleShape
 import fyi.nnx.needle.m3e.CookieShape
 import fyi.nnx.needle.m3e.M3Corners
@@ -30,6 +31,10 @@ internal fun compactButtons(stored: List<String>, capacity: Int): List<String> {
         .filter { it in chosen }.take(capacity.coerceAtLeast(1))
     return chosen.filter { it in keep }
 }
+
+internal val CompactButtonGap = 6.dp
+
+internal fun compactTransportWidth(count: Int) = 48.dp * count + CompactButtonGap * (count - 1).coerceAtLeast(0)
 
 internal enum class PlayStyle(val label: String) {
     Morph("Expressive"), Circle("Circle"), Tonal("Tonal"), Wide("Wide"), Ring("Ring"), Square("Square"), Trio("Grouped")

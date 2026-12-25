@@ -190,7 +190,8 @@ fun shareLyricCard(context: Context, song: Song, line: String, colors: Pair<andr
 /** What a translation of a song's lyrics came to. */
 sealed interface Translated {
     data object Working : Translated
-    data class Lines(val lines: List<String>) : Translated
+    data class AlreadyIn(val language: String) : Translated
+    data class Lines(val lines: List<String>, val language: String) : Translated
     data class Failed(val why: String) : Translated
 }
 
@@ -210,8 +211,19 @@ object TranslateLyrics {
     }
 }
 
-/** Lines translated before, by song, while Needle runs. */
-private val translations = HashMap<String, List<String>>()
+internal fun Translated?.buttonLabel(): String = when (this) {
+    null -> "Translate"
+    Translated.Working -> "Translating…"
+    is Translated.AlreadyIn -> "Already in " + java.util.Locale.forLanguageTag(language).getDisplayLanguage(java.util.Locale.ENGLISH)
+    is Translated.Lines -> "Translated · " + language.uppercase(java.util.Locale.ROOT)
+    is Translated.Failed -> "Translation unavailable"
+}
+
+// Keep one result per song. A language change or edited lyric must invalidate it.
+private data class TranslationCache(val original: List<String>, val result: Translated.Lines)
+private val translations = object : LinkedHashMap<String, TranslationCache>(32, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TranslationCache>): Boolean = size > 64
+}
 
 /**
  * The song's lyric lines in the phone's own language, translated on the phone (ML Kit): the
@@ -220,22 +232,32 @@ private val translations = HashMap<String, List<String>>()
  */
 @Composable
 fun rememberTranslation(song: Song, lines: List<String>, on: Boolean): Translated? {
-    val state by produceState<Translated?>(null, song.id, lines, on) {
-        if (!on || lines.isEmpty()) { value = null; return@produceState }
-        translations[song.id]?.takeIf { it.size == lines.size }?.let { value = Translated.Lines(it); return@produceState }
-        value = Translated.Working
+    if (!on || lines.isEmpty()) return null
+    val language = androidx.compose.ui.platform.LocalConfiguration.current.locales[0].language
+    val to = TranslateLanguage.fromLanguageTag(language) ?: TranslateLanguage.ENGLISH
+    return androidx.compose.runtime.key(song.id, lines, to) {
+        translationFor(song.id, lines, to)
+    }
+}
+
+@Composable
+private fun translationFor(songId: String, lines: List<String>, to: String): Translated {
+    val state by produceState<Translated>(Translated.Working) {
+        translations[songId]?.takeIf { it.result.language == to && it.original == lines }?.let {
+            value = it.result
+            return@produceState
+        }
         value = runCatching {
             val text = lines.filter { it.isNotBlank() }.joinToString("\n")
-            val found = LanguageIdentification.getClient().identifyLanguage(text).await()
+            val identifier = LanguageIdentification.getClient()
+            val found = try { identifier.identifyLanguage(text).await() } finally { identifier.close() }
             val from = TranslateLanguage.fromLanguageTag(found) ?: return@runCatching Translated.Failed("Needle could not tell the lyrics' language")
-            val to = TranslateLanguage.fromLanguageTag(java.util.Locale.getDefault().language) ?: TranslateLanguage.ENGLISH
-            if (from == to) return@runCatching Translated.Failed("These lyrics are in your own language")
+            if (from == to) return@runCatching Translated.AlreadyIn(to)
             val translator = Translation.getClient(TranslatorOptions.Builder().setSourceLanguage(from).setTargetLanguage(to).build())
             try {
                 translator.downloadModelIfNeeded(DownloadConditions.Builder().requireWifi().build()).await()
                 val out = lines.map { if (it.isBlank()) "" else translator.translate(it).await() }
-                translations[song.id] = out
-                Translated.Lines(out)
+                Translated.Lines(out, to).also { translations[songId] = TranslationCache(lines, it) }
             } finally {
                 translator.close()
             }

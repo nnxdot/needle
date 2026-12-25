@@ -1,6 +1,7 @@
 package fyi.nnx.needle.m3e
 
 import fyi.nnx.needle.m3e.player.TransportRow
+import fyi.nnx.needle.m3e.player.compactTransportWidth
 import fyi.nnx.needle.m3e.player.PlayStyle
 import fyi.nnx.needle.m3e.player.compactButtons
 import fyi.nnx.needle.ui.chosenPillTools
@@ -280,8 +281,9 @@ private fun NowPlayingPill(folded: Boolean, onOpenPlayer: () -> Unit, modifier: 
                         }
                     } else emptyList()
                 }
+                val transportWidth = compactTransportWidth(buttons.size)
                 val extra = if (PlayerStyle.play == PlayStyle.Wide) {
-                    (available - 48.dp * (buttons.size + tools.size) - 130.dp).coerceIn(0.dp, 20.dp)
+                    (available - transportWidth - 48.dp * tools.size - 130.dp).coerceIn(0.dp, 20.dp)
                 } else 0.dp
                 Row(
                     Modifier.fillMaxSize().alpha(p.coerceIn(0f, 1f)).padding(start = 66.dp, end = 8.dp),
@@ -319,7 +321,7 @@ private fun NowPlayingPill(folded: Boolean, onOpenPlayer: () -> Unit, modifier: 
                         }
                     }
                     Spacer(Modifier.width(8.dp))
-                    TransportRow(Modifier.width(48.dp * buttons.size + extra), compactButtons = buttons)
+                    TransportRow(Modifier.width(transportWidth + extra), compactButtons = buttons)
                     if (onTool != null) tools.forEach { tool ->
                         val selected = LocalPlayerUi.current.floatingTool == tool
                         IconToggleButton(checked = selected, onCheckedChange = { onTool(tool) }) {
