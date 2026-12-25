@@ -3405,7 +3405,8 @@ mod tests {
     /// second press during the wait turns the switch round at once.
     #[test]
     fn a_switch_that_cannot_open_gives_up_fast() {
-        let mut s = setup();
+        // At 20x the 30-second fixture can finish before the 1.5 s timeout.
+        let (mut s, _output) = real_time(setup());
         s.rig.worker.clock.open_limit = Some(Duration::from_millis(1500));
         let (song, video) = pair_items_as("140", 30.);
         s.rig.run(Command::PlayAt(vec![song.clone()], 0));
