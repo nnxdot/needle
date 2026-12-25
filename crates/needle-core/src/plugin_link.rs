@@ -14,6 +14,7 @@
 //!   "id": "example-catalogue",
 //!   "name": "Example catalogue",
 //!   "version": "1.2.0",
+//!   "release_notes": "Faster searches.",
 //!   "description": "What it does",
 //!   "author": "Who made it",
 //!   "permissions": ["network"],
@@ -87,6 +88,9 @@ struct ListFile {
     version: String,
     #[serde(default)]
     description: String,
+    // Optional plain text. Other metadata types used by older publishers are ignored.
+    #[serde(default)]
+    release_notes: serde_json::Value,
     #[serde(default)]
     author: String,
     #[serde(default)]
@@ -123,6 +127,52 @@ pub struct Record {
     /// The site the listener said yes to signing in to (see `crate::web_sign_in`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_sign_in: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<VersionChange>,
+}
+
+/// The most recent successful version changes, newest first. No links or account data.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VersionChange {
+    pub previous: String,
+    pub version: String,
+    pub installed_at: i64,
+    pub notes: String,
+}
+
+pub fn update_history(folder: &Path, id: &str) -> Vec<VersionChange> {
+    if !valid_id(id) {
+        return vec![];
+    }
+    record(&folder.join(id))
+        .map(|r| r.history)
+        .unwrap_or_default()
+}
+
+fn change_log(old: Option<&Record>, version: &str, notes: &str, now: i64) -> Vec<VersionChange> {
+    let Some(old) = old else {
+        return vec![];
+    };
+    let mut history = old.history.clone();
+    if old.version != version {
+        history.insert(
+            0,
+            VersionChange {
+                previous: old.version.chars().take(96).collect(),
+                version: version.chars().take(96).collect(),
+                installed_at: now,
+                notes: notes
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .take(512)
+                    .collect(),
+            },
+        );
+    }
+    history.truncate(12);
+    history
 }
 
 /// What would be installed, for the apps to show before the listener says yes.
@@ -142,6 +192,8 @@ pub struct Offer {
     pub name: String,
     pub version: String,
     pub description: String,
+    #[serde(skip_serializing)]
+    pub release_notes: String,
     pub author: String,
     pub permissions: Vec<Permission>,
     /// What it may do, as the listener reads it.
@@ -379,6 +431,13 @@ fn inspect(
         name: list.name.clone(),
         version: list.version.clone(),
         description: list.description.clone(),
+        release_notes: list
+            .release_notes
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .take(1024)
+            .collect(),
         author: list.author.clone(),
         permissions: list.permissions.iter().copied().collect(),
         permission_texts,
@@ -417,10 +476,7 @@ pub fn install(folder: &Path, token: &str) -> Result<String> {
         .remove(token)
         .context("That plugin was not looked at, or was already installed")?;
     write(folder, &offer, &files)?;
-    WAITING
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .retain(|o| o.id != offer.id);
+    clear_waiting(&offer.id);
     Ok(offer.id)
 }
 
@@ -461,15 +517,17 @@ fn write(folder: &Path, offer: &Offer, files: &Files) -> Result<()> {
             }
         }
     }
+    let now = chrono::Utc::now().timestamp();
     write_record(
         &dir,
         &Record {
+            history: change_log(old.as_ref(), &offer.version, &offer.release_notes, now),
             link: offer.link.clone(),
             version: offer.version.clone(),
             files: files.iter().map(|(path, _)| path.clone()).collect(),
             permissions: offer.permissions.iter().copied().collect(),
             heavy: offer.heavy,
-            checked_at: chrono::Utc::now().timestamp(),
+            checked_at: now,
             sha256: files
                 .iter()
                 .map(|(path, bytes)| (path.clone(), sha256(bytes)))
@@ -481,6 +539,44 @@ fn write(folder: &Path, offer: &Offer, files: &Files) -> Result<()> {
 
 /// Updates that wait for the listener's yes (they may do more than the installed version).
 static WAITING: LazyLock<Mutex<Vec<Offer>>> = LazyLock::new(Default::default);
+
+// An update awaiting consent owns the actual plugin files in PENDING. Repeated
+// background checks must release those bytes when superseding the old offer.
+fn discard_waiting(waiting: &mut Vec<Offer>, id: &str) {
+    waiting.retain(|offer| {
+        if offer.id != id {
+            return true;
+        }
+        forget(&offer.token);
+        false
+    });
+}
+
+fn clear_waiting(id: &str) {
+    discard_waiting(&mut WAITING.lock().unwrap_or_else(|e| e.into_inner()), id);
+}
+
+/// A second check of an identical update should leave an open permission prompt valid.
+/// Compare the verified bytes too, since publishers sometimes reuse a version number.
+fn await_consent(mut incoming: Offer) -> Offer {
+    let mut waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(current) = waiting.iter().find(|o| o.id == incoming.id) {
+        let token = std::mem::replace(&mut incoming.token, current.token.clone());
+        if current == &incoming {
+            let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+            if let (Some((_, a)), Some((_, b))) = (pending.get(&current.token), pending.get(&token))
+                && a == b
+            {
+                pending.remove(&token);
+                return current.clone();
+            }
+        }
+        incoming.token = token;
+    }
+    discard_waiting(&mut waiting, &incoming.id);
+    waiting.push(incoming.clone());
+    incoming
+}
 
 /// Updates that wait for the listener's yes: install one with [`install`] and its token.
 pub fn waiting_updates() -> Vec<Offer> {
@@ -533,8 +629,15 @@ pub fn check_updates(folder: &Path, asked: bool, now: i64) -> Updates {
         if !asked && !due {
             continue;
         }
-        record.checked_at = now;
-        let _ = write_record(&dir, &record);
+        {
+            // Do not overwrite a newer install (or its history) with a stale scan.
+            let _guard = FILES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            if self::record(&dir).as_ref() != Some(&record) {
+                continue;
+            }
+            record.checked_at = now;
+            let _ = write_record(&dir, &record);
+        }
         let offer = match download(&record.link)
             .and_then(|(url, bytes)| inspect(folder, &record.link, url, &bytes, Some(&id)))
         {
@@ -549,10 +652,7 @@ pub fn check_updates(folder: &Path, asked: bool, now: i64) -> Updates {
             continue;
         }
         if offer.needs_yes {
-            let mut waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner());
-            waiting.retain(|o| o.id != offer.id);
-            waiting.push(offer.clone());
-            updates.waiting.push(offer);
+            updates.waiting.push(await_consent(offer));
             continue;
         }
         match install(folder, &offer.token) {

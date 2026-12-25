@@ -54,7 +54,7 @@ final class VideoClock: ClockListener, @unchecked Sendable {
         guard c.playing, !c.waiting, c.rate > 0 else { return nil }
         let ahead = (place - c.position) / c.rate + c.outputLatency
         let ns = Double(c.atNs) + ahead * 1e9
-        return ns > 0 ? UInt64(ns) : nil
+        return ns > 0 && ns < Double(Int64.max) ? UInt64(ns) : nil
     }
 }
 
@@ -71,6 +71,96 @@ enum PictureCount {
     static func refused() { lock.withLock { refusals += 1 } }
     static func freshLink() { lock.withLock { fresh += 1 } }
     static var now: (requests: Int, bytes: Int, refusals: Int, fresh: Int) { lock.withLock { (requests, bytes, refusals, fresh) } }
+}
+
+/// A server wait belongs to the picture origin, across signed links, players and qualities.
+/// Convert HTTP dates once (prefer the server's clock), then use elapsed time including sleep.
+private enum PictureRetry {
+    private struct Wait {
+        var until: Double
+        var probing = false
+    }
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var waits: [String: Wait] = [:]
+    private static var now: Double { Double(clock_gettime_nsec_np(CLOCK_MONOTONIC)) / 1e9 }
+
+    static func origin(_ url: URL?) -> String {
+        guard let url, let host = url.host?.lowercased() else { return "" }
+        let scheme = url.scheme?.lowercased() ?? "https"
+        return "\(scheme)://\(host):\(url.port ?? (scheme == "https" ? 443 : 80))"
+    }
+
+    static func seconds(status: Int, value: String?, date: String?, wall: Date = Date()) -> Double? {
+        guard status == 429 || status == 503 else { return nil }
+        let fallback: Double? = status == 429 ? 300 : nil
+        guard let text = value?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return fallback }
+        if text.utf8.allSatisfy({ (48...57).contains($0) }) {
+            return min(86_400, max(1, Double(text) ?? 86_400))
+        }
+        let http = DateFormatter()
+        http.locale = Locale(identifier: "en_US_POSIX")
+        http.timeZone = TimeZone(secondsFromGMT: 0)
+        http.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+        guard let target = http.date(from: text) else { return fallback }
+        let reference = date.flatMap { http.date(from: $0) } ?? wall
+        let delay = target.timeIntervalSince1970 - floor(reference.timeIntervalSince1970)
+        return delay < 0 ? fallback : min(86_400, max(1, delay))
+    }
+
+    static func record(_ response: HTTPURLResponse, requested: URL?) -> Bool {
+        guard let delay = seconds(status: response.statusCode,
+                                  value: response.value(forHTTPHeaderField: "Retry-After"),
+                                  date: response.value(forHTTPHeaderField: "Date")) else { return false }
+        let key = origin(requested ?? response.url)
+        lock.withLock {
+            let time = now
+            waits = waits.filter { $0.value.probing || $0.value.until > time }
+            var wait = waits[key] ?? Wait(until: time)
+            wait.until = max(wait.until, time + delay)
+            waits[key] = wait
+        }
+        return true
+    }
+
+    /// One request tests the server at expiry. Cancellation and completion both release it.
+    final class Probe {
+        let key: String
+        init(_ key: String) { self.key = key }
+        deinit { PictureRetry.finish(key) }
+    }
+
+    private static func finish(_ key: String) {
+        lock.withLock {
+            guard var wait = waits[key] else { return }
+            wait.probing = false
+            waits[key] = wait.until > now ? wait : nil
+        }
+    }
+
+    static func remaining(_ key: String) -> Double {
+        lock.withLock {
+            guard let wait = waits[key] else { return 0 }
+            return max(wait.probing ? 0.5 : 0, wait.until - now)
+        }
+    }
+
+    static func enter(_ key: String) -> (delay: Double, probe: Probe?) {
+        lock.withLock {
+            guard var wait = waits[key] else { return (0, nil) }
+            let delay = wait.until - now
+            if delay > 0 || wait.probing { return (max(0.5, delay), nil) }
+            wait.probing = true
+            waits[key] = wait
+            return (0, Probe(key))
+        }
+    }
+}
+
+/// Only minor drift gets a rate adjustment. A late picture waits for a seek at audio speed.
+private func pictureRate(_ rate: Float, drift: Double) -> Float {
+    guard abs(drift) <= 0.3 else { return rate }
+    return min(4, max(0.25, rate * Float(1 - min(0.04, max(-0.04, drift)))))
 }
 
 /// Reads a picture link for AVFoundation: each piece the player asks for is read as bounded 1 MB
@@ -109,7 +199,14 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
 
     let queue = DispatchQueue(label: "needle.picture.loader", qos: .userInitiated)
     private let core: Needle
-    private var link: PictureLink
+    private var link: PictureLink {
+        didSet { originLock.withLock { origin = PictureRetry.origin(URL(string: link.url)) } }
+    }
+    private let originLock = NSLock()
+    private var origin: String
+    var serverBlocked: Bool { PictureRetry.remaining(originLock.withLock { origin }) > 0 }
+    private var deferred: [Load] = []
+    private var wake: Task<Void, Never>?
     private var session: URLSession!
     /// The parts on their way, by task.
     private var loads: [Int: Load] = [:]
@@ -140,6 +237,7 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
         var from: Int64
         let to: Int64
         var task: URLSessionDataTask?
+        fileprivate var probe: PictureRetry.Probe?
         /// The link this part was asked from (a refusal of an older link needs no new one).
         var askedFrom = ""
         /// This request is being given up by us (a refusal, a retry): its end is not news.
@@ -157,6 +255,7 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
 
     init(link: PictureLink, core: Needle) {
         self.link = link
+        self.origin = PictureRetry.origin(URL(string: link.url))
         self.core = core
         super.init()
         let config = URLSessionConfiguration.ephemeral
@@ -183,6 +282,9 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
             for load in loads.values { load.dropping = true; load.task?.cancel() }
             loads.removeAll()
             held.removeAll()
+            wake?.cancel()
+            wake = nil
+            deferred.removeAll()
             session.invalidateAndCancel()
         }
     }
@@ -191,7 +293,12 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
     func adopt(_ next: PictureLink) {
         queue.async { [self] in
             guard !closed, next.url != link.url else { return }
+            let previous = origin
             link = next
+            if previous != origin, !deferred.isEmpty {
+                wake?.cancel()
+                resumeDeferred()
+            }
             VideoLog.note("picture link taken from the core")
             if needsFresh || downSince != nil {
                 needsFresh = false
@@ -226,6 +333,7 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
     }
 
     func resourceLoader(_ resourceLoader: AVAssetResourceLoader, didCancel request: AVAssetResourceLoadingRequest) {
+        deferred.removeAll { $0.request === request }
         for (id, load) in loads where load.request === request {
             load.dropping = true
             load.task?.cancel()
@@ -236,15 +344,41 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
 
     // MARK: Requests
 
+    /// All outstanding AVFoundation asks share one cancellable timer. Network changes,
+    /// renewals and other successful tasks cannot shorten a server's wait.
+    private func deferPart(_ load: Load, seconds: Double) {
+        load.task = nil
+        if !deferred.contains(where: { $0 === load }) { deferred.append(load) }
+        guard wake == nil else { return }
+        wake = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+            self?.queue.async { [weak self] in self?.resumeDeferred() }
+        }
+    }
+
+    private func resumeDeferred() {
+        wake = nil
+        guard !closed else { return }
+        let pending = deferred
+        deferred.removeAll()
+        for load in pending { send(load) }
+    }
+
     /// One bounded 1 MB part of the ask, from its next byte (never open-ended).
     private func send(_ load: Load) {
         guard !closed, !load.gone else { return }
+        let wait = PictureRetry.remaining(origin)
+        if wait > 0 { return deferPart(load, seconds: wait) }
         if let expires = link.expiresAt, expires < Int64(Date().timeIntervalSince1970) + 30,
            CACurrentMediaTime() - lastFresh >= Self.freshGap {
             // Past its time: a fresh one first (if none comes, the old one is tried).
             _ = renew(refused: false)
         }
         guard let url = URL(string: link.url) else { return hold(load) }
+        // Renewal can change the origin while this request is waiting.
+        let admission = PictureRetry.enter(origin)
+        if admission.delay > 0 { return deferPart(load, seconds: admission.delay) }
+        load.probe = admission.probe
         var asked = URLRequest(url: url)
         for header in link.headers { asked.setValue(header.value, forHTTPHeaderField: header.name) }
         let end = min(load.to, load.from + Self.part - 1)
@@ -280,9 +414,19 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        guard let load = loads[dataTask.taskIdentifier], let http = response as? HTTPURLResponse else {
+        // Even a request cancelled by a seek can carry a longer server deadline.
+        guard let http = response as? HTTPURLResponse else { completionHandler(.cancel); return }
+        let limited = PictureRetry.record(http, requested: dataTask.originalRequest?.url)
+        guard let load = loads[dataTask.taskIdentifier] else {
             completionHandler(.cancel)
             return
+        }
+        load.probe = nil
+        if limited {
+            completionHandler(.cancel)
+            loads.removeValue(forKey: dataTask.taskIdentifier)
+            load.dropping = true
+            return deferPart(load, seconds: max(0.5, PictureRetry.remaining(origin)))
         }
         switch http.statusCode {
         case 200, 206:
@@ -352,6 +496,7 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let load = loads.removeValue(forKey: task.taskIdentifier), !load.dropping else { return }
+        load.probe = nil
         if let error {
             if (error as NSError).code == NSURLErrorCancelled { return }
             // Cut, stalled (8 s with no byte), no network: from the byte it got to.
@@ -406,8 +551,11 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
 
     /// Tries the waiting asks again: a fresh link first when the old one was refused.
     private func tryAgain() {
+        retry?.cancel()
         retry = nil
         guard !closed else { return }
+        let wait = PictureRetry.remaining(origin)
+        if wait > 0 { return schedule(after: wait) }
         held.removeAll { $0.gone }
         if needsFresh {
             let since = CACurrentMediaTime() - lastFresh
@@ -445,6 +593,7 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
                 // byte they got to.
                 for (id, load) in loads {
                     load.dropping = true
+                    load.probe = nil
                     load.task?.cancel()
                     loads.removeValue(forKey: id)
                     if !held.contains(where: { $0 === load }) { held.append(load) }
@@ -470,9 +619,8 @@ final class PictureLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
 /// - A jump of the clock (a seek, a new place, the start): an exact seek a little ahead (the
 ///   time a seek takes here lately), then `setRate(_:time:atHostTime:)` with the host time at
 ///   which the ear hears that place.
-/// - About every 0.5 s: off by more than 0.25 s, a seek again (once each 1.5 s at most); 20 ms
-///   to 0.25 s, the speed moves a little (at most a quarter) until it is back, in about a
-///   second. Still: the right frame, once it is more than a frame off.
+/// - Every 0.5 s: use a small rate correction for minor drift only. After a server wait or
+///   a large gap, move directly to the place now heard.
 @MainActor
 final class PictureEngine: NSObject {
     struct Events {
@@ -515,6 +663,7 @@ final class PictureEngine: NSObject {
     private var clockRate: Float = 1
     private var shownRate: Float = 1
     private var seekTook = 0.35
+    private var pausedForServer = false
     private var seeking = false
     private var lastSeekAt: CFTimeInterval = 0
     private let began = CACurrentMediaTime()
@@ -634,9 +783,13 @@ final class PictureEngine: NSObject {
 
     private func hookLoader() {
         loader.onFresh = { [weak self] url in self?.urls.insert(url) }
-        loader.onState = { [weak self] state in self?.network(state) }
+        let source = ObjectIdentifier(loader)
+        loader.onState = { [weak self] state in
+            guard let self, ObjectIdentifier(self.loader) == source else { return }
+            self.network(state)
+        }
         loader.onChanged = { [weak self] in
-            guard let self, !self.released else { return }
+            guard let self, !self.released, ObjectIdentifier(self.loader) == source else { return }
             self.events.restart()
         }
         loader.onSpeed = { [weak self] bytes in self?.events.speed(bytes) }
@@ -671,6 +824,7 @@ final class PictureEngine: NSObject {
         hookLoader()
         ready = false
         waitingNet = false
+        pausedForServer = false
         seeking = false
         stalledNow = false
         lastClock = nil
@@ -696,9 +850,10 @@ final class PictureEngine: NSObject {
         if waiting != waitingNet {
             waitingNet = waiting
             VideoLog.note(waiting ? "picture waits for the network" : "picture back: follows the clock")
-            if !waiting {
+            if waiting {
+                player.pause()
+            } else {
                 lastClock = nil
-                lastSeekAt = 0
                 follow(VideoClock.shared.clock)
             }
         }
@@ -725,7 +880,11 @@ final class PictureEngine: NSObject {
     private func watchItem() {
         observations.append(item.observe(\.status, options: [.new]) { [weak self] item, _ in
             let status = item.status
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.status(status) } }
+            let observed = ObjectIdentifier(item)
+            DispatchQueue.main.async { MainActor.assumeIsolated {
+                guard let self, ObjectIdentifier(self.item) == observed else { return }
+                self.status(status)
+            } }
         })
         observations.append(item.observe(\.presentationSize, options: [.new]) { [weak self] item, _ in
             let size = item.presentationSize
@@ -746,7 +905,7 @@ final class PictureEngine: NSObject {
     /// The picture waits for data while the sound's clock goes on: told once for this stall.
     private func stalled(_ why: String) {
         let c = VideoClock.shared.clock
-        guard ready, firstShown, !released, !stalledNow, !holding, !parked, !seeking, c.playing, !c.waiting,
+        guard ready, firstShown, !released, !stalledNow, !loader.serverBlocked, !holding, !parked, !seeking, c.playing, !c.waiting,
               CACurrentMediaTime() - lastSeekAt > 1 else { return }
         stalledNow = true
         VideoLog.note("picture stalled (\(why))")
@@ -812,12 +971,13 @@ final class PictureEngine: NSObject {
         case .readyToPlay where !ready:
             ready = true
             VideoLog.note("ready in \(Int((CACurrentMediaTime() - began) * 1000)) ms")
+            guard !parked, !waitForServer() else { return }
             // The first place: the held one (a switch), else where the sound is.
             if holding {
                 seek(to: startAt, moving: false)
             } else {
-                lastClock = VideoClock.shared.clock
                 let c = VideoClock.shared.clock
+                lastClock = c
                 seek(to: VideoClock.shared.heard(), moving: c.playing && !c.waiting)
             }
         case .failed:
@@ -844,10 +1004,26 @@ final class PictureEngine: NSObject {
         events.failed(line ?? "The video's picture cannot be shown now; its sound plays on.", noDecoder)
     }
 
+    /// Pause only this muted picture. A seek or a network change during the wait
+    /// cannot start more reads or put a stale frame back in motion.
+    private func waitForServer() -> Bool {
+        guard loader.serverBlocked else { return false }
+        if !pausedForServer {
+            pausedForServer = true
+            lastClock = nil
+            player.pause()
+        }
+        return true
+    }
+
     /// One change of Needle's clock.
     func follow(_ c: PlaybackClock) {
         // While the picture waits for the network, nothing moves it: back, it looks again.
-        guard ready, !released, !waitingNet else { return }
+        guard ready, !released, !waitingNet, !waitForServer(), !seeking else { return }
+        if pausedForServer {
+            pausedForServer = false
+            shownRate = clockRate
+        }
         let moving = c.playing && !c.waiting && !holding && !parked
         let rate = Float(min(4, max(0.25, c.rate)))
         if rate != clockRate {
@@ -859,21 +1035,21 @@ final class PictureEngine: NSObject {
         let before = lastClock
         lastClock = c
         let jumped = before.map { abs(c.position - VideoClock.at($0, c.atNs)) > 0.3 } ?? true
-        if !holding, !parked, jumped, !seeking {
+        if !holding, !parked, jumped {
             let target = VideoClock.shared.heard()
             if abs(itemTime - target) > 0.3 {
                 seek(to: target, moving: moving)
                 return
             }
         }
-        if seeking { return }
         moving ? anchor() : player.pause()
     }
 
     /// Moves at the clock's rate, with the frame of this place at the host time the ear hears it.
     private func anchor() {
         let place = itemTime
-        if let host = VideoClock.shared.host(of: place) {
+        // A host time in the past would tell AVPlayer to race through the missing frames.
+        if place.isFinite, let host = VideoClock.shared.host(of: place), host > hostNowNs() {
             player.setRate(shownRate, time: .invalid, atHostTime: CMTime(value: CMTimeValue(host), timescale: 1_000_000_000))
         } else {
             player.rate = shownRate
@@ -881,8 +1057,15 @@ final class PictureEngine: NSObject {
     }
 
     private func seek(to target: Double, moving: Bool) {
-        let lead = moving ? seekTook : 0
+        guard target.isFinite, !seeking, !waitForServer() else { return }
+        let c = VideoClock.shared.clock
+        clockRate = Float(min(4, max(0.25, c.rate)))
+        shownRate = clockRate
+        let duration = item.duration.seconds
+        var lead = moving ? seekTook * Double(clockRate) : 0
+        if duration.isFinite, target + lead >= duration { lead = 0 }
         let to = max(0, target + lead)
+        let owner = ObjectIdentifier(item)
         let started = CACurrentMediaTime()
         seeking = true
         lastSeekAt = started
@@ -892,25 +1075,37 @@ final class PictureEngine: NSObject {
         VideoLog.note(String(format: "seek to %.3f (lead %d ms)", to, Int(lead * 1000)))
         player.seek(to: CMTime(seconds: to, preferredTimescale: 90_000), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             DispatchQueue.main.async { MainActor.assumeIsolated {
-                guard let self, !self.released, finished else { return }
+                guard let self, !self.released, ObjectIdentifier(self.item) == owner else { return }
                 self.seeking = false
+                guard finished, !self.waitForServer() else {
+                    self.lastClock = nil
+                    return
+                }
                 let took = CACurrentMediaTime() - started
                 VideoLog.note("seek ready in \(Int(took * 1000)) ms")
                 // The next lead: what a seek while moving took here lately (at most 0.7 s).
-                if moving { self.seekTook = self.seekTook * 0.5 + min(0.7, max(0.1, took)) * 0.5 }
-                self.events.placed(true)
-                let c = VideoClock.shared.clock
-                if c.playing, !c.waiting, !self.holding { self.anchor() } else { self.player.pause() }
+                if moving, took <= 1.5 { self.seekTook = self.seekTook * 0.5 + min(0.7, max(0.1, took)) * 0.5 }
+                // The clock, hold or rate may have changed during this seek. A slow
+                // completion is never permission to replay the frames missed meanwhile.
+                if took >= 4 { self.lastClock = nil }
+                self.follow(VideoClock.shared.clock)
+                if !self.seeking { self.events.placed(true) }
             } }
         }
     }
 
     /// Every 0.5 s: where the picture is against the sound.
     private func correct() {
-        guard ready, !released, !holding, !parked, !seeking, !waitingNet, item.status == .readyToPlay else { return }
+        guard ready, !released, !holding, !parked, !waitingNet, item.status == .readyToPlay, !waitForServer(), !seeking else { return }
+        if pausedForServer || lastClock == nil {
+            follow(VideoClock.shared.clock)
+            if !seeking { events.placed(true) }
+            return
+        }
         let c = VideoClock.shared.clock
         let target = VideoClock.shared.heard()
         let drift = itemTime - target
+        guard drift.isFinite else { return }
         let moving = c.playing && !c.waiting
         let now = CACurrentMediaTime()
         VideoLog.drift(drift, moving: moving)
@@ -924,13 +1119,12 @@ final class PictureEngine: NSObject {
             return
         }
         let rate = clockRate
-        // A seek only when far off and none in the last 4 s (a seek on a phone shows); the
-        // speed brings the rest back (PORT-1123 P5).
-        if abs(drift) > 0.35, now - lastSeekAt > 4 {
+        // A seek at most once in four seconds. Never use a rate boost for a large gap
+        // while that seek is unavailable.
+        if abs(drift) > 0.3, now - lastSeekAt > 4 {
             seek(to: target, moving: true)
-        } else if abs(drift) > 0.02 {
-            // Back in about a second: ahead, a little slower; behind, a little faster.
-            let nudged = rate * Float(1 - min(0.25, max(-0.25, drift)))
+        } else if abs(drift) > 0.02, abs(drift) <= 0.3 {
+            let nudged = pictureRate(rate, drift: drift)
             if abs(nudged - shownRate) > 0.004 { note(&rateTimes) }
             shownRate = nudged
             player.rate = nudged

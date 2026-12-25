@@ -58,8 +58,10 @@ pub(super) struct RowsRun {
     answers: HashMap<String, CatalogueIds>,
     /// What came back, for the tick to put in place.
     found: Arc<Mutex<Vec<Outcome>>>,
-    /// No pair lookup before this (an item just started: its own calls go first).
-    due_after: Option<Instant>,
+    /// Updated at the first sample, even for consecutive copies of the same item.
+    started: Option<Instant>,
+    /// Server song behind the one already staged. Recheck the queue before fetching it.
+    pub(super) prefetch: Option<String>,
     /// Items whose pair kept beside the library was looked for in this run.
     filled: std::collections::HashSet<String>,
     /// Tests: every source's plugin version.
@@ -83,11 +85,11 @@ fn ids_of(song: &crate::catalogue::CatalogueSong) -> CatalogueIds {
     }
 }
 
-/// Whether a kept answer of "no music video" is too old to trust: kept before the time was
-/// kept, longer ago than [`NO_VIDEO_KEPT`], or by another version of the plugin.
 /// A pair lookup waits this long after its item started (its own calls go first).
 const PAIR_AFTER_START: Duration = Duration::from_secs(1);
 
+/// Whether a kept answer of "no music video" is too old to trust: kept before the time was
+/// kept, longer ago than [`NO_VIDEO_KEPT`], or by another version of the plugin.
 pub(crate) fn no_video_is_old(ids: &CatalogueIds, version: Option<&str>, now: i64) -> bool {
     ids.looked_up_at <= 0
         || now - ids.looked_up_at > NO_VIDEO_KEPT
@@ -131,7 +133,8 @@ impl Worker {
     /// A song started: its pair, and the next song's, are found (see the module's notes). A
     /// song whose tries were all used is tried again from its new start.
     pub(super) fn find_pair(&mut self, track: &Track) {
-        self.rows.due_after = Some(Instant::now() + PAIR_AFTER_START);
+        self.rows.started = Some(Instant::now());
+        self.rows.prefetch = None;
         if let Some(asking) = self.rows.asking.get_mut(&track.id)
             && !asking.in_flight
             && asking.tries > PAIR_WAITS.len()
@@ -140,6 +143,38 @@ impl Worker {
             asking.next_at = Instant::now();
         }
         self.pairs_due();
+    }
+
+    /// The worker checks again on the next tick. No sleeping thread or delayed request
+    /// retains an item the listener skipped.
+    pub(super) fn settled_for(&self, delay: Duration) -> bool {
+        self.playing
+            && self.loading.is_none()
+            && self.pending_seek.is_none()
+            && self.switch.switching.is_none()
+            && self.rows.started.is_some_and(|at| at.elapsed() >= delay)
+            && !self.network_away()
+            && self.queue.active.as_ref().is_some_and(|item| {
+                !item.track.is_streamed() || !crate::sources::retrying(&item.track)
+            })
+    }
+
+    fn prefetch_due(&mut self) {
+        if self.rows.prefetch.is_none()
+            || self.opening.is_some()
+            || !self.settled_for(PAIR_AFTER_START)
+        {
+            return;
+        }
+        let candidate = self.rows.prefetch.take();
+        if !self.queue.staged.is_empty()
+            && let Some(item) = self.queue.pending.front()
+            && candidate.as_ref() == Some(&item.track.id)
+            && !crate::video_quality::low_data()
+            && crate::network::background_lookups_allowed(self.settings.fewer_lookups_on_metered)
+        {
+            crate::sources::prefetch(&item.track);
+        }
     }
 
     /// Ask for the pairs that are due: the playing song's and the next one's (already given to
@@ -202,10 +237,7 @@ impl Worker {
         // A request: never while an item opens or connects (its own stream call goes first),
         // and not before its sound has started (the tester: the listener waited 0.9 s behind a
         // pair lookup sent 1 ms before the stream's call).
-        if self.loading.is_some()
-            || self.opening.is_some()
-            || self.rows.due_after.is_some_and(|at| now < at)
-        {
+        if self.opening.is_some() || !self.settled_for(PAIR_AFTER_START) {
             return;
         }
         let asking = self.rows.asking.entry(track.id.clone()).or_insert(Asking {
@@ -346,6 +378,7 @@ impl Worker {
             self.clock.dirty = true;
         }
         self.pairs_due();
+        self.prefetch_due();
     }
 
     /// The playing and the next item: the pair kept beside the library, when they do not carry
@@ -946,12 +979,47 @@ mod tests {
     fn a_rest_that_ends_asks_while_the_song_plays() {
         let mut s = setup();
         let asked = counting(&mut s, |id, _| Some(song(id.trim_start_matches('s'), true)));
-        crate::sources::rest_for_tests(SOURCE, 1);
-        play(&mut s, unpaired("64"));
-        tick_for(&mut s, Duration::from_millis(200));
+        // Use a separate source and already-local audio. A rest before an uncached open
+        // prevents playback itself, and a rest on SOURCE would affect other tests.
+        let mut tag = source();
+        tag.id = "pair-rest-test".into();
+        crate::catalogue::describe_sources([tag.clone()]);
+        let mut song = song("64", false);
+        song.source = tag.clone();
+        let fixture = s.rig.items(&["local"])[0].track.clone();
+        s.rig.worker.stream_opener =
+            Some(Arc::new(move |_| crate::audio_file::decode_track(&fixture)));
+        play(&mut s, catalogue::song_track(&song));
+        assert!(s.rig.worker.playing);
+        crate::sources::rest_for_tests(&tag.id, 2);
+        tick_for(&mut s, PAIR_AFTER_START + Duration::from_millis(200));
         assert_eq!(asked.load(Ordering::SeqCst), 0, "resting: not asked");
         s.rig.until("asked after the rest", has_pair);
         assert_eq!(asked.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_server_prefetch_is_discarded_after_a_skip_or_queue_edit() {
+        let mut s = setup();
+        let mut items = s.rig.items(&["now", "staged", "server", "replacement"]);
+        items[2].track.path = crate::sources::path_for("pretend-server-ahead", "server");
+        s.rig.run(Command::Play(items.clone()));
+        s.rig.until_active("now");
+        assert_eq!(s.rig.worker.rows.prefetch.as_deref(), Some("server"));
+        s.rig.run(Command::Move(1, 2));
+        let w = &mut s.rig.worker;
+        w.rows.started = Some(Instant::now() - PAIR_AFTER_START);
+        w.prefetch_due();
+        assert!(w.rows.prefetch.is_none());
+        assert_eq!(w.queue.pending.front().unwrap().track.id, "replacement");
+
+        s.rig.run(Command::Play(items));
+        s.rig.until_active("now");
+        assert_eq!(s.rig.worker.rows.prefetch.as_deref(), Some("server"));
+        s.rig.run(Command::Next);
+        s.rig.until_active("staged");
+        assert!(s.rig.worker.rows.prefetch.is_none());
+        assert!(s.rig.worker.opening.is_none());
     }
 
     /// The next song's pair is asked ahead (one request), so its switch is there at its start;
@@ -1323,7 +1391,7 @@ mod tests {
         s.rig.worker.queue.pending.push_front(video.clone());
         s.rig
             .worker
-            .open_failed(video, anyhow::anyhow!("403 Forbidden"), false);
+            .open_failed(video, anyhow::anyhow!("403 Forbidden"), false, None);
         assert!(s.rig.worker.links.prep_failed.is_none(), "not held back");
         assert_eq!(s.rig.worker.outside.failures, 1, "counted");
         assert!(s.rig.state().error.is_some(), "its line shows");

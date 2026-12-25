@@ -28,6 +28,7 @@ mod connect;
 mod core2;
 mod discord;
 mod ios;
+mod listening;
 #[cfg(feature = "desktop")]
 mod mac;
 #[cfg(feature = "desktop")]
@@ -1344,11 +1345,11 @@ impl Needle {
             up_next: state.queue.len() as u32,
             queue_version: state.queue_version,
             loading: state.loading,
-            error: state.error.clone(),
+            error: state.error,
             loop_start: state.loop_range.map(|r| r.0),
             loop_end: state.loop_range.map(|r| r.1),
             network_output: state.network_output,
-            outside: state.outside.clone().map(Into::into),
+            outside: state.outside.map(Into::into),
             error_kind: state.error_kind.name().into(),
             picture: state
                 .current

@@ -229,15 +229,27 @@ fn bench<T>(name: &str, iters: usize, mut f: impl FnMut() -> T) -> Duration {
 #[test]
 #[ignore]
 fn core_large_library_benchmark() {
+    run_library_benchmark(10_000);
+}
+
+#[test]
+#[ignore = "builds two large synthetic music libraries"]
+fn stress_50k_and_100k() {
+    for size in [50_000, 100_000] {
+        run_library_benchmark(size);
+    }
+}
+
+fn run_library_benchmark(size: usize) {
     let dir = tempfile::tempdir().unwrap();
     let setup = Instant::now();
-    let lib = build_synthetic_library(dir.path(), 10_000);
+    let lib = build_synthetic_library(dir.path(), size);
     println!(
-        "Setup 10,000 tracks + 3,000 listens + 20 playlists: {:.2} ms",
+        "Setup {size} tracks + 3,000 listens + 20 playlists: {:.2} ms",
         setup.elapsed().as_secs_f64() * 1000.0
     );
 
-    assert_eq!(lib.count().unwrap(), 10_000);
+    assert_eq!(lib.count().unwrap() as usize, size);
     let pls = lib.playlists().unwrap();
     assert_eq!(pls.len(), 20);
     assert!(
@@ -269,7 +281,7 @@ fn core_large_library_benchmark() {
     bench("search_page(\"\", 0, 1000)", 5, || {
         lib.search_page("", 0, 1000).unwrap()
     });
-    bench("search_page_all_chunks_10k", 3, || {
+    bench("search_page_all_chunks", 3, || {
         let first = lib.search_page("", 0, 1000).unwrap();
         let mut from = first.tracks.len();
         let total = first.total;
@@ -282,6 +294,7 @@ fn core_large_library_benchmark() {
             count += p.tracks.len();
             from += p.tracks.len();
         }
+        assert_eq!(count, size, "pagination ended early");
         count
     });
     bench("find(\"love\", 10)", 5, || lib.find("love", 10).unwrap());

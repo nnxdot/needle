@@ -149,6 +149,39 @@ fn speakers() -> Rig {
     )
 }
 
+/// Exercise repeated seeks, device-independent decoding, and queue publication on
+/// one player. Retain only a weak handle so that a reference leak is observable.
+#[test]
+#[ignore = "long playback stress test with a simulated audio output"]
+fn sustained_queue_and_seek_stress() {
+    let devices = FakeOpener::with(&["Speakers"], Some("Speakers"));
+    let mut rig = rig(devices.clone(), Settings::default());
+    let mut opens = 0;
+    let all = names("s", SONGS);
+    rig.run(Command::PlayAt(list(&rig, &all), 0));
+    settle(&mut rig);
+    for round in 1..=500 {
+        let old = Arc::downgrade(&rig.state().queue);
+        for step in 0..24 {
+            rig.run(Command::Next);
+            settle(&mut rig);
+            rig.run(Command::Seek((step + 1) as f64));
+            rig.until("seek settles", |w| w.pending_seek.is_none());
+            assert_whole(&rig, &all, "after seek");
+        }
+        // One Previous can restart the current item. The extras hold the first.
+        spam_previous(&mut rig, &all, 28);
+        assert_eq!(rig.active().as_deref(), Some("s00"));
+        assert!(old.upgrade().is_none(), "retained stale queue snapshot");
+        assert!(rig.state().error.is_none());
+        opens += devices.drain_open_history();
+        println!(
+            "round {round} · process {} · {opens} opens",
+            std::process::id()
+        );
+    }
+}
+
 #[test]
 fn taps_in_up_next_after_many_previous_play_the_song_tapped() {
     for jump in [by_index as fn(&[String], usize) -> Command, by_id] {

@@ -164,6 +164,8 @@ pub struct PlaybackState {
     pub queue: Arc<Vec<QueueItem>>,
     /// Changes whenever `queue` changes.
     pub queue_version: u64,
+    /// Estimated seconds left in one pass, including the current song, at playback speed.
+    pub queue_remaining_seconds: f64,
     pub playing: bool,
     pub position: f64,
     pub volume: f32,
@@ -290,9 +292,13 @@ mod lyrics_run;
 
 #[path = "audio_deck.rs"]
 mod deck_run;
+#[path = "audio_queue_recovery.rs"]
+mod queue_recovery;
 #[cfg(test)]
 #[path = "audio_queue_tests.rs"]
 mod queue_tests;
+#[path = "queue.rs"]
+mod queue_time;
 pub use links::ErrorKind;
 pub use switch_run::SwitchState;
 
@@ -315,6 +321,8 @@ pub enum Command {
     Play(Vec<QueueItem>),
     /// Play the list starting at the given index; earlier items are not queued.
     PlayAt(Vec<QueueItem>, usize),
+    /// Restore the replacement claimed by [`Player::undo_queue`], if it is still current.
+    UndoQueue(u64),
     Enqueue(Vec<QueueItem>),
     /// Insert at the front of the upcoming queue.
     PlayNext(Vec<QueueItem>),
@@ -401,6 +409,7 @@ pub struct Player {
     deck: Arc<crate::deck::DeckControl>,
     tx: Sender<Command>,
     state: Arc<Mutex<PlaybackState>>,
+    recovery: Arc<Mutex<queue_recovery::Recovery>>,
     worker: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
 }
 impl Player {
@@ -413,6 +422,8 @@ impl Player {
             ..Default::default()
         }));
         let worker_state = state.clone();
+        let recovery = Arc::default();
+        let worker_recovery = Arc::clone(&recovery);
         let stem_mix = Arc::new(crate::stems::StemMix::default());
         let mix = stem_mix.clone();
         let effects = Arc::new(crate::effects::Registry::default());
@@ -426,6 +437,7 @@ impl Player {
             .spawn(move || {
                 let mut worker =
                     Worker::new(library, worker_state, settings, Box::new(SystemOutput));
+                worker.recovery = worker_recovery;
                 worker.stem_mix = mix;
                 worker.deck.control = hand;
                 worker.clock.listener = told;
@@ -440,6 +452,7 @@ impl Player {
             deck,
             tx,
             state,
+            recovery,
             worker: Arc::new(Mutex::new(Some(worker))),
         }
     }
@@ -604,7 +617,7 @@ const SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
 /// The play queue, independent of any output device. `staged` items are
 /// already appended to the output; `pending` items are not. Items held aside
 /// while repeating one track live in `repeat_tail`.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Queue {
     active: Option<QueueItem>,
     pending: VecDeque<QueueItem>,
@@ -1282,6 +1295,8 @@ struct Worker {
     output: Option<OpenOutput>,
     sink: Option<Arc<Sink>>,
     queue: Queue,
+    recovery: Arc<Mutex<queue_recovery::Recovery>>,
+    queue_time: queue_time::QueueTime,
     #[cfg(windows)]
     exclusive: Option<crate::exclusive::Output>,
     /// An output the app brought (see `platform_output`), while it plays.
@@ -1494,6 +1509,8 @@ impl Worker {
             output: None,
             sink: None,
             queue,
+            recovery: Arc::default(),
+            queue_time: Default::default(),
             started_tx,
             started_rx,
             opening: None,
@@ -1732,14 +1749,16 @@ impl Worker {
             let track = item.track.clone();
             self.queue.started(item);
             self.find_pair(&track);
-            // The next song is already loading for a gapless start; fetch the one after it
-            // too if it is on a server, so skipping ahead does not wait for the network.
-            if let Some(after) = self.queue.pending.front().filter(|i| {
-                i.track.is_streamed()
-                    && crate::outside::kind_of(&i.track) == crate::outside::StreamKind::Link
-                    && !crate::catalogue::is_catalogue_track(&i.track)
-            }) {
-                crate::sources::prefetch(&after.track);
+            // Only go beyond the next song once it is staged. Recheck the candidate
+            // after a settled start, so a series of skips costs no extra downloads.
+            if !self.queue.staged.is_empty()
+                && let Some(after) = self.queue.pending.front().filter(|i| {
+                    i.track.is_streamed()
+                        && crate::outside::kind_of(&i.track) == crate::outside::StreamKind::Link
+                        && !crate::catalogue::is_catalogue_track(&i.track)
+                })
+            {
+                self.rows.prefetch = Some(after.track.id.clone());
             }
         }
     }
@@ -1890,6 +1909,7 @@ impl Worker {
         let Some(items) = self.queue.jump(index) else {
             bail!(NOT_UP_NEXT)
         };
+        self.invalidate_queue_undo();
         self.loop_range = None;
         self.play_keeping_list(items)
     }
@@ -2053,7 +2073,7 @@ impl Worker {
             match decoded {
                 Ok(source) => self.append(item, source),
                 Err(error) => {
-                    self.open_failed(item, error, true);
+                    self.open_failed(item, error, true, None);
                     // The playback stopped at that song.
                     if self.sink.is_none() {
                         break;
@@ -2123,26 +2143,18 @@ impl Worker {
                 self.outside_ready(item, stream, opening.seek);
                 continue;
             }
-            // A catalogue source's song that failed: its own rules (see `links`).
-            if opened.source.is_err() {
-                let item = self.queue.pending.front().cloned().unwrap();
-                if crate::catalogue::is_catalogue_track(&item.track) {
-                    let Err(error) = opened.source else {
-                        unreachable!()
-                    };
-                    self.open_failed(item, error, false);
-                    continue;
-                }
-            }
-            let item = self.queue.pending.pop_front().unwrap();
             match opened.source {
                 Ok(source) => {
+                    let item = self.queue.pending.pop_front().unwrap();
                     self.append(item, source);
                     if let Some(position) = opening.seek {
                         self.seek(position)?;
                     }
                 }
-                Err(error) => self.cannot_decode(&item, error),
+                Err(error) => {
+                    let item = self.queue.pending.front().cloned().unwrap();
+                    self.open_failed(item, error, false, opening.seek);
+                }
             }
         }
         self.fill()
@@ -2322,6 +2334,7 @@ impl Worker {
     /// The sleep timer has stopped the music (or found it stopped).
     fn sleep_done(&mut self) {
         use std::sync::atomic::Ordering::Relaxed;
+        self.invalidate_queue_undo();
         self.sleep = None;
         self.sleep_ended += 1;
         self.gate.hold.store(0, Relaxed);
@@ -2393,6 +2406,8 @@ impl Worker {
             Command::SeekLyrics(seconds) => Command::Seek(self.lyrics_place(seconds)),
             command => command,
         };
+        self.check_queue_edit(&command);
+        self.check_network_command(&command);
         // While an outside player plays, it takes what is its to do.
         let command = if self.outside.run.is_some() {
             match self.outside_command(command)? {
@@ -2423,6 +2438,7 @@ impl Worker {
                 return Ok(false);
             }
             Command::Play(items) => {
+                self.before_replacement(&items);
                 // A song chosen anew, even the one playing, starts without the old loop.
                 self.loop_range = None;
                 let order = items.clone();
@@ -2441,6 +2457,7 @@ impl Worker {
                 if index >= items.len() {
                     bail!("Nothing to play at position {}", index + 1)
                 }
+                self.before_replacement(&items);
                 self.loop_range = None;
                 // With shuffle on, the song chosen first, then all the others in a random order.
                 let start = if self.queue.shuffle {
@@ -2458,6 +2475,7 @@ impl Worker {
                 }
                 self.queue.cycle = items;
             }
+            Command::UndoQueue(version) => self.restore_queue(version)?,
             Command::Enqueue(items) => {
                 if self.sink.is_none() && self.queue.active.is_none() {
                     self.play(items)?
@@ -2501,7 +2519,9 @@ impl Worker {
                         }
                         result?;
                     }
-                } else if self.sink.as_ref().is_some_and(|sink| sink.empty()) {
+                } else if self.opening.is_none()
+                    && self.sink.as_ref().is_some_and(|sink| sink.empty())
+                {
                     if let Some(active) = self.queue.active.clone() {
                         self.play(vec![active])?;
                     }
@@ -2526,6 +2546,14 @@ impl Worker {
             }
             Command::Next => {
                 self.loop_range = None;
+                if self.take_back_network_open() && self.playing {
+                    if self.queue.pending.is_empty() && self.queue.repeat_tail.is_empty() {
+                        self.played_to_end()?;
+                    } else {
+                        self.jump(0)?;
+                    }
+                    return Ok(true);
+                }
                 // A skipped song does not fade out under the next one. Only the playing one: a
                 // later copy of the same song in the queue keeps its crossfade. A song that has
                 // just started counts, so its start is taken in first.
@@ -2564,8 +2592,9 @@ impl Worker {
             }
             Command::Previous => {
                 // After the queue has finished, the sink is empty and seeking cannot restart
-                // anything, so start the last track again instead.
-                let finished = self.sink.as_ref().is_some_and(|sink| sink.empty());
+                // anything. An empty sink still opening a stream can accept a seek.
+                let finished =
+                    self.opening.is_none() && self.sink.as_ref().is_some_and(|sink| sink.empty());
                 if !self.playing && !finished {
                     // Paused (or waiting for Play): it stays paused, as Next does.
                     if self.position() > RESTART_AFTER {
@@ -2907,6 +2936,12 @@ impl Worker {
     /// before only when nothing plays yet, or in the last moment of a crossfade, when the
     /// next song already plays the end of this one.
     fn replace_tail(&mut self, queue: Vec<QueueItem>) -> Result<()> {
+        // An edit to what follows a waiting song must neither reopen it nor lose its place.
+        if self.links.network_wait.is_some() && self.sink.is_none() {
+            self.queue.pending = queue.into();
+            self.queue.touch();
+            return Ok(());
+        }
         let Some(active) = self.queue.active.clone() else {
             return self.rebuild_tail(queue);
         };
@@ -3044,21 +3079,26 @@ impl Worker {
         if !crate::sources::cut_short(&active.track) {
             return;
         }
+        self.stream_interrupted(active);
+    }
+    fn stream_interrupted(&mut self, active: QueueItem) {
         // The place the song had reached at the last look (the output may have gone on to the
         // next song since).
-        let position = self.state.lock().unwrap().position;
+        let position = self
+            .pending_seek
+            .map_or_else(|| self.state.lock().unwrap().position, |(target, _)| target);
         let catalogue = crate::catalogue::is_catalogue_track(&active.track);
         let line = Self::cut_short_line(&active.track);
         let mut items = vec![active];
         items.extend(self.queue.tail());
-        self.finish_listen();
-        self.suspend(items, position);
         // The network is away (DESIGN part 18): the song waits at its second, and goes on by
         // itself when the network is back.
         if self.network_away() {
-            self.wait_for_network();
+            self.suspend_for_network(items, position);
             return;
         }
+        self.finish_listen();
+        self.suspend(items, position);
         // A catalogue source's song names its source, as the listener knows it.
         if catalogue {
             self.set_error(line, ErrorKind::Source);
@@ -3182,6 +3222,7 @@ impl Worker {
         }
     }
     fn tick(&mut self) -> Result<()> {
+        self.expire_queue_undo();
         let elapsed = self.last_tick.elapsed().as_secs_f64();
         if elapsed > 1.0 {
             // The process was suspended; don't mistake that for a stalled device.
@@ -3270,6 +3311,9 @@ impl Worker {
         }
         let queue =
             (self.published_version != self.queue.version).then(|| Arc::new(self.queue.upcoming()));
+        if let Some(items) = &queue {
+            self.queue_time = queue_time::QueueTime::from_upcoming(items);
+        }
         self.published_version = self.queue.version;
         // A speaker plays a little behind; show where it is.
         let lag = self.network().map_or(0., |c| c.lag());
@@ -3296,6 +3340,7 @@ impl Worker {
             }
         }
         let switch = self.switch_now();
+        let remaining = self.remaining_seconds(position);
         let mut state = self.state.lock().unwrap();
         state.output_device = self.settings.output_device.clone();
         // Always the item on its way while nothing has started yet: one opening, else one put on
@@ -3325,6 +3370,7 @@ impl Worker {
         // Held silent under the seek bar still counts as playing.
         state.playing = self.playing || self.scrub_resume;
         state.position = position;
+        state.queue_remaining_seconds = remaining;
         state.volume = self.settings.volume;
         state.repeat = self.queue.repeat;
         state.shuffle = self.queue.shuffle;
@@ -3999,6 +4045,17 @@ mod tests {
         }
     }
     impl FakeOpener {
+        /// The stress rig needs only the current simulated device. Keeping every
+        /// fake endpoint alive would measure our test log instead of the player.
+        pub(super) fn drain_open_history(&self) -> usize {
+            let mut hw = self.0.lock().unwrap();
+            let opens = hw.opened.len();
+            hw.opened.clear();
+            let obsolete = hw.devices.len().saturating_sub(1);
+            hw.devices.drain(..obsolete);
+            opens
+        }
+
         pub(super) fn with(names: &[&str], default: Option<&str>) -> Self {
             let opener = Self::default();
             opener.set(names, default);

@@ -698,10 +698,17 @@ pub fn ready_link(track: &Track, links: Option<Arc<LinkResolver>>) -> bool {
     if resting(plugin).is_some() {
         return false;
     }
+    if ready_for(plugin, &id).is_some() {
+        return true;
+    }
+    let account = crate::web_sign_in::account(plugin).changes;
     match links(plugin, &id, None) {
         Some(Ok(Resolved::Link(link))) => {
             let mut ready = READY.lock().unwrap_or_else(|e| e.into_inner());
-            if ready.len() > 64 {
+            if crate::web_sign_in::account(plugin).changes != account {
+                return false;
+            }
+            if ready.len() >= 64 {
                 ready.clear();
             }
             ready.insert((plugin.to_string(), id), (link, Instant::now()));
@@ -716,8 +723,9 @@ pub fn ready_link(track: &Track, links: Option<Arc<LinkResolver>>) -> bool {
 }
 
 /// Forget what was kept of a source's answers that may differ with its account (a sign-in, a
-/// sign-out, a session that ended): the links got ready ahead, and a rest it asked for.
+/// sign-out, a session that ended): pages, links got ready ahead and a rest it asked for.
 pub(crate) fn forget_answers(source: &str) {
+    crate::catalogue::forget_pages(source);
     READY
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -1222,6 +1230,7 @@ pub fn cache_usage(plugin: &str) -> (usize, u64) {
 /// Empty a source's stream cache: songs played lately go (they stream again next time).
 /// Kept songs and songs downloading now stay. Returns how many files went.
 pub fn clear_cache(plugin: &str) -> Result<usize> {
+    crate::catalogue::forget_pages(plugin);
     let folder = cache_dir()?.join(plugin);
     let active: Vec<PathBuf> = ACTIVE
         .lock()
@@ -1381,6 +1390,22 @@ impl Progress {
             _ => 0,
         };
         (gap < total).then_some(gap)
+    }
+
+    /// A seek can leave a hole before the part being heard. On reconnect serve that reader
+    /// first, then fill older holes as usual. A newer seek during backoff takes priority.
+    fn resume_at(&self, at: u64, ranged: bool) -> u64 {
+        if !ranged {
+            return 0;
+        }
+        let missing = |&byte: &u64| {
+            self.total.is_none_or(|end| byte < end) && self.covered_until(byte).is_none()
+        };
+        self.want
+            .filter(missing)
+            .or_else(|| Some(at).filter(missing))
+            .or_else(|| self.first_gap())
+            .unwrap_or(0)
     }
 }
 
@@ -1819,18 +1844,13 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
     let mut buffer = vec![0u8; 64 * 1024];
     // When data last came, and how often it was asked again since.
     let (mut quiet, mut tries) = (Instant::now(), 0u32);
-    // Where to go on from after a dropped connection: the first part still missing.
-    let resume = |ranged: bool| -> u64 {
-        if !ranged {
-            return 0;
-        }
-        let progress = job.lock();
-        progress
-            .first_gap()
-            .or_else(|| progress.ranges.first().map(|r| r.1))
-            .unwrap_or(0)
-    };
     loop {
+        if job.lock().readers == 0 {
+            bail!("Nobody is listening any more");
+        }
+        if let Some(rest) = job.source.as_deref().and_then(resting) {
+            return Err(rest.into());
+        }
         if expired(&link) {
             match fresh.get(job, None, &mut link) {
                 Ok(()) => {}
@@ -1887,7 +1907,7 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
                         "A stream's connection failed ({}); asking again",
                         http_error(&error)
                     ));
-                    start = resume(ranged);
+                    start = job.lock().resume_at(start, ranged);
                     continue;
                 }
                 bail!("{}", http_error(&error));
@@ -1970,13 +1990,28 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
         }
         if status == reqwest::StatusCode::PARTIAL_CONTENT {
             // "bytes 1000-1999/5000": the whole size is after the slash.
-            let total = response
+            let range = response
                 .headers()
                 .get("content-range")
                 .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.rsplit('/').next())
-                .and_then(|v| v.parse().ok());
+                .and_then(|v| v.split_once('/'));
+            let total = range.map(|(_, size)| size).and_then(|v| v.parse().ok());
             let mut progress = job.lock();
+            // Never splice an answer starting elsewhere (or a replacement of another
+            // length) into a partially downloaded song after a seek or a fresh link.
+            let offset = range
+                .and_then(|(bytes, _)| bytes.split_once('-'))
+                .and_then(|(first, _)| first.split_whitespace().last())
+                .and_then(|n| n.parse::<u64>().ok());
+            if offset.is_some_and(|byte| byte != start)
+                || (start != 0 && offset.is_none())
+                || progress
+                    .total
+                    .zip(total)
+                    .is_some_and(|(old, new)| old != new)
+            {
+                bail!("The server stopped sending the song");
+            }
             if progress.total.is_none() {
                 progress.total = total;
             }
@@ -2055,7 +2090,7 @@ fn fetch(job: &Download, mut link: Link, again: Option<AskAgain>) -> Result<()> 
             asked_at,
         );
         if dropped {
-            start = resume(ranged);
+            start = job.lock().resume_at(at, ranged);
             continue;
         }
         // An answer with nothing in it: the song cannot be read from here, so the download
@@ -2598,11 +2633,13 @@ pub fn open_with_links(
         .clone()
         .unwrap_or_else(|| track.format.to_lowercase());
     if streams_as_it_comes(&format) {
-        job.wait(
+        if let Err(error) = job.wait(
             |p| p.total.is_some() || !p.ranges.is_empty(),
             GIVE_UP + STALL,
-        )
-        .map_err(|e| stream_error(&job, track, e))?;
+        ) {
+            job.release();
+            return Err(stream_error(&job, track, error));
+        }
         let total = job.lock().total;
         // A fragmented MP4 starts with its first fragments, not after the whole file, and
         // knows its length, so a seek goes where it should.
@@ -2747,6 +2784,13 @@ fn ensure_local(track: &Track, cache: &Path, resolver: &Resolver) -> Result<Path
 /// Start downloading a source song into the cache, so it starts at once when it plays.
 /// Returns straight away; does nothing when the song is here or already coming.
 pub fn prefetch(track: &Track) {
+    if crate::network::seems_down()
+        || track
+            .source()
+            .is_some_and(|(source, _)| resting(source).is_some())
+    {
+        return;
+    }
     let (Ok(cache), Ok(resolver)) = (cache_dir(), resolver()) else {
         return;
     };
@@ -3207,6 +3251,70 @@ mod tests {
         let starts = starts.lock().unwrap().clone();
         assert_eq!(starts.len(), 2, "{starts:?}");
         assert_eq!(starts[1], cut as u64, "went on from where it stopped");
+    }
+
+    #[test]
+    fn a_drop_after_a_seek_returns_to_the_reader_before_filling_old_holes() {
+        use super::link_tests::{Serve, catalogue_track, links_for, serve};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let data = song_bytes();
+        let mut how = Serve::new(data.clone(), "audio/flac");
+        let dropped = Arc::new(AtomicBool::new(false));
+        let once = dropped.clone();
+        let seek = 2_000_000;
+        how.hang_up = Arc::new(move |hit, _| {
+            hit.range.is_some_and(|(start, _)| start == seek) && !once.swap(true, Ordering::SeqCst)
+        });
+        let (base, requests) = serve(how);
+        let links = links_for("seek-back-test", move |_, _| {
+            Ok(Link {
+                url: format!("{base}/song"),
+                ..Default::default()
+            })
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let track = catalogue_track("seek-back-test", "drop", "flac");
+        let target = cache_path_in(dir.path(), &track).unwrap();
+        let job = download_with(
+            &track,
+            &target,
+            dir.path(),
+            &|_, _| unreachable!(),
+            Some(&links),
+        )
+        .unwrap();
+        assert_eq!(
+            read_at(&job, seek, 20),
+            data[seek as usize..seek as usize + 20]
+        );
+        assert!(dropped.load(Ordering::SeqCst));
+        let starts: Vec<_> = requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|hit| hit.range.unwrap().0)
+            .collect();
+        let jump = starts.iter().position(|start| *start == seek).unwrap();
+        assert_eq!(starts[jump + 1], seek, "no backfill before the seek");
+        job.finish(Duration::from_secs(20)).unwrap();
+        job.release();
+        assert_eq!(std::fs::read(target).unwrap(), data);
+    }
+
+    #[test]
+    fn retry_follows_a_newer_seek_and_never_jumps_on_a_whole_file_response() {
+        let mut progress = Progress {
+            total: Some(1_000),
+            ranges: vec![(0, 50), (500, 600)],
+            ..Default::default()
+        };
+        assert_eq!(progress.resume_at(600, true), 600);
+        progress.want = Some(900);
+        assert_eq!(progress.resume_at(600, true), 900);
+        assert_eq!(progress.resume_at(600, false), 0);
+        progress.want = Some(510);
+        assert_eq!(progress.resume_at(600, true), 600);
+        assert_eq!(progress.resume_at(1_000, true), 50);
     }
 
     fn read_at(job: &Arc<Download>, at: u64, length: usize) -> Vec<u8> {

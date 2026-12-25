@@ -324,6 +324,18 @@ enum Command {
     Seek(f64, u64),
 }
 
+/// Coalesce clock jumps that arrived while Media Foundation was blocked on a range.
+fn latest_seek(commands: &Receiver<Command>, pending: Option<Command>) -> Option<Command> {
+    pending
+        .into_iter()
+        .chain(commands.try_iter())
+        .max_by_key(|Command::Seek(_, generation)| *generation)
+}
+
+fn recovery_target(pts: f64, heard: Option<f64>) -> Option<f64> {
+    heard.filter(|now| now.is_finite() && *now >= 0. && *now - pts > 0.6)
+}
+
 /// A fresh picture link (`refused`: the old one was refused), from the core on another thread.
 pub type Refresh = Arc<dyn Fn(bool) -> Result<PictureLink, String> + Send + Sync>;
 
@@ -542,6 +554,87 @@ fn least_pause() -> Duration {
 
 // ---- Reading the link in parts -----------------------------------------------------------
 
+/// Same policy as the sound reader. Convert an HTTP date once, using the server's Date
+/// when available (the device clock can be wrong). Only elapsed time matters after that.
+fn picture_retry(status: u16, value: Option<&str>, now: i64) -> Option<Duration> {
+    if !matches!(status, 429 | 503) {
+        return None;
+    }
+    let seconds = value.and_then(|v| {
+        let v = v.trim();
+        if !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) {
+            return Some(v.parse::<u64>().unwrap_or(u64::MAX));
+        }
+        let at = chrono::DateTime::parse_from_rfc2822(v).ok()?.timestamp();
+        u64::try_from(at.checked_sub(now)?).ok()
+    });
+    seconds
+        .or_else(|| (status == 429).then_some(300))
+        .map(|s| Duration::from_secs(s.clamp(1, 86_400)))
+}
+
+/// One deadline per picture origin across links, quality changes, seeks and warm-ups.
+/// At expiry let one reader test the server before the others resume. No lock spans I/O.
+struct PictureWait {
+    until: Instant,
+    probing: bool,
+}
+
+static PICTURE_WAITS: std::sync::LazyLock<Mutex<HashMap<String, PictureWait>>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn defer_picture(origin: &str, delay: Duration) {
+    let mut waits = PICTURE_WAITS.lock().unwrap();
+    let now = Instant::now();
+    waits.retain(|_, w| w.probing || w.until > now);
+    let until = now + delay;
+    waits
+        .entry(origin.to_owned())
+        .and_modify(|w| w.until = w.until.max(until))
+        .or_insert(PictureWait {
+            until,
+            probing: false,
+        });
+}
+
+struct Probe<'a> {
+    origin: &'a str,
+    sent: bool,
+}
+
+impl Drop for Probe<'_> {
+    fn drop(&mut self) {
+        // Another response may already have extended the wait.
+        let mut waits = PICTURE_WAITS.lock().unwrap();
+        if let Some(wait) = waits.get_mut(self.origin) {
+            wait.probing = false;
+            // A link renewal before sending must leave the single probe available.
+            if self.sent && wait.until <= Instant::now() {
+                waits.remove(self.origin);
+            }
+        }
+    }
+}
+
+fn admit_picture(origin: &str, patient: bool) -> Result<Option<Probe<'_>>, Duration> {
+    let mut waits = PICTURE_WAITS.lock().unwrap();
+    let Some(wait) = waits.get_mut(origin) else {
+        return Ok(None);
+    };
+    let left = wait.until.saturating_duration_since(Instant::now());
+    if !left.is_zero() {
+        return Err(left);
+    }
+    if wait.probing || !patient {
+        return Err(Duration::from_millis(100));
+    }
+    wait.probing = true;
+    Ok(Some(Probe {
+        origin,
+        sent: false,
+    }))
+}
+
 /// The parts of the last video that stopped: its key, its length, its parts.
 type Kept = (String, u64, HashMap<u64, Arc<Vec<u8>>>);
 static KEPT_PARTS: Mutex<Option<Kept>> = Mutex::new(None);
@@ -699,6 +792,8 @@ struct Ranged {
     told_offline: AtomicBool,
     /// Where the long limit is told (the picture's reader).
     notes: Option<Sender<Note>>,
+    /// A blocked read can outlive several seeks and the position it was for.
+    waited: AtomicBool,
     /// When the last fresh link after a refusal was asked for.
     last_refusal: Mutex<Option<Instant>>,
 }
@@ -746,6 +841,7 @@ impl Ranged {
             down_since: Mutex::new(None),
             told_offline: AtomicBool::new(false),
             notes: None,
+            waited: AtomicBool::new(false),
             last_refusal: Mutex::new(None),
         })
     }
@@ -892,6 +988,7 @@ impl Ranged {
         // Failed tries so far (the next wait grows with them).
         let mut waits = 0u32;
         let mut got: Vec<u8> = vec![];
+        let mut renewed = false;
         loop {
             if self.stop.load(Ordering::SeqCst) {
                 return Err(Failure::Network);
@@ -899,6 +996,46 @@ impl Ranged {
             if let Some(failure) = self.failed.lock().unwrap().clone() {
                 return Err(failure);
             }
+            let link = self.link.lock().unwrap().clone();
+            let origin = reqwest::Url::parse(&link.url)
+                .map_err(|_| Failure::Network)?
+                .origin()
+                .ascii_serialization();
+            let mut probe = match admit_picture(&origin, self.patient) {
+                Ok(probe) => probe,
+                // Speculative reads never wait or use up the probe.
+                Err(_) if !self.patient => return Err(Failure::Network),
+                Err(left) => {
+                    self.waited.store(true, Ordering::Release);
+                    // Long waits should not reparse a signed URL on every stop check.
+                    let until = Instant::now() + left;
+                    while !self.stop.load(Ordering::SeqCst) && Instant::now() < until {
+                        if let Some(failure) = self.failed.lock().unwrap().clone() {
+                            return Err(failure);
+                        }
+                        std::thread::sleep(
+                            until
+                                .saturating_duration_since(Instant::now())
+                                .min(Duration::from_millis(100)),
+                        );
+                    }
+                    continue;
+                }
+            };
+            // Check expiry after the server wait. A renewed URL must pass its own gate.
+            let turn = network_turn();
+            if !renewed && Self::expired(&link) {
+                // Keep the probe reserved through renewal so a long wait that expires
+                // the URL does not send every read-ahead thread to the source.
+                let result = self.renew(false);
+                drop(probe);
+                match result {
+                    Ok(()) => renewed = true,
+                    Err(failure) => self.wait_again(&mut waits, turn).map_err(|_| failure)?,
+                }
+                continue;
+            }
+            renewed = false;
             if self.asked.fetch_add(1, Ordering::SeqCst) >= self.most_requests() {
                 needle_core::logfile::info(
                     "A video's picture asked for more parts than it has: it stops (the sound plays on)",
@@ -907,17 +1044,6 @@ impl Ranged {
                     "The video's picture cannot load now. The sound plays.".into(),
                 ));
             }
-            // A change of the network after this moment ends the wait after a failure.
-            let turn = network_turn();
-            if Self::expired(&self.link.lock().unwrap())
-                && let Err(failure) = self.renew(false)
-            {
-                // No fresh link now (the source cannot be reached): tried again, as a request.
-                self.asked.fetch_sub(1, Ordering::SeqCst);
-                self.wait_again(&mut waits, turn).map_err(|_| failure)?;
-                continue;
-            }
-            let link = self.link.lock().unwrap().clone();
             let end = if self.length > 0 {
                 (start + size).min(self.length) - 1
             } else {
@@ -939,6 +1065,9 @@ impl Ranged {
                 needle_core::request_cap::ask("picture", &link.url).map_err(Failure::Refused)?;
             let range = format!("bytes={from}-{end}");
             let asked_at = Instant::now();
+            if let Some(probe) = &mut probe {
+                probe.sent = true;
+            }
             REQUESTS.fetch_add(1, Ordering::Relaxed);
             let mut response = match request.send() {
                 Ok(response) => response,
@@ -956,6 +1085,7 @@ impl Ranged {
                             "the answer broke off"
                         }
                     ));
+                    drop(probe);
                     self.asked.fetch_sub(1, Ordering::SeqCst);
                     self.wait_again(&mut waits, turn)?;
                     continue;
@@ -967,6 +1097,33 @@ impl Ranged {
                     "A video's picture part: the server answered {status}"
                 ));
             }
+            if matches!(status, 429 | 503) {
+                let headers = response.headers();
+                let now = headers
+                    .get(reqwest::header::DATE)
+                    .and_then(|v| chrono::DateTime::parse_from_rfc2822(v.to_str().ok()?).ok())
+                    .map_or_else(|| chrono::Utc::now().timestamp(), |d| d.timestamp());
+                let value = headers
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok());
+                if let Some(delay) = picture_retry(status, value, now) {
+                    defer_picture(&origin, delay);
+                    needle_core::request_cap::answered(
+                        number,
+                        "picture",
+                        &link.url,
+                        &range,
+                        Some(status),
+                        0,
+                        asked_at,
+                    );
+                    self.asked.fetch_sub(1, Ordering::SeqCst);
+                    // Never treat this as a refusal or a loss of connectivity. The next
+                    // iteration rechecks the shared deadline, even after network_back().
+                    continue;
+                }
+            }
+            drop(probe);
             if status == 401 || status == 403 || status == 410 {
                 // The server answered: the network is there; the link is not good any more.
                 self.line_ok();
@@ -974,7 +1131,7 @@ impl Ranged {
                 continue;
             }
             if status != 206 && status != 200 {
-                if status == 429 || status >= 500 {
+                if status >= 500 {
                     self.asked.fetch_sub(1, Ordering::SeqCst);
                     self.wait_again(&mut waits, turn)?;
                     continue;
@@ -1860,9 +2017,9 @@ unsafe fn run(
         let mut last_glow = f64::NEG_INFINITY;
         let mut glow_maker = GlowMaker::default();
         let mut at_end = false;
-        if start_at > 0.1 {
-            at_end = !seek(start_at, &mut skip_before)?;
-        }
+        let mut pending = (start_at > 0.1).then_some(Command::Seek(start_at, first_generation));
+        let mut last_recovery: Option<Instant> = None;
+        let mut recovering = false;
         let mut opened = false;
         'reading: loop {
             if stop.load(Ordering::SeqCst) {
@@ -1871,9 +2028,31 @@ unsafe fn run(
             if let Some(failure) = file.failed.lock().unwrap().clone() {
                 return Err(failure);
             }
-            while let Ok(Command::Seek(at, new)) = commands.try_recv() {
+            let jump = latest_seek(commands, pending.take());
+            let waited = file.waited.swap(false, Ordering::AcqRel);
+            if let Some(Command::Seek(at, new)) = jump {
+                if new < generation {
+                    continue;
+                }
                 generation = new;
-                at_end = !seek(at, &mut skip_before)?;
+                // The UI's clock includes output latency, rate and pauses. Never estimate
+                // the new position by adding time spent asleep to a stale seek.
+                let target = if waited {
+                    recovering = true;
+                    last_recovery = Some(Instant::now());
+                    super::video_ui::heard_now().unwrap_or(at)
+                } else {
+                    at
+                };
+                at_end = !seek(target, &mut skip_before)?;
+            } else if !opened
+                && last_recovery.is_none()
+                && waited
+                && let Some(target) = recovery_target(start_at, super::video_ui::heard_now())
+            {
+                recovering = true;
+                last_recovery = Some(Instant::now());
+                at_end = !seek(target, &mut skip_before)?;
             }
             if at_end {
                 // At the end: wait for a seek (or the end of the video).
@@ -1882,9 +2061,8 @@ unsafe fn run(
                         return Ok(());
                     }
                     match commands.recv_timeout(Duration::from_millis(100)) {
-                        Ok(Command::Seek(at, new)) => {
-                            generation = new;
-                            at_end = !seek(at, &mut skip_before)?;
+                        Ok(command) => {
+                            pending = Some(command);
                             continue 'reading;
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -1947,6 +2125,21 @@ unsafe fn run(
             if pts < skip_before {
                 continue;
             }
+            // ReadSample itself may have waited for the server. Keep the last good frame
+            // instead of handing the window a rapid sequence of frames from the outage.
+            let heard = super::video_ui::heard_now();
+            if let Some(target) = recovery_target(pts, heard) {
+                recovering = true;
+                if last_recovery.is_none_or(|at| at.elapsed() >= Duration::from_secs(4)) {
+                    last_recovery = Some(Instant::now());
+                    pending = Some(Command::Seek(target, generation));
+                }
+                continue;
+            }
+            if recovering && heard.is_some_and(|now| now - pts > 0.08) {
+                continue;
+            }
+            recovering = false;
             let Ok(buffer) = sample.GetBufferByIndex(0) else {
                 continue;
             };
@@ -2020,11 +2213,8 @@ unsafe fn run(
                     Err(TrySendError::Disconnected(_)) => return Ok(()),
                     Err(TrySendError::Full(back)) => {
                         frame = back;
-                        if let Ok(Command::Seek(at, new)) =
-                            commands.recv_timeout(Duration::from_millis(5))
-                        {
-                            generation = new;
-                            at_end = !seek(at, &mut skip_before)?;
+                        if let Ok(command) = commands.recv_timeout(Duration::from_millis(5)) {
+                            pending = Some(command);
                             continue 'reading;
                         }
                     }
@@ -2052,6 +2242,7 @@ mod tests {
         Stall(usize),
         /// Refuses the link (as after a change of network).
         Refuse,
+        Throttle(u16, &'static str),
     }
 
     /// A fake picture server on this computer (DESIGN part 18, point 7): 5 MB of made-up
@@ -2130,6 +2321,13 @@ mod tests {
         let to: usize = to.trim().parse::<usize>().unwrap().min(SIZE - 1);
         seen.lock().unwrap().push((path, from as u64));
         let act = acts.lock().unwrap().pop_front();
+        if let Some(Act::Throttle(status, delay)) = act {
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status} Wait\r\nRetry-After: {delay}\r\nDate: Sun, 06 Nov 1994 08:49:37 GMT\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            return;
+        }
         if let Some(Act::Refuse) = act {
             let _ = stream.write_all(
                 b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -2157,6 +2355,120 @@ mod tests {
                 let _ = stream.write_all(&body);
             }
         }
+    }
+
+    #[test]
+    fn server_wait_is_bounded_and_only_applies_to_throttles() {
+        let delay = |status, text| picture_retry(status, text, 784111777).map(|d| d.as_secs());
+        assert_eq!(delay(429, None), Some(300));
+        assert_eq!(delay(429, Some("-1")), Some(300));
+        assert_eq!(delay(503, Some(" 0 ")), Some(1));
+        assert_eq!(delay(503, Some(" 7200 ")), Some(7200));
+        assert_eq!(delay(503, Some("999999999999999999999")), Some(86400));
+        assert_eq!(delay(503, Some("Sun, 06 Nov 1994 08:49:47 GMT")), Some(10));
+        assert_eq!(delay(503, Some("Sun, 06 Nov 1994 08:49:36 GMT")), None);
+        assert_eq!(delay(503, Some("n/a")), None);
+        assert_eq!(delay(403, Some("90")), None);
+    }
+
+    #[test]
+    fn one_probe_and_a_later_shorter_wait_cannot_reset_the_deadline() {
+        let origin = "https://probe.invalid";
+        defer_picture(origin, Duration::ZERO);
+        // Renewal before sending leaves a single probe, even with several readers.
+        drop(admit_picture(origin, true).unwrap().unwrap());
+        let mut probe = admit_picture(origin, true).unwrap().unwrap();
+        probe.sent = true;
+        assert!(admit_picture(origin, true).is_err());
+        defer_picture(origin, Duration::from_secs(7200));
+        defer_picture(origin, Duration::from_secs(2));
+        drop(probe);
+        assert!(matches!(admit_picture(origin, true), Err(left) if left.as_secs() > 7100));
+        assert!(admit_picture("https://other.invalid", true).is_ok());
+    }
+
+    #[test]
+    fn throttled_ranges_survive_switches_and_network_wakes() {
+        let server = fake();
+        server.acts.lock().unwrap().extend([
+            Act::Throttle(429, "1"),
+            Act::Throttle(503, "Sun, 06 Nov 1994 08:49:38 GMT"),
+        ]);
+        let reader = |path: &str| {
+            let link = PictureLink {
+                url: format!("http://127.0.0.1:{}/{path}", server.port),
+                ..Default::default()
+            };
+            Ranged::bare(link, Arc::new(|_| panic!("not a refusal")), Arc::default()).unwrap()
+        };
+        let began = Instant::now();
+        assert!(reader("warm").fetch_span(0, 8).is_err());
+        assert!(reader("warm-again").fetch_span(0, 8).is_err());
+        assert_eq!(server.seen.lock().unwrap().len(), 1);
+        let mut file = reader("switch");
+        file.patient = true;
+        let read = std::thread::spawn(move || {
+            let (bytes, _) = file.fetch_span(42, 8).unwrap();
+            assert_eq!(file.asked.load(Ordering::SeqCst), 1);
+            bytes
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        network_back();
+        assert_eq!(read.join().unwrap(), (42..50).map(byte).collect::<Vec<_>>());
+        assert!(began.elapsed() >= Duration::from_secs(2));
+        assert_eq!(
+            *server.seen.lock().unwrap(),
+            vec![
+                ("/warm".into(), 0),
+                ("/switch".into(), 42),
+                ("/switch".into(), 42),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_long_wait_stops_with_the_reader() {
+        let server = fake();
+        let url = format!("http://127.0.0.1:{}", server.port);
+        defer_picture(&url, Duration::from_secs(7200));
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut file = Ranged::bare(
+            PictureLink {
+                url,
+                ..Default::default()
+            },
+            Arc::new(|_| panic!("no link needed")),
+            stop.clone(),
+        )
+        .unwrap();
+        file.patient = true;
+        let file = Arc::new(file);
+        let worker = file.clone();
+        let read = std::thread::spawn(move || worker.fetch_span(0, 8));
+        let began = Instant::now();
+        while !file.waited.load(Ordering::Acquire) && began.elapsed() < Duration::from_secs(1) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        stop.store(true, Ordering::SeqCst);
+        assert!(read.join().unwrap().is_err());
+        assert!(file.waited.load(Ordering::Acquire));
+        assert!(began.elapsed() < Duration::from_secs(2));
+        assert!(server.seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_blocked_reader_keeps_only_the_latest_seek_and_uses_audible_time() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(Command::Seek(17., 5)).unwrap();
+        tx.send(Command::Seek(0., 6)).unwrap();
+        tx.send(Command::Seek(15., 5)).unwrap();
+        assert!(matches!(
+            latest_seek(&rx, Some(Command::Seek(42., 4))),
+            Some(Command::Seek(0., 6))
+        ));
+        assert_eq!(recovery_target(2., Some(61.5)), Some(61.5));
+        assert_eq!(recovery_target(2., Some(2.1)), None);
+        assert_eq!(recovery_target(2., None), None);
     }
 
     /// The five cases of DESIGN part 18 for the picture's reader, against the fake server:

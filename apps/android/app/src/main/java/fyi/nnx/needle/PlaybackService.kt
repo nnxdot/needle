@@ -16,6 +16,8 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import fyi.nnx.needle.core.Album
 import fyi.nnx.needle.core.Needle
+import fyi.nnx.needle.core.Playback
+import fyi.nnx.needle.core.RepeatMode
 import fyi.nnx.needle.core.Song
 import fyi.nnx.needle.ui.asPlayback
 import fyi.nnx.needle.ui.shownCover
@@ -38,9 +40,8 @@ class PlaybackService : MediaLibraryService() {
     override fun onCreate() {
         super.onCreate()
         val core = NeedleApp.instance.core
-        val player = NeedlePlayer(Looper.getMainLooper(), core)
         // The player's buttons chosen in Settings, in the notification as far as Android allows.
-        player.onTick = { refreshButtons() }
+        val player = NeedlePlayer(Looper.getMainLooper(), core, ::refreshButtons)
         val callback = Library(core)
         library = callback
         // Tapping the notification, the lock screen's player, or a TV's "now playing" opens Needle.
@@ -58,8 +59,7 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
 
-    /** What the notification's own buttons were last made from. */
-    private var buttonsKey: String? = null
+    private val notificationButtons = NotificationButtons()
 
     /**
      * The notification's buttons (Settings › Appearance › Player buttons): Shuffle, Repeat, and
@@ -68,17 +68,14 @@ class PlaybackService : MediaLibraryService() {
      * Previous and Next stay as commands for headphones and cars. Lyrics, the queue, and
      * speakers have no place there.
      */
-    private fun refreshButtons() {
+    private fun refreshButtons(playback: Playback?) {
         val s = session ?: return
-        val chosen = fyi.nnx.needle.ui.chosenButtons(NeedleApp.instance.more.value.playerButtons)
-        val playback = runCatching { NeedleApp.instance.core.playback() }.getOrNull()
-        val repeat = playback?.repeat ?: fyi.nnx.needle.core.RepeatMode.OFF
+        val more = NeedleApp.instance.more.value
+        val repeat = playback?.repeat ?: RepeatMode.OFF
         val favorite = (playback?.current?.rating?.toInt() ?: 0) >= 4
         // Lit while shuffle stays on (Settings › Playback › Shuffle stays on).
-        val shuffled = playback?.shuffle == true && NeedleApp.instance.more.value.shuffleStays
-        val key = "$chosen/$repeat/$favorite/$shuffled"
-        if (key == buttonsKey) return
-        buttonsKey = key
+        val shuffled = playback?.shuffle == true && more.shuffleStays
+        val chosen = notificationButtons.changed(more.playerButtons, repeat, favorite, shuffled) ?: return
         // The places Previous and Next leave free, in order.
         val free = ArrayDeque(listOfNotNull(
             androidx.media3.session.CommandButton.SLOT_BACK.takeIf { "previous" !in chosen },
@@ -122,6 +119,28 @@ class PlaybackService : MediaLibraryService() {
         library?.close()
         library = null
         super.onDestroy()
+    }
+}
+
+/** Only filter the saved list when it changes. Equivalent lists still give Android no update. */
+internal class NotificationButtons {
+    private var stored: List<String>? = null
+    private var chosen: List<String> = emptyList()
+    private var repeat: RepeatMode? = null
+    private var favorite = false
+    private var shuffled = false
+
+    fun changed(stored: List<String>, repeat: RepeatMode, favorite: Boolean, shuffled: Boolean): List<String>? {
+        val next = if (stored == this.stored) chosen else {
+            this.stored = stored.toList()
+            fyi.nnx.needle.ui.chosenButtons(stored)
+        }
+        if (next == chosen && repeat == this.repeat && favorite == this.favorite && shuffled == this.shuffled) return null
+        chosen = next
+        this.repeat = repeat
+        this.favorite = favorite
+        this.shuffled = shuffled
+        return chosen
     }
 }
 
@@ -416,20 +435,45 @@ fun songItem(song: Song, id: String, queued: Boolean = false, playing: Boolean =
 }
 
 /**
+ * On the player looper, pass the local read made during invalidateState to the buttons.
+ * The computer's state never supplies the buttons. Media3 can also skip getState during
+ * a pending command. In either case the buttons still get their own fresh local read.
+ */
+internal class NotificationTick(private val readLocal: () -> Playback) {
+    private var collecting = false
+    private var local: Playback? = null
+
+    fun localPlayback(): Playback = readLocal().also { if (collecting) local = it }
+
+    inline fun refresh(invalidate: () -> Unit): Playback? {
+        collecting = true
+        try {
+            invalidate()
+            return local ?: runCatching(readLocal).getOrNull()
+        } finally {
+            collecting = false
+            local = null
+        }
+    }
+}
+
+/**
  * Android's view of Needle's player: the song playing and the songs up next. While the phone
  * shows the computer's player (see [NeedleApp.remoteShown]), that is what Android shows, and
  * its buttons work the computer.
  */
 @UnstableApi
-private class NeedlePlayer(looper: Looper, private val core: Needle) : SimpleBasePlayer(looper) {
+private class NeedlePlayer(
+    looper: Looper,
+    private val core: Needle,
+    private val onTick: (Playback?) -> Unit,
+) : SimpleBasePlayer(looper) {
     private val handler = Handler(looper)
-    /** Called at each tick, on the player's thread (the notification's buttons follow). */
-    var onTick: (() -> Unit)? = null
+    private val notification = NotificationTick(core::playback)
 
     private val tick = object : Runnable {
         override fun run() {
-            invalidateState()
-            onTick?.invoke()
+            onTick(notification.refresh { invalidateState() })
             handler.postDelayed(this, 500)
         }
     }
@@ -449,11 +493,26 @@ private class NeedlePlayer(looper: Looper, private val core: Needle) : SimpleBas
 
     private fun onComputer() = NeedleApp.instance.remoteShown.value
 
-    private fun playback(): fyi.nnx.needle.core.Playback {
+    private fun playback(): Playback {
         val pc = NeedleApp.instance.remote.value
         return if (onComputer() && pc?.current != null) fyi.nnx.needle.ui.Live.shape(pc).asPlayback()
-        else core.playback()
+        else notification.localPlayback()
     }
+
+    private val commands = Player.Commands.Builder().addAll(
+        COMMAND_PLAY_PAUSE,
+        COMMAND_SEEK_TO_NEXT,
+        COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+        COMMAND_SEEK_TO_PREVIOUS,
+        COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+        COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
+        COMMAND_GET_CURRENT_MEDIA_ITEM,
+        COMMAND_GET_TIMELINE,
+        COMMAND_GET_METADATA,
+        COMMAND_SET_MEDIA_ITEM,
+        COMMAND_CHANGE_MEDIA_ITEMS,
+        COMMAND_PREPARE,
+    ).build()
 
     override fun getState(): State {
         val playback = playback()
@@ -464,20 +523,6 @@ private class NeedlePlayer(looper: Looper, private val core: Needle) : SimpleBas
             val kept = lastSong
             if (kept != null && android.os.SystemClock.uptimeMillis() - lastSongAt < 3000) return kept
         }
-        val commands = Player.Commands.Builder().addAll(
-            COMMAND_PLAY_PAUSE,
-            COMMAND_SEEK_TO_NEXT,
-            COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
-            COMMAND_SEEK_TO_PREVIOUS,
-            COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
-            COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
-            COMMAND_GET_CURRENT_MEDIA_ITEM,
-            COMMAND_GET_TIMELINE,
-            COMMAND_GET_METADATA,
-            COMMAND_SET_MEDIA_ITEM,
-            COMMAND_CHANGE_MEDIA_ITEMS,
-            COMMAND_PREPARE,
-        ).build()
         val state = State.Builder()
             .setAvailableCommands(commands)
             .setPlayWhenReady(playback.playing, PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
@@ -493,15 +538,15 @@ private class NeedlePlayer(looper: Looper, private val core: Needle) : SimpleBas
         // The song playing, then a few up next, so Android offers Next. Made again only when
         // the song or the queue changes: the same list each tick tells Android nothing new,
         // where a fresh one would make it redraw the notification and its cover every time.
-        val key = current.id to playback.queueVersion
-        val items = if (key == playlistKey) playlist else {
+        val key = playlistKey
+        val items = if (key != null && key.first == current.id && key.second == playback.queueVersion) playlist else {
             (listOf(current) + fyi.nnx.needle.ui.Controls.upNextFirst(10)).mapIndexed { i, song ->
                 MediaItemData.Builder("$i:${song.id}")
                     .setMediaItem(songItem(song, "$i:${song.id}", queued = true, playing = i == 0))
                     // An unknown length is told as unknown: no time and no knob, never 0:00.
                     .setDurationUs(if (song.duration > 0) (song.duration * 1_000_000).toLong() else androidx.media3.common.C.TIME_UNSET)
                     .build()
-            }.also { playlist = it; playlistKey = key }
+            }.also { playlist = it; playlistKey = current.id to playback.queueVersion }
         }
         // Android reads "repeat one" as "no repeat" for Next, so with nothing up next it would
         // offer none; Needle's Next plays the song again then, as a repeating list of one does.
