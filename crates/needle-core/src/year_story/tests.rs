@@ -51,6 +51,35 @@ fn song(library: &Library, id: &str, artist: &str, genre: &str, artwork: Option<
 }
 
 #[test]
+fn new_year_replays_the_same_completed_story() {
+    use crate::wrapped::{default_year, home_year, year_card_big};
+    let dec = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+    let jan = dec.succ_opt().unwrap();
+    assert_eq!(home_year(dec), Some(2026));
+    assert!(year_card_big(dec));
+    assert_eq!(home_year(jan), None);
+    assert!(!year_card_big(jan));
+    assert_eq!(default_year(&[2027, 2026], jan), 2026);
+    assert_eq!(default_year(&[2027], jan), 2027);
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path()).unwrap();
+    song(&library, "a", "Mara Quinn", "Folk", None);
+    let end = at(2026, 12, 1, 0);
+    let start = at(2027, 1, 1, 0);
+    for (i, time) in [end - 1, end, start - 1, start].into_iter().enumerate() {
+        library
+            .record_listen(&listen(&i.to_string(), "a", "Mara Quinn", time, 100.))
+            .unwrap();
+    }
+    for year in [2026, 2027] {
+        let story = library.year_story(year).unwrap();
+        assert_eq!(story.plays, 1);
+        assert_eq!(story.days.len(), 334);
+        assert_eq!(story.days[if year == 2026 { 333 } else { 0 }], 1.);
+    }
+}
+
+#[test]
 fn a_normal_year() {
     let dir = tempfile::tempdir().unwrap();
     let library = Library::open(dir.path()).unwrap();

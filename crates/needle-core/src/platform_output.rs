@@ -116,7 +116,7 @@ impl Feed {
             .is_some_and(|s| !s.is_paused() && !s.empty())
     }
 
-    /// Call about every 10 ms while not playing: it lets seeks and skips made while paused
+    /// Wait between idle callbacks. Keep the controls moving so paused seeks and skips
     /// finish.
     pub fn idle(&mut self) {
         if let Some(sink) = self.sink.upgrade()
@@ -128,8 +128,10 @@ impl Feed {
             for _ in 0..samples.max(1) {
                 let _ = self.source.next();
             }
+            std::thread::park_timeout(Duration::from_millis(80));
+        } else {
+            std::thread::park_timeout(Duration::from_millis(10));
         }
-        std::thread::sleep(Duration::from_millis(10));
     }
 
     /// The format of the next samples. When it changes (a song at another rate), the output
@@ -232,10 +234,19 @@ impl Running {
     }
 }
 
+impl Running {
+    pub(crate) fn wake(&self) {
+        if let Some(thread) = &self.thread {
+            thread.thread().unpark();
+        }
+    }
+}
+
 impl Drop for Running {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(thread) = self.thread.take() {
+            thread.thread().unpark();
             let _ = thread.join();
         }
     }

@@ -59,6 +59,23 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal val SpeedPitch?.adjusted: Boolean
+    get() = this != null && available && (speed != 1f || semitones != 0f)
+
+// The engine applies changes asynchronously and can reset them at a song boundary.
+// Only watch while Glass actually shows this tool, at the Material toolbar's cadence.
+@Composable
+internal fun rememberSpeedActive(songId: String): Boolean {
+    if (soundToolsOff() || restNote(Tool.Speed) != null) return false
+    val active by produceState(false, songId) {
+        while (isActive) {
+            value = withContext(Dispatchers.IO) { runCatching { core.speedAndPitch() }.getOrNull().adjusted }
+            delay(1000)
+        }
+    }
+    return active
+}
+
 // ---------- The sleep timer
 
 /** The sleep timer while it runs, read a few times a second (null while it does not). */

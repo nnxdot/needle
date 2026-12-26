@@ -120,6 +120,8 @@ pub(super) struct SwitchRun {
     count: u64,
     /// The playing item whose other version's link was asked for.
     readied: Option<String>,
+    /// A single ReadyOther received before the playing item settled.
+    ready_pending: Option<String>,
     /// A switch outside the engine's own blend (paused, connecting) to a version whose length
     /// was not known: its id and the heard version's length. Its first seek, once it is open,
     /// keeps the place only when the two are within 2 s (else it starts at 0).
@@ -142,6 +144,7 @@ impl SwitchRun {
             playing.control.cancel();
         }
         self.staged.clear();
+        self.ready_pending = None;
         self.playing = None;
         self.switching = None;
         self.paused = None;
@@ -195,6 +198,7 @@ impl Worker {
         });
         run.staged.retain(|(s, _, _)| *s > serial);
         run.readied = None;
+        run.ready_pending = None;
         if run
             .place
             .as_ref()
@@ -620,6 +624,9 @@ impl Worker {
 
     /// Move a switch on: ready, held for the picture, handed over, ended.
     pub(super) fn switch_tick(&mut self) {
+        if self.switch.ready_pending.is_some() {
+            self.ready_other();
+        }
         self.switch_steps_end();
         self.paused_tick();
         let Some(control) = self.switch.playing.as_ref().map(|p| p.control.clone()) else {
@@ -903,13 +910,20 @@ impl Worker {
 
     /// Get the playing item's other version's link ready (one request per playing item).
     pub(super) fn ready_other(&mut self) {
-        if !self.playing {
+        let pending = self.switch.ready_pending.take();
+        if !self.playing || self.switch.switching.is_some() {
             return;
         }
         let Some(active) = self.queue.active.as_ref() else {
             return;
         };
-        if self.switch.readied.as_deref() == Some(active.track.id.as_str()) {
+        if self.switch.readied.as_deref() == Some(active.track.id.as_str())
+            || pending.as_ref().is_some_and(|id| id != &active.track.id)
+        {
+            return;
+        }
+        if self.opening.is_some() || !self.settled_for(super::links::PRELOAD_AFTER_START) {
+            self.switch.ready_pending = Some(active.track.id.clone());
             return;
         }
         let Some(other) = video::other_version(&active.track) else {
@@ -2397,6 +2411,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn get_ready_is_dropped_when_the_listener_skips_immediately() {
+        let (mut s, _output) = real_time(setup());
+        s.rig.worker.switch.links = Some(s.links.clone());
+        let (song, _) = pair_items_as("skip-ready", 30.);
+        let next = s.rig.items(&["next"]).remove(0);
+        s.rig.run(Command::Play(vec![song.clone(), next]));
+        until_active(&mut s, &song.track.id);
+        s.rig.run(Command::ReadyOther);
+        assert!(s.rig.worker.switch.ready_pending.is_some());
+        s.rig.run(Command::Next);
+        until_active(&mut s, "next");
+        assert!(s.rig.worker.switch.ready_pending.is_none());
+        assert_eq!(s.pair.given.load(Ordering::SeqCst), 0);
+    }
+
     /// "Get ready": one request for the playing item's other version, none for an item that
     /// is not playing; the press then uses the link (no second request).
     #[test]
@@ -3375,7 +3405,8 @@ mod tests {
     /// second press during the wait turns the switch round at once.
     #[test]
     fn a_switch_that_cannot_open_gives_up_fast() {
-        let mut s = setup();
+        // At 20x the 30-second fixture can finish before the 1.5 s timeout.
+        let (mut s, _output) = real_time(setup());
         s.rig.worker.clock.open_limit = Some(Duration::from_millis(1500));
         let (song, video) = pair_items_as("140", 30.);
         s.rig.run(Command::PlayAt(vec![song.clone()], 0));

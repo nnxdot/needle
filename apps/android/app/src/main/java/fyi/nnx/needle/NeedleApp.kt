@@ -25,6 +25,17 @@ import kotlinx.coroutines.launch
 import fyi.nnx.needle.ui.asPlayback
 import java.io.File
 
+private fun Playback.hasPicture() = picture != null || switchPicture != null || otherVersion?.picture != null
+
+/** Follow every tick with a picture and the first tick after it ends. */
+internal fun Playback.followVideoAfter(previous: Playback?): Boolean =
+    previous == null || hasPicture() || previous.hasPicture() ||
+        current?.id != previous.current?.id || current?.isVideo != previous.current?.isVideo ||
+        playing != previous.playing || switchState != previous.switchState
+
+internal fun Playback.widgetsChangedSince(previous: Playback?): Boolean =
+    previous == null || playing != previous.playing || current?.id != previous.current?.id
+
 /** Holds Needle's core for the whole app: the screens and the background player share it. */
 class NeedleApp : Application() {
     lateinit var core: Needle
@@ -97,6 +108,8 @@ class NeedleApp : Application() {
 
     /** How many of Needle's screens are on view (0 when it is in the background). */
     @Volatile private var visible = 0
+    internal val backgroundIdle: Boolean
+        get() = visible == 0 && android.os.SystemClock.uptimeMillis() - wokeAt >= 2000
 
     /**
      * Done when someone first opens Needle. A start with no screen (the phone's restart, a
@@ -273,6 +286,7 @@ class NeedleApp : Application() {
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: android.app.Activity) {
                 visible++
+                wake()
                 fyi.nnx.needle.video.VideoShow.foreground(true)
                 opened.complete(Unit)
             }
@@ -289,12 +303,10 @@ class NeedleApp : Application() {
         })
         scope.launch {
             var wasScanning = false
-            var shown: Pair<String?, Boolean>? = null
             // The core's last playback error: each new one is said once, as on the computer.
             var error: String? = null
-            // Avoid posting VideoShow.follow to Main every 200 ms when no video/switch is active.
-            var lastVideoKey: String? = null
-            var videoWasActive = false
+            // Video follows the phone even while the widgets show the computer.
+            var previousLocal: Playback? = null
             while (isActive) {
                 val local = core.playback()
                 val pc = _remote.value
@@ -305,26 +317,21 @@ class NeedleApp : Application() {
                 _remoteShown.value = showPc
                 val playback = if (showPc) fyi.nnx.needle.ui.Live.shape(pc!!).asPlayback() else local
                 // A source's song plays with the cover its source gave (a link).
+                val previousShown = _playback.value
                 _playback.value = playback
                 // A music video's picture follows the playing item (on the main thread),
                 // skipping idle Main dispatches when no video or switch is active and unchanged.
                 // The Song view still preloads the paired video's first frame.
-                val videoActive = local.picture != null || local.switchPicture != null ||
-                    local.otherVersion?.picture != null
-                val videoKey = "${local.current?.id}|${local.current?.isVideo}|${local.playing}|${local.switchState}|${local.picture != null}|${local.switchPicture != null}"
-                if (videoActive || videoWasActive || videoKey != lastVideoKey) {
-                    lastVideoKey = videoKey
-                    videoWasActive = videoActive
+                if (local.followVideoAfter(previousLocal)) {
                     launch(Dispatchers.Main) { fyi.nnx.needle.video.VideoShow.follow(local) }
                 }
+                previousLocal = local
                 if (local.error != error) {
                     error = local.error
                     error?.let { fyi.nnx.needle.ui.showMessage(it) }
                 }
                 // The widgets follow the song and play or pause.
-                val now = playback.current?.id to playback.playing
-                if (now != shown) {
-                    shown = now
+                if (playback.widgetsChangedSince(previousShown)) {
                     launch { updateWidgets(this@NeedleApp, recent = false) }
                 }
                 val scan = core.scanStatus()
@@ -339,8 +346,7 @@ class NeedleApp : Application() {
                 wasScanning = scan.running
                 // Nothing to follow closely while Needle is out of sight and nothing plays.
                 // Just after a widget's press too, so the widget shows it at once.
-                val busy = visible > 0 || playback.playing || scan.running ||
-                    android.os.SystemClock.uptimeMillis() - wokeAt < 2000
+                val busy = !backgroundIdle || playback.playing || scan.running
                 kotlinx.coroutines.withTimeoutOrNull(if (busy) 200L else 2000L) { wakeUp.receive() }
             }
         }

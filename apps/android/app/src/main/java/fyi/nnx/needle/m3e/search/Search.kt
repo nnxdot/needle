@@ -80,6 +80,7 @@ import fyi.nnx.needle.m3e.kit.FadingChipRow
 import fyi.nnx.needle.m3e.kit.LocalBarRoom
 import fyi.nnx.needle.m3e.kit.M3FilterChip
 import fyi.nnx.needle.m3e.kit.M3Page
+import fyi.nnx.needle.m3e.kit.topEdgeFade
 import fyi.nnx.needle.m3e.library.AlbumTile
 import fyi.nnx.needle.m3e.library.ArtistTile
 import fyi.nnx.needle.m3e.library.Cover
@@ -188,7 +189,11 @@ fun SearchScreen() {
     val rule = shown?.let { looksLikeRule(it.query, hints.isNotEmpty()) } ?: false
     val state = rememberLazyListState()
     val compact = fyi.nnx.needle.ui.compactSearchInput()
-    M3Page("Search", Modifier.imePadding(), hideHeading = compact, scrolledContent = { state.canScrollBackward }) { padding ->
+    val background = MaterialTheme.colorScheme.background
+    M3Page(
+        "Search", Modifier.imePadding(), hideHeading = compact,
+        scrolledContent = { state.canScrollBackward }, scrolledBarColor = background,
+    ) { padding ->
         Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
             // The field and the kinds stay at the top while the results scroll.
             TextField(
@@ -228,7 +233,7 @@ fun SearchScreen() {
                 }
             }
             LazyColumn(
-                Modifier.weight(1f).fillMaxWidth(),
+                Modifier.weight(1f).fillMaxWidth().topEdgeFade(background),
                 state = state,
                 contentPadding = PaddingValues(top = 8.dp, bottom = padding.calculateBottomPadding() + 16.dp),
             ) {

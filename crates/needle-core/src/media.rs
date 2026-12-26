@@ -680,8 +680,15 @@ fn lrclib(library: &Library, track: &Track) -> Result<Option<Lyrics>> {
 
 /// Test builds only (the `test-hooks` feature): the address of a fake LRCLIB (it answers
 /// `{base}/api/get` as LRCLIB does).
-#[cfg(feature = "test-hooks")]
+#[cfg(all(feature = "test-hooks", not(test)))]
 static TEST_LYRICS: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+// The app hook spans worker threads. In unit tests the fake is used synchronously
+// and must never redirect another test's lookups, even on an assertion failure.
+#[cfg(all(feature = "test-hooks", test))]
+std::thread_local! {
+    static TEST_LYRICS: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
 
 /// Point the lyrics lookup at a fake LRCLIB on the test machine (`base` such as
 /// "http://10.0.2.2:8085"; `None` goes back to normal). While it is set, it is the ONLY place
@@ -699,7 +706,12 @@ pub fn set_test_lyrics_server(base: Option<String>) -> Result<()> {
         {
             bail!("The test lyrics server needs an http:// or https:// address");
         }
-        *TEST_LYRICS.lock().unwrap_or_else(|e| e.into_inner()) = base;
+        #[cfg(not(test))]
+        {
+            *TEST_LYRICS.lock().unwrap_or_else(|e| e.into_inner()) = base;
+        }
+        #[cfg(test)]
+        TEST_LYRICS.set(base);
         Ok(())
     }
     #[cfg(not(feature = "test-hooks"))]
@@ -710,7 +722,11 @@ pub fn set_test_lyrics_server(base: Option<String>) -> Result<()> {
 }
 
 fn test_lyrics_server() -> Option<String> {
-    #[cfg(feature = "test-hooks")]
+    #[cfg(all(feature = "test-hooks", test))]
+    {
+        TEST_LYRICS.with_borrow(Clone::clone)
+    }
+    #[cfg(all(feature = "test-hooks", not(test)))]
     {
         TEST_LYRICS
             .lock()
@@ -2248,8 +2264,7 @@ mod video_lyrics_tests {
     }
 }
 
-/// The lyrics test hook: only in a build with `test-hooks`; a fake LRCLIB on this machine proves
-/// DESIGN part 14 with no real service and lookups off.
+/// Local lyrics tests with online lookups off. Only the test-hooks build can use a fake LRCLIB.
 #[cfg(test)]
 mod test_lyrics_server {
     use super::*;
@@ -2311,12 +2326,11 @@ mod test_lyrics_server {
         base
     }
 
-    /// Lookups off, no real service: a source's song gets its timed lyrics from the fake; its
-    /// video of another length shows them as plain lines (part 14); with lyrics of its own, the
-    /// video shows its own; nothing is kept; unset, nothing is asked.
+    /// A paired video keeps its song's clock. A standalone video uses its own length.
+    /// The fake does not populate the LRCLIB cache, and can be turned off.
     #[cfg(feature = "test-hooks")]
     #[test]
-    fn a_test_lyrics_server_proves_part_14() {
+    fn fake_lyrics_follow_the_song_for_pairs_and_the_video_otherwise() {
         let dir = tempfile::tempdir().unwrap();
         let library = Library::open(dir.path().join("library")).unwrap();
         let source = crate::catalogue::ItemSource::plain("test-lyrics-source");
@@ -2331,7 +2345,7 @@ mod test_lyrics_server {
             ..Default::default()
         });
         let video = crate::catalogue::video_track(&crate::catalogue::CatalogueVideo {
-            source,
+            source: source.clone(),
             id: "v1".into(),
             title: "Girls (Official MV)".into(),
             artist: "Band".into(),
@@ -2340,24 +2354,6 @@ mod test_lyrics_server {
             song_duration: 30.,
             ..Default::default()
         });
-        let base = fake_lrclib(vec![(
-            ("Girls".into(), "30".into()),
-            "[00:01.00]The song's first line".into(),
-        )]);
-        set_test_lyrics_server(Some(base)).unwrap();
-        let (found, owner) = shown_lyrics(&library, &song, false, None).unwrap().unwrap();
-        assert_eq!(
-            found.lines[0].text, "The song's first line",
-            "timed, lookups off"
-        );
-        assert_eq!(owner, song.id);
-        let (shown, owner) = shown_lyrics(&library, &video, false, None)
-            .unwrap()
-            .unwrap();
-        assert!(shown.lines.is_empty(), "another length: plain lines");
-        assert!(shown.plain.contains("The song's first line"));
-        assert_eq!(owner, song.id, "an edit goes to the song");
-        // A video with lyrics of its own shows its own.
         let base = fake_lrclib(vec![
             (
                 ("Girls".into(), "30".into()),
@@ -2369,17 +2365,40 @@ mod test_lyrics_server {
             ),
         ]);
         set_test_lyrics_server(Some(base)).unwrap();
-        let (own, owner) = shown_lyrics(&library, &video, false, None)
-            .unwrap()
-            .unwrap();
-        assert_eq!(own.lines[0].text, "The video's own line");
-        assert_eq!(owner, video.id);
-        // Nothing kept from the fake; unset, lookups off: nothing.
         assert!(
-            cached::<Option<Lyrics>>(&library, "lrclib:Band:Girls::30")
+            std::thread::spawn(test_lyrics_server)
+                .join()
                 .unwrap()
                 .is_none()
         );
+        let (found, owner) = shown_lyrics(&library, &song, false, None).unwrap().unwrap();
+        assert_eq!(
+            found.lines[0].text, "The song's first line",
+            "timed, lookups off"
+        );
+        assert_eq!(owner, song.id);
+        let (shown, owner) = shown_lyrics(&library, &video, false, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(shown.lines, found.lines);
+        assert_eq!(owner, song.id, "an edit goes to the song");
+        let solo = crate::catalogue::video_track(&crate::catalogue::CatalogueVideo {
+            source,
+            id: "standalone".into(),
+            title: "Girls (Official MV)".into(),
+            artist: "Band".into(),
+            duration: 40.,
+            ..Default::default()
+        });
+        let (own, owner) = shown_lyrics(&library, &solo, false, None).unwrap().unwrap();
+        assert_eq!(own.lines[0].text, "The video's own line");
+        assert_eq!(owner, solo.id);
+        // Clear the short-lived switch buffer before testing a fresh lookup.
+        for item in [&song, &solo] {
+            let key = format!("lrclib:Band:Girls:{}:{:.0}", item.album, item.duration);
+            assert!(cached::<Option<Lyrics>>(&library, &key).unwrap().is_none());
+            forget_shown(&library, &item.id);
+        }
         set_test_lyrics_server(None).unwrap();
         assert!(
             shown_lyrics(&library, &song, false, None)

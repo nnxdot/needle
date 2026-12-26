@@ -57,6 +57,13 @@ pub(super) struct Links {
 
 /// A stop at a streamed song while the network is away.
 pub(super) struct NetworkWait {
+    // Releasing the output also advances this number when Next lands on a duplicate.
+    output: u64,
+    track: String,
+    position: f64,
+    sleep_ended: u64,
+    source: String,
+    account_changes: u64,
     since: std::time::Instant,
     tried_at: std::time::Instant,
     /// The network's change count then (`network::epoch`): another one tries again at once.
@@ -69,6 +76,8 @@ pub const NO_NETWORK: &str = "No connection. Needle tries again when it is back.
 const NETWORK_TRY_EVERY: std::time::Duration = std::time::Duration::from_secs(15);
 /// ...for this long; after that only when the network comes back or changes, or on Play.
 const NETWORK_TRY_FOR: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+/// Wait through quick skips before opening a stream for gapless playback.
+pub(super) const PRELOAD_AFTER_START: Duration = Duration::from_millis(650);
 
 /// What the listener calls a song's source ("The music source" when it is not known).
 pub(super) fn source_name(track: &Track) -> String {
@@ -94,10 +103,23 @@ impl Worker {
     }
 
     /// A song could not be opened. `popped`: it was taken out of the queue already.
-    pub(super) fn open_failed(&mut self, item: QueueItem, error: anyhow::Error, popped: bool) {
-        if !crate::catalogue::is_catalogue_track(&item.track) {
+    /// A helper-thread open carries its own exact seek, even after the small tolerance in
+    /// settle_pending_seek has cleared the visible seek target.
+    pub(super) fn open_failed(
+        &mut self,
+        item: QueueItem,
+        error: anyhow::Error,
+        popped: bool,
+        seek: Option<f64>,
+    ) {
+        let offline = self.network_away()
+            && crate::outside::kind_of(&item.track) == crate::outside::StreamKind::Link;
+        if !offline && !crate::catalogue::is_catalogue_track(&item.track) {
             if !popped {
                 self.queue.pending.pop_front();
+            }
+            if seek.is_some() {
+                self.pending_seek = None;
             }
             self.cannot_decode(&item, error);
             return;
@@ -129,21 +151,26 @@ impl Worker {
             return;
         }
         self.links.prep_failed = None;
+        // restart() puts its seek on the still-opening stream. Capture it before suspend()
+        // releases the output. A seek in the preceding song never belongs to this one.
+        let position = if self.queue.active.is_none() && self.queue.staged.is_empty() {
+            seek.or_else(|| self.pending_seek.map(|(target, _)| target))
+                .unwrap_or(0.)
+        } else {
+            0.
+        };
         self.loading = None;
         self.queue.touch();
         // The network is away (DESIGN part 18): stop at this song, paused, and try it again
         // when the network is back; the queue does not run through its songs meanwhile. A
         // source that said when to try again keeps its own rule.
-        if self.network_away() && !resting {
+        if offline && !resting {
             self.outside.failures = 0;
-            self.finish_listen();
             if let Some(active) = self.queue.active.take() {
+                self.finish_listen();
                 self.queue.previous.push(active);
             }
-            let items = self.queue.tail();
-            self.suspend(items, 0.);
-            self.playing = false;
-            self.wait_for_network();
+            self.suspend_for_network(self.queue.tail(), position);
             return;
         }
         self.outside.failures += 1;
@@ -163,13 +190,14 @@ impl Worker {
                 self.queue.previous.push(active);
             }
             let items = self.queue.tail();
-            self.suspend(items, 0.);
+            self.suspend(items, position);
             self.playing = false;
             self.set_error(line, ErrorKind::Source);
             return;
         }
         // The next song plays; the run of failures says its first sentence only.
         self.queue.pending.pop_front();
+        self.pending_seek = None;
         if self.outside.failures == 1 {
             self.set_error(sentence, ErrorKind::Source);
         }
@@ -184,17 +212,114 @@ impl Worker {
         crate::network::seems_down()
     }
 
+    /// Capture play intent before suspend clears it. A paused reopen (including a held seek
+    /// bar) must stay paused. Keep the listen for restart() to continue on the same song.
+    pub(super) fn suspend_for_network(&mut self, items: Vec<QueueItem>, position: f64) {
+        let resume = self.playing && !self.scrub_resume;
+        self.suspend(items, position);
+        if resume {
+            self.wait_for_network();
+        } else {
+            self.cancel_network_wait();
+        }
+    }
+
     /// Stopped at a streamed song because the network is away: say so, and try again by itself.
-    pub(super) fn wait_for_network(&mut self) {
+    fn wait_for_network(&mut self) {
+        let Some(item) = &self.queue.active else {
+            return;
+        };
+        if crate::outside::kind_of(&item.track) != crate::outside::StreamKind::Link {
+            return;
+        }
+        let Some((source, _)) = item.track.source() else {
+            return;
+        };
         let now = std::time::Instant::now();
         let since = *self.links.network_since.get_or_insert(now);
         self.links.network_wait = Some(NetworkWait {
+            output: self.epoch,
+            track: item.track.id.clone(),
+            position: self.resume_position,
+            sleep_ended: self.sleep_ended,
+            source: source.to_owned(),
+            account_changes: crate::web_sign_in::account(source).changes,
             since,
             tried_at: now,
             epoch: crate::network::epoch(),
         });
         crate::logfile::info("The network is away: the song waits for it");
         self.set_error(NO_NETWORK.into(), ErrorKind::Source);
+    }
+
+    /// A listener command wins even if it leaves the exact same song and second selected.
+    /// Edits to the tail and unrelated commands (e.g. volume) need not cancel a retry.
+    pub(super) fn check_network_command(&mut self, command: &Command) {
+        if matches!(
+            command,
+            Command::Stop | Command::Play(_) | Command::PlayAt(..)
+        ) {
+            self.links.network_since = None;
+        }
+        if matches!(
+            command,
+            Command::Play(_)
+                | Command::PlayAt(..)
+                | Command::Jump(_)
+                | Command::JumpTo(..)
+                | Command::Toggle
+                | Command::Next
+                | Command::Previous
+                | Command::Stop
+                | Command::Seek(_)
+                | Command::Scrub(true)
+                | Command::SwitchVersion
+                | Command::Shutdown
+        ) {
+            self.cancel_network_wait();
+        }
+    }
+
+    /// While reconnecting, the interrupted item is still at the front of pending. A skip
+    /// cannot use sink.skip_one() yet. Retire the old output (and its late open result)
+    /// and put the item back in active so the ordinary queue navigation applies.
+    pub(super) fn take_back_network_open(&mut self) -> bool {
+        if self.links.network_since.is_none()
+            || self.queue.active.is_some()
+            || self.loading.is_none()
+            || !self.queue.staged.is_empty()
+        {
+            return false;
+        }
+        let Some(opening) = &self.opening else {
+            return false;
+        };
+        if self
+            .queue
+            .pending
+            .front()
+            .is_none_or(|i| i.track.id != opening.id)
+        {
+            return false;
+        }
+        self.resume_position = opening.seek.unwrap_or(0.);
+        self.queue.active = self.queue.pending.pop_front();
+        self.queue.touch();
+        self.loading = None;
+        self.links.network_since = None;
+        self.release();
+        true
+    }
+
+    fn cancel_network_wait(&mut self) {
+        if self.links.network_wait.take().is_some() {
+            self.links.network_since = None;
+            let mut state = self.state.lock().unwrap();
+            if state.error.as_deref() == Some(NO_NETWORK) {
+                state.error = None;
+                self.links.shown = None;
+            }
+        }
     }
 
     /// Waiting for the network: try the song again (as Play does) when the network came back or
@@ -204,14 +329,40 @@ impl Worker {
         let Some(wait) = &self.links.network_wait else {
             return;
         };
-        if self.playing || self.sink.is_some() || self.queue.active.is_none() {
-            self.links.network_wait = None;
+        if self.playing
+            || self.scrub_resume
+            || self.sink.is_some()
+            || self.outside.run.is_some()
+            || self.epoch != wait.output
+            || self.sleep_ended != wait.sleep_ended
+            || self
+                .sleep
+                .as_ref()
+                .and_then(|s| s.deadline)
+                .is_some_and(|at| at <= Instant::now())
+            || self.resume_position != wait.position
+            || self
+                .queue
+                .active
+                .as_ref()
+                .is_none_or(|i| i.track.id != wait.track)
+        {
+            self.cancel_network_wait();
             return;
         }
         let changed = crate::network::epoch() != wait.epoch;
         let due =
             wait.since.elapsed() < NETWORK_TRY_FOR && wait.tried_at.elapsed() >= NETWORK_TRY_EVERY;
         if !changed && !due {
+            return;
+        }
+        // A different request may have received Retry-After since playback stopped.
+        // Leave the change pending until the full rest has elapsed.
+        if crate::web_sign_in::account(&wait.source).changes != wait.account_changes {
+            self.cancel_network_wait();
+            return;
+        }
+        if crate::sources::resting(&wait.source).is_some() {
             return;
         }
         self.links.network_wait = None;
@@ -306,10 +457,35 @@ impl Worker {
         )
     }
 
-    /// Whether the song first in line waits for its turn after a failed early open.
+    /// A requested start (empty output) never waits. Only defer network work, leaving local
+    /// and cached songs available for immediate gapless playback.
     pub(super) fn waits_for_its_turn(&self, item: &QueueItem) -> bool {
-        self.links.prep_failed.as_deref() == Some(item.track.id.as_str())
-            && self.sink.as_ref().is_some_and(|s| !s.empty())
+        if self.sink.as_ref().is_none_or(|s| s.empty()) {
+            return false;
+        }
+        if self.links.prep_failed.as_deref() == Some(item.track.id.as_str()) {
+            return true;
+        }
+        if !item.track.is_streamed() || crate::sources::is_cached(&item.track) {
+            return false;
+        }
+        if item
+            .track
+            .source()
+            .is_some_and(|(source, _)| crate::sources::resting(source).is_some())
+        {
+            return true;
+        }
+        // A short track, or a seek near the end, may need the next sound immediately.
+        let near_end = self.queue.active.as_ref().is_some_and(|active| {
+            let length = active.track.duration;
+            length > 0. && length - self.position() <= self.settings.crossfade as f64 + 3.
+        });
+        !self.settled_for(if near_end {
+            Duration::ZERO
+        } else {
+            PRELOAD_AFTER_START
+        })
     }
 
     /// A song that came with no length (0) gets the one its opened stream knows, before it is
@@ -518,6 +694,200 @@ mod tests {
             message: message.into(),
             retry_after: None,
         }
+    }
+
+    /// A network change selected for this worker, independent of concurrent network tests.
+    fn back(worker: &mut Worker) {
+        worker.links.network_down = Some(false);
+        if let Some(wait) = worker.links.network_wait.as_mut() {
+            wait.epoch = crate::network::epoch().wrapping_sub(1);
+        }
+        worker.network_tick();
+    }
+
+    #[test]
+    fn interrupted_open_keeps_the_seek_across_failed_retries_and_rest() {
+        let mut s = setup("links-seek-retry", |_| plain("offline"));
+        let fixture = s.rig.items(&["tone"])[0].track.clone();
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = attempts.clone();
+        s.rig.worker.stream_opener = Some(Arc::new(move |_| {
+            if count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                bail!("Could not connect to the server")
+            }
+            crate::audio_file::decode_track(&fixture)
+        }));
+        let mut song = s.song("interrupted");
+        song.track.duration = 60.;
+        let items = vec![song, s.song("later")];
+        let w = &mut s.rig.worker;
+        w.playing = true;
+        w.links.network_down = Some(true);
+        w.queue.cycle = items.clone();
+        w.song_started(items[0].clone());
+        let listen = w.listen.as_ref().unwrap().id.clone();
+        w.queue.pending.push_back(items[1].clone());
+        w.state.lock().unwrap().position = 12.;
+        w.pending_seek = Some((23.75, Instant::now()));
+        w.stream_interrupted(items[0].clone());
+        assert_eq!(
+            w.resume_position, 23.75,
+            "a pending seek wins over the last tick"
+        );
+        w.links.network_wait.as_mut().unwrap().tried_at -= NETWORK_TRY_EVERY;
+        w.network_tick();
+        assert_eq!(w.opening.as_ref().unwrap().seek, Some(23.75));
+        s.watch(|w| w.links.network_wait.is_some());
+        let w = &mut s.rig.worker;
+        assert_eq!(w.resume_position, 23.75);
+        assert_eq!(ids(&w.queue.upcoming()), ["later"]);
+        crate::sources::rest_for_tests(s.source, 300);
+        back(w);
+        assert!(w.links.network_wait.is_some());
+        assert!(w.opening.is_none());
+        crate::sources::rest_for_tests(s.source, 0);
+        w.network_tick();
+        assert_eq!(w.opening.as_ref().unwrap().seek, Some(23.75));
+        s.rig.until_active("interrupted");
+        assert!(
+            s.rig.state().position >= 23.7,
+            "the seek reached the output"
+        );
+        assert_eq!(ids(&s.rig.worker.queue.cycle), ["interrupted", "later"]);
+        assert_eq!(ids(&s.rig.worker.queue.upcoming()), ["later"]);
+        assert_eq!(s.rig.worker.listen.as_ref().unwrap().id, listen);
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_server_reopen_keeps_a_subsecond_target_and_respects_pause_while_connecting() {
+        let mut s = setup("links-server-retry", |_| plain("unused"));
+        let mut track = s.song("server");
+        track.track.path = crate::sources::path_for("fake-plain-server", "server");
+        let later = s.song("later");
+        let w = &mut s.rig.worker;
+        w.links.network_down = Some(true);
+        w.stream_opener = Some(Arc::new(|_| bail!("Could not connect to the server")));
+        w.restart(vec![track, later], 0.25, true).unwrap();
+        w.settle_pending_seek();
+        assert!(w.pending_seek.is_none());
+        s.watch(|w| w.links.network_wait.is_some());
+        let w = &mut s.rig.worker;
+        assert_eq!(w.resume_position, 0.25);
+        w.handle(Command::Repeat(Repeat::One)).unwrap();
+        assert!(w.links.network_wait.is_some() && w.opening.is_none());
+        assert_eq!(ids(&w.queue.upcoming()), ["later"]);
+        w.handle(Command::Repeat(Repeat::Off)).unwrap();
+        back(w);
+        assert_eq!(w.opening.as_ref().unwrap().seek, Some(0.25));
+        w.handle(Command::Toggle).unwrap();
+        assert!(!w.playing);
+        w.links.network_down = Some(true);
+        s.watch(|w| w.sink.is_none());
+        let w = &s.rig.worker;
+        assert!(!w.playing && w.links.network_wait.is_none());
+        assert_eq!(w.resume_position, 0.25);
+        assert_eq!(ids(&w.queue.upcoming()), ["later"]);
+    }
+
+    #[test]
+    fn next_during_a_reopen_discards_its_late_answer_and_keeps_history() {
+        for paused in [false, true] {
+            let mut s = setup("links-skip-retry", |_| plain("late error"));
+            let first = s.song("skipped");
+            let mut items = vec![first];
+            items.extend(s.rig.items(&["second", "third"]));
+            let w = &mut s.rig.worker;
+            w.playing = true;
+            w.queue.cycle = items.clone();
+            w.suspend_for_network(items, 8.);
+            back(w);
+            // Let the asynchronous answer arrive, but apply the commands before the
+            // worker takes it, just as the run loop does.
+            let started = Instant::now();
+            while w.opened_rx.is_empty() {
+                assert!(started.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(w.opening.as_ref().unwrap().seek, Some(8.));
+            w.handle(Command::Previous).unwrap();
+            assert_eq!(w.opening.as_ref().unwrap().seek, Some(0.));
+            if paused {
+                w.handle(Command::Toggle).unwrap();
+            }
+            w.handle(Command::Next).unwrap();
+            s.rig.until_active("second");
+            s.rig.worker.tick().unwrap();
+            let w = &s.rig.worker;
+            assert!(w.opened_rx.is_empty());
+            assert_eq!(w.playing, !paused);
+            assert_eq!(ids(&w.queue.previous), ["skipped"]);
+            assert_eq!(ids(&w.queue.upcoming()), ["third"]);
+            assert!(s.rig.state().error.is_none());
+        }
+    }
+
+    #[test]
+    fn a_sleep_deadline_or_account_change_cancels_recovery() {
+        let mut s = setup("links-sleep-retry", |_| plain("unused"));
+        let items = vec![s.song("same")];
+        let w = &mut s.rig.worker;
+        w.playing = true;
+        w.suspend_for_network(items.clone(), 0.4);
+        crate::web_sign_in::changed(s.source);
+        back(w);
+        assert!(w.links.network_wait.is_none() && !w.playing);
+        w.playing = true;
+        w.suspend_for_network(items, 0.4);
+        w.sleep_done();
+        back(w);
+        assert!(w.links.network_wait.is_none() && !w.playing);
+        assert_eq!(s.all_asked(), 0);
+    }
+
+    #[test]
+    fn a_network_change_cannot_undo_a_paused_command() {
+        let mut s = setup("links-seek-user", |_| plain("offline"));
+        let items = vec![s.song("same"), s.song("same"), s.song("last")];
+        for command in [
+            Command::Next,
+            Command::Previous,
+            Command::Seek(0.25),
+            Command::Seek(8.),
+            Command::Scrub(true),
+            Command::Stop,
+        ] {
+            let w = &mut s.rig.worker;
+            w.playing = true;
+            w.suspend_for_network(items.clone(), 8.);
+            w.handle(command).unwrap();
+            back(w);
+            assert!(!w.playing && w.sink.is_none() && w.links.network_wait.is_none());
+            assert_ne!(w.state.lock().unwrap().error.as_deref(), Some(NO_NETWORK));
+        }
+        s.rig.worker.suspend_for_network(items, 0.4);
+        assert!(s.rig.worker.links.network_wait.is_none(), "already paused");
+        assert_eq!(s.all_asked(), 0);
+    }
+
+    #[test]
+    fn rapid_changes_dont_open_the_following_stream() {
+        let mut s = setup("links-skip", |_| plain("unused"));
+        for id in ["one", "two", "three"] {
+            let mut items = s.rig.items(&[id]);
+            items.push(s.song("ok-ahead"));
+            s.rig.run(Command::Play(items));
+            s.rig.until_active(id);
+            assert!(s.rig.worker.opening.is_none());
+        }
+        assert_eq!(s.asked("ok-ahead"), 0);
+        s.rig.run(Command::Toggle);
+        assert!(!s.rig.worker.playing);
+        assert!(s.rig.worker.waits_for_its_turn(&s.song("ok-ahead")));
+        s.rig.run(Command::Toggle);
+        s.rig.run(Command::Next);
+        s.rig.until_active("ok-ahead");
+        assert_eq!(s.asked("ok-ahead"), 1, "requested playback goes first");
     }
 
     /// A song opened ahead of its turn that fails while another plays stays in the queue,

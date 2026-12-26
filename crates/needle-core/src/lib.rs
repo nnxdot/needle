@@ -33,6 +33,7 @@ pub mod instance;
 pub mod integrations;
 pub mod js;
 pub mod likes;
+pub mod listening;
 pub mod logfile;
 pub mod lyrics_match;
 pub mod mcp;

@@ -167,7 +167,6 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -1229,27 +1228,10 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                 // only when it changes, not at each tick of the position.
                 val kbps by remember(song.id) { derivedStateOf { playbackState.value?.takeIf { it.current?.id == song.id }?.bitrateKbps } }
                 val badge = if (look.formatChip) song.qualityBadge(kbps) else null
-                // The line of a stop or a failed switch floats in the empty band above the bar
-                // (the bar's own room): it takes no room, so nothing moves when it comes or goes.
-                // A lyric line stays where it is, above it.
-                Box(Modifier.fillMaxWidth()) {
+                // Keep the message's tap target separate from the scrubber.
+                Column(Modifier.fillMaxWidth()) {
+                    PlaybackMessage(stopped, Color.White.copy(alpha = 0.9f), still = still)
                     AtPosition { at -> SeekBar(position = at, duration = song.duration, playing = playing, heights = shape.heights, shapeKnown = shape.known, shapeLoading = shape.loading, badge = badge, source = song.source) }
-                    androidx.compose.animation.AnimatedVisibility(
-                        stopped != null,
-                        Modifier.align(Alignment.TopCenter).offset(y = (-4).dp),
-                        enter = if (still) androidx.compose.animation.EnterTransition.None else fadeIn(tween(150)),
-                        exit = if (still) androidx.compose.animation.ExitTransition.None else fadeOut(tween(120)),
-                    ) {
-                        Text(
-                            stopped.orEmpty(),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White.copy(alpha = 0.85f),
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.fillMaxWidth().semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite },
-                        )
-                    }
                 }
             }
             val buttons: @Composable (Dp) -> Unit = { play ->
@@ -1268,6 +1250,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                 }
             }
             val loopOn = looping.isNotEmpty() || loopStart != null
+            val speedActive = "speed" in pillShown && rememberSpeedActive(song.id)
             val pill: @Composable (Modifier) -> Unit = { modifier ->
                 // The chosen tools, in the chosen order; More always last (it has the others).
                 val tools = pillShown.map { name ->
@@ -1276,7 +1259,7 @@ fun FullPlayer(onClose: () -> Unit, open: (Route) -> Unit, onThrown: () -> Unit 
                         "queue" -> PillTool(name, Icons.AutoMirrored.Rounded.QueueMusic, "Up next", if (wideNow) paneShown && paneTab == SideKind.Queue else sheet == PlayerSheet.UpNext, null, onUpNext)
                         "speakers" -> PillTool(name, Icons.Rounded.Cast, "Play on", song.onComputer() || networkOutput, null) { Ui.sheet.value = Sheet.PlayOn }
                         "sleep" -> PillTool(name, if (sleeping != null) Icons.Rounded.Bedtime else Icons.Outlined.Bedtime, "Sleep timer", sleeping != null, if (sleeping != null) "On" else "Off", openSleep)
-                        "speed" -> PillTool(name, Icons.Rounded.Speed, "Speed and pitch", false, null) { Ui.sheet.value = Sheet.SpeedPitch }
+                        "speed" -> PillTool(name, Icons.Rounded.Speed, "Speed and pitch", speedActive, if (speedActive) "On" else "Off") { Ui.sheet.value = Sheet.SpeedPitch }
                         "sound" -> PillTool(name, Icons.Rounded.Equalizer, "Equalizer", false, null) { open(Route.SettingsPage(SettingsSection.Sound)) }
                         "loop" -> PillTool(name, Icons.Rounded.SyncAlt, "A-B loop", loopOn, loopText, onLoop)
                         "video" -> PillTool(name, if (song.isVideo) Icons.Rounded.MusicNote else Icons.Rounded.Movie, if (song.isVideo) "Switch to the song" else "Switch to the video", song.isVideo, null) { core.switchVersion() }
@@ -3330,19 +3313,17 @@ private fun LyricsPanel(song: Song, position: () -> Double, compact: Boolean = f
                   }
               }
           }
-          Row(verticalAlignment = Alignment.CenterVertically) {
+          Column {
               androidx.compose.material3.TextButton(
                   onClick = { TranslateLyrics.set(!translate) },
                   colors = androidx.compose.material3.ButtonDefaults.textButtonColors(contentColor = if (translate) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.75f)),
               ) {
                   Icon(Icons.Rounded.Translate, contentDescription = null, modifier = Modifier.size(18.dp))
                   Spacer(Modifier.width(6.dp))
-                  Text(if (translate) "Translated" else "Translate")
+                  Text(translated.buttonLabel())
               }
-              when (val t = translated) {
-                  Translated.Working -> Text("Translating…", style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.6f))
-                  is Translated.Failed -> Text(t.why, style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.6f), maxLines = 2)
-                  else -> {}
+              if (translated is Translated.Failed) {
+                  Text(translated.why, style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.6f), maxLines = 2)
               }
           }
           val under = (translated as? Translated.Lines)?.lines

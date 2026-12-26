@@ -35,9 +35,107 @@ import fyi.nnx.needle.BuildConfig
 import fyi.nnx.needle.NeedleApp
 import fyi.nnx.needle.core.PictureLink
 import fyi.nnx.needle.core.PlaybackClock
+import java.io.InterruptedIOException
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 import kotlin.math.abs
+
+// Same policy as Needle's sound reader. Translate the HTTP date once, before switching
+// to elapsedRealtime (wall time can change, and the playback clock can pause or jump).
+internal fun pictureRetrySeconds(status: Int, value: String?, now: Long): Long? {
+    if (status != 429 && status != 503) return null
+    val text = value?.trim().orEmpty()
+    val seconds = if (text.isNotEmpty() && text.all { it in '0'..'9' }) {
+        text.toLongOrNull() ?: Long.MAX_VALUE
+    } else {
+        httpSeconds(text)?.let { it - now }?.takeIf { it >= 0 }
+    }
+    return seconds?.coerceIn(1, 86_400) ?: if (status == 429) 300L else null
+}
+
+private fun httpSeconds(text: String?): Long? = text?.let {
+    runCatching { ZonedDateTime.parse(it.trim(), DateTimeFormatter.RFC_1123_DATE_TIME).toEpochSecond() }.getOrNull()
+}
+
+// Small drift can be corrected gently. Larger gaps wait for a seek at the normal rate.
+internal fun pictureRate(rate: Float, drift: Double): Float =
+    if (abs(drift) <= 0.3) (rate * (1.0 - drift.coerceIn(-0.04, 0.04))).toFloat().coerceIn(0.25f, 4f) else rate
+
+// PartedDataSource passes interrupted reads straight through instead of retrying each
+// part independently for three minutes. Do not interrupt the shared worker thread.
+internal class PictureDeferred : InterruptedIOException("Picture request deferred")
+
+internal class PictureWaits {
+    private class Wait(var until: Long, var probing: Boolean = false)
+    private val waits = mutableMapOf<String, Wait>()
+
+    @Synchronized
+    fun defer(origin: String, now: Long, seconds: Long) {
+        waits.entries.removeAll { !it.value.probing && it.value.until <= now }
+        val wait = waits.getOrPut(origin) { Wait(now) }
+        wait.until = maxOf(wait.until, now + seconds * 1000)
+    }
+
+    @Synchronized
+    fun blocked(origin: String, now: Long): Boolean =
+        waits[origin]?.let { it.probing || now < it.until } ?: false
+
+    // Following a wait only one live reader may test the server. Never hold a lock over I/O.
+    @Synchronized
+    fun enter(origin: String, now: Long, warm: Boolean): Boolean {
+        val wait = waits[origin] ?: return false
+        if (warm || wait.probing || now < wait.until) throw PictureDeferred()
+        wait.probing = true
+        return true
+    }
+
+    @Synchronized
+    fun finishProbe(origin: String, now: Long) {
+        val wait = waits[origin] ?: return
+        wait.probing = false
+        if (now >= wait.until) waits.remove(origin)
+    }
+}
+
+private val pictureWaits = PictureWaits()
+
+private fun origin(uri: android.net.Uri): String {
+    val scheme = uri.scheme?.lowercase()
+    val port = if (uri.port >= 0) uri.port else if (scheme == "https") 443 else 80
+    return "$scheme://${uri.host?.lowercase()}:$port"
+}
+
+/** Inside the range reader, so every open (including parts ahead and the warm cache)
+ * sees a wait from any previous player, whatever the current signed URL. */
+@OptIn(UnstableApi::class)
+private class PictureHttp(private val http: DataSource.Factory, private val warm: Boolean = false) : DataSource.Factory {
+    override fun createDataSource(): DataSource {
+        val source = http.createDataSource()
+        return object : DataSource by source {
+            override fun getResponseHeaders() = source.responseHeaders
+
+            override fun open(dataSpec: DataSpec): Long {
+                val key = origin(dataSpec.uri)
+                val probe = pictureWaits.enter(key, SystemClock.elapsedRealtime(), warm)
+                try {
+                    return source.open(dataSpec)
+                } catch (e: HttpDataSource.InvalidResponseCodeException) {
+                    if (e.responseCode != 429 && e.responseCode != 503) throw e
+                    fun header(name: String) = e.headerFields.entries
+                        .firstOrNull { name.equals(it.key, ignoreCase = true) }?.value?.firstOrNull()
+                    val now = httpSeconds(header("Date")) ?: System.currentTimeMillis() / 1000
+                    val seconds = pictureRetrySeconds(e.responseCode, header("Retry-After"), now) ?: throw e
+                    pictureWaits.defer(key, SystemClock.elapsedRealtime(), seconds)
+                    throw PictureDeferred()
+                } finally {
+                    if (probe) pictureWaits.finishProbe(key, SystemClock.elapsedRealtime())
+                }
+            }
+        }
+    }
+}
 
 /**
  * A music video's PICTURE on Android: Media3 ExoPlayer with a video renderer only (no audio
@@ -46,16 +144,14 @@ import kotlin.math.abs
  * is Needle's own engine's; this never drives it.
  *
  * - Time: ExoPlayer has no outside clock, so it is told each change of Needle's clock (play,
- *   pause, seek, speed) and corrected every 0.5 s: off by more than 0.25 s, a seek to where the
- *   sound is (and a little ahead, the time a seek takes here); 20 ms to 0.25 s, its speed moves
- *   a little (at most 25 %) until it is back, in about a second. Without an audio renderer ExoPlayer runs on the
- *   system clock, so it drifts only through stalls.
+ *   pause, seek, speed) and corrected every 0.5 s. Seek over a gap, with a little lead for the
+ *   time it takes here. Only small drift is corrected by speed.
  * - A refused link (401, 403, 410): one fresh link from the core (`fresh_picture(true)`), also
  *   while a switch into the video gets ready (the core renews the picture the app shows); a
  *   second refusal ends the picture in its words. A link
  *   past its time: a fresh one before it is read (`fresh_picture(false)`).
- * - A failed read is retried at most twice (1 s, then 2 s apart), then the picture ends with a
- *   plain line: a failure never becomes a run of requests. Every request is counted.
+ * - 429 and 503 with Retry-After defer the picture across readers. One retry from the current
+ *   clock replaces all old ranges. Other network failures use the usual part backoff.
  * - A decoder that cannot start or decode: the software decoder, once; then the line.
  */
 @OptIn(UnstableApi::class)
@@ -108,10 +204,7 @@ class PictureEngine(
             val letGo = field && !value
             field = value
             work.post {
-                // Let go (the clock is now this video's): where it is now is looked at at once;
-                // a small gap is caught up by speed (part 17: a seek here asked for the same
-                // piece again and put the first frame 0.7 s later).
-                if (letGo) { lastClock = null; afterHold = true; holdEndedAt = SystemClock.elapsedRealtime() }
+                if (letGo) lastClock = null
                 follow(VideoClock.clock)
             }
         }
@@ -152,9 +245,38 @@ class PictureEngine(
         }
     }
 
-    /** The hold just ended: a gap under 1.5 s is not a jump. */
-    private var afterHold = false
-    private var holdEndedAt = 0L
+    // A failed load leaves the player stopped. Only the existing tick may rebuild it,
+    // once, after the shared wait. A parked or released player never retries.
+    private var retryPicture = false
+    private var pausedForServer = false
+    private var startAt = 0.0
+
+    private fun blocked() = pictureWaits.blocked(origin(link.url.toUri()), SystemClock.elapsedRealtime())
+
+    private fun waitForServer(): Boolean {
+        if (!blocked()) return false
+        if (!pausedForServer) {
+            pausedForServer = true
+            player?.playWhenReady = false
+            if (nudging) {
+                nudging = false
+                shownRate = clockRate
+                player?.setPlaybackSpeed(clockRate)
+            }
+        }
+        return true
+    }
+
+    private fun prepare(at: Double) {
+        if (released) return
+        if (blocked() || parked) {
+            retryPicture = true
+            return
+        }
+        val expires = link.expiresAt
+        if (expires != null && expires < System.currentTimeMillis() / 1000 + 30) fresh(false) else build(at)
+    }
+
     /** The clock told last: a new one far from where it would be is a jump (a seek, a new place). */
     private var lastClock: PlaybackClock? = null
 
@@ -199,7 +321,7 @@ class PictureEngine(
             // decoder drew its NEXT frame on it (a press on Lyrics stepped a paused picture one
             // frame on, and a frame is under the still picture's 34 ms check).
             val c = VideoClock.clock
-            if (!(c.playing && !c.waiting) && player?.playbackState == Player.STATE_READY) {
+            if (!holding && !parked && !retryPicture && !blocked() && !(c.playing && !c.waiting) && player?.playbackState == Player.STATE_READY) {
                 Facts.event("new surface while paused: seek to the sound's place ${"%.3f".format(VideoClock.heard())}")
                 seek(VideoClock.heard(), false)
             }
@@ -220,10 +342,10 @@ class PictureEngine(
     /** Start reading at `at` seconds (where the sound is heard). */
     fun start(at: Double) {
         Facts.started(holding, link)
-        stopFollowing = VideoClock.follow { c -> work.post { follow(c) } }
+        stopFollowing = VideoClock.follow { work.post { follow(VideoClock.clock) } }
         work.post {
-            val expires = link.expiresAt
-            if (expires != null && expires < System.currentTimeMillis() / 1000 + 30) fresh(false, at) else build(at)
+            startAt = at
+            prepare(at)
         }
         work.postDelayed(tick, 500)
     }
@@ -279,7 +401,22 @@ class PictureEngine(
 
     private fun build(at: Double) {
         if (released) return
-        player?.release()
+        if (parked || blocked()) {
+            retryPicture = true
+            return
+        }
+        val old = player
+        player = null
+        old?.release()
+        retryPicture = false
+        pausedForServer = false
+        lastClock = null
+        wasReady = false
+        seekStarted = 0
+        lastSeekAt = 0
+        nudging = false
+        clockRate = 1f
+        shownRate = 1f
         val selector = if (software) {
             MediaCodecSelector { mime, secure, tunneling ->
                 MediaCodecUtil.getDecoderInfos(mime, secure, tunneling).sortedBy { !it.softwareOnly }
@@ -298,7 +435,7 @@ class PictureEngine(
         // Every request goes to the link now (a fresh one after a refusal or its end). The file's
         // head and index may already be in the small cache (read before the press, `warm`):
         // read from there, never written by playing.
-        val resolving = ResolvingDataSource.Factory(http) { spec ->
+        val resolving = ResolvingDataSource.Factory(PictureHttp(http)) { spec ->
             // Debug and test builds: a hard stop for a live check (the file `picture-cap`).
             pictureCap?.let { cap -> if (requests.get() >= cap) throw java.io.IOException("REQUEST CAP reached ($cap): a picture part was not asked") }
             spec.withUri(link.url.toUri())
@@ -339,24 +476,32 @@ class PictureEngine(
             }
 
             override fun onPlaybackStateChanged(state: Int) {
+                if (player !== p || released || retryPicture) return
                 // The picture waits for its data while the sound goes on (part 19: two in 30 s
                 // step Auto down): one call for one stall, not at a seek, a hold or a rest.
-                if (state == Player.STATE_BUFFERING && wasReady && seekStarted == 0L && !holding && !parked && VideoClock.clock.playing) {
+                if (state == Player.STATE_BUFFERING && wasReady && seekStarted == 0L && !holding && !parked && !blocked() && VideoClock.clock.playing) {
                     note("picture stalled")
                     runCatching { NeedleApp.instance.core.pictureStalled() }
                 }
                 wasReady = state == Player.STATE_READY
                 if (state == Player.STATE_READY && seekStarted > 0) {
-                    listener.placed(true)
                     val took = (SystemClock.elapsedRealtime() - seekStarted) / 1000.0
                     note("seek ready in ${(took * 1000).toInt()} ms")
                     // The next lead: what a seek while playing took here lately (at most 0.7 s).
-                    if (seekMoving) seekTook = (seekTook * 0.5 + took.coerceIn(0.1, 1.5) * 0.5)
+                    if (seekMoving && took <= 1.5) seekTook = seekTook * 0.5 + took.coerceIn(0.1, 0.7) * 0.5
                     seekStarted = 0
+                }
+                if (state == Player.STATE_READY && !holding && !parked && !blocked()) {
+                    // Loading or seeking may itself have stalled. Re-read the clock before
+                    // declaring the frame placed, even when the audio is now paused.
+                    if (lastClock == null) follow(VideoClock.clock) else correct()
+                    if (seekStarted == 0L) listener.placed(true)
                 }
             }
 
-            override fun onPlayerError(error: PlaybackException) = failedWith(error)
+            override fun onPlayerError(error: PlaybackException) {
+                if (player === p && !released) failedWith(error)
+            }
         })
         p.addAnalyticsListener(object : AnalyticsListener {
             override fun onDroppedVideoFrames(eventTime: AnalyticsListener.EventTime, droppedFrames: Int, elapsedMs: Long) {
@@ -371,14 +516,19 @@ class PictureEngine(
             }
         })
         p.setMediaSource(media, (at.coerceAtLeast(0.0) * 1000).toLong())
-        p.prepare()
         player = p
+        p.prepare()
         follow(VideoClock.clock)
     }
 
     /** One change of Needle's clock. */
     private fun follow(c: PlaybackClock) {
         val p = player ?: return
+        if (released || retryPicture || waitForServer()) return
+        if (pausedForServer) {
+            pausedForServer = false
+            lastClock = null
+        }
         val moving = c.playing && !c.waiting && !holding && !parked
         val rate = c.rate.toFloat().coerceIn(0.25f, 4f)
         if (rate != clockRate) {
@@ -386,14 +536,13 @@ class PictureEngine(
             shownRate = rate
             p.setPlaybackSpeed(rate)
         }
-        // Only a jump of the clock seeks here (a seek, a switch's new place, a new item); a picture
-        // that is just behind is the 0.5 s check's (one seek at most each 1.5 s).
+        // During buffering the latest clock wins when the picture is ready.
         val before = lastClock
-        lastClock = c
         val jumped = before == null || abs(c.position - VideoClock.at(before, c.atNs.toLong())) > 0.3
-        val small = afterHold && abs(p.currentPosition / 1000.0 - VideoClock.heard()) < 1.5
-        if (!holding) afterHold = false
-        if (!holding && jumped && !small) {
+        // Keep the jump pending during a seek. Only its last destination matters at READY.
+        lastClock = if (jumped && p.playbackState == Player.STATE_BUFFERING) null else c
+        val canSeek = p.playbackState == Player.STATE_READY || p.playbackState == Player.STATE_ENDED
+        if (!holding && !parked && jumped && canSeek && seekStarted == 0L) {
             val target = VideoClock.heard()
             if (abs(p.currentPosition / 1000.0 - target) > 0.3) {
                 // The frame drawn is of another place: it does not show until the seek is ready.
@@ -407,12 +556,23 @@ class PictureEngine(
     private fun seek(target: Double, moving: Boolean, correcting: Boolean = false) {
         val p = player ?: return
         if (correcting) Facts.seek()
-        val lead = if (moving) seekTook else 0.0
+        if (nudging) {
+            nudging = false
+            shownRate = clockRate
+            p.setPlaybackSpeed(clockRate)
+        }
+        val lead = if (moving) seekTook * clockRate else 0.0
         lastSeekAt = SystemClock.elapsedRealtime()
         seekStarted = lastSeekAt
         seekMoving = moving
         note("seek to ${"%.3f".format(target + lead)} (lead ${(lead * 1000).toInt()} ms)")
-        p.seekTo(((target + lead).coerceAtLeast(0.0) * 1000).toLong())
+        val at = if (p.duration > 0 && target + lead >= p.duration / 1000.0) target else target + lead
+        p.seekTo((at.coerceAtLeast(0.0) * 1000).toLong())
+        // In-buffer seeks need not produce a new STATE_READY callback.
+        if (p.playbackState == Player.STATE_READY) {
+            seekStarted = 0
+            listener.placed(true)
+        }
     }
 
     /** Every 0.5 s: where the picture is against the sound. */
@@ -421,14 +581,24 @@ class PictureEngine(
         override fun run() {
             if (released) return
             if (++ticks % 20 == 0) note("picture so far: ${requests.get()} requests, ${bytes.get() / 1024} KB, ${(SystemClock.elapsedRealtime() - began) / 1000} s since the start")
-            correct()
+            if (!parked) {
+                when {
+                    waitForServer() -> Unit
+                    retryPicture -> {
+                        retryPicture = false
+                        prepare(if (holding) startAt else VideoClock.heard())
+                    }
+                    pausedForServer -> follow(VideoClock.clock)
+                    else -> correct()
+                }
+            }
             work.postDelayed(this, 500)
         }
     }
 
     private fun correct() {
         val p = player ?: return
-        if (holding || parked || p.playbackState != Player.STATE_READY || seekStarted > 0) return
+        if (holding || parked || retryPicture || blocked() || p.playbackState != Player.STATE_READY || seekStarted > 0) return
         val c = VideoClock.clock
         val target = VideoClock.heard()
         val drift = p.currentPosition / 1000.0 - target
@@ -439,20 +609,15 @@ class PictureEngine(
         note("drift ${"%+.3f".format(drift)} at ${"%.3f".format(target)} rate ${c.rate} ${if (moving) "playing" else "still"}")
         if (!moving) {
             // Still: the right frame, once it is more than a frame off.
-            if (abs(drift) > 0.034 && now - lastSeekAt > 300) seek(target, false)
+            if (abs(drift) > 0.034 && now - lastSeekAt > 1000) seek(target, false)
             return
         }
         val rate = c.rate.toFloat().coerceIn(0.25f, 4f)
-        // P5 (a real phone): each seek stalls the picture, and a seek that takes longer than its
-        // lead leaves it off again, so seeks could follow each other. Now speed does the work: a
-        // seek only when the picture is more than a second off, and never more than one in 5 s;
-        // the speed changes only from 40 ms off, and goes back to the clock's under 15 ms.
+        // Never race through a backlog, even during the interval between allowed seeks.
         when {
-            abs(drift) > 1.0 && now - lastSeekAt > 5000 && !(now - holdEndedAt < 6000 && abs(drift) < 1.5) -> seek(target, true, correcting = true)
-            abs(drift) > 0.04 || (nudging && abs(drift) > 0.015) -> {
-                // Back in about a second: ahead, a little slower; behind, a little faster (at
-                // most a quarter).
-                val nudged = (rate * (1.0 - drift.coerceIn(-0.25, 0.25))).toFloat()
+            abs(drift) > 0.3 && (lastSeekAt == 0L || now - lastSeekAt > 4000) -> seek(target, true, correcting = true)
+            abs(drift) <= 0.3 && (abs(drift) > 0.04 || (nudging && abs(drift) > 0.015)) -> {
+                val nudged = pictureRate(rate, drift)
                 if (!nudging) Facts.speed()
                 nudging = true
                 shownRate = nudged
@@ -478,14 +643,18 @@ class PictureEngine(
         val http = generateSequence(error as Throwable) { it.cause }
             .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
         note("error ${error.errorCodeName} http=${http?.responseCode}")
-        val at = VideoClock.heard()
+        val at = if (holding) startAt else VideoClock.heard()
         when {
+            generateSequence<Throwable>(error) { it.cause }.any { it is PictureDeferred } -> {
+                retryPicture = true
+                player?.playWhenReady = false
+            }
             // A refused link (a changed network: part 18): a fresh one from the core, at most one
             // in 10 s for this item, and the read goes on from the sound's place.
             http != null && http.responseCode in Refusals -> {
                 val wait = (lastFresh + 10_000 - SystemClock.elapsedRealtime()).coerceAtLeast(0)
                 note("refused (${http.responseCode}): a fresh link${if (wait > 0) " in ${wait} ms" else ""}")
-                work.postDelayed({ if (!released) { lastFresh = SystemClock.elapsedRealtime(); fresh(true, VideoClock.heard()) } }, wait)
+                work.postDelayed({ if (!released) { lastFresh = SystemClock.elapsedRealtime(); fresh(true) } }, wait)
             }
             error.errorCode in DecoderErrors && !software -> {
                 // Once: the software decoder.
@@ -502,7 +671,7 @@ class PictureEngine(
                 val wait = NetworkWatch.backoff(errorTries++)
                 kotlin.concurrent.thread(name = "needle-picture-wait") {
                     NetworkWatch.waitChange(seen, wait)
-                    work.post { if (!released) build(VideoClock.heard()) }
+                    work.post { if (!released) prepare(if (holding) startAt else VideoClock.heard()) }
                 }
             }
             else -> listener.failed("The video's picture cannot be shown now; its sound plays on.", false)
@@ -510,7 +679,7 @@ class PictureEngine(
     }
 
     /** A fresh link from the core, off the main thread; then read on from where the sound is. */
-    private fun fresh(refused: Boolean, at: Double) {
+    private fun fresh(refused: Boolean) {
         player?.release()
         player = null
         thread(name = "needle-picture-link") {
@@ -523,7 +692,7 @@ class PictureEngine(
                         note("fresh link (refused=$refused)")
                         link = next
                         urls += next.url
-                        build(if (refused) VideoClock.heard() else at)
+                        build(if (holding) startAt else VideoClock.heard())
                     }
                     answer.isFailure -> listener.failed(answer.exceptionOrNull()?.message?.takeIf { it.isNotBlank() } ?: "The video's picture cannot be shown now; its sound plays on.", false)
                     else -> listener.failed("The video's picture cannot be shown now; its sound plays on.", false)
@@ -563,6 +732,7 @@ class PictureEngine(
     /** Failed reads: at most twice more, then the picture ends (never a run of requests). */
     private object Policy : DefaultLoadErrorHandlingPolicy(2) {
         override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+            if (generateSequence<Throwable>(info.exception) { it.cause }.any { it is PictureDeferred }) return C.TIME_UNSET
             val http = info.exception as? HttpDataSource.InvalidResponseCodeException
             if (http != null && http.responseCode in Refusals + 404) return C.TIME_UNSET
             return if (info.errorCount > 2) C.TIME_UNSET else 1000L * info.errorCount
@@ -773,7 +943,7 @@ class PictureEngine(
                         .setTransferListener(Counter)
                     val writing = androidx.media3.datasource.cache.CacheDataSource.Factory()
                         .setCache(heads(context))
-                        .setUpstreamDataSourceFactory(http)
+                        .setUpstreamDataSourceFactory(PictureHttp(http, warm = true))
                         .createDataSource()
                     androidx.media3.datasource.cache.CacheWriter(writing, DataSpec(link.url.toUri(), 0, HEAD_BYTES), null, null).cache()
                 }.onSuccess { note("warm: head and index read in ${SystemClock.elapsedRealtime() - t} ms") }

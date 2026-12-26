@@ -1377,6 +1377,10 @@ pub fn parse_stream(value: &Value) -> Result<Stream> {
 
 // ---- Plugins as catalogue sources ---------------------------------------------------------
 
+#[path = "catalogue_pages.rs"]
+mod pages;
+pub(crate) use pages::forget_pages;
+
 /// A plugin that is a catalogue source, asked through the plugin thread.
 pub struct PluginCatalogue {
     host: PluginHost,
@@ -1425,20 +1429,28 @@ impl Catalogue for PluginCatalogue {
     }
     fn search(&self, query: &str, kinds: &[Kind], page: u32) -> Result<SearchResults> {
         let kinds: Vec<Value> = kinds.iter().map(|k| Value::from(k.name())).collect();
-        let value = self.ask(
+        self.page(
             "find",
             self.info.capabilities.search,
             vec![query.into(), kinds.into(), page.into()],
-        )?;
-        Ok(parse_search(&self.tag, &value))
+            |v| Ok(parse_search(&self.tag, v)),
+        )
     }
     fn album(&self, id: &str) -> Result<AlbumPage> {
-        let value = self.ask("album", self.info.capabilities.album, vec![id.into()])?;
-        parse_album(&self.tag, &value)
+        self.page(
+            "album",
+            self.info.capabilities.album,
+            vec![id.into()],
+            |v| parse_album(&self.tag, v),
+        )
     }
     fn artist(&self, id: &str) -> Result<ArtistPage> {
-        let value = self.ask("artist", self.info.capabilities.artist, vec![id.into()])?;
-        parse_artist(&self.tag, &value)
+        self.page(
+            "artist",
+            self.info.capabilities.artist,
+            vec![id.into()],
+            |v| parse_artist(&self.tag, v),
+        )
     }
     /// The artist's `songs_playlist` read page by page (at most [`ARTIST_SONG_PAGES`] pages and
     /// [`ARTIST_SONGS_MOST`] songs; each page is one call with its own request budget), else
@@ -1469,24 +1481,24 @@ impl Catalogue for PluginCatalogue {
         Ok(if all.is_empty() { page.songs } else { all })
     }
     fn playlist(&self, id: &str, page: u32) -> Result<PlaylistPage> {
-        let value = self.ask(
+        self.page(
             "playlist",
             self.info.capabilities.playlist,
             vec![id.into(), page.into()],
-        )?;
-        parse_playlist(&self.tag, &value)
+            |v| parse_playlist(&self.tag, v),
+        )
     }
     fn home(&self) -> Result<HomePage> {
-        let value = self.ask("home", self.info.capabilities.home, vec![])?;
-        Ok(parse_home(&self.tag, &value))
+        self.page("home", self.info.capabilities.home, vec![], |v| {
+            Ok(parse_home(&self.tag, v))
+        })
     }
     fn history(&self) -> Result<Vec<CatalogueSong>> {
         let can = crate::web_sign_in::account(&self.info.id).can().history;
         if !can {
             return Ok(vec![]);
         }
-        let value = self.ask("history", true, vec![])?;
-        Ok(parse_songs(&self.tag, &value))
+        self.page("history", true, vec![], |v| Ok(parse_songs(&self.tag, v)))
     }
     fn radio(&self, seed: &Seed) -> Result<Vec<CatalogueSong>> {
         let value = self.ask("radio", self.info.capabilities.radio, vec![seed.to_value()])?;
@@ -1516,8 +1528,12 @@ impl Catalogue for PluginCatalogue {
         parse_stream(&value)
     }
     fn library(&self, page: u32) -> Result<LibraryPage> {
-        let value = self.ask("library", self.info.capabilities.library, vec![page.into()])?;
-        Ok(parse_library(&self.tag, &value))
+        self.page(
+            "library",
+            self.info.capabilities.library,
+            vec![page.into()],
+            |v| Ok(parse_library(&self.tag, v)),
+        )
     }
     fn video(&self, id: &str) -> Result<crate::video::VideoLinks> {
         let value = self.ask("video", self.info.capabilities.video, vec![id.into()])?;

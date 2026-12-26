@@ -82,6 +82,7 @@ import fyi.nnx.needle.ui.lineLead
 import fyi.nnx.needle.ui.onComputer
 import fyi.nnx.needle.ui.rememberLoaded
 import fyi.nnx.needle.ui.rememberTranslation
+import fyi.nnx.needle.ui.buttonLabel
 import fyi.nnx.needle.ui.shareLyricCard
 import fyi.nnx.needle.ui.showMessage
 import fyi.nnx.needle.ui.shownCover
@@ -229,17 +230,15 @@ private fun TimedLines(song: Song, lines: List<fyi.nnx.needle.core.LyricLine>, c
     val style = if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium
     Column(Modifier.fillMaxSize()) {
         // Translate, as a chip (rule 8 polish: "Translation is a chip with the language").
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.fillMaxWidth()) {
             FilterChip(
                 selected = translate,
                 onClick = { TranslateLyrics.set(!translate) },
-                label = { Text(if (translate) "Translated · " + java.util.Locale.getDefault().language.uppercase() else "Translate") },
+                label = { Text(translated.buttonLabel()) },
                 leadingIcon = { Icon(Icons.Rounded.Translate, null, Modifier.size(FilterChipDefaults.IconSize)) },
             )
-            when (val t = translated) {
-                Translated.Working -> Text("Translating…", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                is Translated.Failed -> Text(t.why, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
-                else -> {}
+            if (translated is Translated.Failed) {
+                Text(translated.why, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
             }
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth().fadeEdges(), state = state, contentPadding = PaddingValues(vertical = 24.dp)) {

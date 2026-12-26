@@ -1,5 +1,6 @@
 package fyi.nnx.needle.m3e.player
 
+import fyi.nnx.needle.ui.adjusted
 import androidx.compose.ui.graphics.graphicsLayer
 import fyi.nnx.needle.ui.CoverBackdrop
 import fyi.nnx.needle.ui.Grain
@@ -313,7 +314,7 @@ internal fun SongParts(
             lit = { tool ->
                 when (tool) {
                     Tool.Lyrics -> !tabletopDeck && ui.tool != Tool.UpNext && look == Look.Lyrics
-                    Tool.Speed -> tools.speed != 1f
+                    Tool.Speed -> tools.tempo.adjusted && rests[tool] == null
                     Tool.Eq -> tools.eq
                     Tool.Sleep -> tools.sleep != null
                     Tool.Speakers -> networkOutput || onComputer()

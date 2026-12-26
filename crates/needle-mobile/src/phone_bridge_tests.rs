@@ -889,6 +889,7 @@ fn the_verified_flag_reaches_the_apps() {
         name: "X".into(),
         version: "1.0.0".into(),
         description: String::new(),
+        release_notes: String::new(),
         author: String::new(),
         permissions: vec![],
         permission_texts: vec![],

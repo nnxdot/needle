@@ -37,3 +37,9 @@ Each entry needs a unique plugin ID, name, version and URL. Author, description 
 Each child URL serves an existing [Needle plugin list](crates/needle-core/src/plugin_link.rs) with the same ID. Use the exact stable direct URL already distributed to users. Existing installations keep checking that URL for updates, including after a repository is removed.
 
 The index supplies display metadata only. Needle checks the plugin files against the list hashes and confirms the manifest and permissions independently. An index cannot confer verified status or redirect an installed plugin to a different update source. Updates requesting additional permissions still require approval.
+
+## Version history
+
+The individual plugin list can include an optional plain-text `release_notes` string. Use a brief summary of the changes in that version. Needle stores the most recent 12 successful version changes locally for each linked plugin. Each entry includes the previous and new versions, the installation time and up to 512 characters of notes. A first installation, an unchanged reinstall or an update awaiting permission adds no entry. Older lists continue to work without notes.
+
+The core and mobile bridge can read this history. It has no dedicated screen in this patch.

@@ -16,10 +16,7 @@ import fyi.nnx.needle.ui.rememberShape
 import androidx.compose.foundation.border
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -31,6 +28,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -81,7 +79,6 @@ import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
@@ -253,8 +250,8 @@ fun rememberHeart(song: Song): Heart {
 /**
  * The wavy seek line (rule 8): it waves while playing and lies flat when paused or held; held, it
  * thickens and the time follows the finger, and the song moves when the finger lets go (a light
- * tick as the drag starts). Under it the times in even-width figures; between them the speed
- * when it is not 1×, else the song's format ("FLAC · 1,411 kbps"; held long: the exact format).
+ * tick as the drag starts). Under it the times in even-width figures; between them the song's format
+ * and any speed adjustment ("FLAC · 1,411 kbps"; held long: the exact format).
  * A song whose length is not known has no times and nothing to seek on.
  */
 @Composable
@@ -361,18 +358,21 @@ private fun Times(speed: Float, heldAt: Double?) {
     val app by NeedleApp.instance.app.collectAsState()
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         if (length > 0) Text(clock(heldAt ?: playback.value?.position ?: 0.0), style = style, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.weight(1f))
-        if (speed != 1f) {
-            Text(speedName(speed), style = style, color = MaterialTheme.colorScheme.primary, modifier = Modifier.semantics { contentDescription = "Speed ${speedName(speed)}" })
-        } else if (app.formatChip && song != null) {
-            song.qualityBadge(kbps)?.let { badge ->
+        // Keep both times outside the wrapping group. On narrow screens the speed
+        // can wrap underneath the format without crowding out either timestamp.
+        FlowRow(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.Center,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            song?.takeIf { app.formatChip }?.qualityBadge(kbps)?.let { badge ->
                 Text(
                     badge.label + badge.rate.orEmpty(),
                     style = MaterialTheme.typography.labelMedium.tabular,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
+                    modifier = Modifier.align(Alignment.CenterVertically)
                         .widthIn(max = 200.dp)
                         .padding(horizontal = 8.dp)
                         .combinedClickable(
@@ -384,8 +384,11 @@ private fun Times(speed: Float, heldAt: Double?) {
                         ),
                 )
             }
+            if (speed != 1f) {
+                Text(speedName(speed), style = style, color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.align(Alignment.CenterVertically).semantics { contentDescription = "Speed ${speedName(speed)}" })
+            }
         }
-        Spacer(Modifier.weight(1f))
         if (length > 0) Text(clock(length), style = style, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
@@ -393,7 +396,7 @@ private fun Times(speed: Float, heldAt: Double?) {
 /**
  * Why the music stopped (a server that stopped answering, a file that cannot be read), or a
  * source's own sentence for 8 s while the music goes on; "No connection. Needle tries again when
- * it is back." while the sound waits for the network. One quiet line over the seek line.
+ * it is back." while the sound waits for the network. Tap for the complete message.
  */
 @Composable
 fun StopLine(modifier: Modifier = Modifier) {
@@ -409,18 +412,7 @@ fun StopLine(modifier: Modifier = Modifier) {
     val waiting by remember { derivedStateOf { playback.value?.waitingForNetwork == true } }
     val line = (if (waiting) "No connection. Needle tries again when it is back." else null)
         ?: errorNow?.takeIf { it != seen || playback.value?.playing != true }
-    AnimatedVisibility(line != null, modifier, enter = fadeIn(), exit = fadeOut()) {
-        var last by remember { mutableStateOf("") }
-        if (line != null) last = line
-        Text(
-            last,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.error,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.fillMaxWidth().semantics { this.liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite },
-        )
-    }
+    fyi.nnx.needle.ui.PlaybackMessage(line, MaterialTheme.colorScheme.error, modifier, LocalReduceMotion.current)
 }
 
 /** "Playing on your computer": the player works the computer's player and its tools only. */
@@ -461,7 +453,7 @@ fun TransportRow(modifier: Modifier = Modifier, compactButtons: List<String>? = 
     BoxWithConstraints(modifier.fillMaxWidth()) {
         // Reserve a minimum touch target for every action before enlarging Play and Skip.
         val gaps = (names.size - 1).coerceAtLeast(0)
-        val space = if (mini) 0.dp else if (names.size >= 4) 4.dp else 10.dp
+        val space = if (mini) CompactButtonGap else if (names.size >= 4) 4.dp else 10.dp
         val extra = (maxWidth - 48.dp * names.size - space * gaps).coerceAtLeast(0.dp)
         val style = PlayerStyle.play
         val playWidth = if (mini) 48.dp + extra else when (style) {
@@ -533,6 +525,7 @@ fun TransportRow(modifier: Modifier = Modifier, compactButtons: List<String>? = 
                 val end = minOf(names.size, at + 2)
                 names.take(from).forEach { item(it) }
                 Row(Modifier.clip(CircleShape).background(if (mini) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainerHighest),
+                    horizontalArrangement = Arrangement.spacedBy(if (mini) CompactButtonGap else 0.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     names.subList(from, end).forEach { item(it) }
                 }

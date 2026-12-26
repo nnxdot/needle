@@ -918,6 +918,14 @@ fn a_plugin_from_a_link_is_shown_installed_after_a_yes_and_updated() {
     // At most once a day: a check right away looks at nothing.
     let now = chrono::Utc::now().timestamp();
     *files.lock().unwrap() = link_files("1.1.0", "\"network\"", "function b() {}", false);
+    {
+        let mut files = files.lock().unwrap();
+        let list = &mut files.iter_mut().find(|(p, _)| p == "/list.json").unwrap().1;
+        let mut body: serde_json::Value = serde_json::from_slice(list).unwrap();
+        body["release_notes"] = serde_json::json!("Less waiting.\nBetter search.");
+        *list = serde_json::to_vec(&body).unwrap();
+    }
+    assert!(plugin_link::update_history(&folder, "linked").is_empty());
     let updates = plugin_link::check_updates(&folder, false, now);
     assert!(updates.applied.is_empty() && updates.waiting.is_empty());
     // A day later (or "Update now"), a version that may do nothing more is installed.
@@ -926,6 +934,15 @@ fn a_plugin_from_a_link_is_shown_installed_after_a_yes_and_updated() {
         updates.applied,
         [("Linked plugin".to_string(), "1.1.0".to_string())]
     );
+    let history = plugin_link::update_history(&folder, "linked");
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].previous, "1.0.0");
+    assert_eq!(history[0].version, "1.1.0");
+    assert_eq!(history[0].notes, "Less waiting. Better search.");
+    // Reinstalling the same files must not invent another version change.
+    let same = plugin_link::look(&folder, &link).unwrap();
+    plugin_link::install(&folder, &same.token).unwrap();
+    assert_eq!(plugin_link::update_history(&folder, "linked"), history);
     assert_eq!(
         std::fs::read_to_string(folder.join("linked/main.js")).unwrap(),
         "function b() {}"
@@ -946,10 +963,25 @@ fn a_plugin_from_a_link_is_shown_installed_after_a_yes_and_updated() {
         "function b() {}",
         "not before the yes"
     );
-    plugin_link::install(&folder, &waiting.token).unwrap();
+    let repeated = plugin_link::check_updates(&folder, true, now);
+    assert_eq!(repeated.waiting[0].token, waiting.token);
+    *files.lock().unwrap() = link_files(
+        "1.2.0",
+        "\"network\", \"files\"",
+        "function revised() {}",
+        false,
+    );
+    let replacement = plugin_link::check_updates(&folder, true, now);
+    assert_eq!(plugin_link::update_history(&folder, "linked"), history);
+    assert!(plugin_link::install(&folder, &waiting.token).is_err());
+    plugin_link::install(&folder, &replacement.waiting[0].token).unwrap();
+    let history = plugin_link::update_history(&folder, "linked");
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].version, "1.2.0");
+    assert!(history[0].notes.is_empty());
     assert_eq!(
         std::fs::read_to_string(folder.join("linked/main.js")).unwrap(),
-        "function c() {}"
+        "function revised() {}"
     );
     assert!(plugin_link::waiting_updates().is_empty());
 
@@ -982,6 +1014,9 @@ mod account_tests;
 
 #[path = "catalogue_burst_tests.rs"]
 mod burst_tests;
+
+#[path = "catalogue_page_tests.rs"]
+mod page_tests;
 
 /// The listener's call (a search typed, a song pressed) goes before background calls that wait
 /// (pair lookups, links ahead): it waits only for the one under way, not for every slow call

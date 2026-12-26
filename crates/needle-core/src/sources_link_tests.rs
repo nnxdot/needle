@@ -40,6 +40,8 @@ pub(crate) struct Serve {
     pub open_speed: Option<u64>,
     /// Answer 403 to this request (with its number, from 0).
     pub refuse: Refuse,
+    /// HTTP 429 with Retry-After, after the first successful range.
+    pub throttle_after_first: Option<u64>,
     /// Hang up on this request with no answer (a line that drops).
     pub hang_up: Refuse,
     /// Wait this long before each answer, in ms (from the first to the second, by turns), and
@@ -56,6 +58,7 @@ impl Serve {
             speed: None,
             open_speed: None,
             refuse: Arc::new(|_, _| false),
+            throttle_after_first: None,
             hang_up: Arc::new(|_, _| false),
             latency: None,
         }
@@ -116,6 +119,13 @@ pub(crate) fn serve(how: Serve) -> (String, Arc<Mutex<Vec<Served>>>) {
                     std::thread::sleep(Duration::from_millis(wait));
                 }
                 if (how.hang_up)(&served, n) {
+                    return;
+                }
+                if let Some(seconds) = how.throttle_after_first.filter(|_| n > 0) {
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 429 Too Many Requests\r\nRetry-After: {seconds}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
                     return;
                 }
                 if (how.refuse)(&served, n) {
@@ -496,6 +506,59 @@ fn a_source_may_ask_for_one_open_request() {
     let log = log.lock().unwrap();
     assert_eq!(log.len(), 1);
     assert!(log[0].range.is_none(), "{:?}", log[0]);
+}
+
+#[test]
+fn media_delay_parses_http_dates_and_bounds_delays() {
+    assert_eq!(media_retry_delay(Some(" 120 ")), Some(120));
+    assert_eq!(media_retry_delay(Some("999999")), Some(86400));
+    assert_eq!(media_retry_delay(None), None);
+    assert_eq!(media_retry_delay(Some("unknown")), None);
+    let date = (chrono::Utc::now() + chrono::Duration::seconds(120))
+        .format("%a, %d %b %Y %H:%M:%S GMT")
+        .to_string();
+    assert!(matches!(media_retry_delay(Some(&date)), Some(115..=120)));
+}
+
+#[test]
+fn media_throttle_pauses_the_source_before_the_next_song() {
+    let source = "media-throttle-test";
+    let mut how = Serve::new(bytes(3 * CHUNK as usize), "audio/mp4");
+    how.throttle_after_first = Some(7200);
+    let (base, log) = serve(how);
+    let count = Arc::new(AtomicUsize::new(0));
+    let asked = count.clone();
+    let links = links_for(source, move |_, _| {
+        asked.fetch_add(1, Ordering::SeqCst);
+        Ok(Link {
+            url: format!("{base}/song"),
+            ..Default::default()
+        })
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let track = catalogue_track(source, "a", "m4a");
+    let target = cache_path_in(dir.path(), &track).unwrap();
+    let job = download_with(&track, &target, dir.path(), &no_server, Some(&links)).unwrap();
+    assert!(job.finish(Duration::from_secs(15)).is_err());
+    job.release();
+    assert_eq!(log.lock().unwrap().len(), 2);
+    assert!(
+        resting(source)
+            .unwrap()
+            .message
+            .contains("limiting requests")
+    );
+    note_rest(
+        source,
+        &SourceError {
+            message: "Shorter".into(),
+            retry_after: Some(2),
+        }
+        .into(),
+    );
+    assert!(resting(source).unwrap().retry_after.unwrap() > 7100);
+    assert!(link_for(source, "b", &no_server, Some(&links)).is_err());
+    assert_eq!(count.load(Ordering::SeqCst), 1);
 }
 
 /// A link that stops working part way (403): the source is asked once for a new one, and the

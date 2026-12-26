@@ -178,11 +178,13 @@ fun rememberShownLook(song: Song): Look {
 
 /** What the tools bar lights up (rule 8: a tool is lit while it is on). */
 data class ToolsOn(
-    val speed: Float = 1f,
+    val tempo: fyi.nnx.needle.core.SpeedPitch? = null,
     val eq: Boolean = false,
     val sleep: SleepTimerState? = null,
     val loop: List<Double> = emptyList(),
-)
+) {
+    val speed: Float get() = tempo?.takeIf { it.available }?.speed ?: 1f
+}
 
 /** The tools' state, read from the core about once a second while the player shows. */
 @Composable
@@ -192,7 +194,7 @@ fun rememberToolsOn(): ToolsOn {
         while (true) {
             value = withContext(Dispatchers.IO) {
                 ToolsOn(
-                    speed = runCatching { core.speedAndPitch().let { if (it.available) it.speed else 1f } }.getOrDefault(1f),
+                    tempo = runCatching { core.speedAndPitch() }.getOrNull(),
                     eq = runCatching { core.soundSettings().eq }.getOrDefault(false),
                     sleep = runCatching { core.sleepTimer() }.getOrNull(),
                     loop = runCatching { core.loopRange() }.getOrDefault(emptyList()),
