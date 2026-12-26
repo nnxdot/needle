@@ -69,6 +69,117 @@ impl AppView {
         cx.notify();
     }
 
+    /// Use the same account controls and cached status as Settings. Merely opening this
+    /// page must never probe a provider or retry a song.
+    pub(super) fn sources_view(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        let plugins = self.plugins.plugins();
+        let rows = plugins
+            .iter()
+            .filter(|s| s.enabled && (s.catalogue.is_some() || s.source.is_some()))
+            .map(|s| {
+                let id = &s.manifest.id;
+                let wait = needle_core::sources::resting(id).and_then(|e| e.retry_after);
+                let status = if let Some(seconds) = wait {
+                    format!(
+                        "Playback paused by provider · Try again in {}:{:02}",
+                        seconds / 60,
+                        seconds % 60
+                    )
+                } else if s.error.is_some() {
+                    "Source needs attention".to_string()
+                } else if s.catalogue.as_ref().is_some_and(|c| c.stream_only) {
+                    "Streaming only".to_string()
+                } else if s.builtin {
+                    "Music server".to_string()
+                } else {
+                    "Streaming source".to_string()
+                };
+                super::widgets::card(cx)
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .size(px(38.))
+                                    .rounded(px(12.))
+                                    .bg(p.accent_soft)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        super::widgets::glyph(if s.builtin {
+                                            "server"
+                                        } else {
+                                            "globe"
+                                        })
+                                        .text_color(p.accent),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        super::widgets::heading(s.manifest.name.clone()).truncate(),
+                                    )
+                                    .child(
+                                        meta(status, cx)
+                                            .when(wait.is_some(), |el| el.text_color(p.accent)),
+                                    ),
+                            ),
+                    )
+                    .when_some(s.error.clone(), |el, error| {
+                        el.child(meta(error, cx).text_color(p.danger))
+                    })
+                    .children(self.source_block(s, cx))
+                    .children(self.account_part(s, cx))
+            })
+            .collect::<Vec<_>>();
+        div()
+            .id("sources-page")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.page_scroll)
+            .child(
+                div()
+                    .w(px(width.min(940.)))
+                    .p_8()
+                    .pb(self.foot_room() + px(36.))
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(super::widgets::page_title("Sources"))
+                            .child(small_button("manage-sources", "Manage plugins").on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.settings_tab = 7;
+                                    this.settings_scroll.set_offset(point(px(0.), px(0.)));
+                                    this.navigate(Page::Settings, window, cx);
+                                }),
+                            )),
+                    )
+                    .child(meta("Your music servers and streaming accounts", cx))
+                    .when(rows.is_empty(), |el| {
+                        el.child(strong("Enable a source in Plugins to see it here."))
+                    })
+                    .children(rows),
+            )
+            .into_any_element()
+    }
+
     /// Settings › Library › Music servers: the servers built into Needle, each with its
     /// sign-in form or how it is doing.
     pub(super) fn music_servers(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -347,7 +458,7 @@ impl AppView {
     /// Count the songs kept on this computer for each source, on another thread (it walks
     /// folders), about every few seconds while Settings is open.
     pub(super) fn refresh_kept_usage(&mut self) {
-        if self.page != Page::Settings
+        if !matches!(self.page, Page::Settings | Page::Sources)
             || self.kept_checked.elapsed().as_secs() < 5
             || self
                 .kept_checking

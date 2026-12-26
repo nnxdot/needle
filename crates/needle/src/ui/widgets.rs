@@ -401,8 +401,14 @@ pub fn segmented(
         .flex()
         .p(px(3.))
         .gap(px(2.))
-        .rounded(px(8.))
-        .bg(p.raised)
+        .rounded(px(14.))
+        .border_1()
+        .border_color(p.line_soft)
+        .bg(if p.glass {
+            p.raised.opacity(0.55)
+        } else {
+            p.raised
+        })
         .children(options.iter().enumerate().map(|(index, option)| {
             let on_select = on_select.clone();
             let active = index == selected;
@@ -410,12 +416,12 @@ pub fn segmented(
                 .id((id, index))
                 .px_3()
                 .py(px(5.))
-                .rounded(px(6.))
+                .rounded(px(11.))
                 .text_size(px(13.))
                 .cursor_pointer()
                 .when(active, |el| {
-                    el.bg(p.canvas)
-                        .text_color(p.ink)
+                    el.bg(if p.glass { p.accent_soft } else { p.canvas })
+                        .text_color(if p.glass { p.accent } else { p.ink })
                         .font_weight(FontWeight::MEDIUM)
                 })
                 .when(!active, |el| {
@@ -434,8 +440,8 @@ pub fn card(cx: &App) -> Div {
         .mt(px(3.))
         .px(px(14.))
         .py(px(12.))
-        .rounded(px(7.))
-        .bg(p.raised.opacity(0.5))
+        .rounded(px(13.))
+        .bg(p.raised.opacity(if p.glass { 0.40 } else { 0.5 }))
         .border_1()
         .border_color(p.line_soft)
 }

@@ -261,6 +261,12 @@ impl AppView {
             }
             _ => "Needle".to_string(),
         };
+        #[cfg(feature = "glass-preview")]
+        let title = if self.playback.playing {
+            format!("{title} · Needle Glass Preview")
+        } else {
+            "Needle Glass Preview".to_string()
+        };
         if title == self.window_title {
             return;
         }

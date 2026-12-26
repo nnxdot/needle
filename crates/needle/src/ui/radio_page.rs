@@ -580,6 +580,26 @@ impl AppView {
                         let glow = self.cover_glow(seed.artwork.as_deref(), cx);
                         el.group_hover(group.clone(), move |s| s.top(px(-2.)).shadow(glow.clone()))
                     })
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(12.))
+                            .right(px(12.))
+                            .top(px(-8.))
+                            .h(px(18.))
+                            .rounded(px(9.))
+                            .bg(p.accent.opacity(0.24)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(6.))
+                            .right(px(6.))
+                            .top(px(-4.))
+                            .h(px(18.))
+                            .rounded(px(9.))
+                            .bg(p.ink.opacity(0.18)),
+                    )
                     .child(cover(
                         seed.artwork.as_deref(),
                         &super::widgets::track_seed(seed),

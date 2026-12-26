@@ -5,6 +5,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Windows preview builds use a separate profile beside the normal library.
+glass-preview = []
+
 [dependencies]
 needle-core = { path = "../needle-core" }
 anyhow = "1"

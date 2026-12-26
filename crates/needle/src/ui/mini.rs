@@ -814,9 +814,9 @@ impl MiniView {
             .items_center()
             .gap(px(12.))
             .when(!self.art, |el| {
-                el.child(self.small_cover(track, 52., 8., cx))
+                el.child(self.small_cover(track, 52., 12., cx))
             })
-            .child(self.words(track, if self.art { 19. } else { 15. }, cx))
+            .child(self.words(track, if self.art { 21. } else { 16. }, cx))
             .when(self.art, |el| {
                 el.child(
                     self.art_button(30., cx)
@@ -1037,7 +1037,8 @@ impl MiniView {
                     .py(px(1.))
                     .rounded_full()
                     .border_1()
-                    .border_color(p.ink_3)
+                    .border_color(p.accent.opacity(0.28))
+                    .bg(p.accent_soft)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(b)
             });

@@ -70,6 +70,7 @@ mod sound;
 mod sources_ui;
 mod speakers;
 mod stems_ui;
+mod studio;
 mod suggest;
 mod tags;
 #[cfg(windows)]
@@ -258,6 +259,7 @@ pub enum Page {
     Artist(String),
     /// The music folders.
     Folders,
+    Sources,
     /// One folder on disk: its subfolders, and every song in it and below it.
     Folder(String),
     Favorites,
@@ -310,6 +312,7 @@ impl Page {
             }
             Self::Artists => "Artists".into(),
             Self::Folders => "Folders".into(),
+            Self::Sources => "Sources".into(),
             Self::Folder(path) => folders::name_of(path),
             Self::Artist(name) => name.clone(),
             Self::Favorites => "Favorites".into(),
@@ -353,6 +356,7 @@ impl Page {
             self,
             Self::Home
                 | Self::Folders
+                | Self::Sources
                 | Self::History
                 | Self::Settings
                 | Self::Sound
@@ -521,6 +525,7 @@ enum Event {
     LoadedMore(u64, usize, Vec<Track>),
     Groups(u64, Vec<library::Group>),
     History(Box<needle_core::history::HistoryStats>, Vec<Listen>, usize),
+    DayListens(chrono::NaiveDate, Result<Vec<Listen>, String>),
     /// The numbers of another range (the listens stay as they are): the range it is for.
     HistoryStats(Box<needle_core::history::HistoryStats>, usize),
     /// The period before a history range (its index): listens, plays, seconds.
@@ -709,6 +714,11 @@ pub struct AppView {
     /// Albums show as a record crate, not a grid; the record in front, and the wheel's part
     /// turn.
     albums_crate: bool,
+    featured_home: bool,
+    sleeve_cover: bool,
+    fixed_amber: bool,
+    home_pins: Vec<String>,
+    home_slot: usize,
     crate_index: usize,
     crate_scroll: f32,
     /// Your library's numbers, and the mood map's songs, the spot clicked on it, and where it
@@ -744,6 +754,7 @@ pub struct AppView {
     history_total: usize,
     history_stats: Option<needle_core::history::HistoryStats>,
     history_range: usize,
+    history_day: Option<chrono::NaiveDate>,
     history_loading: bool,
     selection: Selection,
     /// The track the details panel describes: the last one clicked.
@@ -773,7 +784,7 @@ pub struct AppView {
     group_menu: Option<menus::GroupMenu>,
     /// Folders going into a playlist now (their rows show a small sign meanwhile).
     folders_busy: std::collections::HashSet<String>,
-    collections_menu: Option<(Point<Pixels>, usize)>,
+    collections_menu: Option<(Point<Pixels>, usize, bool)>,
     /// The player's ••• menu: where, its serial, and whether the bar was narrow.
     player_menu: Option<(Point<Pixels>, usize, bool)>,
     header_menu: Option<columns::HeaderMenu>,
@@ -1300,7 +1311,11 @@ pub fn run(library: Library, files: Vec<std::path::PathBuf>) -> Result<()> {
                 ..Default::default()
             };
             match cx.open_window(options, move |window, cx| {
-                window.set_window_title("Needle");
+                window.set_window_title(if cfg!(feature = "glass-preview") {
+                    "Needle Glass Preview"
+                } else {
+                    "Needle"
+                });
                 let view = cx.new(|cx| AppView::new(library, window, cx));
                 if !files.is_empty() {
                     let _ = view.read(cx).sender.send(Event::OpenFiles(files));
@@ -1345,12 +1360,33 @@ impl AppView {
             settings.theme = "dark".into();
             settings.ambient = true;
         }
+        let featured_home = library
+            .get_json::<bool>("desktop.featured_home")
+            .ok()
+            .flatten()
+            .unwrap_or(true);
+        let fixed_amber = library
+            .get_json::<bool>("desktop.fixed_amber")
+            .ok()
+            .flatten()
+            .unwrap_or(false);
+        let sleeve_cover = library
+            .get_json::<bool>("desktop.sleeve_cover")
+            .ok()
+            .flatten()
+            .unwrap_or(true);
+        let home_pins = library
+            .get_json::<Vec<String>>("desktop.home_pins")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         let player = Player::new(library.clone());
+        player.set_queue_undo_enabled(true);
         // Music videos: what this app can do with a picture, and the clock it follows.
         video_ui::start(&player);
         // The player's state holds the saved volume, which saving settings keeps.
         let playback = player.state();
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search music"));
         let own_font =
             cx.new(|cx| InputState::new(window, cx).placeholder("A font's name, such as Georgia"));
         let own_text_font =
@@ -1564,6 +1600,7 @@ impl AppView {
             history_total: 0,
             history_stats: None,
             history_range: 1,
+            history_day: None,
             history_loading: false,
             picture_sweep: {
                 // Whether the network is metered, asked of the system now and then; each change
@@ -1598,6 +1635,11 @@ impl AppView {
             translation: None,
             visualizer: false,
             albums_crate: false,
+            featured_home,
+            sleeve_cover,
+            fixed_amber,
+            home_pins,
+            home_slot: 0,
             crate_index: 0,
             crate_scroll: 0.,
             numbers: None,
@@ -2281,7 +2323,26 @@ impl AppView {
                 }
                 Event::HistoryStats(..) => {}
                 Event::HistoryBefore(range, before) => self.history_before = Some((range, before)),
+                Event::DayListens(day, result) => {
+                    if self.history_day == Some(day) {
+                        self.history_loading = false;
+                        match result {
+                            Ok(listens) => {
+                                self.history_total = listens.len();
+                                self.history = listens;
+                                self.history_changed();
+                            }
+                            Err(error) => {
+                                self.fail(error);
+                                self.load_history();
+                            }
+                        }
+                    }
+                }
                 Event::History(stats, listens, total) => {
+                    if self.history_day.is_some() {
+                        continue;
+                    }
                     self.history_stats = Some(*stats);
                     self.history = listens;
                     self.history_total = total;
@@ -2376,9 +2437,7 @@ impl AppView {
                     }
                 }
                 Event::Subfolders(path, list) => self.subfolders = Some((path, list)),
-                Event::YearStory(story, years) => {
-                    self.year_story_loaded(*story, years, window, cx)
-                }
+                Event::YearStory(story, years) => self.year_story_loaded(*story, years, window, cx),
                 Event::YearPicture(png) => self.year_picture_made(png, cx),
                 Event::Doctor(msg) => self.doctor_message(msg),
                 Event::Measured(counts) => {
@@ -2544,6 +2603,9 @@ impl AppView {
                     self.refresh(cx);
                 }
                 Event::MoreHistory(offset, listens) => {
+                    if self.history_day.is_some() {
+                        continue;
+                    }
                     if offset == self.history.len() {
                         self.history.extend(listens);
                         self.history_changed();
@@ -4388,7 +4450,7 @@ impl AppView {
                 } else {
                     glass::Lift::Flat
                 };
-                glass::edge(el.rounded(px(glass::MEDIUM)).bg(p.canvas), lift, cx)
+                glass::edge(el.rounded(px(glass::LARGE)).bg(p.canvas), lift, cx)
             })
             .when(floating && !on_glass && !glass_sheet, |el| el.size_full())
             // macOS Liquid Glass: the page is drawn under the glass, so the

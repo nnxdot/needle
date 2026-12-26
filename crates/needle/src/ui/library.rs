@@ -22,6 +22,7 @@ pub enum Step {
     ClearSearch,
     Palette,
     Songs,
+    Albums,
     AddFolder,
     Import,
 }
@@ -31,6 +32,7 @@ impl Step {
             Self::ClearSearch => ("Clear search", "close"),
             Self::Palette => ("Search everything", "command"),
             Self::Songs => ("Browse songs", "songs"),
+            Self::Albums => ("Browse albums", "albums"),
             Self::AddFolder => ("Add music folder", "folder"),
             Self::Import => ("Import a library", "import"),
         }
@@ -52,6 +54,7 @@ impl Step {
                 this.palette_search(cx);
             }
             Self::Songs => this.navigate(Page::Songs, window, cx),
+            Self::Albums => this.navigate(Page::Albums, window, cx),
             Self::AddFolder => this.import_folder(window, cx),
             Self::Import => this.navigate(Page::Import, window, cx),
         }
@@ -146,6 +149,7 @@ impl AppView {
             Page::Sound => self.sound_view(width, cx).into_any_element(),
             Page::Import => self.import_view(width, cx).into_any_element(),
             Page::Folders => self.folders_view(cx).into_any_element(),
+            Page::Sources => self.sources_view(width, cx),
             Page::History => self.history_view(width, window, cx).into_any_element(),
             Page::Timing => self.timing_view(cx),
             Page::Doctor => self.doctor_view(width, cx),
@@ -176,6 +180,28 @@ impl AppView {
                 self.onboarding(cx).into_any_element()
             }
             Page::Home => self.home_view(width, window, cx).into_any_element(),
+            Page::Folder(_) if width >= 920. => div()
+                .flex()
+                .size_full()
+                .child(
+                    div()
+                        .w(px(226.))
+                        .h_full()
+                        .flex_shrink_0()
+                        .border_r_1()
+                        .border_color(pal(cx).line_soft)
+                        .child(self.folders_view(cx)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .child(self.collection(width - 226., window, cx)),
+                )
+                .into_any_element(),
             Page::Artist(ref name) => self.artist_page(name, width, window, cx),
             _ => self.collection(width, window, cx).into_any_element(),
         };
@@ -676,14 +702,14 @@ impl AppView {
             .or_else(|| artist.as_ref().and_then(|_| self.page_art()));
         let wash = wash_art
             .and_then(|path| self.cached_look(&path))
-            .map(|look| look.vivid.opacity(if p.dark { 0.3 } else { 0.22 }));
+            .map(|look| look.vivid.opacity(if p.dark { 0.36 } else { 0.25 }));
         let shadow = vec![BoxShadow {
             color: gpui::black().opacity(if p.dark { 0.45 } else { 0.22 }),
             offset: point(px(0.), px(12.)),
             blur_radius: px(28.),
             spread_radius: px(-8.),
         }];
-        let radius = (cover_size * 0.08).clamp(8., 16.);
+        let radius = (cover_size * 0.068).clamp(10., 18.);
         let badge = album_art
             .as_ref()
             .and_then(|t| super::lists::quality_badge("page-badge", t, false, cx));
@@ -708,7 +734,7 @@ impl AppView {
                 div()
                     .flex()
                     .when(library_list, |el| el.items_center().gap_4())
-                    .when(!library_list, |el| el.items_end().gap_5())
+                    .when(!library_list, |el| el.items_end().gap_6())
                     .children(match self.page {
                         Page::Favorites => Some(page_badge("heart-fill", p.accent, p.accent_ink)),
                         Page::Recent => Some(page_badge("recent", p.accent, p.accent_ink)),
@@ -1176,7 +1202,7 @@ impl AppView {
                 Page::Favorites => (
                     "No favorites yet".to_string(),
                     "Press the heart on any track, or drag songs onto Favorites.".to_string(),
-                    &[Step::Songs],
+                    &[Step::Albums,Step::Songs],
                 ),
                 Page::Folder(_) => (
                     "No songs in this folder".into(),

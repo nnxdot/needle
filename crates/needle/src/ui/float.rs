@@ -58,7 +58,11 @@ impl AppView {
             };
             let weak = app.downgrade();
             let opened = cx.open_window(options, |window, cx| {
-                window.set_window_title("Needle");
+                window.set_window_title(if cfg!(feature = "glass-preview") {
+                    "Needle Glass Preview"
+                } else {
+                    "Needle"
+                });
                 let view = cx.new(|cx| FloatView {
                     app: weak.clone(),
                     main,

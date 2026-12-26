@@ -681,6 +681,9 @@ impl AppView {
                                 _ => strength(state),
                             },
                         ))
+                        .when(state == 0 && big && !huge, |el| {
+                            el.text_color(p.accent.opacity(edge))
+                        })
                         // Pointed at: a soft capsule (a click jumps there) and the line's time.
                         .hover(|s| s.bg(super::glass::hover_fill(&p)))
                         .when(show_time && !lyrics.lines.is_empty(), |el| {

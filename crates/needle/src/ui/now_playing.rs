@@ -354,7 +354,19 @@ impl AppView {
         // The pane beside the column when the window has room for both; else it takes the
         // picture's place.
         let pane_beside = side != Side::None && w >= 1000.;
-        let area_w = if pane_beside { w - PANE - 36. } else { w };
+        let sleeves = big_look == "cover"
+            && self.sleeve_cover
+            && !self.settings.immersive_cover
+            && !self.visualizer
+            && current.is_some()
+            && w >= 780.
+            && h >= 610.;
+        let pane_width = if sleeves {
+            (w * 0.405).clamp(PANE, 640.)
+        } else {
+            PANE
+        };
+        let area_w = if pane_beside { w - pane_width - 36. } else { w };
         let col = (area_w - 64.).clamp(260., COLUMN);
         let switch = self.version_switch("big-version", cx);
         let lyric = self.big_lyric_line(col, side, cx);
@@ -371,6 +383,11 @@ impl AppView {
         let art = (h - title_h - below - 16.)
             .min(area_w - 96.)
             .clamp(120., 640.);
+        let art = if sleeves {
+            art.min((area_w - 74.) / 1.64)
+        } else {
+            art
+        };
         // Settings › Appearance › Immersive cover: the cover sharp at the top, edge to edge,
         // melting into its own colour below; the parts start under it.
         let moving = current.as_ref().and_then(|c| self.moving_cover(&c.track));
@@ -595,6 +612,14 @@ impl AppView {
                 .into_any_element()
         };
         // Edge to edge: from the top edge, the whole width, behind the parts.
+        let picture = if sleeves && plain && !pane_in_picture && !video_here {
+            if self.playback.playing && self.motion_allowed() {
+                window.request_animation_frame();
+            }
+            super::studio::vinyl_sleeve(picture, art, angle, cx)
+        } else {
+            picture
+        };
         let video_top = (video_here && melt_video)
             .then(|| self.video_stage(area_w, melt_room_h, 0., true, window, cx));
         #[cfg(debug_assertions)]
@@ -674,7 +699,7 @@ impl AppView {
                     .pl(px(18.))
                     .h_full()
                     .flex_shrink_0()
-                    .child(self.big_pane(side, PANE, h - title_h - 26., cx)),
+                    .child(self.big_pane(side, pane_width, h - title_h - 26., cx)),
                 ("big-pane-in", side as usize),
                 220,
                 cx,

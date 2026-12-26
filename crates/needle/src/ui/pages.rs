@@ -164,7 +164,8 @@ impl AppView {
             None,
             move |cx| {
                 if seen.is_empty() {
-                    return meta("Needle has not made a secure connection yet.", cx).into_any_element();
+                    return meta("Needle has not made a secure connection yet.", cx)
+                        .into_any_element();
                 }
                 div()
                     .flex()
@@ -808,16 +809,16 @@ impl AppView {
                         let active = i == tab;
                         div()
                             .id(("settings-tab", i))
-                            .h(px(32.))
+                            .h(px(36.))
                             .px_3()
-                            .rounded(px(6.))
+                            .rounded(px(11.))
                             .flex()
                             .items_center()
                             .gap_2()
                             .cursor_pointer()
                             .text_size(px(13.))
                             .when(active, |el| {
-                                el.bg(p.raised)
+                                el.bg(p.accent_soft)
                                     .text_color(p.ink)
                                     .font_weight(FontWeight::MEDIUM)
                             })
@@ -1633,7 +1634,80 @@ impl AppView {
             )
             .into_any_element(),
         ];
+        rows.push(
+            setting_row(
+                "Needle amber",
+                "Keep active controls amber while the glass takes its color from the album.",
+                Switch::new("fixed-amber")
+                    .checked(self.fixed_amber)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.fixed_amber = *checked;
+                        let _ = this.library.set_json("desktop.fixed_amber", checked);
+                        cx.notify();
+                    })),
+                cx,
+            )
+            .into_any_element(),
+        );
+        rows.push(
+            setting_row(
+                "Featured cover on Home",
+                "Pin playlists from their menu, or show a recent album.",
+                Switch::new("featured-home")
+                    .checked(self.featured_home)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.featured_home = *checked;
+                        let _ = this.library.set_json("desktop.featured_home", checked);
+                        cx.notify();
+                    })),
+                cx,
+            )
+            .into_any_element(),
+        );
+        rows.push(setting_row("Vinyl sleeve", "Slide a record out behind the cover in Now playing. Immersive cover takes priority.",
+            Switch::new("sleeve-cover").checked(self.sleeve_cover)
+                .on_click(cx.listener(|this,checked:&bool,_,cx|{
+                    this.sleeve_cover=*checked;
+                    let _=this.library.set_json("desktop.sleeve_cover",checked);
+                    cx.notify();
+                })),cx).into_any_element());
         if !solid {
+            let density = if self.settings.glass_amount >= 0.68 {
+                0
+            } else if self.settings.glass_amount >= 0.4 {
+                1
+            } else {
+                2
+            };
+            rows.push(
+                setting_row(
+                    "Glass density",
+                    "Choose a starting point, then fine-tune the transparency below.",
+                    segmented(
+                        "glass-density",
+                        &["Airy", "Balanced", "Frosted"],
+                        density,
+                        cx,
+                        {
+                            let weak = cx.entity().downgrade();
+                            move |i, window, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    let amount = [0.82, 0.53, 0.26][i];
+                                    this.settings.glass_amount = amount;
+                                    this.settings.glass_page = true;
+                                    this.glass_slider.update(cx, |slider, cx| {
+                                        slider.set_value(amount, window, cx)
+                                    });
+                                    this.persist_settings();
+                                    cx.notify();
+                                });
+                            }
+                        },
+                    ),
+                    cx,
+                )
+                .into_any_element(),
+            );
             rows.push(
                 setting_row(
                     "See-through",

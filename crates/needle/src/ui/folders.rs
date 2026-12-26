@@ -123,11 +123,17 @@ impl AppView {
     pub(super) fn folders_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
         let roots = self.library.roots().unwrap_or_default();
+        let selected = if let Page::Folder(path) = &self.page {
+            self.root_of(path)
+        } else {
+            None
+        };
+        let rail = matches!(self.page, Page::Folder(_));
         div()
             .id("folders")
             .size_full()
             .overflow_y_scroll()
-            .track_scroll(&self.page_scroll)
+            .when(!rail, |el| el.track_scroll(&self.page_scroll))
             .pb(self.foot_room())
             .child(
                 div()
@@ -137,8 +143,11 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(display("Folders", 34.))
-                    .child(meta("Your music folders, as they are on disk.", cx).mb_4())
+                    .when(rail, |el| el.px_3())
+                    .child(display("Folders", if rail { 21. } else { 34. }).mb_2())
+                    .when(!rail, |el| {
+                        el.child(meta("Your music folders, as they are on disk.", cx).mb_4())
+                    })
                     .when(roots.is_empty(), |el| {
                         el.child(faint("Add a music folder to browse it here.", cx))
                     })
@@ -149,13 +158,18 @@ impl AppView {
                             .id(("root", i))
                             .h(px(64.))
                             .px_4()
-                            .rounded(px(10.))
-                            .bg(p.raised.opacity(0.55))
+                            .rounded(px(14.))
+                            .when(rail, |el| el.px_3().gap_2())
+                            .bg(if selected.as_ref() == Some(&root) {
+                                p.accent_soft
+                            } else {
+                                p.raised.opacity(0.55)
+                            })
                             .border_1()
                             .border_color(p.line_soft)
                             .flex()
                             .items_center()
-                            .gap_4()
+                            .gap(px(if rail { 8. } else { 14. }))
                             .cursor_pointer()
                             .hover(|s| s.bg(p.raised))
                             .child(glyph("folder").size(px(22.)).text_color(p.accent))
@@ -173,7 +187,16 @@ impl AppView {
                                     .child(meta(shown(&root).to_string(), cx).truncate()),
                             )
                             .children(self.folder_busy_sign(&root, cx))
-                            .child(glyph("chevron-right").size(px(16.)).text_color(p.ink_3))
+                            .when(!rail, |el| {
+                                el.child(glyph("chevron-right").size(px(16.)).text_color(p.ink_3))
+                            })
+                            .tooltip({
+                                let path = shown(&root).to_string();
+                                move |window, cx| {
+                                    gpui_component::tooltip::Tooltip::new(path.clone())
+                                        .build(window, cx)
+                                }
+                            })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.navigate(page.clone(), window, cx)
                             }))

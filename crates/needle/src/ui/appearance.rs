@@ -678,7 +678,7 @@ impl AppView {
                     compact,
                     (Focus::Roomy, "Roomy"),
                     (Focus::Compact, "Compact"),
-                    |this, second| this.settings.layout.row_height = if second { 36. } else { 58. },
+                    |this, second| this.settings.layout.row_height = if second { 44. } else { 57. },
                     cx,
                 ),
                 cx,
@@ -688,12 +688,12 @@ impl AppView {
                 if cfg!(target_os = "macos") {
                     "In the sidebar, or only with ⌘K."
                 } else {
-                    "In the sidebar, or only with Ctrl+K."
+                    "Show search in the toolbar or sidebar, or use Ctrl+K."
                 },
                 self.sketch_pair(
                     "search",
                     searchless,
-                    (Focus::SearchInSidebar, "Sidebar"),
+                    (Focus::SearchInSidebar, "Visible"),
                     (Focus::SearchPalette, "Ctrl+K"),
                     |this, second| this.settings.layout.search_hidden = second,
                     cx,

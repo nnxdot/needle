@@ -944,7 +944,7 @@ impl AppView {
     pub(super) fn queue(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
         let count = self.playback.queue.len();
-        let remaining: f64 = self.playback.queue.iter().map(|i| i.track.duration).sum();
+        let remaining = self.player.queue_remaining_seconds();
         div()
             .flex_1()
             .min_h_0()
@@ -956,11 +956,13 @@ impl AppView {
                         .mx_4()
                         .mb_3()
                         .p_3()
-                        .rounded(px(8.))
-                        .bg(p.raised)
+                        .rounded(px(15.))
+                        .border_1()
+                        .border_color(p.line_soft)
+                        .bg(p.raised.opacity(0.55))
                         .flex()
                         .gap_3()
-                        .child(artwork(Some(&item.track), 48., cx))
+                        .child(artwork(Some(&item.track), 54., cx))
                         .child(
                             div()
                                 .flex_1()
@@ -983,6 +985,25 @@ impl AppView {
                         ),
                 )
             })
+            .when(self.player.can_undo_queue(), |el| {
+                el.child(
+                    div()
+                        .px_4()
+                        .pb_2()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(faint("Queue replaced", cx))
+                        .child(Button::new("undo-replace").small().label("Undo").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                if !this.player.undo_queue() {
+                                    this.notify("Undo expired.");
+                                }
+                                cx.notify();
+                            }),
+                        )),
+                )
+            })
             .child(
                 div()
                     .px_4()
@@ -995,12 +1016,12 @@ impl AppView {
                             .flex()
                             .items_baseline()
                             .gap_2()
-                            .child(strong("Next up"))
+                            .child(strong("Up next"))
                             .when(count > 0, |el| {
                                 el.child(faint(
                                     // No "0:00" when the songs' lengths are not known.
                                     if remaining >= 0.5 {
-                                        format!("{count} · {}", format_duration(remaining))
+                                        format!("{count} · {} left", format_duration(remaining))
                                     } else {
                                         count.to_string()
                                     },

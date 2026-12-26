@@ -179,7 +179,7 @@ impl AppView {
             .overflow_y_scroll()
             .track_scroll(&self.page_scroll)
             .pb(px(40.) + self.foot_room())
-            .child(
+            .child(self.home_feature(width, cx).unwrap_or_else(|| {
                 div()
                     .px_8()
                     .pt_10()
@@ -202,14 +202,9 @@ impl AppView {
                             cx,
                         )
                         .text_size(px(13.)),
-                    ),
-            )
-            .child({
-                #[cfg(debug_assertions)]
-                let _part = super::e2e::Part::new("home: start fast");
-                self.start_fast(width, cx)
-            })
-            .children(self.home_year_card(width, window, cx))
+                    )
+                    .into_any_element()
+            }))
             .when(self.home.is_none(), |el| el.child(Self::shelf_skeleton(cx)))
             .children(shelves.into_iter().enumerate().map(
                 |(i, (title, note, groups, round, all))| {
@@ -232,8 +227,10 @@ impl AppView {
                                 .flex()
                                 .items_end()
                                 .gap_3()
-                                .child(display(title, 22.))
-                                .when(!note.is_empty(), |el| el.child(faint(note, cx).pb(px(3.))))
+                                .child(display(title, 26.))
+                                .when(width > 740. && !note.is_empty(), |el| {
+                                    el.child(faint(note, cx).pb(px(3.)))
+                                })
                                 .child(div().flex_1())
                                 .child(
                                     div()
@@ -251,6 +248,12 @@ impl AppView {
                         .child(self.shelf_row(i, tiles, cx))
                 },
             ))
+            .child({
+                #[cfg(debug_assertions)]
+                let _part = super::e2e::Part::new("home: start fast");
+                self.start_fast(width, cx)
+            })
+            .children(self.home_year_card(width, window, cx))
             // Each catalogue source's own shelves (Recently played, its picks), with its mark.
             .children({
                 #[cfg(debug_assertions)]

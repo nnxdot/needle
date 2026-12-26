@@ -410,7 +410,7 @@ impl AppView {
     /// The account playlist sync lines, read again every 2 seconds while Settings shows (the
     /// core's `account_sync::status_line`), so "Syncing playlists…" moves on by itself.
     fn follow_sync_lines(&mut self, cx: &mut Context<Self>) {
-        if self.page != super::Page::Settings
+        if !matches!(self.page, super::Page::Settings | super::Page::Sources)
             || self
                 .web_sign_ins
                 .sync_read

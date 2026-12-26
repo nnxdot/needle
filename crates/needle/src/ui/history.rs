@@ -71,6 +71,7 @@ fn period_before(
 impl AppView {
     /// Reload statistics for the chosen range and the newest page of listens.
     pub(super) fn load_history(&mut self) {
+        self.history_day = None;
         let library = self.library.clone();
         let sender = self.sender.clone();
         let range = self.history_range;
@@ -153,12 +154,41 @@ impl AppView {
         });
     }
 
-    pub(super) fn bars(
+    fn show_history_day(&mut self, day: chrono::NaiveDate) {
+        if self.history_day == Some(day) {
+            self.load_history();
+            return;
+        }
+        let midnight = |d: chrono::NaiveDate| {
+            d.and_hms_opt(0, 0, 0)?
+                .and_local_timezone(chrono::Local)
+                .earliest()
+                .map(|d| d.timestamp())
+        };
+        let (Some(start), Some(end)) = (midnight(day), day.succ_opt().and_then(midnight)) else {
+            return;
+        };
+        self.history_day = Some(day);
+        self.history_loading = true;
+        self.history.clear();
+        self.history_changed();
+        let library = self.library.clone();
+        let sender = self.sender.clone();
+        std::thread::spawn(move || {
+            let result = library
+                .history_between(start, end)
+                .map_err(|e| e.to_string());
+            let _ = sender.send(Event::DayListens(day, result));
+        });
+    }
+
+    fn bars(
         &self,
         id: &'static str,
         values: Vec<(String, f64)>,
         height: f32,
-        cx: &App,
+        dates: &[needle_core::history::DayStat],
+        cx: &mut Context<Self>,
     ) -> Div {
         let p = pal(cx);
         let peak = values.iter().map(|v| v.1).fold(0., f64::max).max(1.);
@@ -169,12 +199,30 @@ impl AppView {
                 } else {
                     1.
                 };
+                let day = dates
+                    .get(i)
+                    .filter(|_| value > 0.)
+                    .and_then(|d| chrono::NaiveDate::parse_from_str(&d.date, "%Y-%m-%d").ok());
+                let dim = day.is_some() && self.history_day.is_some() && day != self.history_day;
                 div()
                     .id((id, i))
                     .flex_1()
                     .h(px(h as f32))
-                    .rounded_t(px(2.))
-                    .bg(if value > 0. { p.accent } else { p.line })
+                    .rounded_t(px(4.))
+                    .bg(if dim {
+                        p.accent.opacity(0.33)
+                    } else if value > 0. {
+                        p.accent
+                    } else {
+                        p.line
+                    })
+                    .when_some(day, |el, date| {
+                        el.cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.show_history_day(date);
+                                cx.notify();
+                            }))
+                    })
                     .hover(|s| s.opacity(0.7))
                     .tooltip(move |window, cx| {
                         gpui_component::tooltip::Tooltip::new(format!(
@@ -396,12 +444,18 @@ impl AppView {
                     },
                     cx,
                 )
-                .child(self.bars("day", days, 80., cx))
+                .child(self.bars(
+                    "day",
+                    days,
+                    80.,
+                    if per == 1 { &stats.days } else { &[] },
+                    cx,
+                ))
                 .child(axis(vec![first.clone(), "Today".into()], cx)),
             )
             .child(
                 card("Time of day".into(), busiest, cx)
-                    .child(self.bars("hour", hours, 56., cx))
+                    .child(self.bars("hour", hours, 56., &[], cx))
                     .child(axis(
                         ["00", "06", "12", "18", "23"].map(String::from).to_vec(),
                         cx,
@@ -636,7 +690,11 @@ impl AppView {
                 let _ = weak.update(cx, |this, cx| {
                     if this.history_range != index {
                         this.history_range = index;
-                        this.load_history_stats();
+                        if this.history_day.is_some() {
+                            this.load_history();
+                        } else {
+                            this.load_history_stats();
+                        }
                     }
                     cx.notify();
                 });
@@ -687,8 +745,28 @@ impl AppView {
                 self.year_card_small("history-year", width - 48., cx)
                     .map(|card| div().px_6().pb_2().flex_none().child(card)),
             )
-            .child(if self.history.is_empty() && !self.history_loading {
-                div()
+            .when_some(self.history_day, |el, date| {
+                el.child(
+                    div()
+                        .px_6()
+                        .pb_2()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(strong(date.format("%A, %e %B %Y").to_string()).text_color(p.accent))
+                        .child(
+                            super::widgets::small_button("all-history", "Show all plays")
+                                .ghost()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.load_history();
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
+            .child(
+                if self.history.is_empty() && !self.history_loading && self.history_day.is_none() {
+                    div()
                     .flex_1()
                     .flex()
                     .flex_col()
@@ -703,38 +781,39 @@ impl AppView {
                         cx,
                     ))
                     .into_any_element()
-            } else {
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .when(!wide, |el| el.flex_col())
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(list),
-                    )
-                    .when_some(stats.filter(|_| wide), |el, stats| {
-                        el.child(
+                } else {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .when(!wide, |el| el.flex_col())
+                        .child(
                             div()
-                                .id("insights")
-                                .w(px(340.))
-                                .flex_shrink_0()
-                                .h_full()
-                                .overflow_y_scroll()
-                                .pt(px(14.))
-                                .pl_2()
-                                .pr_6()
-                                .pb(px(24.) + self.foot_room())
-                                .child(self.insights(&stats, cx)),
+                                .flex_1()
+                                .min_h_0()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(list),
                         )
-                    })
-                    .into_any_element()
-            })
+                        .when_some(stats.filter(|_| wide), |el, stats| {
+                            el.child(
+                                div()
+                                    .id("insights")
+                                    .w(px(340.))
+                                    .flex_shrink_0()
+                                    .h_full()
+                                    .overflow_y_scroll()
+                                    .pt(px(14.))
+                                    .pl_2()
+                                    .pr_6()
+                                    .pb(px(24.) + self.foot_room())
+                                    .child(self.insights(&stats, cx)),
+                            )
+                        })
+                        .into_any_element()
+                },
+            )
     }
 
     /// Four numbers of the chosen range: plays, time, artists, and how much was skipped, each

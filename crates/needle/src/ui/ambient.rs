@@ -371,7 +371,7 @@ impl AppView {
     /// Room a page leaves at its foot, so its end scrolls out from under the floating player.
     pub(super) fn foot_room(&self) -> Pixels {
         if self.floating() && !self.settings.layout.player_on_top {
-            px(super::player2::HEIGHT + 28.)
+            px(super::player2::HEIGHT + 42.)
         } else {
             px(0.)
         }
@@ -473,6 +473,15 @@ impl AppView {
             target.canvas = target.canvas.opacity(if target.dark { 0.62 } else { 0.7 });
         }
         target.glass = self.glass_look();
+        if self.fixed_amber {
+            target.accent = rgb(if target.dark { 0xe2b46c } else { 0x895008 }).into();
+            target.accent_ink = if target.dark {
+                rgb(0x231913).into()
+            } else {
+                gpui::white()
+            };
+            target.accent_soft = target.accent.opacity(if target.dark { 0.18 } else { 0.12 });
+        }
         let shown = theme::pal(cx);
         if target != self.fade.to {
             // Switching dark and light snaps; covers fade.

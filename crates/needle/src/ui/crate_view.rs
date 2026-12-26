@@ -1,14 +1,9 @@
-//! The record crate: the albums as records in a box. The front one stands up to play; the
-//! ones behind lean back, smaller and darker. The wheel, the arrow buttons, the arrow keys, or
-//! a click on a record behind flips through them; Enter opens the one in front.
+//! A horizontal row of sleeves with the selected record at full size.
 use super::{
     AppView, Page, pal,
     widgets::{cover, display, meta},
 };
 use gpui::{prelude::*, *};
-
-/// Records shown behind the front one.
-const BEHIND: usize = 6;
 
 impl AppView {
     /// The arrow keys flip through the crate and Enter opens the album in front, while the
@@ -52,73 +47,67 @@ impl AppView {
         let gap = if tight { 10. } else { 20. };
         // The name, the artist, the buttons and the count, with the gaps between them.
         let under = 31. + 4. + 16. + 34. + 15. + gap * 3.;
-        // The records behind stand out by a step that shrinks with the front one (5% of
-        // it), above it by `lift`: the stack is about 1.38 times the front record's side.
-        let by_height = if free > 0. {
-            (free - under) / (1. + 0.05 * BEHIND as f32 + 0.083)
-        } else {
-            f32::MAX
-        };
-        let side = (width * 0.34).clamp(220., 380.).min(by_height).max(72.);
-        let step = (side * 0.05).clamp(3., 18.);
-        let lift = step * 1.66;
+        let by_height = if free > 0. { free - under } else { f32::MAX };
+        let side = (width * 0.39).clamp(146., 426.).min(by_height).max(72.);
         let group = &self.groups[front];
         let page = group.page.clone();
-        // Back to front, so the front record is drawn last.
-        let behind: Vec<usize> = (front + 1..(front + 1 + BEHIND).min(count)).rev().collect();
+        // Draw only the nearest two on each side. The nearest is painted last so
+        // its visible area and hit target agree, even in a narrow split view.
         let stack = div()
             .relative()
             .flex_shrink_0()
-            .w(px(side + 40.))
-            .h(px(side + step * BEHIND as f32 + lift))
-            .children(behind.into_iter().map(|i| {
-                let depth = (i - front) as f32;
-                let size = side * (1. - 0.06 * depth);
-                let g = &self.groups[i];
-                div()
-                    .id(("crate-behind", i))
-                    .absolute()
-                    .left(px(20. + (side - size) / 2.))
-                    .top(px(lift + step * (BEHIND as f32 - depth)))
-                    .rounded(px(6.))
-                    .shadow_lg()
-                    .cursor_pointer()
-                    .child(cover(g.artwork.as_deref(), &g.seed, size, cx))
-                    // Darker the further back it is.
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .rounded(px(6.))
-                            .bg(gpui::black().opacity(0.12 + 0.1 * depth)),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.crate_index = i;
-                        cx.notify();
-                    }))
-            }))
-            .child(
-                div()
-                    .id("crate-front")
-                    .absolute()
-                    .left(px(20.))
-                    .top(px(step * BEHIND as f32 + lift))
-                    .rounded(px(8.))
-                    .shadow(vec![BoxShadow {
-                        color: gpui::black().opacity(0.55),
-                        offset: point(px(0.), px(22.)),
-                        blur_radius: px(50.),
-                        spread_radius: px(-6.),
-                    }])
-                    .cursor_pointer()
-                    .child(cover(group.artwork.as_deref(), &group.seed, side, cx))
-                    .on_click({
-                        let page = page.clone();
-                        cx.listener(move |this, _, window, cx| {
-                            this.navigate(page.clone(), window, cx)
+            .w(px(width))
+            .h(px(side))
+            .children([-2isize, 2, -1, 1, 0].into_iter().filter_map(|delta| {
+                let i = front.checked_add_signed(delta)?;
+                let album = self.groups.get(i)?;
+                let depth = delta.unsigned_abs() as f32;
+                let size = side * (1. - 0.16 * depth);
+                let x = (width - size) * 0.5
+                    + delta.signum() as f32
+                        * side
+                        * match delta.unsigned_abs() {
+                            0 => 0.,
+                            1 => 0.645,
+                            _ => 1.025,
+                        };
+                let page = album.page.clone();
+                Some(
+                    div()
+                        .id(("crate-sleeve", i))
+                        .absolute()
+                        .top(px((side - size) * 0.5))
+                        .left(px(x))
+                        .size(px(size))
+                        .rounded(px(10.))
+                        .shadow(vec![BoxShadow {
+                            color: gpui::black().opacity(0.42),
+                            offset: point(px(0.), px(12.)),
+                            blur_radius: px(32.),
+                            spread_radius: px(-4.),
+                        }])
+                        .cursor_pointer()
+                        .overflow_hidden()
+                        .child(cover(album.artwork.as_deref(), &album.seed, size, cx))
+                        .when(i != front, |el| {
+                            el.child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .bg(gpui::black().opacity(0.19 * depth))
+                                    .hover(|s| s.bg(gpui::black().opacity(0.05))),
+                            )
                         })
-                    }),
-            );
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if i == front {
+                                this.navigate(page.clone(), window, cx);
+                            } else {
+                                this.crate_index = i;
+                                cx.notify();
+                            }
+                        })),
+                )
+            }));
         // The room under the page's header, not the page's whole height: with the header
         // above it, a full-height crate was pushed down under the floating player.
         div()

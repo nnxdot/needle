@@ -18,21 +18,21 @@ use gpui_component::{
 use needle_core::{audio::Command, audio::Repeat, model::format_duration};
 
 /// The bar's height and its widest.
-pub(super) const HEIGHT: f32 = 64.;
+pub(super) const HEIGHT: f32 = 72.;
 /// The bar's time row: the seek line, the times and the quality badge.
-const SEEK_ROW: f32 = 14.;
+const SEEK_ROW: f32 = 17.;
 /// The bar narrower than this: no volume line and no quality badge; narrower than `TINY`: no
 /// times beside the seek line either.
 const NARROW: f32 = 640.;
 const TINY: f32 = 520.;
 
-pub(super) const MAX_WIDTH: f32 = 860.;
+pub(super) const MAX_WIDTH: f32 = 920.;
 /// The buttons that sit left of the screen, with the transport.
 const TRANSPORT: [&str; 5] = ["shuffle", "previous", "play", "next", "repeat"];
 const ICON: f32 = 26.;
 /// The buttons out of the box: the rest are in the ••• menu.
-const DEFAULT: [&str; 7] = [
-    "previous", "play", "next", "favorite", "lyrics", "queue", "volume",
+const DEFAULT: [&str; 9] = [
+    "shuffle", "previous", "play", "next", "repeat", "favorite", "lyrics", "queue", "volume",
 ];
 
 /// The buttons chosen, in order. A list never changed (the core's whole list, which every
@@ -62,7 +62,7 @@ pub(super) fn frosted<E: Styled>(el: E, radius: f32, cx: &App) -> E {
         .border_color(if p.dark {
             hsla(0., 0., 1., 0.08)
         } else {
-            hsla(0., 0., 0., 0.08)
+            hsla(0., 0., 1., 0.58)
         })
         .shadow(vec![BoxShadow {
             color: hsla(0., 0., 0., if p.dark { 0.45 } else { 0.18 }),
@@ -95,7 +95,7 @@ impl AppView {
         let divider = move || {
             div()
                 .w(px(1.))
-                .h(px(26.))
+                .h(px(33.))
                 .mx(px(3.))
                 .flex_shrink_0()
                 .bg(line)
@@ -177,7 +177,7 @@ impl AppView {
             .bg(fill)
             .border_1()
             .border_color(if p.dark {
-                hsla(0., 0., 1., 0.1)
+                hsla(0., 0., 1., 0.23)
             } else {
                 hsla(0., 0., 0., 0.08)
             })
@@ -192,7 +192,7 @@ impl AppView {
     fn bar_buttons(&self, narrow: bool) -> Vec<&'static str> {
         chosen_buttons(&self.settings)
             .into_iter()
-            .filter(|b| !(narrow && *b == "volume"))
+            .filter(|b| !narrow || matches!(*b, "previous" | "play" | "next" | "queue" | "lyrics"))
             .collect()
     }
     /// One of the player's buttons by its settings name.
@@ -378,7 +378,7 @@ impl AppView {
                     .relative()
                     .child(super::widgets::artwork_rounded(
                         current.as_ref(),
-                        42.,
+                        46.,
                         10.,
                         cx,
                     ))

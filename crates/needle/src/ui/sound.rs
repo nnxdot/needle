@@ -326,7 +326,7 @@ impl AppView {
                             .mt_6()
                             .when(eq_rest, |el| el.opacity(0.5))
                             .p_5()
-                            .rounded(px(7.))
+                            .rounded(px(18.))
                             .bg(p.raised.opacity(0.5))
                             .border_1()
                             .border_color(p.line_soft)
@@ -354,7 +354,7 @@ impl AppView {
                             .children(preset_rows)
                             .children(self.user_preset_rows(&dsp, cx))
                             .when(!dsp.parametric_mode(), |el| {
-                                el.child(
+                                el.child(gain_curve(&dsp,dsp.eq && !eq_rest && !exclusive,cx)).child(
                                     div()
                                         .flex()
                                         .gap_2()
@@ -715,7 +715,7 @@ impl AppView {
         div()
             .mt_6()
             .p_5()
-            .rounded(px(7.))
+            .rounded(px(18.))
             .bg(p.raised.opacity(0.5))
             .border_1()
             .border_color(p.line_soft)
@@ -865,7 +865,8 @@ impl AppView {
     ) -> Div {
         let p = pal(cx);
         div()
-            .w(px(if preamp { 56. } else { 44. }))
+            .when(preamp, |el| el.w(px(56.)).flex_shrink_0())
+            .when(!preamp, |el| el.flex_1().min_w_0())
             .flex()
             .flex_col()
             .items_center()
@@ -893,4 +894,67 @@ impl AppView {
                 faint(label.to_string(), cx).text_size(px(11.5))
             })
     }
+}
+
+/// Plot the selected graphic gains. A bypassed EQ still shows its saved adjustments.
+fn gain_curve(dsp: &Dsp, active: bool, cx: &App) -> Div {
+    let p = pal(cx);
+    let bands = dsp.bands;
+    let ink = if active { p.accent } else { p.ink_3 };
+    div()
+        .w_full()
+        .py_2()
+        .rounded(px(14.))
+        .bg(p.canvas.opacity(0.50))
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |b, _, window, _| {
+                    // The first slider is the preamp, separate from the ten frequency bands.
+                    let rem = f32::from(window.rem_size());
+                    let gap = px(rem * 0.5);
+                    let start = px(57.) + gap * 4.;
+                    let step = ((b.size.width - start + gap) / bands.len() as f32).max(px(1.));
+                    let left = b.left() + start + (step - gap) / 2.;
+                    let mid = b.center().y;
+                    let level = |gain: f32| {
+                        mid - (b.size.height * 0.4) * (gain / MAX_GAIN_DB).clamp(-1., 1.)
+                    };
+                    for line in [-MAX_GAIN_DB, 0., MAX_GAIN_DB] {
+                        window.paint_quad(fill(
+                            Bounds::new(point(b.left(), level(line)), size(b.size.width, px(1.))),
+                            p.line_soft,
+                        ));
+                    }
+                    let mut curve = PathBuilder::stroke(px(2.));
+                    let pts: Vec<_> = bands
+                        .iter()
+                        .enumerate()
+                        .map(|(i, gain)| point(left + step * i as f32, level(*gain)))
+                        .collect();
+                    curve.move_to(pts[0]);
+                    for pair in pts.windows(2) {
+                        let (a, z) = (pair[0], pair[1]);
+                        for j in 1..=12 {
+                            let t = j as f32 / 12.;
+                            curve.line_to(point(
+                                a.x + (z.x - a.x) * t,
+                                a.y + (z.y - a.y) * t * t * (3. - 2. * t),
+                            ));
+                        }
+                    }
+                    if let Ok(path) = curve.build() {
+                        window.paint_path(path, ink);
+                    }
+                    for at in pts {
+                        window.paint_quad(
+                            fill(Bounds::centered_at(at, size(px(8.), px(8.))), ink)
+                                .corner_radii(px(4.)),
+                        );
+                    }
+                },
+            )
+            .w_full()
+            .h(px(82.)),
+        )
 }

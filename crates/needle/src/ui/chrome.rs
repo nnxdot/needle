@@ -64,8 +64,14 @@ impl AppView {
         };
         // The title bar does not shrink its contents, so size the search field from the room
         // left beside the sidebar column, back button, palette button, and window buttons.
-        let search_width =
-            (width - corner - 32. - 36. - if narrow { 44. } else { 96. } - 170.).clamp(140., 520.);
+        let search_width = (width
+            - corner
+            - 32.
+            - 36.
+            - if narrow { 44. } else { 96. }
+            - 170.
+            - if width >= 1100. { 202. } else { 0. })
+        .clamp(140., 420.);
         // The sidebar corner, back button, search, and palette button; or, as in Apple Music,
         // the player (Settings › Appearance).
         // Over the big player, its own buttons: one bar, with the player showing through.
@@ -92,7 +98,7 @@ impl AppView {
                         .gap_2()
                         .child(self.nav_group(narrow, cx))
                         .map(|el| {
-                            if hidden && !self.settings.layout.search_hidden {
+                            if (hidden || width >= 920.) && !self.settings.layout.search_hidden {
                                 el.child(self.search_group(
                                     search_width,
                                     narrow,
@@ -113,7 +119,35 @@ impl AppView {
                                 )
                             }
                         })
-                        .child(div().flex_1()),
+                        .child(div().flex_1())
+                        .when(width >= 1100. && !self.big, |el| {
+                            el.child(
+                                super::big_card::big_glass(div(), 17., cx)
+                                    .id("title-playing")
+                                    .h(px(34.))
+                                    .px_3()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .cursor_pointer()
+                                    .occlude()
+                                    .hover(|s| s.opacity(0.85))
+                                    .child(glyph("wave").size(px(16.)).text_color(p.accent))
+                                    .child(super::widgets::strong("Now playing"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.big = true;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                icon_button("title-mini", "mini", "Mini player · Ctrl+M")
+                                    .small()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_mini(window, cx)
+                                    })),
+                            )
+                        }),
                 )
         };
         // Some Linux desktops (and WSL) draw their own frame with window buttons: then show
@@ -191,6 +225,7 @@ impl AppView {
                 (Page::Album { .. }, Page::Albums)
                     | (Page::Artist(_), Page::Artists)
                     | (Page::Folder(_), Page::Folders)
+                    | (Page::Source { .. }, Page::Sources)
             );
         if self.settings.layout.sidebar_hidden {
             let name: SharedString = name.into();
@@ -199,7 +234,7 @@ impl AppView {
             );
         }
         // The rows' corners: capsules on glass, else the small size.
-        let radius = if capsule { 17. } else { super::glass::SMALL };
+        let radius = if capsule { 12. } else { super::glass::SMALL };
         div()
             .id(id)
             .flex_shrink_0()
@@ -214,7 +249,11 @@ impl AppView {
             .text_size(px(13.5))
             .when(active, |el| {
                 el.bg(if capsule {
-                    super::glass::capsule(&p, false)
+                    super::motion::mix(
+                        super::glass::capsule(&p, false),
+                        p.accent.opacity(0.22),
+                        0.38,
+                    )
                 } else {
                     p.accent_soft
                 })
@@ -261,10 +300,10 @@ impl AppView {
             .h(px(22.))
             .flex()
             .items_center()
-            .text_size(px(12.))
-            .font_weight(FontWeight::MEDIUM)
+            .text_size(px(10.5))
+            .font_weight(FontWeight::SEMIBOLD)
             .text_color(pal(cx).ink_3)
-            .child(label)
+            .child(label.to_uppercase())
     }
 
     /// The Collections heading, with a + to add more collections (Rated, Most played, …).
@@ -361,7 +400,11 @@ impl AppView {
             // The search field at the top, as on the Mac (with the sidebar folded, it sits in
             // the title bar).
             .when(
-                !rail && !self.settings.layout.search_hidden && !self.big,
+                !rail
+                    && (self.settings.layout.player_on_top
+                        || f32::from(super::widgets::content_size(window).width) < 920.)
+                    && !self.settings.layout.search_hidden
+                    && !self.big,
                 |el| {
                     el.child(
                         div()
@@ -401,12 +444,7 @@ impl AppView {
                         )
                     })
                     .child(self.nav_item("nav-home", "Home", "home", Page::Home, cx))
-                    .child(self.nav_item("nav-songs", "Songs", "songs", Page::Songs, cx))
-                    .child(self.nav_item("nav-albums", "Albums", "albums", Page::Albums, cx))
-                    .child(self.nav_item("nav-artists", "Artists", "artists", Page::Artists, cx))
-                    .child(self.nav_item("nav-folders", "Folders", "folder", Page::Folders, cx))
                     .child(self.nav_item("nav-radio", "Radio", "radio", Page::Radio, cx))
-                    .child(self.collections_section(cx))
                     .child(
                         self.nav_item("nav-favorites", "Favorites", "heart", Page::Favorites, cx)
                             .drag_over::<super::flow::DraggedTracks>(move |s, _, _, _| {
@@ -424,18 +462,33 @@ impl AppView {
                                 },
                             )),
                     )
+                    .child(self.nav_item("nav-history", "History", "history", Page::History, cx))
+                    .child(self.section("Library", cx).when(!rail, |el| {
+                        el.justify_between().pr(px(12.)).child(
+                            icon_button(
+                                "library-tools",
+                                "more",
+                                "Add music, import or fix your library",
+                            )
+                            .xsmall()
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.open_library_tools(window.mouse_position(), cx)
+                                },
+                            )),
+                        )
+                    }))
+                    .child(self.nav_item("nav-songs", "Songs", "songs", Page::Songs, cx))
+                    .child(self.nav_item("nav-albums", "Albums", "albums", Page::Albums, cx))
+                    .child(self.nav_item("nav-artists", "Artists", "artists", Page::Artists, cx))
+                    .child(self.nav_item("nav-folders", "Folders", "folder", Page::Folders, cx))
+                    .child(self.nav_item("nav-sources", "Sources", "server", Page::Sources, cx))
+                    .child(self.collections_section(cx))
                     .child(self.nav_item(
                         "nav-recent",
                         "Recently added",
                         "recent",
                         Page::Recent,
-                        cx,
-                    ))
-                    .child(self.nav_item(
-                        "nav-history",
-                        "Listening history",
-                        "history",
-                        Page::History,
                         cx,
                     ))
                     .children(
@@ -512,7 +565,7 @@ impl AppView {
                                     glyph_name,
                                     self.playlist_icon(
                                         &playlist.id,
-                                        if rail { 26. } else { 20. },
+                                        if rail { 28. } else { 23. },
                                         cx,
                                     ),
                                     Page::Playlist(playlist.id.clone()),
@@ -654,43 +707,23 @@ impl AppView {
                             ),
                         )
                     })
-                    .when(!rail, |el| {
-                        el.child(
-                            div()
-                                .id("add-folder")
-                                .h(px(34.))
-                                .mx_2()
-                                .px(px(10.))
-                                .rounded(px(if p.glass { 17. } else { super::glass::SMALL }))
-                                .flex()
-                                .items_center()
-                                .gap(px(10.))
-                                .cursor_pointer()
-                                .text_size(px(13.5))
-                                .text_color(p.ink_2)
-                                .hover(|s| s.text_color(p.ink))
-                                .map(|el| {
-                                    super::glass::hover_row(
-                                        el,
-                                        if p.glass { 17. } else { super::glass::SMALL },
-                                        cx,
-                                    )
-                                })
-                                .child(glyph("folder").size(px(17.)).text_color(p.ink_3))
-                                .child("Add music folder")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.import_folder(window, cx)
-                                })),
-                        )
+                    .when(rail, |el| {
+                        el.child(self.nav_item(
+                            "nav-doctor",
+                            "Fix my library",
+                            "wrench",
+                            Page::Doctor,
+                            cx,
+                        ))
+                        .child(self.nav_item(
+                            "nav-import",
+                            "Import",
+                            "import",
+                            Page::Import,
+                            cx,
+                        ))
                     })
-                    .child(self.nav_item(
-                        "nav-doctor",
-                        "Fix my library",
-                        "wrench",
-                        Page::Doctor,
-                        cx,
-                    ))
-                    .child(self.nav_item("nav-import", "Import", "import", Page::Import, cx))
+                    .child(self.nav_item("nav-sound", "Sound", "wave", Page::Sound, cx))
                     .child(self.nav_item(
                         "nav-settings",
                         "Settings",
@@ -1538,7 +1571,7 @@ impl AppView {
                         // One clean field: our own fill, edge, and height; the input inside
                         // draws no box of its own.
                         .h(px(32.))
-                        .rounded(px(if glass_field { 16. } else { 8. }))
+                        .rounded(px(if glass_field || p.glass { 16. } else { 8. }))
                         // macOS: a capsule of glass, as in macOS's own toolbars.
                         .when(glass_field, |el| el.glass())
                         .when(!glass_field, |el| {
@@ -1553,6 +1586,8 @@ impl AppView {
                             p.accent.opacity(0.6)
                         } else if glass_field {
                             gpui::transparent_black()
+                        } else if p.glass {
+                            p.ink.opacity(0.14)
                         } else {
                             p.line_soft
                         })
@@ -1697,12 +1732,12 @@ impl AppView {
             .gap(px(9.))
             // On macOS a folded sidebar's corner holds only the window buttons.
             .when(!(mac && hidden), |el| {
-                el.child(glyph("logo").size(px(21.)).text_color(p.accent))
+                el.child(glyph("logo").size(px(25.)).text_color(p.accent))
             })
             // Not on macOS, where the window buttons take the room (the menu bar names it).
             .when(!hidden && !mac, |el| {
                 el.child(
-                    super::widgets::display("Needle", 16.5)
+                    super::widgets::display("Needle", 21.)
                         .flex_1()
                         .min_w_0()
                         .truncate()

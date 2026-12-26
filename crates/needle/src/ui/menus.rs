@@ -847,6 +847,21 @@ impl AppView {
                 this.play_playlist(queue.clone(), false, true)
             }),
         ];
+        // A Home pin is local even for a read-only playlist on a server.
+        let id = playlist.id.clone();
+        let pinned = self.home_pins.contains(&id);
+        entries.push(Entry::item(
+            if pinned { "pin-fill" } else { "pin" },
+            if pinned {
+                "Unpin from Home"
+            } else {
+                "Pin to Home"
+            },
+            None,
+            move |this, _, cx| {
+                this.toggle_home_pin(&id, cx);
+            },
+        ));
         // Read-only on its server: it is not renamed, changed, or deleted here.
         if read_only {
             entries.push(Entry::Separator);
@@ -1327,11 +1342,31 @@ impl AppView {
     ) {
         self.menu = None;
         self.menu_serial += 1;
-        self.collections_menu = Some((position, self.menu_serial));
+        self.collections_menu = Some((position, self.menu_serial, false));
+        cx.notify();
+    }
+
+    pub(super) fn open_library_tools(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.menu_serial += 1;
+        self.collections_menu = Some((position, self.menu_serial, true));
         cx.notify();
     }
 
     fn collections_menu_entries(&self) -> Vec<Entry> {
+        if let Some((_, _, true)) = self.collections_menu {
+            return vec![
+                Entry::item("folder", "Add music folder", None, |this, window, cx| {
+                    this.import_folder(window, cx)
+                }),
+                Entry::item("import", "Import", None, |this, window, cx| {
+                    this.navigate(Page::Import, window, cx)
+                }),
+                Entry::item("wrench", "Fix my library", None, |this, window, cx| {
+                    this.navigate(Page::Doctor, window, cx)
+                }),
+            ];
+        }
         let shown = &self.settings.layout.collections;
         let mut entries = vec![Entry::Label("Show in the sidebar".into())];
         entries.extend(super::MORE_COLLECTIONS.iter().map(|&(key, name, icon, _)| {
@@ -1355,7 +1390,7 @@ impl AppView {
     }
 
     pub(super) fn collections_menu_view(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let (position, serial) = self.collections_menu?;
+        let (position, serial, _) = self.collections_menu?;
         let entries = self.collections_menu_entries();
         let rows = Self::menu_rows(&entries, None, cx);
         let body = div()
@@ -1526,7 +1561,7 @@ impl AppView {
             let playlists = self.group_menu_entries();
             self.group_menu = None;
             self.native_menu(position, root, vec![("playlists", playlists)], window, cx);
-        } else if let Some((position, _)) = self.collections_menu {
+        } else if let Some((position, _, _)) = self.collections_menu {
             let root = self.collections_menu_entries();
             self.collections_menu = None;
             self.native_menu(position, root, vec![], window, cx);
