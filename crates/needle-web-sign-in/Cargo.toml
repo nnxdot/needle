@@ -17,6 +17,6 @@ path = "src/main.rs"
 [target.'cfg(target_os = "linux")'.dependencies]
 needle-am-web = { path = "../needle-am-web" }
 serde_json = "1"
-wry = { version = "0.57.3", default-features = false, features = ["os-webview"] }
-gtk = "0.18"
-webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
+wry = { version = "0.58.2", default-features = false, features = ["os-webview"] }
+gtk = "0.19"
+webkit2gtk = { version = "3.1", features = ["v2_38"] }

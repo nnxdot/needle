@@ -344,7 +344,7 @@ fn the_accounts_likes_and_playlists_go_to_the_service_one_request_each() {
     });
     wait(|| account().signed_in.then_some(()));
     let can = account().can();
-    assert!(can.history && can.like && can.playlists, "{can:?}");
+    assert!(can.history && can.like && can.playlists);
     // Listed at once; their songs come one playlist at a time.
     let read = |id: &str| {
         needle_playlist(&library, id)
@@ -542,7 +542,7 @@ fn the_accounts_likes_and_playlists_go_to_the_service_one_request_each() {
     // Nothing written holds the cookies.
     let log = crate::logfile::tapped().join("\n");
     for secret in ["FAKEacct0123456789", "FAKEacctsid987654"] {
-        assert!(!log.contains(secret), "{secret} in the log");
+        assert!(!log.contains(secret));
         assert!(!crate::plugin_calls::facts_text().contains(secret));
     }
 }

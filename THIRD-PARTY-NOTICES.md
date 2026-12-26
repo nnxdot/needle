@@ -2,7 +2,7 @@
 
 Needle uses the packages below. This conservative Cargo inventory includes runtime, build, and development dependencies for the Windows resolution. Each retains its own license. Exact versions are locked in Cargo.lock. Regenerate this file with `python scripts/third_party.py`.
 
-Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MPL-2.0 crate source archives are in `third-party/sources/`; they can also be obtained from each linked crates.io release. Needle's application source does not modify these dependencies, with three exceptions. `third-party/patched/gpui-0.2.2/` is the published gpui 0.2.2 crate (Apache-2.0) with two blend-state lines in `src/platform/windows/directx_renderer.rs` changed so soft edges blend correctly on see-through windows, two float literals typed in `src/taffy.rs`, and `src/elements/text.rs` reusing a measured text layout only when the width it was cut to fit is the same (a layout cut to 0 px during flex sizing otherwise stayed an ellipsis), and `src/platform/linux/wayland/client.rs` accepting version 1 of `xdg_wm_base` (WSLg offers no later one), and the Linux window code (`src/platform/linux/wayland/window.rs`, `src/platform/linux/x11/window.rs`) not starting an interactive resize for a window that is not resizable and holding Wayland configures to the window's minimum size; it also has an optional frame timing log for measuring stutters (`NEEDLE_FRAME_LOG`, in `src/window.rs`, with the reasons for new frames noted in `src/app/context.rs` and `src/elements/animation.rs`), and `DispatchEventResult` made public; a shadow with no blur is drawn as a sharp rounded box in the Windows and Linux shaders (`src/platform/windows/shaders.hlsl`, `src/platform/blade/shaders.wgsl`), as the Metal shader already did, where it used to divide by zero; and an `edge_light` style (`src/style.rs`, `src/styled.rs`) draws a 1 px light along an element's top edge over its content; and windows say whether the system blurs behind them and shows see-through parts (`system_blur_available` and `transparency_available` in `src/platform.rs` and `src/window.rs`: on Wayland, whether the compositor offers KWin's blur; on X11, whether a compositing manager runs). `third-party/patched/gpui-component-0.5.1/` is the published gpui-component 0.5.1 crate (Apache-2.0) with its text input asking for a new frame only when something it keeps from painting changed (`src/input/element.rs`, `src/input/state.rs`), where it used to ask on every paint, and its tests removed; one glass edge helper (`glass_edge` in `src/styled.rs`) for its popovers, menus, tooltips and dialogs, and its dropdown list, colour picker, date picker and sheet drawn as popovers (`src/select.rs`, `src/color_picker.rs`, `src/time/date_picker.rs`, `src/sheet.rs`, `src/dialog.rs`); its Linux window border now uses the current drawable viewport for resize hit testing (rather than the saved restore bounds) and excludes tiled edges (`src/window_border.rs`), with resize regression tests run by `crates/needle/tests/window_border.rs`. `third-party/patched/opus-decoder-0.1.1/` is the published opus-decoder 0.1.1 crate with its O(n²) MDCT DFT replaced by a `rustfft` transform (`src/celt/kiss_fft.rs`), its tests and dev-dependencies removed, and upstream license files added. Cargo uses all three through `[patch.crates-io]`.
+Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MPL-2.0 crate source archives are in `third-party/sources/`; they can also be obtained from each linked crates.io release. Needle's application source does not modify these dependencies, with three exceptions. `third-party/patched/gpui-0.2.2/` is the published gpui 0.2.2 crate (Apache-2.0) with Windows credential buffers checked and released on error in `src/platform/windows/platform.rs`, Taffy pinned to 0.9.2 in `Cargo.toml`, two blend-state lines in `src/platform/windows/directx_renderer.rs` changed so soft edges blend correctly on see-through windows, two float literals typed in `src/taffy.rs`, and `src/elements/text.rs` reusing a measured text layout only when the width it was cut to fit is the same (a layout cut to 0 px during flex sizing otherwise stayed an ellipsis), and `src/platform/linux/wayland/client.rs` accepting version 1 of `xdg_wm_base` (WSLg offers no later one), and the Linux window code (`src/platform/linux/wayland/window.rs`, `src/platform/linux/x11/window.rs`) not starting an interactive resize for a window that is not resizable and holding Wayland configures to the window's minimum size; it also has an optional frame timing log for measuring stutters (`NEEDLE_FRAME_LOG`, in `src/window.rs`, with the reasons for new frames noted in `src/app/context.rs` and `src/elements/animation.rs`), and `DispatchEventResult` made public; a shadow with no blur is drawn as a sharp rounded box in the Windows and Linux shaders (`src/platform/windows/shaders.hlsl`, `src/platform/blade/shaders.wgsl`), as the Metal shader already did, where it used to divide by zero; and an `edge_light` style (`src/style.rs`, `src/styled.rs`) draws a 1 px light along an element's top edge over its content; and windows say whether the system blurs behind them and shows see-through parts (`system_blur_available` and `transparency_available` in `src/platform.rs` and `src/window.rs`: on Wayland, whether the compositor offers KWin's blur; on X11, whether a compositing manager runs). `third-party/patched/gpui-component-0.5.1/` is the published gpui-component 0.5.1 crate (Apache-2.0) with its text input asking for a new frame only when something it keeps from painting changed (`src/input/element.rs`, `src/input/state.rs`), where it used to ask on every paint, and its tests removed; one glass edge helper (`glass_edge` in `src/styled.rs`) for its popovers, menus, tooltips and dialogs, and its dropdown list, colour picker, date picker and sheet drawn as popovers (`src/select.rs`, `src/color_picker.rs`, `src/time/date_picker.rs`, `src/sheet.rs`, `src/dialog.rs`); its Linux window border now uses the current drawable viewport for resize hit testing (rather than the saved restore bounds) and excludes tiled edges (`src/window_border.rs`), with resize regression tests run by `crates/needle/tests/window_border.rs`. `third-party/patched/opus-decoder-0.1.1/` is the published opus-decoder 0.1.1 crate with its O(n²) MDCT DFT replaced by a `rustfft` transform (`src/celt/kiss_fft.rs`), its tests and dev-dependencies removed, and upstream license files added. Cargo uses all three through `[patch.crates-io]`.
 
 ## Components that are not Cargo packages
 
@@ -42,7 +42,7 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 | async-channel-1.9.0 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/async-channel/1.9.0) |
 | async-channel-2.5.0 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/async-channel/2.5.0) |
 | async-compression-0.4.48 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/async-compression/0.4.48) |
-| async-executor-1.14.0 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/async-executor/1.14.0) |
+| async-executor-1.14.1 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/async-executor/1.14.1) |
 | async-fs-2.2.0 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/async-fs/2.2.0) |
 | async-global-executor-2.4.1 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/async-global-executor/2.4.1) |
 | async-io-2.6.0 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/async-io/2.6.0) |
@@ -111,8 +111,10 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 | const-random-0.1.18 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/const-random/0.1.18) |
 | const-random-macro-0.1.16 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/const-random-macro/0.1.16) |
 | constant_time_eq-0.4.2 | CC0-1.0 OR MIT-0 OR Apache-2.0 | [crates.io](https://crates.io/crates/constant_time_eq/0.4.2) |
+| constant_time_eq-0.6.2 | CC0-1.0 OR MIT-0 OR Apache-2.0 | [crates.io](https://crates.io/crates/constant_time_eq/0.6.2) |
 | convert_case-0.12.0 | MIT | [crates.io](https://crates.io/crates/convert_case/0.12.0) |
 | convert_case-0.4.0 | MIT | [crates.io](https://crates.io/crates/convert_case/0.4.0) |
+| cookie-0.18.4 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/cookie/0.18.4) |
 | core_detect-1.0.0 | MIT/Apache-2.0 | [crates.io](https://crates.io/crates/core_detect/1.0.0) |
 | core_maths-0.1.1 | MIT | [crates.io](https://crates.io/crates/core_maths/0.1.1) |
 | cpal-0.16.0 | Apache-2.0 | [crates.io](https://crates.io/crates/cpal/0.16.0) |
@@ -184,7 +186,7 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 | foldhash-0.1.5 | Zlib | [crates.io](https://crates.io/crates/foldhash/0.1.5) |
 | foldhash-0.2.0 | Zlib | [crates.io](https://crates.io/crates/foldhash/0.2.0) |
 | fontdb-0.23.0 | MIT | [crates.io](https://crates.io/crates/fontdb/0.23.0) |
-| form_urlencoded-1.2.2 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/form_urlencoded/1.2.2) |
+| form_urlencoded-1.2.3 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/form_urlencoded/1.2.3) |
 | fs_extra-1.3.0 | MIT | [crates.io](https://crates.io/crates/fs_extra/1.3.0) |
 | futf-0.1.5 | MIT / Apache-2.0 | [crates.io](https://crates.io/crates/futf/0.1.5) |
 | futures-0.3.34 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/futures/0.3.34) |
@@ -223,12 +225,12 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 | gpui_sum_tree-0.2.2 | Apache-2.0 | [crates.io](https://crates.io/crates/gpui_sum_tree/0.2.2) |
 | gpui_util-0.2.2 | Apache-2.0 | [crates.io](https://crates.io/crates/gpui_util/0.2.2) |
 | gpui_util_macros-0.2.2 | Apache-2.0 | [crates.io](https://crates.io/crates/gpui_util_macros/0.2.2) |
-| grid-0.18.0 | MIT | [crates.io](https://crates.io/crates/grid/0.18.0) |
+| grid-1.0.1 | MIT | [crates.io](https://crates.io/crates/grid/1.0.1) |
 | h2-0.4.19 | MIT | [crates.io](https://crates.io/crates/h2/0.4.19) |
 | half-2.7.1 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/half/2.7.1) |
 | hashbrown-0.15.5 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/hashbrown/0.15.5) |
 | hashbrown-0.17.1 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/hashbrown/0.17.1) |
-| hashlink-0.10.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/hashlink/0.10.0) |
+| hashlink-0.12.3 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/hashlink/0.12.3) |
 | heck-0.5.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/heck/0.5.0) |
 | hexf-parse-0.2.1 | CC0-1.0 | [crates.io](https://crates.io/crates/hexf-parse/0.2.1) |
 | hidden-trait-0.1.2 | MIT | [crates.io](https://crates.io/crates/hidden-trait/0.1.2) |
@@ -278,7 +280,7 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 | libc-0.2.189 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/libc/0.2.189) |
 | libloading-0.8.9 | ISC | [crates.io](https://crates.io/crates/libloading/0.8.9) |
 | libm-0.2.16 | MIT | [crates.io](https://crates.io/crates/libm/0.2.16) |
-| libsqlite3-sys-0.35.0 | MIT | [crates.io](https://crates.io/crates/libsqlite3-sys/0.35.0) |
+| libsqlite3-sys-0.39.1 | MIT | [crates.io](https://crates.io/crates/libsqlite3-sys/0.39.1) |
 | litemap-0.8.3 | Unicode-3.0 | [crates.io](https://crates.io/crates/litemap/0.8.3) |
 | lock_api-0.4.14 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/lock_api/0.4.14) |
 | lofty-0.24.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/lofty/0.24.0) |
@@ -309,6 +311,7 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 | mint-0.5.9 | MIT | [crates.io](https://crates.io/crates/mint/0.5.9) |
 | mio-1.2.3 | MIT | [crates.io](https://crates.io/crates/mio/1.2.3) |
 | moxcms-0.8.1 | BSD-3-Clause OR Apache-2.0 | [crates.io](https://crates.io/crates/moxcms/0.8.1) |
+| muda-0.22.3 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/muda/0.22.3) |
 | multiversion-0.9.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/multiversion/0.9.0) |
 | multiversion-macros-0.9.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/multiversion-macros/0.9.0) |
 | multiversion_no_op-1.0.0 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/multiversion_no_op/1.0.0) |
@@ -356,7 +359,7 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 | pico-args-0.5.0 | MIT | [crates.io](https://crates.io/crates/pico-args/0.5.0) |
 | pin-project-1.1.13 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/pin-project/1.1.13) |
 | pin-project-internal-1.1.13 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/pin-project-internal/1.1.13) |
-| pin-project-lite-0.2.17 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/pin-project-lite/0.2.17) |
+| pin-project-lite-0.2.19 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/pin-project-lite/0.2.19) |
 | pin-utils-0.1.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/pin-utils/0.1.0) |
 | piper-0.2.5 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/piper/0.2.5) |
 | pkg-config-0.3.34 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/pkg-config/0.3.34) |
@@ -386,8 +389,8 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 | quick-error-2.0.1 | MIT/Apache-2.0 | [crates.io](https://crates.io/crates/quick-error/2.0.1) |
 | quick-xml-0.42.0 | MIT | [crates.io](https://crates.io/crates/quick-xml/0.42.0) |
 | quinn-0.11.12 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/quinn/0.11.12) |
-| quinn-proto-0.11.18 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/quinn-proto/0.11.18) |
-| quinn-udp-0.5.15 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/quinn-udp/0.5.15) |
+| quinn-proto-0.11.19 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/quinn-proto/0.11.19) |
+| quinn-udp-0.5.16 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/quinn-udp/0.5.16) |
 | quote-1.0.47 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/quote/1.0.47) |
 | rand-0.10.3 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/rand/0.10.3) |
 | rand-0.8.8 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/rand/0.8.8) |
@@ -423,12 +426,12 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 | rodio-0.21.1 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/rodio/0.21.1) |
 | ropey-2.0.0-beta.1 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/ropey/2.0.0-beta.1) |
 | roxmltree-0.20.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/roxmltree/0.20.0) |
-| rquickjs-0.14.0 | MIT | [crates.io](https://crates.io/crates/rquickjs/0.14.0) |
-| rquickjs-core-0.14.0 | MIT | [crates.io](https://crates.io/crates/rquickjs-core/0.14.0) |
-| rquickjs-macro-0.14.0 | MIT | [crates.io](https://crates.io/crates/rquickjs-macro/0.14.0) |
-| rquickjs-sys-0.14.0 | MIT | [crates.io](https://crates.io/crates/rquickjs-sys/0.14.0) |
+| rquickjs-0.15.0 | MIT | [crates.io](https://crates.io/crates/rquickjs/0.15.0) |
+| rquickjs-core-0.15.0 | MIT | [crates.io](https://crates.io/crates/rquickjs-core/0.15.0) |
+| rquickjs-macro-0.15.0 | MIT | [crates.io](https://crates.io/crates/rquickjs-macro/0.15.0) |
+| rquickjs-sys-0.15.0 | MIT | [crates.io](https://crates.io/crates/rquickjs-sys/0.15.0) |
 | rubato-0.16.2 | MIT | [crates.io](https://crates.io/crates/rubato/0.16.2) |
-| rusqlite-0.37.0 | MIT | [crates.io](https://crates.io/crates/rusqlite/0.37.0) |
+| rusqlite-0.41.1 | MIT | [crates.io](https://crates.io/crates/rusqlite/0.41.1) |
 | rust-embed-8.12.0 | MIT | [crates.io](https://crates.io/crates/rust-embed/8.12.0) |
 | rust-embed-impl-8.12.0 | MIT | [crates.io](https://crates.io/crates/rust-embed-impl/8.12.0) |
 | rust-embed-utils-8.12.0 | MIT | [crates.io](https://crates.io/crates/rust-embed-utils/8.12.0) |
@@ -439,12 +442,12 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 | rustc-hash-2.1.3 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/rustc-hash/2.1.3) |
 | rustc_version-0.4.1 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/rustc_version/0.4.1) |
 | rustfft-6.4.1 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/rustfft/6.4.1) |
-| rustix-1.1.5 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/rustix/1.1.5) |
-| rustls-0.23.45 | Apache-2.0 OR ISC OR MIT | [crates.io](https://crates.io/crates/rustls/0.23.45) |
+| rustix-1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/rustix/1.1.6) |
+| rustls-0.23.49 | Apache-2.0 OR ISC OR MIT | [crates.io](https://crates.io/crates/rustls/0.23.49) |
 | rustls-native-certs-0.8.4 | Apache-2.0 OR ISC OR MIT | [crates.io](https://crates.io/crates/rustls-native-certs/0.8.4) |
 | rustls-pemfile-2.2.0 | Apache-2.0 OR ISC OR MIT | [crates.io](https://crates.io/crates/rustls-pemfile/2.2.0) |
 | rustls-pki-types-1.15.1 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/rustls-pki-types/1.15.1) |
-| rustls-webpki-0.103.15 | ISC | [crates.io](https://crates.io/crates/rustls-webpki/0.103.15) |
+| rustls-webpki-0.103.17 | ISC | [crates.io](https://crates.io/crates/rustls-webpki/0.103.17) |
 | rustversion-1.0.23 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/rustversion/1.0.23) |
 | rusty-chromaprint-0.3.0 | MIT | [crates.io](https://crates.io/crates/rusty-chromaprint/0.3.0) |
 | rustybuzz-0.20.1 | MIT | [crates.io](https://crates.io/crates/rustybuzz/0.20.1) |
@@ -456,12 +459,12 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 | scopeguard-1.2.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/scopeguard/1.2.0) |
 | seahash-4.1.0 | MIT | [crates.io](https://crates.io/crates/seahash/4.1.0) |
 | semver-1.0.28 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/semver/1.0.28) |
-| serde-1.0.229 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/serde/1.0.229) |
-| serde_core-1.0.229 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/serde_core/1.0.229) |
-| serde_derive-1.0.229 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/serde_derive/1.0.229) |
+| serde-1.0.230 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/serde/1.0.230) |
+| serde_core-1.0.230 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/serde_core/1.0.230) |
+| serde_derive-1.0.230 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/serde_derive/1.0.230) |
 | serde_derive_internals-0.30.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/serde_derive_internals/0.30.0) |
 | serde_fmt-1.1.0 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/serde_fmt/1.1.0) |
-| serde_json-1.0.151 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/serde_json/1.0.151) |
+| serde_json-1.0.157 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/serde_json/1.0.157) |
 | serde_json_lenient-0.2.4 | MIT/Apache-2.0 | [crates.io](https://crates.io/crates/serde_json_lenient/0.2.4) |
 | serde_repr-0.1.21 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/serde_repr/0.1.21) |
 | serde_spanned-0.6.9 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/serde_spanned/0.6.9) |
@@ -538,7 +541,7 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 | sync_wrapper-1.0.2 | Apache-2.0 | [crates.io](https://crates.io/crates/sync_wrapper/1.0.2) |
 | synstructure-0.14.0 | MIT | [crates.io](https://crates.io/crates/synstructure/0.14.0) |
 | sysinfo-0.31.4 | MIT | [crates.io](https://crates.io/crates/sysinfo/0.31.4) |
-| taffy-0.9.0 | MIT | [crates.io](https://crates.io/crates/taffy/0.9.0) |
+| taffy-0.9.2 | MIT | [crates.io](https://crates.io/crates/taffy/0.9.2) |
 | take-until-0.2.0 | MIT | [crates.io](https://crates.io/crates/take-until/0.2.0) |
 | tempfile-3.27.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/tempfile/3.27.0) |
 | tendril-0.4.3 | MIT/Apache-2.0 | [crates.io](https://crates.io/crates/tendril/0.4.3) |
@@ -557,7 +560,7 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 | tiny-skia-path-0.11.4 | BSD-3-Clause | [crates.io](https://crates.io/crates/tiny-skia-path/0.11.4) |
 | tinystr-0.8.4 | Unicode-3.0 | [crates.io](https://crates.io/crates/tinystr/0.8.4) |
 | tinyvec-1.13.3 | Zlib OR Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/tinyvec/1.13.3) |
-| tokio-1.53.1 | MIT | [crates.io](https://crates.io/crates/tokio/1.53.1) |
+| tokio-1.54.2 | MIT | [crates.io](https://crates.io/crates/tokio/1.54.2) |
 | tokio-rustls-0.26.5 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/tokio-rustls/0.26.5) |
 | tokio-socks-0.5.3 | MIT | [crates.io](https://crates.io/crates/tokio-socks/0.5.3) |
 | tokio-util-0.7.19 | MIT | [crates.io](https://crates.io/crates/tokio-util/0.7.19) |
@@ -579,12 +582,14 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 | tracing-attributes-0.1.31 | MIT | [crates.io](https://crates.io/crates/tracing-attributes/0.1.31) |
 | tracing-core-0.1.36 | MIT | [crates.io](https://crates.io/crates/tracing-core/0.1.36) |
 | transpose-0.2.3 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/transpose/0.2.3) |
+| tray-icon-0.27.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/tray-icon/0.27.0) |
 | tree-sitter-0.25.10 | MIT | [crates.io](https://crates.io/crates/tree-sitter/0.25.10) |
 | tree-sitter-json-0.24.8 | MIT | [crates.io](https://crates.io/crates/tree-sitter-json/0.24.8) |
 | tree-sitter-language-0.1.8 | MIT | [crates.io](https://crates.io/crates/tree-sitter-language/0.1.8) |
 | triomphe-0.1.16 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/triomphe/0.1.16) |
 | try-lock-0.2.5 | MIT | [crates.io](https://crates.io/crates/try-lock/0.2.5) |
 | ttf-parser-0.25.1 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/ttf-parser/0.25.1) |
+| typed-path-0.13.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/typed-path/0.13.0) |
 | typeid-1.0.3 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/typeid/1.0.3) |
 | typenum-1.20.1 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/typenum/1.20.1) |
 | unicase-2.9.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/unicase/2.9.0) |
@@ -603,7 +608,7 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 | untrusted-0.9.0 | ISC | [crates.io](https://crates.io/crates/untrusted/0.9.0) |
 | ureq-3.4.2 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/ureq/3.4.2) |
 | ureq-proto-0.6.4 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/ureq-proto/0.6.4) |
-| url-2.5.8 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/url/2.5.8) |
+| url-2.5.9 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/url/2.5.9) |
 | usvg-0.45.1 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/usvg/0.45.1) |
 | utf-8-0.7.6 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/utf-8/0.7.6) |
 | utf8-zero-0.8.1 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/utf8-zero/0.8.1) |
@@ -621,12 +626,16 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 | waker-fn-1.2.0 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/waker-fn/1.2.0) |
 | walkdir-2.5.0 | Unlicense/MIT | [crates.io](https://crates.io/crates/walkdir/2.5.0) |
 | want-0.3.1 | MIT | [crates.io](https://crates.io/crates/want/0.3.1) |
-| wasapi-0.24.0 | MIT | [crates.io](https://crates.io/crates/wasapi/0.24.0) |
+| wasapi-0.25.0 | MIT | [crates.io](https://crates.io/crates/wasapi/0.25.0) |
 | wasm-bindgen-0.2.128 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/wasm-bindgen/0.2.128) |
 | wasm-bindgen-macro-0.2.128 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/wasm-bindgen-macro/0.2.128) |
 | wasm-bindgen-macro-support-0.2.128 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/wasm-bindgen-macro-support/0.2.128) |
 | wasm-bindgen-shared-0.2.128 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/wasm-bindgen-shared/0.2.128) |
-| webpki-roots-1.0.9 | CDLA-Permissive-2.0 | [crates.io](https://crates.io/crates/webpki-roots/1.0.9) |
+| wasmi-2.0.6 | MIT/Apache-2.0 | [crates.io](https://crates.io/crates/wasmi/2.0.6) |
+| wasmi_collections-2.0.6 | MIT/Apache-2.0 | [crates.io](https://crates.io/crates/wasmi_collections/2.0.6) |
+| wasmi_core-2.0.6 | MIT/Apache-2.0 | [crates.io](https://crates.io/crates/wasmi_core/2.0.6) |
+| wasmi_ir-2.0.6 | MIT/Apache-2.0 | [crates.io](https://crates.io/crates/wasmi_ir/2.0.6) |
+| webpki-roots-1.0.12 | CDLA-Permissive-2.0 | [crates.io](https://crates.io/crates/webpki-roots/1.0.12) |
 | weezl-0.1.12 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/weezl/0.1.12) |
 | which-6.0.3 | MIT | [crates.io](https://crates.io/crates/which/6.0.3) |
 | winapi-0.3.9 | MIT/Apache-2.0 | [crates.io](https://crates.io/crates/winapi/0.3.9) |
@@ -676,11 +685,12 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 | winsafe-0.0.19 | MIT | [crates.io](https://crates.io/crates/winsafe/0.0.19) |
 | workspace-hack-0.1.0 | CC0-1.0 | [crates.io](https://crates.io/crates/workspace-hack/0.1.0) |
 | writeable-0.6.4 | Unicode-3.0 | [crates.io](https://crates.io/crates/writeable/0.6.4) |
+| wry-0.58.2 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/wry/0.58.2) |
 | xml5ever-0.18.1 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/xml5ever/0.18.1) |
 | xmlwriter-0.1.0 | MIT | [crates.io](https://crates.io/crates/xmlwriter/0.1.0) |
 | y4m-0.8.0 | MIT | [crates.io](https://crates.io/crates/y4m/0.8.0) |
 | yoke-0.8.3 | Unicode-3.0 | [crates.io](https://crates.io/crates/yoke/0.8.3) |
-| yoke-derive-0.8.3 | Unicode-3.0 | [crates.io](https://crates.io/crates/yoke-derive/0.8.3) |
+| yoke-derive-0.8.4 | Unicode-3.0 | [crates.io](https://crates.io/crates/yoke-derive/0.8.4) |
 | zed-async-tar-0.5.0-zed | MIT/Apache-2.0 | [crates.io](https://crates.io/crates/zed-async-tar/0.5.0-zed) |
 | zed-reqwest-0.12.15-zed | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/zed-reqwest/0.12.15-zed) |
 | zed-scap-0.0.8-zed | MIT | [crates.io](https://crates.io/crates/zed-scap/0.0.8-zed) |
@@ -694,7 +704,7 @@ Bundled license texts are in `third-party/licenses.txt`. Original, unmodified MP
 | zerotrie-0.2.5 | Unicode-3.0 | [crates.io](https://crates.io/crates/zerotrie/0.2.5) |
 | zerovec-0.11.8 | Unicode-3.0 | [crates.io](https://crates.io/crates/zerovec/0.11.8) |
 | zerovec-derive-0.11.6 | Unicode-3.0 | [crates.io](https://crates.io/crates/zerovec-derive/0.11.6) |
-| zip-2.4.2 | MIT | [crates.io](https://crates.io/crates/zip/2.4.2) |
+| zip-9.10.1 | MIT | [crates.io](https://crates.io/crates/zip/9.10.1) |
 | zlib-rs-0.6.8 | Zlib | [crates.io](https://crates.io/crates/zlib-rs/0.6.8) |
 | zmij-1.0.23 | MIT | [crates.io](https://crates.io/crates/zmij/1.0.23) |
 | zopfli-0.8.3 | Apache-2.0 | [crates.io](https://crates.io/crates/zopfli/0.8.3) |

@@ -442,9 +442,9 @@ impl Library {
              LEFT JOIN features f ON t.id=f.track_id AND f.version=?
              WHERE t.missing=0 AND t.path NOT LIKE 'source://%'",
             [VERSION],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
         )?;
-        Ok(counts)
+        Ok((usize::try_from(counts.0)?, usize::try_from(counts.1)?))
     }
     /// A song's features, measuring it now if needed.
     pub fn features_now(&self, track: &Track) -> Result<Features> {
