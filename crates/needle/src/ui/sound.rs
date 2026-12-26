@@ -230,8 +230,16 @@ impl AppView {
     }
 
     pub(super) fn sound_view(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let current = self.playback.current.as_ref().filter(|_| width >= 1080.);
+        let editor_width = if current.is_some() {
+            width - 338.
+        } else {
+            width
+        };
         div()
             .id("sound-scroll")
+            .flex()
+            .items_start()
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.page_scroll)
@@ -239,7 +247,8 @@ impl AppView {
             .child(
                 div()
                     // A width in pixels, so wrapped text is sized at it (see settings_view).
-                    .w(px(width.clamp(320., 820.)))
+                    .w(px(editor_width.clamp(320., 820.)))
+                    .flex_none()
                     .px_8()
                     .pt_6()
                     .pb_16()
@@ -249,6 +258,40 @@ impl AppView {
                     .child(page_title("Sound"))
                     .child(self.sound_body(cx)),
             )
+            .when_some(current, |el, item| {
+                let p = pal(cx);
+                let track = &item.track;
+                el.child(
+                    div()
+                        .mt_6()
+                        .w(px(314.))
+                        .flex_none()
+                        .p_4()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .map(|el| super::glass::floating_pane(el, 22., cx))
+                        .child(super::widgets::artwork_rounded(Some(track), 280., 14., cx))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .pb_3()
+                                .border_b_1()
+                                .border_color(p.line_soft)
+                                .child(strong(track.title.clone()).truncate())
+                                .child(meta(track.display_artist().to_string(), cx).truncate()),
+                        )
+                        .child(self.signal_pane(true, cx))
+                        .child(small_button("sound-output", "Output settings").on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.settings_tab = 0;
+                                this.navigate(super::Page::Settings, window, cx);
+                            }),
+                        )),
+                )
+            })
     }
 
     /// The equalizer, effects, and listening tools, for the Sound page and Settings › Sound.

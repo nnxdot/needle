@@ -36,6 +36,7 @@ pub(super) struct Before {
 #[derive(Clone)]
 pub(super) enum HistoryRow {
     Day {
+        date: Option<chrono::NaiveDate>,
         label: String,
         plays: usize,
         seconds: f64,
@@ -152,6 +153,10 @@ impl AppView {
                 Err(e) => Event::Error(format!("{e:#}")),
             });
         });
+    }
+
+    fn day_tracks(&self) -> impl Iterator<Item = &needle_core::model::Track> {
+        replay_tracks(&self.history, &self.history_tracks)
     }
 
     fn show_history_day(&mut self, day: chrono::NaiveDate) {
@@ -515,6 +520,7 @@ impl AppView {
                     .map(|index| {
                         let run = match &this.history_rows[index] {
                             HistoryRow::Day {
+                                date,
                                 label,
                                 plays,
                                 seconds,
@@ -543,7 +549,31 @@ impl AppView {
                                             .text_color(p.ink_2)
                                             .child(label.clone()),
                                     )
-                                    .child(meta(line, cx));
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_3()
+                                            .child(meta(line, cx))
+                                            .when_some(
+                                                date.filter(|_| this.history_day.is_none()),
+                                                |el, day| {
+                                                    el.child(
+                                                        super::widgets::small_button(
+                                                            ("history-date", index),
+                                                            "View day",
+                                                        )
+                                                        .ghost()
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.show_history_day(day);
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                    )
+                                                },
+                                            ),
+                                    );
                             }
                             HistoryRow::Run(run) => *run,
                         };
@@ -609,21 +639,28 @@ impl AppView {
                             )
                             .when(!listen.qualified, |el| {
                                 el.child(
-                                    tag("Skipped".into(), false)
-                                        .id(("history-skip", index))
-                                        .tooltip({
-                                            let at = format_duration(listen.listened_seconds);
-                                            move |window, cx| {
-                                                gpui_component::tooltip::Tooltip::new(format!(
-                                                    "Skipped at {at}"
-                                                ))
-                                                .build(window, cx)
-                                            }
-                                        }),
+                                    tag(
+                                        if times > 1 {
+                                            format!("Skipped {times}×")
+                                        } else {
+                                            "Skipped".into()
+                                        },
+                                        false,
+                                    )
+                                    .id(("history-skip", index))
+                                    .tooltip({
+                                        let at = format_duration(listen.listened_seconds);
+                                        move |window, cx| {
+                                            gpui_component::tooltip::Tooltip::new(format!(
+                                                "Skipped at {at}"
+                                            ))
+                                            .build(window, cx)
+                                        }
+                                    }),
                                 )
                             })
-                            .when(times > 1, |el| {
-                                el.child(tag(format!("played {times}×"), true))
+                            .when(times > 1 && listen.qualified, |el| {
+                                el.child(tag(format!("Played {times}×"), true))
                             })
                             .child(
                                 div()
@@ -753,7 +790,32 @@ impl AppView {
                         .flex()
                         .items_center()
                         .gap_3()
-                        .child(strong(date.format("%A, %e %B %Y").to_string()).text_color(p.accent))
+                        .child(
+                            strong(
+                                date.format(if width < 580. {
+                                    "%e %b"
+                                } else {
+                                    "%A, %e %B %Y"
+                                })
+                                .to_string(),
+                            )
+                            .text_color(p.accent),
+                        )
+                        .when(self.day_tracks().next().is_some(), |el| {
+                            el.child(
+                                super::widgets::small_button("replay-day", "Replay day").on_click(
+                                    cx.listener(move |this, _, _, _| {
+                                        let tracks: Vec<_> = this.day_tracks().cloned().collect();
+                                        if !tracks.is_empty() && this.history_day == Some(date) {
+                                            this.play_tracks(
+                                                tracks,
+                                                &date.format("%e %B %Y").to_string(),
+                                            );
+                                        }
+                                    }),
+                                ),
+                            )
+                        })
                         .child(
                             super::widgets::small_button("all-history", "Show all plays")
                                 .ghost()
@@ -937,32 +999,35 @@ impl AppView {
     /// Regroup the history into runs of back-to-back plays and look up covers for new songs.
     pub(super) fn history_changed(&mut self) {
         self.history_runs.clear();
-        for (i, listen) in self.history.iter().enumerate() {
-            match self.history_runs.last_mut() {
-                Some((first, n)) if self.history[*first].track_id == listen.track_id => *n += 1,
-                _ => self.history_runs.push((i, 1)),
-            }
-        }
-        // A heading for each day, with its plays and time (of the listens loaded so far).
-        let day_of = |at: i64| {
-            chrono::DateTime::from_timestamp(at, 0)
-                .map(|d| d.with_timezone(&chrono::Local).date_naive())
-        };
         let mut totals: std::collections::HashMap<Option<chrono::NaiveDate>, (usize, f64)> =
             Default::default();
-        for listen in &self.history {
-            let t = totals.entry(day_of(listen.started_at)).or_default();
+        let mut previous_day = None;
+        for (i, listen) in self.history.iter().enumerate() {
+            let day = listen_date(listen.started_at);
+            match self.history_runs.last_mut() {
+                Some((first, n))
+                    if previous_day == day
+                        && self.history[*first].qualified == listen.qualified
+                        && self.history[*first].track_id == listen.track_id =>
+                {
+                    *n += 1
+                }
+                _ => self.history_runs.push((i, 1)),
+            }
+            previous_day = day;
+            let t = totals.entry(day).or_default();
             t.0 += usize::from(listen.qualified);
             t.1 += listen.listened_seconds;
         }
         self.history_rows.clear();
         let mut last = None;
         for (run, (first, _)) in self.history_runs.iter().enumerate() {
-            let day = day_of(self.history[*first].started_at);
+            let day = listen_date(self.history[*first].started_at);
             if last != Some(day) {
                 last = Some(day);
                 let (plays, seconds) = totals.get(&day).copied().unwrap_or_default();
                 self.history_rows.push(HistoryRow::Day {
+                    date: day,
                     label: day.map(day_label).unwrap_or_default(),
                     plays,
                     seconds,
@@ -1088,6 +1153,23 @@ fn clock_of(timestamp: i64) -> String {
         .unwrap_or_default()
 }
 
+// History arrives newest first. Keep repeats so a replay follows the original order.
+fn replay_tracks<'a>(
+    listens: &'a [needle_core::model::Listen],
+    tracks: &'a std::collections::HashMap<String, needle_core::model::Track>,
+) -> impl Iterator<Item = &'a needle_core::model::Track> {
+    listens
+        .iter()
+        .rev()
+        .filter(|listen| listen.qualified)
+        .filter_map(|listen| tracks.get(&listen.track_id))
+        .filter(|track| !track.missing)
+}
+
+fn listen_date(at: i64) -> Option<chrono::NaiveDate> {
+    chrono::DateTime::from_timestamp(at, 0).map(|d| d.with_timezone(&chrono::Local).date_naive())
+}
+
 /// "Today", "Yesterday", "Tuesday 2 December", with the year when it is not this year.
 fn day_label(day: chrono::NaiveDate) -> String {
     use chrono::Datelike;
@@ -1111,5 +1193,45 @@ fn ago(seconds: i64) -> String {
         s if s < 86_400 => format!("{} h ago", s / 3600),
         s if s < 172_800 => "yesterday".into(),
         s => format!("{} days ago", s / 86_400),
+    }
+}
+
+#[cfg(test)]
+mod history_replay_tests {
+    use super::replay_tracks;
+
+    #[test]
+    fn replay_keeps_repeat_order_without_skips_or_missing_tracks() {
+        use needle_core::model::{Listen, Track};
+        let rows = [
+            ("b", true),
+            ("c", false),
+            ("gone", true),
+            ("unavailable", true),
+            ("a", true),
+            ("a", true),
+        ]
+        .map(|(id, qualified)| Listen {
+            track_id: id.into(),
+            qualified,
+            ..Default::default()
+        });
+        let tracks = ["a", "b", "c", "gone"]
+            .into_iter()
+            .map(|id| {
+                (
+                    id.to_owned(),
+                    Track {
+                        id: id.into(),
+                        missing: id == "gone",
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect();
+        let order: Vec<_> = replay_tracks(&rows, &tracks)
+            .map(|t| t.id.as_str())
+            .collect();
+        assert_eq!(order, ["a", "a", "b"]);
     }
 }

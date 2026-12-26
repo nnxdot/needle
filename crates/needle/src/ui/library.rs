@@ -128,6 +128,20 @@ pub fn artist_groups(artists: Vec<ArtistSummary>) -> Vec<Group> {
         .collect()
 }
 
+const SONG_FILTERS: [&str; 4] = ["most-played", "recently-played", "never-played", "rated"];
+
+fn cover_grid(width: f32, density: usize) -> (usize, f32, f32) {
+    let inner = (width - 48.).max(200.);
+    let (edge, gap) = match density {
+        0 => (122., 16.),
+        2 => (236., 26.),
+        _ => (172., 22.),
+    };
+    let columns = ((inner + gap) / (edge + gap)).floor().max(1.) as usize;
+    let tile = (inner - gap * (columns as f32 - 1.)) / columns as f32;
+    (columns, tile, gap)
+}
+
 fn initials(name: &str) -> String {
     name.split_whitespace()
         .filter(|w| !w.eq_ignore_ascii_case("the"))
@@ -414,7 +428,17 @@ impl AppView {
         // when the page is narrow.
         let big = album_art.is_some() || artist.is_some() || playlist.is_some();
         let narrow = width < 760.;
-        let tight = width < 620.;
+        let lens = match &self.page {
+            Page::Songs => Some(0),
+            Page::Collection(id) => SONG_FILTERS
+                .iter()
+                .position(|key| *key == id)
+                .map(|n| n + 1),
+            _ => None,
+        };
+        let compact_filters =
+            lens.is_some() && search.is_empty() && (650.0..810.0).contains(&width);
+        let tight = width < 620. || compact_filters;
         // Scrolled down, the header folds: the cover and the title shrink, so more of the list
         // shows. Folding makes the list taller, so its end comes nearer: only a list that still
         // scrolls the whole way with the header folded may fold. A shorter one would run out of
@@ -633,9 +657,61 @@ impl AppView {
                 );
             }
         }
+        if let Page::Playlist(id) = &self.page {
+            let pinned = self.home_pins.contains(id);
+            let id = id.to_owned();
+            acts.push(
+                self.round_pill(
+                    "playlist-home-pin",
+                    if pinned { "pin-fill" } else { "pin" },
+                    if pinned {
+                        "Unpin from Home"
+                    } else {
+                        "Pin to Home"
+                    },
+                    pinned,
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_home_pin(&id, cx)))
+                .into_any_element(),
+            );
+        }
         // The grids' own choices.
-        let controls = if self.page == Page::Artists {
-            Some(self.artist_sort_controls(tight, cx).into_any_element())
+        let controls = if let Some(selected) = lens.filter(|_| search.is_empty() && width >= 650.) {
+            let weak = cx.weak_entity();
+            Some(
+                self.choice_capsule(
+                    "library-lens",
+                    if compact_filters {
+                        &["All", "Most played", "Recent", "Unplayed", "Rated"]
+                    } else {
+                        &[
+                            "All songs",
+                            "Most played",
+                            "Recent plays",
+                            "Unplayed",
+                            "Rated",
+                        ]
+                    },
+                    selected,
+                    cx,
+                    move |i, window, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            let page = i
+                                .checked_sub(1)
+                                .and_then(|n| SONG_FILTERS.get(n))
+                                .map_or(Page::Songs, |key| Page::Collection((*key).into()));
+                            this.navigate(page, window, cx);
+                        });
+                    },
+                )
+                .into_any_element(),
+            )
+        } else if self.page == Page::Artists {
+            Some(
+                self.artist_sort_controls(width < 930., cx)
+                    .into_any_element(),
+            )
         } else if self.page == Page::Albums {
             // Albums: a grid, or a record crate to flip through.
             let weak = cx.entity().downgrade();
@@ -679,7 +755,51 @@ impl AppView {
                         .gap_2()
                         .children(acts)
                         .children(controls)
-                        .child(div().flex_1().min_w(px(8.)))
+                        .when(self.page != Page::Artists || width >= 930., |el| {
+                            el.child(div().flex_1().min_w(px(8.)))
+                        })
+                        .when(
+                            matches!(self.page, Page::Artists)
+                                || self.page == Page::Albums && !self.albums_crate,
+                            |el| {
+                                let weak = cx.weak_entity();
+                                let compact = self.page == Page::Artists && width < 930.;
+                                let sizes = self.choice_capsule(
+                                    "artwork-scale",
+                                    if compact {
+                                        &["S", "M", "L"]
+                                    } else {
+                                        &["Small", "Medium", "Large"]
+                                    },
+                                    self.grid_density,
+                                    cx,
+                                    move |index, _, cx| {
+                                        let _ = weak.update(cx, |this, cx| {
+                                            this.grid_density = index;
+                                            this.grid_scroll
+                                                .0
+                                                .borrow()
+                                                .base_handle
+                                                .set_offset(point(px(0.), px(0.)));
+                                            if this
+                                                .library
+                                                .set_json("desktop.grid_density", &index)
+                                                .is_err()
+                                            {
+                                                this.notify("Couldn’t save cover size.");
+                                            }
+                                            cx.notify();
+                                        });
+                                    },
+                                );
+                                el.child(div().id("cover-size").flex_none().child(sizes).tooltip(
+                                    |w, cx| {
+                                        gpui_component::tooltip::Tooltip::new("Cover size")
+                                            .build(w, cx)
+                                    },
+                                ))
+                            },
+                        )
                         .when(columns, |el| el.child(self.columns_button(cx))),
                 )
         });
@@ -700,6 +820,11 @@ impl AppView {
                     .and_then(|_| self.tracks.iter().find_map(|t| t.artwork.clone()))
             })
             .or_else(|| artist.as_ref().and_then(|_| self.page_art()));
+        let backdrop = wash_art
+            .as_deref()
+            .filter(|_| self.settings.music_colors && self.glass_look() && fold < 1.)
+            .and_then(|path| self.cached_look(path))
+            .and_then(|look| look.blur);
         let wash = wash_art
             .and_then(|path| self.cached_look(&path))
             .map(|look| look.vivid.opacity(if p.dark { 0.36 } else { 0.25 }));
@@ -722,6 +847,22 @@ impl AppView {
             .flex_col()
             .when(big, |el| {
                 el.pt(px(30. - 18. * fold)).pb(px(22. - 10. * fold))
+            })
+            .relative()
+            .when_some(backdrop, |el, file| {
+                el.child(
+                    img(file)
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Cover)
+                        .opacity((1. - fold) * if p.dark { 0.32 } else { 0.22 }),
+                )
+                .child(div().absolute().inset_0().bg(linear_gradient(
+                    180.,
+                    linear_color_stop(p.canvas.opacity(0.), 0.25),
+                    linear_color_stop(p.canvas.opacity(0.35), 1.),
+                )))
             })
             .when_some(wash, |el, color| {
                 el.bg(linear_gradient(
@@ -802,7 +943,13 @@ impl AppView {
                             // A long name ends in "…": the pointer on it then shows it whole.
                             .child({
                                 let size = if big {
-                                    let full = if narrow { 34. } else { 44. };
+                                    let full = if narrow {
+                                        34.
+                                    } else if width >= 920. {
+                                        54.
+                                    } else {
+                                        44.
+                                    };
                                     full + (26. - full) * fold
                                 } else if narrow {
                                     28.
@@ -2148,10 +2295,7 @@ impl AppView {
             return self.crate_view(width, cx);
         }
         let artists = self.page == Page::Artists;
-        let gap = 22.;
-        let inner = (width - 48.).max(200.);
-        let columns = ((inner + gap) / (172. + gap)).floor().max(1.) as usize;
-        let tile = (inner - gap * (columns as f32 - 1.)) / columns as f32;
+        let (columns, tile, gap) = cover_grid(width, self.grid_density);
         let rows = self.groups.len().div_ceil(columns);
         let list = uniform_list(
             "group-grid",
@@ -2458,5 +2602,34 @@ impl AppView {
             blur_radius: px(16.),
             spread_radius: px(-6.),
         }]
+    }
+}
+
+#[cfg(test)]
+mod cover_grid_tests {
+    use super::{SONG_FILTERS, cover_grid};
+
+    #[test]
+    fn cover_choices_use_all_available_space_at_each_width() {
+        for width in [248., 425., 630., 845., 1080., 1392., 2760.] {
+            let mut prior = usize::MAX;
+            for density in 0..3 {
+                let (n, tile, gap) = cover_grid(width, density);
+                assert!(n >= 1 && n <= prior && tile > 0.);
+                assert!((tile * n as f32 + gap * (n - 1) as f32 - (width - 48.)).abs() < 0.01);
+                prior = n;
+            }
+        }
+        assert_eq!(cover_grid(930., 99), cover_grid(930., 1));
+        assert_eq!(cover_grid(0., 2).0, 1);
+    }
+
+    #[test]
+    fn all_song_filters_have_distinct_library_rules() {
+        let keys: std::collections::HashSet<_> = SONG_FILTERS.into_iter().collect();
+        assert_eq!(keys.len(), SONG_FILTERS.len());
+        for key in keys {
+            assert!(super::super::more_collection(key).is_some());
+        }
     }
 }

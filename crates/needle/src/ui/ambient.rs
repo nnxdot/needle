@@ -270,6 +270,23 @@ impl AppView {
         match &self.page {
             super::Page::Album { .. } => self.tracks.first().and_then(|t| t.artwork.clone()),
             super::Page::Artist(name) => self.artist_images.get(name).cloned().flatten(),
+            super::Page::Playlist(id) => self
+                .playlists
+                .iter()
+                .find(|list| &list.id == id)
+                .and_then(|list| list.cover.clone())
+                .or_else(|| self.playlist_art.get(id)?.first().cloned())
+                .or_else(|| self.tracks.iter().find_map(|song| song.artwork.clone())),
+            super::Page::Home if self.featured_home => self
+                .home_pins
+                .iter()
+                .filter_map(|id| self.playlists.iter().find(|list| list.id == *id))
+                .nth(self.home_slot)
+                .and_then(|list| {
+                    list.cover
+                        .clone()
+                        .or_else(|| self.playlist_art.get(&list.id)?.first().cloned())
+                }),
             _ => None,
         }
     }

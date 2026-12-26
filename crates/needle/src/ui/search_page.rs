@@ -441,8 +441,14 @@ impl AppView {
         }
         self.search_recent = recent;
         if let Some(browse) = browse {
-            // A decade's tile takes its cover's colour: measured once, in the background.
-            for path in browse.decades.iter().filter_map(|d| d.artwork.as_deref()) {
+            // Only measure artwork used by the two visible sets.
+            for path in browse
+                .decades
+                .iter()
+                .take(8)
+                .chain(browse.genres.iter().take(8))
+                .filter_map(|d| d.artwork.as_deref())
+            {
                 let _ = self.look(path);
             }
             self.search_browse = Some(std::rc::Rc::new(browse));
@@ -869,10 +875,8 @@ impl AppView {
         self.remember_search(kind, &key);
     }
 
-    /// Browse: the genres with the most songs, or the decades, newest first, as colour tiles
-    /// with a cover in the corner. Two lines of four on a wide page, three lines of two on a
-    /// narrow one. There is no page of all genres, so no "All". The switch at the title's end
-    /// shows when there are both; a library with years but no genres shows its decades.
+    /// Show the top genres or newest decades, adjusting the number of columns to fit.
+    /// Only show the switch when both types of tiles are available.
     fn browse_section(&self, content: f32, cx: &mut Context<Self>) -> Option<Div> {
         let browse = self.search_browse.clone()?;
         let both = !browse.genres.is_empty() && !browse.decades.is_empty();
@@ -889,8 +893,16 @@ impl AppView {
         if tiles.is_empty() {
             return None;
         }
-        let (columns, lines) = if content >= WIDE { (4, 2) } else { (2, 3) };
-        let tiles = &tiles[..tiles.len().min(columns * lines)];
+        let columns = if content >= 940. {
+            4
+        } else if content >= 680. {
+            3
+        } else if content >= 365. {
+            2
+        } else {
+            1
+        };
+        let tiles = &tiles[..tiles.len().min(GENRES)];
         let gap = 12.;
         let w = (content - gap * (columns as f32 - 1.)) / columns as f32;
         let mut head = self.part_head("Browse", None, cx);
@@ -935,8 +947,7 @@ impl AppView {
         Some(div().px_8().flex().flex_col().child(head).child(grid))
     }
 
-    /// A genre's or a decade's tile. A genre's colour comes from its name; a decade's from its
-    /// cover, once measured.
+    /// Use the artwork of each genre or decade as its own glass tint.
     fn browse_tile(
         &self,
         i: usize,
@@ -945,13 +956,20 @@ impl AppView {
         w: f32,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let base = decade
-            .then(|| tile.artwork.as_deref().and_then(|a| self.cached_look(a)))
-            .flatten()
-            .map(|look| look.vivid)
-            .unwrap_or_else(|| seed_color(&tile.name.to_lowercase()));
-        let (light, deep) = (hsla(base.h, 0.42, 0.44, 1.), hsla(base.h, 0.5, 0.22, 1.));
+        let look = tile.artwork.as_deref().and_then(|a| self.cached_look(a));
+        let hue = look
+            .map(|l| l.vivid.h)
+            .unwrap_or_else(|| seed_color(&tile.name.to_lowercase()).h);
+        let shade = hsla(hue, 0.40, 0.145, 1.);
         let rule = tile.rule.clone();
+        let mix = format!("{rule} shuffle");
+        let reason = format!("{} mix", tile.name);
+        let tile_name = tile.name.clone();
+        let picture = tile
+            .artwork
+            .as_deref()
+            .and_then(|path| super::thumbs::for_size(path, 300.));
+        let large = w >= 215.;
         div()
             .id((
                 if decade {
@@ -964,40 +982,80 @@ impl AppView {
             .relative()
             .overflow_hidden()
             .w(px(w))
-            .h(px(72.))
+            .h(px(if large { 134. } else { 112. }))
             .flex_shrink_0()
-            .rounded(px(12.))
-            .bg(linear_gradient(
-                135.,
-                linear_color_stop(light, 0.),
-                linear_color_stop(deep, 1.),
-            ))
-            .p(px(12.))
-            .pr(px(70.))
+            .rounded(px(15.))
+            .bg(hsla(hue, 0.34, 0.40, 1.))
             .cursor_pointer()
-            .hover(|s| s.opacity(0.88))
-            .child(
-                div()
-                    .text_size(px(15.))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(white())
-                    .truncate()
-                    .child(tile.name.clone()),
-            )
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(white().opacity(0.7))
-                    .child(plural(tile.songs, "song", "songs")),
-            )
-            .child(
-                div()
+            .children(picture.map(|path| {
+                img(path)
                     .absolute()
-                    .right(px(12.))
-                    .bottom(px(-12.))
-                    .rounded(px(6.))
-                    .shadow_lg()
-                    .child(cover(tile.artwork.as_deref(), &tile.name, 52., cx)),
+                    .right_0()
+                    .top_0()
+                    .w(relative(0.81))
+                    .h_full()
+                    .object_fit(ObjectFit::Cover)
+            }))
+            .child(div().absolute().inset_0().bg(linear_gradient(
+                90.,
+                linear_color_stop(shade, 0.19),
+                linear_color_stop(shade.opacity(0.18), 0.98),
+            )))
+            .child(div().absolute().inset_0().bg(linear_gradient(
+                180.,
+                linear_color_stop(gpui::black().opacity(0.32), 0.),
+                linear_color_stop(gpui::black().opacity(0.02), 0.95),
+            )))
+            .child(
+                div()
+                    .relative()
+                    .size_full()
+                    .p(px(if large { 16. } else { 11. }))
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .border_1()
+                    .border_color(white().opacity(0.15))
+                    .rounded(px(15.))
+                    .hover(|s| s.border_color(white().opacity(0.5)))
+                    .child(
+                        display(tile.name.clone(), if large { 22. } else { 18. })
+                            .w_full()
+                            .text_color(white())
+                            .truncate(),
+                    )
+                    .child(
+                        div()
+                            .mt_1()
+                            .text_size(px(12.))
+                            .text_color(white().opacity(0.84))
+                            .child(plural(tile.songs, "song", "songs")),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .id(("browse-shuffle", i))
+                            .size(px(32.))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(white().opacity(0.16))
+                            .border_1()
+                            .border_color(white().opacity(0.27))
+                            .hover(|s| s.bg(white().opacity(0.32)))
+                            .child(glyph("shuffle").size(px(16.)).text_color(white()))
+                            .tooltip(move |w, cx| {
+                                gpui_component::tooltip::Tooltip::new(format!(
+                                    "Shuffle {tile_name}"
+                                ))
+                                .build(w, cx)
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.play_rule(mix.clone(), reason.clone());
+                            })),
+                    ),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
                 // The genre's or decade's songs: the Songs page with its rule.
@@ -1012,12 +1070,12 @@ impl AppView {
     /// shows the rule too.
     fn rules_section(&self, content: f32, cx: &mut Context<Self>) -> Div {
         let p = pal(cx);
-        let wide = content >= WIDE;
+        let wide = content >= 1260.;
         div()
             .px_8()
             .flex()
             .flex_col()
-            .child(self.part_head("Rules", None, cx))
+            .child(self.part_head("Quick filters", None, cx))
             .child(
                 div()
                     .id("search-rules")

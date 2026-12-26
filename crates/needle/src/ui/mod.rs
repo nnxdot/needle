@@ -714,6 +714,7 @@ pub struct AppView {
     /// Albums show as a record crate, not a grid; the record in front, and the wheel's part
     /// turn.
     albums_crate: bool,
+    grid_density: usize,
     featured_home: bool,
     sleeve_cover: bool,
     fixed_amber: bool,
@@ -1635,6 +1636,12 @@ impl AppView {
             translation: None,
             visualizer: false,
             albums_crate: false,
+            grid_density: library
+                .get_json::<usize>("desktop.grid_density")
+                .ok()
+                .flatten()
+                .filter(|i| *i < 3)
+                .unwrap_or(1),
             featured_home,
             sleeve_cover,
             fixed_amber,
@@ -2464,7 +2471,18 @@ impl AppView {
                     self.service_status = Some(*status);
                     self.scrobble_summary = summary;
                 }
-                Event::PlaylistArt(art) => self.playlist_art = art,
+                Event::PlaylistArt(art) => {
+                    self.playlist_art = art;
+                    if self.featured_home && self.settings.music_colors {
+                        for id in self.home_pins.clone().into_iter().take(5) {
+                            if let Some(cover) =
+                                self.playlist_art.get(&id).and_then(|v| v.first()).cloned()
+                            {
+                                self.look(&cover);
+                            }
+                        }
+                    }
+                }
                 Event::ImportProgress(message) => self.import.busy = Some(message),
                 Event::Plugin(action) => self.plugin_action(action, window, cx),
                 Event::Tray(action) => self.tray_action(action, window, cx),

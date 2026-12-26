@@ -755,23 +755,85 @@ impl AppView {
         self.big_top(cx)
     }
 
-    /// The upcoming queue as a simple list, shared by the big and mini players.
+    /// The player estimates one pass, including the current song and any tempo changes.
+    pub(super) fn queue_caption(&self) -> String {
+        queue_summary(
+            self.playback.queue.len(),
+            self.player.queue_remaining_seconds(),
+        )
+    }
+
+    /// The upcoming queue, shared by the big and mini players.
     pub(super) fn up_next(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.playback.queue.len();
+        let p = pal(cx);
+        let undo = self.player.can_undo_queue();
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
             .gap_2()
-            .child(faint(
-                if count == 0 {
-                    "Nothing queued".to_string()
-                } else {
-                    format!("Up next · {count}")
-                },
-                cx,
-            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_2()
+                    .h(px(28.))
+                    .child(
+                        meta(
+                            if count == 0 {
+                                "Nothing queued".into()
+                            } else {
+                                self.queue_caption()
+                            },
+                            cx,
+                        )
+                        .truncate(),
+                    )
+                    .when(undo, |el| {
+                        el.child(
+                            div()
+                                .id("queue-undo")
+                                .flex_shrink_0()
+                                .cursor_pointer()
+                                .text_color(p.accent)
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .hover(|s| s.underline())
+                                .child("Undo")
+                                .tooltip(|w, cx| {
+                                    gpui_component::tooltip::Tooltip::new(
+                                        "Restore the previous queue",
+                                    )
+                                    .build(w, cx)
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if !this.player.undo_queue() {
+                                        this.notify("Undo expired.");
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            )
+            .when(count == 0, |el| {
+                el.child(
+                    div()
+                        .p_4()
+                        .rounded(px(14.))
+                        .bg(p.ink.opacity(0.045))
+                        .child(meta(
+                            if self.settings.autoplay_query.trim().is_empty() {
+                                "Right-click a song and choose Add to queue."
+                            } else {
+                                "Your autoplay rule picks what comes next."
+                            },
+                            cx,
+                        )),
+                )
+            })
             .child(
                 uniform_list(
                     "big-queue-list",
@@ -783,16 +845,56 @@ impl AppView {
                                 let item = &this.playback.queue[index];
                                 div()
                                     .id(("big-queue-row", index))
-                                    .h(px(48.))
+                                    .group("up-next")
+                                    .h(px(64.))
                                     .w_full()
-                                    .px_2()
-                                    .rounded(px(6.))
+                                    .px_3()
+                                    .rounded(px(13.))
+                                    .when(index == 0, |el| el.bg(p.accent.opacity(0.105)))
                                     .flex()
                                     .items_center()
                                     .gap_3()
                                     .cursor_pointer()
                                     .hover(|s| s.bg(p.ink.opacity(0.06)))
-                                    .child(artwork(Some(&item.track), 34., cx))
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .flex_shrink_0()
+                                            .child(artwork(Some(&item.track), 44., cx))
+                                            .child(
+                                                div()
+                                                    .id(("play-queued", index))
+                                                    .absolute()
+                                                    .inset_0()
+                                                    .rounded(px(5.))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .bg(gpui::black().opacity(0.55))
+                                                    .opacity(0.)
+                                                    .group_hover("up-next", |s| s.opacity(1.))
+                                                    .child(
+                                                        super::widgets::glyph("play")
+                                                            .size(px(18.))
+                                                            .text_color(gpui::white()),
+                                                    )
+                                                    .tooltip(|w, cx| {
+                                                        gpui_component::tooltip::Tooltip::new(
+                                                            "Play now",
+                                                        )
+                                                        .build(w, cx)
+                                                    })
+                                                    .on_click(cx.listener(
+                                                        move |this, event: &ClickEvent, _, cx| {
+                                                            cx.stop_propagation();
+                                                            if event.click_count() == 1 {
+                                                                this.player
+                                                                    .send(Command::Jump(index));
+                                                            }
+                                                        },
+                                                    )),
+                                            ),
+                                    )
                                     .child(
                                         div()
                                             .flex_1()
@@ -801,6 +903,7 @@ impl AppView {
                                                 div()
                                                     .text_size(px(13.))
                                                     .truncate()
+                                                    .font_weight(FontWeight::SEMIBOLD)
                                                     .child(item.track.title.clone()),
                                             )
                                             .child(
@@ -829,6 +932,10 @@ impl AppView {
                                                     ),
                                             ),
                                     )
+                                    .child(super::lists::even_digits(
+                                        faint(super::widgets::length(item.track.duration), cx)
+                                            .flex_shrink_0(),
+                                    ))
                                     .on_click(cx.listener(move |this, event: &ClickEvent, _, _| {
                                         if event.click_count() == 2 {
                                             this.player.send(Command::Jump(index));
@@ -840,5 +947,32 @@ impl AppView {
                 )
                 .flex_1(),
             )
+    }
+}
+
+fn queue_summary(count: usize, seconds: f64) -> String {
+    let songs = if count == 1 {
+        "1 song".to_owned()
+    } else {
+        format!("{} songs", super::widgets::count(count))
+    };
+    if seconds < 1. || !seconds.is_finite() {
+        return songs;
+    }
+    let time = needle_core::model::format_duration(seconds);
+    format!("{songs} · {time} left")
+}
+
+#[cfg(test)]
+mod queue_caption_tests {
+    use super::queue_summary;
+
+    #[test]
+    fn queue_summary_handles_hours_and_unknown_duration() {
+        assert_eq!(queue_summary(1, 3612.), "1 song · 1:00:12 left");
+        assert_eq!(queue_summary(3, 125.), "3 songs · 2:05 left");
+        for seconds in [0., 0.9, -1., f64::NAN, f64::INFINITY] {
+            assert_eq!(queue_summary(2, seconds), "2 songs");
+        }
     }
 }

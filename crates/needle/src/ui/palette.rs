@@ -138,7 +138,44 @@ impl AppView {
             page("eq", "Sound and equalizer", Page::Sound, None),
             page("import", "Import from other apps", Page::Import, None),
             page("wrench", "Fix my library", Page::Doctor, None),
+            page("server", "Sources", Page::Sources, None),
         ];
+        items.extend(
+            super::MORE_COLLECTIONS
+                .iter()
+                .map(|&(key, label, icon, _)| {
+                    page(icon, label, Page::Collection(key.to_string()), None)
+                }),
+        );
+        if self.playback.current.is_some() {
+            items.push(item(
+                "Actions",
+                "speaker",
+                "Show audio path",
+                "Format, processing and output",
+                None,
+                |this, window, cx| {
+                    let size = window.viewport_size();
+                    let position = point(size.width / 2. + px(164.), size.height / 2. + px(128.));
+                    this.open_tool(super::player_tools::Tool::Signal, position, cx);
+                },
+            ));
+        }
+        if self.player.can_undo_queue() {
+            items.push(item(
+                "Actions",
+                "queue",
+                "Undo queue replacement",
+                "Restore the previous queue",
+                None,
+                |this, _, cx| {
+                    if !this.player.undo_queue() {
+                        this.notify("The undo period has ended.");
+                    }
+                    cx.notify();
+                },
+            ));
+        }
         items.extend(self.playlists.iter().map(|p| {
             let target = Page::Playlist(p.id.clone());
             item(

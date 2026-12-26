@@ -945,6 +945,13 @@ impl AppView {
         let p = pal(cx);
         let count = self.playback.queue.len();
         let remaining = self.player.queue_remaining_seconds();
+        let progress = self
+            .playback
+            .current
+            .as_ref()
+            .map(|item| item.track.duration)
+            .filter(|d| *d > 0. && !self.length_unknown())
+            .map(|d| (self.playback.position / d).clamp(0., 1.) as f32);
         div()
             .flex_1()
             .min_h_0()
@@ -955,6 +962,7 @@ impl AppView {
                     div()
                         .mx_4()
                         .mb_3()
+                        .relative()
                         .p_3()
                         .rounded(px(15.))
                         .border_1()
@@ -962,7 +970,12 @@ impl AppView {
                         .bg(p.raised.opacity(0.55))
                         .flex()
                         .gap_3()
-                        .child(artwork(Some(&item.track), 54., cx))
+                        .child(div().id("queue-expand-art").cursor_pointer().hover(|s|s.opacity(0.8))
+                            .child(artwork(Some(&item.track), 58., cx))
+                            .tooltip(|w,cx|gpui_component::tooltip::Tooltip::new("Open Now playing").build(w,cx))
+                            .on_click(cx.listener(|this,_,_,cx|{this.big=true;this.big_side=super::now_playing::Side::Queue;cx.notify();})))
+                        .when_some(progress,|el,t|el.child(div().absolute().left_3().right_3().bottom(px(6.)).h(px(2.))
+                            .bg(p.ink.opacity(0.1)).rounded_full().child(div().w(relative(t)).h_full().rounded_full().bg(p.accent))))
                         .child(
                             div()
                                 .flex_1()
@@ -970,7 +983,8 @@ impl AppView {
                                 .flex()
                                 .flex_col()
                                 .gap(px(2.))
-                                .child(faint("Now playing", cx))
+                                .child(div().flex().justify_between().items_center().child(faint(if self.playback.playing {"Now playing"}else{"Paused"},cx))
+                                    .when(progress.is_some(),|el|el.child(super::lists::even_digits(faint(format_duration(self.playback.position),cx)))))
                                 .child(
                                     strong(item.track.title.clone())
                                         .truncate()
@@ -1165,7 +1179,10 @@ impl AppView {
                                             // moves songs too. Hidden while a row is held.
                                             .when(held.is_none(), |el| {
                                                 el.child(
-                                        div()
+                                        div().relative().flex().items_center().justify_end()
+                                            .child(super::lists::even_digits(faint(super::widgets::length(item.track.duration),cx)
+                                                .absolute().right_0().group_hover("queue-row",|s|s.opacity(0.))))
+                                            .child(div()
                                             .flex()
                                             .opacity(0.)
                                             .group_hover("queue-row", |s| s.opacity(1.))
@@ -1214,7 +1231,7 @@ impl AppView {
                                                     cx.stop_propagation();
                                                     this.player.send(Command::Remove(index))
                                                 })),
-                                            ),
+                                            )),
                                     )
                                             });
                                         let row = div().w_full().px_2().child(row);

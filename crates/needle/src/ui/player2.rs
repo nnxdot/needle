@@ -270,7 +270,7 @@ impl AppView {
         Some(element)
     }
     /// The quality badge of the song playing, with the source's mark in it: the exact format
-    /// and the signal path on hover, Settings on a press. `None` with nothing to show.
+    /// and the signal path on hover, the audio path on a press. `None` with nothing to show.
     pub(super) fn quality_pill(
         &self,
         id: &'static str,
@@ -322,9 +322,13 @@ impl AppView {
                 .tooltip(move |window, cx| {
                     gpui_component::tooltip::Tooltip::new(path_detail.clone()).build(window, cx)
                 })
-                .on_click(
-                    cx.listener(|this, _, window, cx| this.navigate(Page::Settings, window, cx)),
-                ),
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_tool(
+                        Tool::Signal,
+                        window.mouse_position() - point(px(0.), px(14.)),
+                        cx,
+                    )
+                })),
         )
     }
 

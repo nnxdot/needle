@@ -751,7 +751,16 @@ impl AppView {
         // bitrate after it when the core knows it ("Lossless · 1,411 kbps"). Where the two would
         // not fit between the times, the kbps go, never the format.
         let format = current.filter(|_| self.big_opts.format_chip).and_then(|c| {
-            let badge = super::badge::quality_badge("big-format", &c.track, 10.5, p.ink_2)?;
+            let badge = super::badge::quality_badge("big-format", &c.track, 10.5, p.ink_2)?
+                .cursor_pointer()
+                .hover(|s| s.text_color(p.accent))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_tool(
+                        Tool::Signal,
+                        window.mouse_position() - point(px(0.), px(14.)),
+                        cx,
+                    )
+                }));
             let label = super::badge::level(&c.track).map_or(0, |l| l.label().chars().count());
             let kbps = self
                 .playback

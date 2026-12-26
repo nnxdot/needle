@@ -80,24 +80,77 @@ impl AppView {
                 label,
             )
         };
-        let hero_height = (width * 0.275).clamp(218., 318.);
-        let font = (width * 0.062)
-            .clamp(32., 76.)
-            .min((width * 1.28 / title.chars().count().max(1) as f32).max(32.));
-        // A single high-resolution request per cover, even while the window is resized.
-        // Start warming the other pins on the thumbnail worker, never on the UI thread.
-        let image = art.and_then(|path| super::thumbs::for_size(path, 1080.));
-        if image.is_some() {
+        let hero_height = (width * 0.28).clamp(224., 324.);
+        let wide = width >= 630.;
+        let selector = pins.len() > 1;
+        let margin = if wide && selector {
+            (width * 0.105).clamp(96., 135.)
+        } else {
+            width * 0.075
+        };
+        let side = (hero_height - 52.).min((width * 0.50 - margin) / 1.64);
+        let title_room = if wide {
+            width - side * 1.64 - margin - 64.
+        } else {
+            width - 64.
+        };
+        let font = (title_room * 1.63 / title.chars().count().max(1) as f32)
+            .clamp(30., (hero_height * 0.235).min(76.));
+        // Reuse the ambient artwork cache. A single sleeve stays sharp at every size.
+        let look = art.and_then(|path| self.cached_look(path));
+        let tint = look
+            .as_ref()
+            .map(|l| l.vivid)
+            .unwrap_or_else(|| super::widgets::seed_color(&title));
+        let image = look
+            .and_then(|l| l.blur)
+            .or_else(|| art.and_then(|a| super::thumbs::for_square(a, 42.)));
+        // Prewarm the other pins at one bounded size. A fast switch can reuse
+        // the thumbnail already shown by the picker while the larger copy loads.
+        if wide {
             for list in &pins {
                 if let Some(path) = list
                     .cover
-                    .as_ref()
-                    .or_else(|| self.playlist_art.get(&list.id)?.first())
+                    .as_deref()
+                    .or_else(|| self.playlist_art.get(&list.id)?.first().map(String::as_str))
                 {
-                    let _ = super::thumbs::for_size(path, 1080.);
+                    let _ = super::thumbs::for_square(path, 280.);
                 }
             }
         }
+        let sleeve = wide.then(|| {
+            let cover = match art.and_then(|a| {
+                super::thumbs::for_square(a, 280.).or_else(|| super::thumbs::for_square(a, 42.))
+            }) {
+                Some(file) => img(file)
+                    .size(px(side))
+                    .rounded(px(9.))
+                    .object_fit(ObjectFit::Cover)
+                    .into_any_element(),
+                None => super::widgets::cover_rounded(None, &title, side, 9., cx),
+            };
+            let page = page.clone();
+            div()
+                .id("featured-sleeve")
+                .absolute()
+                .top(px((hero_height - side) * 0.5))
+                .right(px(margin))
+                .cursor_pointer()
+                .child(vinyl_sleeve(
+                    div()
+                        .size(px(side))
+                        .rounded(px(9.))
+                        .shadow_xl()
+                        .child(cover)
+                        .into_any_element(),
+                    side,
+                    0.,
+                    cx,
+                ))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.navigate(page.clone(), window, cx)),
+                )
+        });
         let white = gpui::white();
         let cocoa: Hsla = rgb(0x231913).into();
         let gold: Hsla = rgb(0xe2b46c).into();
@@ -192,19 +245,24 @@ impl AppView {
                 .flex_shrink_0()
                 .overflow_hidden()
                 .text_color(white)
-                .bg(rgb(0x805139))
+                .bg(linear_gradient(
+                    110.,
+                    linear_color_stop(hsla(tint.h, 0.25, 0.10, 1.), 0.),
+                    linear_color_stop(hsla(tint.h, 0.30, 0.32, 1.), 1.),
+                ))
                 .children(image.map(|file| {
                     img(file)
                         .absolute()
                         .right_0()
                         .top_0()
                         .h_full()
-                        .w(relative(0.84))
+                        .w_full()
+                        .opacity(if wide { 0.47 } else { 0.82 })
                         .object_fit(ObjectFit::Cover)
                 }))
                 .child(div().absolute().inset_0().bg(linear_gradient(
                     90.,
-                    linear_color_stop(cocoa, 0.165),
+                    linear_color_stop(hsla(tint.h, 0.32, 0.085, 0.96), 0.10),
                     linear_color_stop(cocoa.opacity(0.04), 0.96),
                 )))
                 .child(div().absolute().inset_0().bg(linear_gradient(
@@ -244,7 +302,14 @@ impl AppView {
                         .child(
                             div()
                                 .id("featured-title")
-                                .max_w(relative(0.86))
+                                .max_w(px(title_room))
+                                .tooltip({
+                                    let name = title.clone();
+                                    move |window, cx| {
+                                        gpui_component::tooltip::Tooltip::new(name.clone())
+                                            .build(window, cx)
+                                    }
+                                })
                                 .cursor_pointer()
                                 .child(display(title, font).truncate())
                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -253,7 +318,7 @@ impl AppView {
                         )
                         .child(
                             div()
-                                .max_w(relative(0.72))
+                                .max_w(px(title_room))
                                 .truncate()
                                 .text_size(px(14.))
                                 .text_color(white.opacity(0.86))
@@ -261,35 +326,77 @@ impl AppView {
                         )
                         .child(div().mt_3().child(actions)),
                 )
-                .when(pins.len() > 1, |el| {
+                .children(sleeve)
+                .when(selector, |el| {
+                    // The same picker collapses to unobtrusive bars on narrow panes.
+                    let slot = if wide {
+                        ((hero_height - 34.) / pins.len() as f32).min(54.)
+                    } else {
+                        25.
+                    };
                     el.child(
                         div()
                             .absolute()
-                            .right_5()
-                            .bottom_4()
+                            .right_4()
+                            .when(wide, |el| {
+                                el.flex_col()
+                                    .top(px((hero_height - slot * pins.len() as f32 - 10.) / 2.))
+                            })
+                            .when(!wide, |el| el.bottom_4())
                             .flex()
-                            .rounded_full()
-                            .bg(gpui::black().opacity(0.34))
-                            .px_2()
-                            .children((0..pins.len()).map(|i| {
+                            .p(px(4.))
+                            .rounded(px(if wide { 18. } else { 21. }))
+                            .bg(gpui::black().opacity(0.30))
+                            .border_1()
+                            .border_color(white.opacity(0.16))
+                            .children(pins.iter().enumerate().map(|(i, list)| {
+                                let name = list.name.clone();
+                                let picture = list.cover.as_deref().or_else(|| {
+                                    self.playlist_art.get(&list.id)?.first().map(String::as_str)
+                                });
+                                let size = slot - 12.;
                                 div()
                                     .id(("home-page", i))
                                     .cursor_pointer()
-                                    .h(px(28.))
-                                    .px_1()
+                                    .size(px(slot))
                                     .flex()
                                     .items_center()
-                                    .child(
-                                        div()
-                                            .h(px(4.))
-                                            .w(px(if index == i { 22. } else { 12. }))
-                                            .rounded_full()
-                                            .bg(if index == i {
-                                                gold
-                                            } else {
-                                                white.opacity(0.58)
-                                            }),
-                                    )
+                                    .justify_center()
+                                    .tooltip(move |window, cx| {
+                                        gpui_component::tooltip::Tooltip::new(name.clone())
+                                            .build(window, cx)
+                                    })
+                                    .when(wide, |el| {
+                                        el.child(
+                                            div()
+                                                .rounded(px(10.))
+                                                .p(px(2.))
+                                                .border_2()
+                                                .border_color(if i == index {
+                                                    gold
+                                                } else {
+                                                    white.opacity(0.)
+                                                })
+                                                .opacity(if i == index { 1. } else { 0.68 })
+                                                .hover(|s| s.opacity(1.))
+                                                .child(super::widgets::cover_rounded(
+                                                    picture, &list.name, size, 6., cx,
+                                                )),
+                                        )
+                                    })
+                                    .when(!wide, |el| {
+                                        el.child(
+                                            div()
+                                                .h(px(4.))
+                                                .rounded_full()
+                                                .w(px(if index == i { 19. } else { 10. }))
+                                                .bg(if index == i {
+                                                    gold
+                                                } else {
+                                                    white.opacity(0.56)
+                                                }),
+                                        )
+                                    })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.home_slot = i;
                                         cx.notify();

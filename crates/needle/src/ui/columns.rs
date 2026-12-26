@@ -319,7 +319,6 @@ impl AppView {
             .copied()
             .unwrap_or(TITLE_ROOM)
             .clamp(TITLE_ROOM, 460.);
-        self.list_measure.title_min.set(title_need);
         let deficit = title_need - room(&columns);
         if deficit > 0. {
             let text = ["album", "album_artist", "genre"];
@@ -354,6 +353,11 @@ impl AppView {
                 }
             }
         }
+        // Keep manually sized columns. A single long title should not push the time and
+        // favorite controls off the edge when the title still has enough room to truncate.
+        self.list_measure
+            .title_min
+            .set(room(&columns).clamp(TITLE_LEAST, title_need));
         columns
     }
 
