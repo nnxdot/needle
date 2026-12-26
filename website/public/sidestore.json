@@ -49,6 +49,15 @@
             ],
             "versions": [
                 {
+                    "version": "2.2.1",
+                    "buildVersion": "1",
+                    "date": "2026-12-25",
+                    "localizedDescription": "Needle closes the audio output when paused or at the end of the queue. Resume keeps your place. A brief disconnect no longer loses your most recent seek, and streaming retries respect wait times requested by the service.\n\nDelayed video can realign with the soundtrack without racing through missed frames.",
+                    "downloadURL": "https://needle.nnx.fyi/download/Needle-2.2.1-ios.ipa",
+                    "size": 22403618,
+                    "minOSVersion": "26.0"
+                },
+                {
                     "version": "2.2.0",
                     "buildVersion": "1",
                     "date": "2026-12-17",
