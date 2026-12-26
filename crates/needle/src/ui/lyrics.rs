@@ -436,26 +436,51 @@ impl AppView {
             15.
         };
         let message = |title: &str, detail: &str, cx: &mut Context<Self>| {
+            // Keep the actions reachable even when the mini player is very short.
             div()
+                .id("lyrics-message")
                 .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
                 .flex()
                 .flex_col()
                 .items_center()
-                .justify_center()
                 .gap_2()
                 .px_4()
-                .child(glyph("lyrics").size(px(26.)).text_color(p.ink_3))
+                .py_2()
+                .child(div().flex_1())
                 .child(
                     div()
-                        .text_size(px(14.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(title.to_string()),
+                        .flex_shrink_0()
+                        .size(px(if mini { 32. } else { 54. }))
+                        .rounded_full()
+                        .bg(p.accent.opacity(0.12))
+                        .border_1()
+                        .border_color(p.accent.opacity(0.16))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            glyph("lyrics")
+                                .size(px(if mini { 17. } else { 24. }))
+                                .text_color(p.accent),
+                        ),
                 )
                 .child(
-                    meta(detail.to_string(), cx)
+                    super::widgets::display(title.to_string(), if mini { 15. } else { 19. })
                         .text_center()
-                        .line_height(relative(1.5)),
+                        .flex_shrink_0(),
                 )
+                .when(!detail.is_empty(), |el| {
+                    el.child(
+                        meta(detail.to_string(), cx)
+                            .max_w(px(278.))
+                            .flex_shrink_0()
+                            .text_center()
+                            .line_height(relative(1.5))
+                            .mb_1(),
+                    )
+                })
         };
         let Some(lyrics) = lyrics else {
             if current.is_none() {
@@ -464,28 +489,32 @@ impl AppView {
                     "Lyrics show here while a song plays.",
                     cx,
                 )
+                .child(div().flex_1())
                 .into_any_element();
             }
             if loading {
                 #[cfg(debug_assertions)]
                 super::e2e::note_lyrics(|| "drawn: Looking for lyrics…".into());
-                return message("Looking for lyrics…", "", cx).into_any_element();
+                return message("Looking for lyrics…", "", cx)
+                    .child(div().flex_1())
+                    .into_any_element();
             }
             #[cfg(debug_assertions)]
             super::e2e::note_lyrics(|| "drawn: No lyrics for this song".into());
             return message(
                 "No lyrics for this song",
                 if self.settings.online_media {
-                    "None were found next to the file, inside it, or on LRCLIB. Write your own: they are kept for this song."
+                    "No lyrics were found in the file, alongside it or on LRCLIB."
                 } else {
-                    "Needle checked for an .lrc file and the file's own tags. Turn on online lookups to search LRCLIB too."
+                    "No local lyrics found. Turn on online lookups to search LRCLIB."
                 },
                 cx,
             )
             .when(!mini, |el| {
                 el.child(
                     small_button("write-lyrics", "Write lyrics")
-                        .ghost()
+                        .primary()
+                        .flex_shrink_0()
                         .on_click(cx.listener(|this, _, window, cx| this.open_timing(window, cx))),
                 )
             })
@@ -522,6 +551,7 @@ impl AppView {
                     )
                 },
             )
+            .child(div().flex_1())
             .into_any_element();
         };
         if lyrics.instrumental {

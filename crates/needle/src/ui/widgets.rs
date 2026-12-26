@@ -167,11 +167,23 @@ pub fn seed_color(seed: &str) -> Hsla {
 }
 /// The seed a track's made-up cover is drawn from.
 pub fn track_seed(track: &Track) -> String {
+    if track.album.trim().is_empty() {
+        return format!(
+            "{}{}{}",
+            track.title,
+            track.artist,
+            if track.title.trim().is_empty() {
+                &track.id
+            } else {
+                ""
+            }
+        );
+    }
     format!("{}{}", track.album, track.album_artist)
 }
 
-/// A made-up cover for music without artwork: a two-colour gradient and a large, cropped
-/// first letter, different for every album and the same every time.
+/// A miniature record on a colored sleeve, with a monogram when there is room.
+/// Artist portraits keep their round monogram.
 pub fn generated_cover(seed: &str, size: f32, round: bool, p: &Palette) -> Div {
     let hash = seed_hash(seed);
     let h1 = (hash % 360) as f32 / 360.;
@@ -209,7 +221,60 @@ pub fn generated_cover(seed: &str, size: f32, round: bool, p: &Palette) -> Div {
     } else {
         el.rounded(px((size * 0.06).clamp(3., 8.)))
     };
-    el.when(size >= 28., |el| {
+    let el = el.when(!round && size >= 20., |el| {
+        let small = size < 60.;
+        let d = size * if small { 0.78 } else { 0.95 };
+        let label = hsla((h1 + 0.035) % 1., 0.68, 0.72, 1.);
+        let disc = div()
+            .absolute()
+            .size(px(d))
+            .rounded_full()
+            .when(small, |el| el.top(px(size * 0.11)).left(px(size * 0.11)))
+            .when(!small, |el| {
+                el.top(px(-size * 0.17)).right(px(-size * 0.27))
+            })
+            .bg(linear_gradient(
+                angle,
+                linear_color_stop(rgb(0x39363b), 0.),
+                linear_color_stop(rgb(0x121115), 0.77),
+            ))
+            .border_1()
+            .border_color(gpui::white().opacity(0.22))
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(!small, |el| {
+                el.children((0..6).map(|i| {
+                    let inset = px(d * (0.06 + 0.04 * i as f32));
+                    div()
+                        .absolute()
+                        .top(inset)
+                        .left(inset)
+                        .right(inset)
+                        .bottom(inset)
+                        .rounded_full()
+                        .border_1()
+                        .border_color(gpui::white().opacity(0.105))
+                }))
+            })
+            .child(
+                div()
+                    .rounded_full()
+                    .size(px(d * if small { 0.44 } else { 0.33 }))
+                    .bg(label)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .rounded_full()
+                            .size(px((d * 0.073).max(2.)))
+                            .bg(rgb(0x211e23)),
+                    ),
+            );
+        el.child(disc)
+    });
+    el.when(size >= if round { 28. } else { 60. }, |el| {
         let ink = if p.dark {
             gpui::white().opacity(0.2)
         } else {
@@ -229,12 +294,16 @@ pub fn generated_cover(seed: &str, size: f32, round: bool, p: &Palette) -> Div {
                 div()
                     .absolute()
                     .left(px(size * 0.08))
-                    .bottom(px(-size * 0.2))
+                    .bottom(px(-size * 0.05))
                     .font_family(display_font())
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(size * 0.78))
-                    .line_height(px(size * 0.9))
-                    .text_color(ink)
+                    .text_size(px(size * 0.46))
+                    .line_height(px(size * 0.6))
+                    .text_color(if p.dark {
+                        gpui::white().opacity(0.76)
+                    } else {
+                        gpui::black().opacity(0.62)
+                    })
                     .child(letter),
             )
         }
@@ -704,4 +773,26 @@ pub fn volume_line(value: f32, slider: impl IntoElement, disabled: bool, cx: &Ap
                 .opacity(0.)
                 .child(slider),
         )
+}
+
+#[cfg(test)]
+mod placeholder_tests {
+    use super::{Track, track_seed};
+    #[test]
+    fn untitled_albums_no_longer_share_one_blank_tile() {
+        let mut one = Track {
+            title: "Rain".into(),
+            artist: "Outside".into(),
+            ..Default::default()
+        };
+        let mut two = Track {
+            title: "Snow".into(),
+            artist: "Outside".into(),
+            ..Default::default()
+        };
+        assert_ne!(track_seed(&one), track_seed(&two));
+        one.album = "Weather".into();
+        two.album = one.album.clone();
+        assert_eq!(track_seed(&one), track_seed(&two));
+    }
 }

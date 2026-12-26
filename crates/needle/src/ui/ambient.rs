@@ -268,6 +268,10 @@ impl AppView {
     /// The picture that belongs to the current page: an album's cover or an artist's photo.
     pub(super) fn page_art(&self) -> Option<String> {
         match &self.page {
+            super::Page::Favorites | super::Page::Recent => self
+                .collection_art(self.page == super::Page::Recent)
+                .into_iter()
+                .find_map(|t| t.artwork.clone()),
             super::Page::Album { .. } => self.tracks.first().and_then(|t| t.artwork.clone()),
             super::Page::Artist(name) => self.artist_images.get(name).cloned().flatten(),
             super::Page::Playlist(id) => self

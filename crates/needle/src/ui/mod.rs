@@ -663,6 +663,8 @@ struct TracksSummary {
     rev: u64,
     duration: Option<f64>,
     artists: Option<usize>,
+    artwork_rows: Option<(bool, Vec<usize>)>,
+    playing_row: Option<(String, Option<usize>)>,
 }
 
 pub struct AppView {
@@ -2017,25 +2019,26 @@ impl AppView {
         self.tracks_rev = self.tracks_rev.wrapping_add(1);
     }
 
-    pub(super) fn tracks_duration(&self) -> f64 {
+    fn current_summary(&self) -> std::cell::RefMut<'_, TracksSummary> {
         let mut summary = self.tracks_summary.borrow_mut();
         if summary.rev != self.tracks_rev {
-            summary.rev = self.tracks_rev;
-            summary.duration = None;
-            summary.artists = None;
+            *summary = TracksSummary {
+                rev: self.tracks_rev,
+                ..Default::default()
+            };
         }
+        summary
+    }
+
+    pub(super) fn tracks_duration(&self) -> f64 {
+        let mut summary = self.current_summary();
         *summary
             .duration
             .get_or_insert_with(|| self.tracks.iter().map(|t| t.duration).sum())
     }
 
     pub(super) fn tracks_artist_count(&self) -> usize {
-        let mut summary = self.tracks_summary.borrow_mut();
-        if summary.rev != self.tracks_rev {
-            summary.rev = self.tracks_rev;
-            summary.duration = None;
-            summary.artists = None;
-        }
+        let mut summary = self.current_summary();
         *summary.artists.get_or_insert_with(|| {
             let artists: std::collections::HashSet<String> = self
                 .tracks

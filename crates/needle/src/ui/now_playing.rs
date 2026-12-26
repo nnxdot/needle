@@ -353,7 +353,7 @@ impl AppView {
         let title_h = self.title_height(window);
         // The pane beside the column when the window has room for both; else it takes the
         // picture's place.
-        let pane_beside = side != Side::None && w >= 1000.;
+        let pane_beside = side != Side::None && w >= 870.;
         let sleeves = big_look == "cover"
             && self.sleeve_cover
             && !self.settings.immersive_cover
@@ -361,7 +361,9 @@ impl AppView {
             && current.is_some()
             && w >= 780.
             && h >= 610.;
-        let pane_width = if sleeves {
+        let pane_width = if w < 1000. {
+            (w - 520.).clamp(342., PANE)
+        } else if sleeves {
             (w * 0.405).clamp(PANE, 640.)
         } else {
             PANE
@@ -764,10 +766,11 @@ impl AppView {
     }
 
     /// The upcoming queue, shared by the big and mini players.
-    pub(super) fn up_next(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn up_next(&self, feature: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.playback.queue.len();
         let p = pal(cx);
         let undo = self.player.can_undo_queue();
+        let offset = usize::from(feature && count > 0);
         div()
             .flex_1()
             .min_h_0()
@@ -818,31 +821,20 @@ impl AppView {
                         )
                     }),
             )
-            .when(count == 0, |el| {
-                el.child(
-                    div()
-                        .p_4()
-                        .rounded(px(14.))
-                        .bg(p.ink.opacity(0.045))
-                        .child(meta(
-                            if self.settings.autoplay_query.trim().is_empty() {
-                                "Right-click a song and choose Add to queue."
-                            } else {
-                                "Your autoplay rule picks what comes next."
-                            },
-                            cx,
-                        )),
-                )
-            })
+            .when(count == 0, |el| el.child(self.empty_queue(cx)))
+            .when(offset == 1, |el| el.child(self.next_cover(cx)))
             .child(
                 uniform_list(
                     "big-queue-list",
-                    count,
-                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                    count - offset,
+                    cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                         let p = pal(cx);
                         range
-                            .map(|index| {
+                            .map(|row| {
+                                let index = row + offset;
                                 let item = &this.playback.queue[index];
+                                let play = item.track.id.clone();
+                                let jump = play.clone();
                                 div()
                                     .id(("big-queue-row", index))
                                     .group("up-next")
@@ -888,8 +880,10 @@ impl AppView {
                                                         move |this, event: &ClickEvent, _, cx| {
                                                             cx.stop_propagation();
                                                             if event.click_count() == 1 {
-                                                                this.player
-                                                                    .send(Command::Jump(index));
+                                                                this.player.send(Command::JumpTo(
+                                                                    play.clone(),
+                                                                    index,
+                                                                ));
                                                             }
                                                         },
                                                     )),
@@ -932,13 +926,21 @@ impl AppView {
                                                     ),
                                             ),
                                     )
-                                    .child(super::lists::even_digits(
-                                        faint(super::widgets::length(item.track.duration), cx)
-                                            .flex_shrink_0(),
-                                    ))
+                                    .child(this.up_next_tools(index, cx))
+                                    .tooltip({
+                                        let label = format!(
+                                            "{} · {}",
+                                            item.track.title,
+                                            item.track.display_artist()
+                                        );
+                                        move |window, cx| {
+                                            gpui_component::tooltip::Tooltip::new(label.clone())
+                                                .build(window, cx)
+                                        }
+                                    })
                                     .on_click(cx.listener(move |this, event: &ClickEvent, _, _| {
                                         if event.click_count() == 2 {
-                                            this.player.send(Command::Jump(index));
+                                            this.player.send(Command::JumpTo(jump.clone(), index));
                                         }
                                     }))
                             })

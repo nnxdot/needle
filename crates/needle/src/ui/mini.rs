@@ -1138,7 +1138,7 @@ impl MiniView {
                 };
                 a.lyrics_view(kind, cx).into_any_element()
             }),
-            Tab::Next => app.update(cx, |a, cx| a.up_next(cx).into_any_element()),
+            Tab::Next => app.update(cx, |a, cx| a.up_next(false, cx).into_any_element()),
             Tab::Signal => app.update(cx, |a, cx| {
                 let mut details = Vec::new();
                 if let Some(item) = &a.playback.current {

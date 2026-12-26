@@ -577,6 +577,10 @@ impl AppView {
         let favorite = self.hearted(&hearted, rating);
         let heart_track = hearted.clone();
         let title = needle_core::video::shown_title(&track);
+        let album = (!track.album.trim().is_empty()
+            && track.album != title
+            && !needle_core::video::is_video(&track))
+        .then(|| self.album_target(&track));
         let id = hearted.id.clone();
         div()
             .w(px(width))
@@ -600,20 +604,47 @@ impl AppView {
                     // Each artist of the credit opens its own page (the player closes for it).
                     .child(
                         div()
-                            .id("big-artist")
-                            .min_w_0()
-                            .text_size(px(size * 0.53))
-                            .child(self.artist_links(
-                                "big-artist-name",
-                                &track,
-                                track.display_artist().to_string(),
-                                p.ink_2,
-                                cx,
-                            ))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.big = false;
-                                cx.notify();
-                            })),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .w_full()
+                            .child(
+                                div()
+                                    .id("big-artist")
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_size(px(size * 0.53))
+                                    .child(self.artist_links(
+                                        "big-artist-name",
+                                        &track,
+                                        track.display_artist().to_string(),
+                                        p.ink_2,
+                                        cx,
+                                    ))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.big = false;
+                                        cx.notify();
+                                    })),
+                            )
+                            .when_some(album, |el, page| {
+                                el.child(faint("·", cx)).child(super::chrome::full_text(
+                                    div()
+                                        .id("big-album")
+                                        .min_w_0()
+                                        .truncate()
+                                        .max_w(px(width * 0.38))
+                                        .text_size(px(size * 0.50))
+                                        .text_color(p.ink_2)
+                                        .cursor_pointer()
+                                        .hover(|s| s.text_color(p.accent))
+                                        .child(track.album.clone())
+                                        .on_click(cx.listener(move |this, _, w, cx| {
+                                            this.big = false;
+                                            this.navigate(page.clone(), w, cx);
+                                        })),
+                                    track.album.clone(),
+                                ))
+                            }),
                     )
                     // The song waits for the network: one quiet line under its name (DESIGN
                     // part 18), gone when it plays again.
@@ -1363,7 +1394,9 @@ impl AppView {
                         Side::Stems => div()
                             .child(self.stems_view(current, true, cx))
                             .into_any_element(),
-                        _ => self.up_next(cx).into_any_element(),
+                        _ => self
+                            .up_next(height >= 445. && width >= 342., cx)
+                            .into_any_element(),
                     }),
             )
             .into_any_element()

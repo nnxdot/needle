@@ -21,7 +21,7 @@ fn when(timestamp: i64) -> String {
 }
 
 /// The height of a row in the queue.
-const QUEUE_ROW: f32 = 48.;
+const QUEUE_ROW: f32 = 55.;
 
 /// A song in Up next being dragged to a new place: the row as it was picked up.
 #[derive(Clone)]
@@ -56,7 +56,7 @@ impl Render for QueueRowLift {
             .flex()
             .items_center()
             .gap_3()
-            .child(artwork(Some(&self.track), 34., cx))
+            .child(artwork(Some(&self.track), 38., cx))
             .child(
                 div()
                     .flex_1()
@@ -347,8 +347,15 @@ impl AppView {
                 .flex()
                 .flex_col()
                 .gap_3()
-                .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child(format!("{count} tracks selected")))
-                .child(meta(format_duration(duration), cx))
+                .child(div().flex_shrink_0().p_3().rounded(px(16.)).border_1().border_color(p.line_soft)
+                    .flex().flex_col().gap_1().bg(linear_gradient(120.,
+                        linear_color_stop(p.accent.opacity(0.16),0.),linear_color_stop(p.ink.opacity(0.03),1.)))
+                    .child(div().mb_2().h(px(73.)).relative()
+                        .children(selected.iter().take(5).enumerate().rev().map(|(i,t)|
+                            div().absolute().left(px(i as f32*34.)).rounded(px(9.)).shadow_md()
+                                .child(super::widgets::artwork_rounded(Some(t),72.,9.,cx)))))
+                    .child(super::widgets::display(format!("{} tracks selected",super::widgets::count(count)),20.))
+                    .when(duration>=0.5,|el|el.child(meta(format_duration(duration),cx))))
                 .child(
                     div()
                         .flex()
@@ -405,6 +412,13 @@ impl AppView {
                 .into_any_element();
         };
         let album_page = self.album_target(&track);
+        let hearted = self.hearted(&track, track.rating);
+        let heart_track = track.clone();
+        let focus = self
+            .playback
+            .current
+            .as_ref()
+            .is_some_and(|i| i.track.id == track.id);
         let rating = track.rating;
         let id = track.id.clone();
         let (play, queue) = (track.clone(), track.clone());
@@ -437,14 +451,24 @@ impl AppView {
             .flex()
             .flex_col()
             .gap_4()
-            // The cover, inset as the text under it (16 px on each side).
-            .child(artwork(Some(&track), if self.editing { 96. } else { (width - 32.).floor() }, cx))
+            .child({
+                let side=if self.editing{96.}else{(width-34.).floor().max(96.)};
+                let length=super::widgets::length(track.duration);
+                div().relative().flex_shrink_0().size(px(side)).rounded(px(16.)).shadow_md()
+                    .child(super::widgets::artwork_rounded(Some(&track),side,16.,cx))
+                    .when(!self.editing && !length.is_empty(),|el|el.child(
+                        super::lists::even_digits(div().absolute().bottom_2().right_2().rounded_full().px_2().py_1()
+                            .bg(gpui::black().opacity(0.67)).text_color(gpui::white()).text_size(px(11.5)).child(length))))
+            })
             .child(
-                div()
+                div().flex_shrink_0()
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_size(px(18.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).child(track.title.clone()))
+                    .when(focus,|el|el.child(div().flex().items_center().gap_2().mb_1()
+                        .child(motion::equalizer(p.accent,self.playback.playing,cx))
+                        .child(faint(if self.playback.playing{"Now playing"}else{"Paused"},cx).text_color(p.accent).font_weight(FontWeight::SEMIBOLD))))
+                    .child(super::widgets::display(track.title.clone(),22.).line_height(px(26.)).font_weight(FontWeight::BOLD))
                     .when(super::video_ui::offered() && needle_core::video::is_video(&track), |el| {
                         el.child(div().flex().child(super::video_ui::video_sign(cx)))
                     })
@@ -472,9 +496,12 @@ impl AppView {
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
+                    .flex_col()
+                    .gap_2()
+                    .flex_shrink_0()
                     .child(
-                        div().flex().children((1..=5).map(|star| {
+                        div().w_full().flex().items_center().justify_between()
+                        .child(div().flex().children((1..=5).map(|star| {
                             let id = id.clone();
                             let lit = rating >= star;
                             div()
@@ -489,12 +516,22 @@ impl AppView {
                                     this.set_rating(std::slice::from_ref(&id), if rating == star { 0 } else { star });
                                     cx.notify();
                                 }))
-                        })),
+                        })))
+                        .child(div().flex().items_center().gap_2()
+                            .children(super::lists::quality_badge("details-quality",&track,true,cx))
+                            .child(icon_button("details-heart",if hearted{"heart-fill"}else{"heart"},
+                                if hearted{"Remove from favorites"}else{"Add to favorites"}).small()
+                                .text_color(if hearted{p.accent}else{p.ink_2})
+                                .on_click(cx.listener(move|this,_,_,cx|{
+                                    this.press_heart(&heart_track,heart_track.rating);
+                                    cx.notify();
+                                })))),
                     )
                     .child(
-                        div()
+                        div().w_full().p_1().rounded(px(18.)).border_1().border_color(p.line_soft).bg(p.ink.opacity(0.04))
                             .flex()
                             .gap_1()
+                            .items_center()
                             // "Open in <source>": the song or video on its service's own page.
                             .when_some(super::catalogue_ui::track_page(&track), |el, (label, url)| {
                                 el.child(
@@ -516,36 +553,18 @@ impl AppView {
                                         .on_click(cx.listener(|this, _, window, cx| this.edit_tags(window, cx))),
                                 )
                             })
-                            .child(
-                                Button::new("details-play")
-                                    .primary()
-                                    .small()
-                                    .icon(icon("play"))
-                                    .label("Play")
-                                    .disabled(track.missing)
-                                    .on_click(cx.listener(move |this, _, _, _| this.play_tracks(vec![play.clone()], "Chosen from track details"))),
-                            ),
+                            .child(div().flex_1())
+                            .child(self.pill("details-play","play","Play",true,!track.missing,cx)
+                                .when(!track.missing,|el| el.on_click(cx.listener(move |this, _, _, _| this.play_tracks(vec![play.clone()], "Chosen from track details"))))),
                     ),
             )
             .when(self.editing, |el| el.child(self.tag_editor(cx)))
-            // A song on a music server has no file here to split.
-            .when(!streamed, |el| {
-                el.child(
-                    div()
-                        .pt_3()
-                        .border_t_1()
-                        .border_color(p.line_soft)
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(faint("Stems", cx))
-                        .child(self.stems_view(Some(track.clone()), false, cx)),
-                )
-            })
             .child(
                 div()
                     .flex()
                     .flex_col()
+                    .flex_shrink_0().pt_2().border_t_1().border_color(p.line_soft)
+                    .child(strong("Track information").mb_1())
                     // What is not known shows nothing (no dash, no zero): its row is left out.
                     .when_some(Some(quality(&track)).filter(|q| !q.trim().is_empty()), |el, q| el.child(self.fact("Quality", q, cx)))
                     // A song in an outside player (Apple Music): no sample rate to tell, and
@@ -645,6 +664,20 @@ impl AppView {
                         ),
                     }),
             )
+            // A song on a music server has no file here to split.
+            .when(!streamed, |el| {
+                el.child(
+                    div()
+                        .pt_3()
+                        .border_t_1()
+                        .border_color(p.line_soft)
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(faint("Stems", cx))
+                        .child(self.stems_view(Some(track.clone()), false, cx)),
+                )
+            })
             // A song from a stream-only source (Apple Music): its tags are the service's, not
             // Needle's to fix.
             .when(!needle_core::sources::is_stream_only(&track), |el| {
@@ -941,10 +974,209 @@ impl AppView {
         }
     }
 
+    pub(super) fn empty_queue(&self, cx: &mut Context<Self>) -> Div {
+        let p = pal(cx);
+        div()
+            .rounded(px(14.))
+            .p_3()
+            .flex()
+            .gap_3()
+            .items_center()
+            .bg(p.ink.opacity(0.036))
+            .border_1()
+            .border_color(p.line_soft)
+            .child(
+                div()
+                    .size(px(36.))
+                    .rounded_full()
+                    .bg(p.accent.opacity(0.13))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(glyph("queue").text_color(p.accent)),
+            )
+            .child(
+                meta(
+                    if self.settings.autoplay_query.trim().is_empty() {
+                        "Right-click a song and choose Add to queue."
+                    } else {
+                        "Your autoplay rule picks what comes next."
+                    },
+                    cx,
+                )
+                .flex_1()
+                .min_w_0()
+                .line_height(relative(1.5)),
+            )
+    }
+
+    /// The next song stays in reach while browsing a long queue in Now playing.
+    pub(super) fn next_cover(&self, cx: &mut Context<Self>) -> Div {
+        let Some(next) = self.playback.queue.first() else {
+            return div();
+        };
+        let track = &next.track;
+        let p = pal(cx);
+        let id = track.id.clone();
+        let jump = id.clone();
+        let tone = track
+            .artwork
+            .as_deref()
+            .filter(|_| self.settings.music_colors)
+            .and_then(|path| self.cached_look(path))
+            .map(|look| look.vivid)
+            .unwrap_or(p.accent);
+        let label = format!("{} · {}", track.title, track.display_artist());
+        div()
+            .flex_shrink_0()
+            .rounded(px(17.))
+            .border_1()
+            .border_color(p.ink.opacity(0.08))
+            .p_3()
+            .flex()
+            .items_center()
+            .gap_3()
+            .bg(linear_gradient(
+                110.,
+                linear_color_stop(tone.opacity(if p.dark { 0.25 } else { 0.15 }), 0.),
+                linear_color_stop(p.ink.opacity(0.038), 1.),
+            ))
+            .child(
+                div()
+                    .id("next-cover-play")
+                    .relative()
+                    .group("next-play")
+                    .rounded(px(10.))
+                    .shadow_md()
+                    .cursor_pointer()
+                    .flex_shrink_0()
+                    .child(super::widgets::artwork_rounded(Some(track), 70., 10., cx))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .rounded(px(10.))
+                            .bg(gpui::black().opacity(0.45))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .opacity(0.)
+                            .group_hover("next-play", |s| s.opacity(1.))
+                            .child(glyph("play").size(px(24.)).text_color(gpui::white())),
+                    )
+                    .tooltip(|w, cx| gpui_component::tooltip::Tooltip::new("Play now").build(w, cx))
+                    .on_click(cx.listener(move |this, e: &ClickEvent, _, _| {
+                        if e.click_count() == 1 {
+                            this.player.send(Command::JumpTo(id.clone(), 0));
+                        }
+                    })),
+            )
+            .child(
+                div()
+                    .id("next-track-text")
+                    .cursor_pointer()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, _| {
+                        if event.click_count() == 2 {
+                            this.player.send(Command::JumpTo(jump.clone(), 0));
+                        }
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(glyph("next").size(px(12.)).text_color(p.accent))
+                            .child(
+                                faint("Playing next", cx)
+                                    .text_color(p.accent)
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            ),
+                    )
+                    .child(super::chrome::full_text(
+                        div()
+                            .id("next-song")
+                            .min_w_0()
+                            .truncate()
+                            .child(super::widgets::display(track.title.clone(), 18.).truncate()),
+                        label,
+                    ))
+                    .child(meta(track.display_artist().to_string(), cx).truncate()),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_1()
+                    .child(super::lists::even_digits(meta(
+                        super::widgets::length(track.duration),
+                        cx,
+                    )))
+                    .child(
+                        icon_button("next-dismiss", "close", "Remove from queue")
+                            .small()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.player.send(Command::Remove(0));
+                            })),
+                    ),
+            )
+    }
+
+    /// Keep the time visible at rest, and hold the same width while editing a row.
+    pub(super) fn up_next_tools(&self, index: usize, cx: &mut Context<Self>) -> Div {
+        let duration = self.playback.queue[index].track.duration;
+        div()
+            .relative()
+            .w(px(52.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_end()
+            .child(super::lists::even_digits(
+                faint(super::widgets::length(duration), cx)
+                    .absolute()
+                    .right_0()
+                    .group_hover("up-next", |s| s.opacity(0.)),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .opacity(0.)
+                    .group_hover("up-next", |s| s.opacity(1.))
+                    .when(index > 0, |el| {
+                        el.child(
+                            icon_button(("big-promote", index), "arrow-up", "Play next")
+                                .xsmall()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.player.send(Command::Move(index, 0));
+                                })),
+                        )
+                    })
+                    .child(
+                        icon_button(("big-remove", index), "close", "Remove from queue")
+                            .xsmall()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.player.send(Command::Remove(index));
+                            })),
+                    ),
+            )
+    }
+
     pub(super) fn queue(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
         let count = self.playback.queue.len();
-        let remaining = self.player.queue_remaining_seconds();
+
         let progress = self
             .playback
             .current
@@ -967,11 +1199,11 @@ impl AppView {
                         .rounded(px(15.))
                         .border_1()
                         .border_color(p.line_soft)
-                        .bg(p.raised.opacity(0.55))
+                        .bg(linear_gradient(110.,linear_color_stop(p.accent.opacity(if p.dark{0.16}else{0.10}),0.),linear_color_stop(p.raised.opacity(0.5),1.)))
                         .flex()
                         .gap_3()
                         .child(div().id("queue-expand-art").cursor_pointer().hover(|s|s.opacity(0.8))
-                            .child(artwork(Some(&item.track), 58., cx))
+                            .child(super::widgets::artwork_rounded(Some(&item.track), 62.,9.,cx))
                             .tooltip(|w,cx|gpui_component::tooltip::Tooltip::new("Open Now playing").build(w,cx))
                             .on_click(cx.listener(|this,_,_,cx|{this.big=true;this.big_side=super::now_playing::Side::Queue;cx.notify();})))
                         .when_some(progress,|el,t|el.child(div().absolute().left_3().right_3().bottom(px(6.)).h(px(2.))
@@ -995,7 +1227,7 @@ impl AppView {
                                     meta(item.track.display_artist().to_string(), cx),
                                     cx,
                                 ))
-                                .child(faint(item.reason.clone(), cx).truncate()),
+                                .when(!item.reason.is_empty(),|el|el.child(faint(item.reason.clone(), cx).truncate())),
                         ),
                 )
             })
@@ -1029,18 +1261,13 @@ impl AppView {
                         div()
                             .flex()
                             .items_baseline()
-                            .gap_2()
-                            .child(strong("Up next"))
+                            .gap_2().min_w_0()
+                            .child(strong("Up next").flex_shrink_0())
                             .when(count > 0, |el| {
                                 el.child(faint(
-                                    // No "0:00" when the songs' lengths are not known.
-                                    if remaining >= 0.5 {
-                                        format!("{count} · {} left", format_duration(remaining))
-                                    } else {
-                                        count.to_string()
-                                    },
+                                    self.queue_caption(),
                                     cx,
-                                ))
+                                ).min_w_0().truncate())
                             }),
                     )
                     .when(count > 0, |el| {
@@ -1055,20 +1282,7 @@ impl AppView {
                         )
                     }),
             )
-            .when(count == 0, |el| {
-                el.child(
-                    meta(
-                        if self.settings.autoplay_query.trim().is_empty() {
-                            "Nothing queued. Right-click any track and choose Add to queue."
-                        } else {
-                            "Nothing queued. Your autoplay rule picks what comes next."
-                        },
-                        cx,
-                    )
-                    .px_4()
-                    .line_height(relative(1.5)),
-                )
-            })
+            .when(count == 0, |el| el.child(self.empty_queue(cx).mx_4()))
             .child({
                 let width = self.queue_width.clone();
                 div()
@@ -1127,10 +1341,12 @@ impl AppView {
                                             width: this.queue_width.get(),
                                             mark: this.settings.server_mark,
                                         };
+                                        let jump=item.track.id.clone();
                                         let row = div()
                                             .id(("queue-row", index))
                                             .group("queue-row")
-                                            .h(px(48.))
+                                            .h(px(QUEUE_ROW))
+                                            .when(index==0,|el|el.bg(p.accent.opacity(0.088)))
                                             .w_full()
                                             .px_2()
                                             .rounded(px(super::glass::SMALL))
@@ -1145,7 +1361,7 @@ impl AppView {
                                             .on_click(cx.listener(
                                                 move |this, event: &ClickEvent, _, _| {
                                                     if event.click_count() == 2 {
-                                                        this.player.send(Command::Jump(index));
+                                                        this.player.send(Command::JumpTo(jump.clone(),index));
                                                     }
                                                 },
                                             ))
@@ -1155,7 +1371,7 @@ impl AppView {
                                                     (row.track.clone(), row.width, row.mark);
                                                 cx.new(|_| QueueRowLift { track, width, mark })
                                             })
-                                            .child(artwork(Some(&item.track), 34., cx))
+                                            .child(artwork(Some(&item.track), 38., cx))
                                             .child(
                                                 div()
                                                     .flex_1()
