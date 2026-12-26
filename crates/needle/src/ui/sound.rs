@@ -286,8 +286,7 @@ impl AppView {
                         .child(self.signal_pane(true, cx))
                         .child(small_button("sound-output", "Output settings").on_click(
                             cx.listener(|this, _, window, cx| {
-                                this.settings_tab = 0;
-                                this.navigate(super::Page::Settings, window, cx);
+                                this.open_preference("output-device", window, cx);
                             }),
                         )),
                 )
@@ -424,8 +423,10 @@ impl AppView {
                                 )
                             }),
                     )
+                    .children(self.setting_marker("effects",cx))
                     .child(self.effects_card(cx).when(eq_rest, |el| el.opacity(0.5)))
                     // Other tools
+                    .children(self.setting_marker("balance",cx))
                     .child(div().mt_10().mb_1().child(heading("Listening tools")))
                     .child(setting_row(
                         "Balance",

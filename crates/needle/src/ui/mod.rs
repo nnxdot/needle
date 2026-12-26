@@ -45,6 +45,7 @@ mod moving;
 mod music_folders;
 mod now_playing;
 mod pages;
+mod preferences;
 mod palette;
 mod panel;
 mod pickers;
@@ -684,6 +685,8 @@ pub struct AppView {
     found_shown: u64,
     found_error: Option<String>,
     find_generation: u64,
+    find_text:String,
+    select_when_found:bool,
     /// Search before typing: what was looked for before, and the genres and decades to browse
     /// (`None` until read).
     search_recent: Vec<needle_core::find::Recent>,
@@ -825,6 +828,8 @@ pub struct AppView {
     playlists_reading: std::collections::HashSet<String>,
     playlist_read_failed: Option<(String, String)>,
     settings_tab: usize,
+    setting_target: Option<(preferences::Destination, ScrollAnchor)>,
+    settings_scroll_request: Option<ScrollAnchor>,
     /// Settings cards opened with their arrow (by id).
     settings_open: std::collections::HashSet<&'static str>,
     palette: palette::PaletteState,
@@ -994,6 +999,7 @@ pub struct AppView {
     hotkeys: Option<hotkeys::Hotkeys>,
     /// The action whose keys are being pressed in Settings.
     recording_keys: Option<String>,
+    shortcut_conflict: Option<&'static str>,
     _key_interceptor: Subscription,
     /// Previous, Play/Pause, Next, and Favorite under the taskbar preview.
     #[cfg(windows)]
@@ -1084,6 +1090,7 @@ pub struct AppView {
     suggestions: Vec<query::Suggestion>,
     suggestion_active: Option<usize>,
     search_focused: bool,
+    short_search_hint: bool,
     groups: Vec<library::Group>,
     service_status: Option<integrations::ServiceStatus>,
     /// The fanart.tv key in use is the person's own (Settings › Artwork and lyrics).
@@ -1394,7 +1401,7 @@ impl AppView {
         video_ui::start(&player);
         // The player's state holds the saved volume, which saving settings keeps.
         let playback = player.state();
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search music"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search music, artists, albums or lyrics"));
         let own_font =
             cx.new(|cx| InputState::new(window, cx).placeholder("A font's name, such as Georgia"));
         let own_text_font =
@@ -1495,6 +1502,10 @@ impl AppView {
             cx.intercept_keystrokes(move |event, _, cx| {
                 let _ = view.update(cx, |this, cx| {
                     if this.recording_keys.is_some() {
+                        if this.page != Page::Settings || this.settings_tab != 9 || this.palette.open || this.big || this.immersive {
+                            this.recording_keys = None;
+                            return;
+                        }
                         this.record_hotkey(&event.keystroke, cx);
                         cx.stop_propagation();
                     }
@@ -1559,7 +1570,9 @@ impl AppView {
                         this.remember_search("words", &text);
                     }
                     window.focus(&this.focus);
-                    if this.selection.cursor.is_none() && !this.tracks.is_empty() {
+                    if this.page==Page::Search && this.found_shown!=this.find_generation {
+                        this.select_when_found=true;
+                    } else if this.selection.cursor.is_none() && !this.tracks.is_empty() {
                         this.select_single(0, cx);
                     }
                 }
@@ -1626,6 +1639,8 @@ impl AppView {
             found_shown: 0,
             found_error: None,
             find_generation: 0,
+            find_text:String::new(),
+            select_when_found:false,
             search_recent: vec![],
             search_browse: None,
             cat: Default::default(),
@@ -1714,6 +1729,8 @@ impl AppView {
             playlists_reading: Default::default(),
             playlist_read_failed: None,
             settings_tab: 0,
+            setting_target: None,
+            settings_scroll_request: None,
             settings_open: Default::default(),
             speaker_timing: Default::default(),
             remote: None,
@@ -1825,6 +1842,7 @@ impl AppView {
             media_keys,
             hotkeys: Some(hotkeys),
             recording_keys: None,
+            shortcut_conflict: None,
             _key_interceptor: key_interceptor,
             #[cfg(windows)]
             taskbar,
@@ -1873,6 +1891,7 @@ impl AppView {
             suggestions: vec![],
             suggestion_active: None,
             search_focused: false,
+            short_search_hint:false,
             groups: vec![],
             service_status: None,
             fanart_own: false,
@@ -2400,7 +2419,7 @@ impl AppView {
                         self.load_year_card();
                     }
                 }
-                Event::Found(generation, tab, found) => self.found(generation, tab, found),
+                Event::Found(generation, tab, found) => self.found(generation, tab, found,cx),
                 Event::SearchHome(recent, browse) => self.search_home(recent, browse),
                 Event::FolderPlaylist(folder, result) => {
                     self.folders_busy.remove(&folder);
@@ -2874,7 +2893,7 @@ impl AppView {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let choice = self.artist_choice();
         let _slow = bench::Slow::new("refresh");
-        if matches!(self.page, Page::Folders | Page::Folder(_)) {
+        if matches!(self.page, Page::Folders | Page::Folder(_)) || (self.page==Page::Settings && self.settings_tab==2) {
             self.load_folder_cards();
         }
         if matches!(self.page, Page::Catalogue { .. }) {
@@ -3102,6 +3121,12 @@ impl AppView {
     fn open(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         let _slow = bench::Slow::new("open");
         self.details_here = false;
+        self.recording_keys = None;
+        self.setting_target = None;
+        self.settings_scroll_request=None;
+        if self.page == Page::Search && page!=Page::Search {
+            self.reset_search_results();
+        }
         self.page = page;
         self.page_scroll.set_offset(point(px(0.), px(0.)));
         self.pending_scroll = None;
@@ -4718,6 +4743,16 @@ impl Render for AppView {
         self.update_palette(window, cx);
         self.update_glass(window, cx);
         self.update_album_moving();
+        if self.page == Page::Settings && let Some(anchor)=self.settings_scroll_request.take(){
+            anchor.scroll_to(window,cx);
+            let scroll=self.settings_scroll.clone();
+            window.on_next_frame(move |w,_|{
+                // This scroller lives in a floating sheet below the title bar. GPUI's
+                // anchor origin is local to that sheet, while its viewport is absolute.
+                scroll.set_offset(point(px(0.),scroll.offset().y-scroll.bounds().origin.y));
+                w.refresh();
+            });
+        }
         if self.page == Page::Settings && self.settings_tab == 0 {
             self.sync_timing_sliders(cx);
         }
@@ -4732,6 +4767,12 @@ impl Render for AppView {
         self.show_native_menus(window, cx);
         let p = pal(cx);
         let width = widgets::content_size(window).width;
+        // A full prompt fits in the title bar. The sidebar has less room.
+        let short_hint = !self.settings.layout.sidebar_hidden && (width < px(920.) || self.settings.layout.player_on_top);
+        if short_hint!=self.short_search_hint {
+            self.short_search_hint=short_hint;
+            self.search.update(cx,|s,cx|s.set_placeholder(if short_hint{"Search music"}else{"Search music, artists, albums or lyrics"},window,cx));
+        }
         // Folded, the sidebar is a strip of page icons (see `chrome::RAIL`).
         let sidebar = if self.settings.layout.sidebar_hidden {
             // Or gone altogether, with the compact sidebar turned off in Settings.

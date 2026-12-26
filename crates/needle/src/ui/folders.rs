@@ -10,9 +10,9 @@ use gpui_component::{Disableable, button::ButtonVariants};
 use needle_core::browse::Subfolder;
 
 pub(super) struct FolderCard {
-    path: String,
-    songs: Option<usize>,
-    art: Vec<String>,
+    pub(super) path: String,
+    pub(super) songs: Option<usize>,
+    pub(super) art: Vec<String>,
 }
 
 fn folder_card(library: &needle_core::database::Library, path: String) -> FolderCard {

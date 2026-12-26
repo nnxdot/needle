@@ -437,7 +437,7 @@ pub fn segmented(
 pub fn card(cx: &App) -> Div {
     let p = pal(cx);
     div()
-        .mt(px(3.))
+        .mt(px(5.))
         .px(px(14.))
         .py(px(12.))
         .rounded(px(13.))
@@ -453,6 +453,19 @@ pub fn row_icon(title: &str) -> Option<&'static str> {
         "Output device" => "speaker",
         "ReplayGain" => "wave",
         "Crossfade" => "blend",
+        "Keep album dynamics" | "Compilations as one album" | "Group albums by" => "albums",
+        "Shuffle stays on" => "shuffle",
+        "Smart mixes" => "wave",
+        "Forget songs that are gone" => "folder",
+        "Needle amber" => "logo",
+        "Featured cover on Home" => "home",
+        "Vinyl sleeve" => "albums",
+        "Glass density" | "See-through page" | "A folded sidebar" | "The player" => "panel",
+        "The search field" => "search",
+        "Song rows" => "songs",
+        "Artist pictures" => "artists",
+        "Fewer lookups on metered connections" => "signal",
+        "Seek bar" | "Buttons" => "play",
         "Low data mode" => "signal",
         "When the queue runs out" => "smart",
         "Hide to tray" | "Keep in the menu bar" => "mini",
@@ -463,6 +476,7 @@ pub fn row_icon(title: &str) -> Option<&'static str> {
         "Measure songs for radio" => "radio",
         "Look things up online" => "globe",
         "Find missing album covers" => "albums",
+        super::updates::GLASS_BUILD => "logo",
         "Updates" => "arrow-down",
         "Check for updates automatically" => "recent",
         "What's new" => "star",
@@ -478,7 +492,7 @@ pub fn row_icon(title: &str) -> Option<&'static str> {
         "Layout file" => "panel",
         "Colors from the music" => "palette",
         "Color" => "palette",
-        "Film grain" => "blank",
+        "Film grain" => "palette",
         "Window glass" | "See-through" | "Glass behind the page" | "Liquid Glass" => "panel",
         "Immersive cover" => "fullscreen",
         "Moving covers" => "play",
@@ -509,10 +523,19 @@ pub fn row_label(title: &str, description: &str, cx: &App) -> Div {
         .flex_1()
         .min_w_0()
         .flex()
-        .when(description.is_empty(), |el| el.items_center())
-        .when(!description.is_empty(), |el| el.items_start())
-        .gap(px(14.))
-        .children(row_icon(title).map(|name| glyph(name).size(px(18.)).text_color(p.ink_2)))
+        .items_center()
+        .gap(px(12.))
+        .children(row_icon(title).map(|name| {
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(32.))
+                .rounded(px(10.))
+                .bg(p.ink.opacity(if p.dark { 0.062 } else { 0.050 }))
+                .child(glyph(name).size(px(17.)).text_color(p.ink_2))
+        }))
         .child(
             div()
                 .flex_1()
@@ -541,7 +564,7 @@ pub fn setting_row(title: &str, description: &str, control: impl IntoElement, cx
     card(cx)
         .flex()
         .items_center()
-        .gap_6()
+        .gap_3()
         .child(row_label(title, description, cx))
         .child(div().flex_shrink_0().child(control))
 }

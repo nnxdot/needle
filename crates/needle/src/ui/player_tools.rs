@@ -838,8 +838,7 @@ impl AppView {
                         |this, _, window, cx| {
                             this.tool_pane = None;
                             this.big = false;
-                            this.settings_tab = 0;
-                            this.navigate(super::Page::Settings, window, cx);
+                            this.open_preference("output-device", window, cx);
                             cx.notify();
                         },
                     )),

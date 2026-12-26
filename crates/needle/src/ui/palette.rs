@@ -117,6 +117,7 @@ fn matches(query: &[String], title: &str, detail: &str) -> Option<usize> {
 
 impl AppView {
     pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.recording_keys = None;
         self.palette.scope = None;
         self.palette.scroll.set_offset(point(px(0.), px(0.)));
         self.palette.open = true;
@@ -250,12 +251,29 @@ impl AppView {
                 "Settings › Playback · Smaller video pictures, to use less data.",
                 None,
                 |this, window, cx| {
-                    this.settings_tab = 0;
+                    this.select_settings_tab(0, cx);
                     this.navigate(Page::Settings, window, cx);
                     this.settings_scroll.set_offset(point(px(0.), px(0.)));
                 },
             ));
         }
+        items.extend(
+            super::preferences::LINKS
+                .iter()
+                .copied()
+                .filter(|d| d.available())
+                .map(|d| {
+                    let (tab, icon) = SETTINGS_TABS[d.tab];
+                    item(
+                        "Settings",
+                        icon,
+                        d.name,
+                        format!("{tab} · {}", d.terms),
+                        None,
+                        move |this, w, cx| this.jump_to_setting(d, w, cx),
+                    )
+                }),
+        );
         items.extend(SETTINGS_TABS.iter().enumerate().map(|(i, (name, icon))| {
             item(
                 "Settings",
@@ -264,8 +282,7 @@ impl AppView {
                 SETTINGS_TERMS[i],
                 if i == 0 { Some("Ctrl+,") } else { None },
                 move |this, window, cx| {
-                    this.settings_tab = i;
-                    this.settings_scroll.set_offset(point(px(0.), px(0.)));
+                    this.select_settings_tab(i, cx);
                     this.navigate(Page::Settings, window, cx);
                 },
             )
@@ -631,12 +648,17 @@ impl AppView {
         let words: Vec<String> = text.split_whitespace().map(String::from).collect();
         let commands = self.palette_commands();
         if let Some(scope) = self.palette.scope {
-            return commands
+            let mut found: Vec<_> = commands
                 .into_iter()
-                .filter(|item| {
-                    item.group == scope && matches(&words, &item.title, &item.detail).is_some()
-                })
+                .filter(|item| item.group == scope)
+                .filter_map(|i| matches(&words, &i.title, &i.detail).map(|s| (s, i)))
                 .collect();
+            if words.is_empty() && scope == "Settings" {
+                found.retain(|(_, i)| i.title.starts_with("Settings › "));
+            } else if !words.is_empty() {
+                found.sort_by_key(|(score, _)| *score);
+            }
+            return found.into_iter().map(|(_, i)| i).collect();
         }
         if words.is_empty() {
             // A short, useful start: pages, then the most common actions.

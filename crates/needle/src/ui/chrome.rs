@@ -71,7 +71,7 @@ impl AppView {
             - if narrow { 44. } else { 96. }
             - 170.
             - if width >= 1100. { 202. } else { 0. })
-        .clamp(140., 420.);
+        .clamp(140., 546.);
         // The sidebar corner, back button, search, and palette button; or, as in Apple Music,
         // the player (Settings › Appearance).
         // Over the big player, its own buttons: one bar, with the player showing through.
@@ -1602,6 +1602,9 @@ impl AppView {
             && !self.search_text(cx).is_empty();
         let field = !self.settings.layout.search_hidden;
         let glass_field = self.on_glass();
+        let empty = self.search.read(cx).value().is_empty();
+        let compact = search_width < 300.;
+        let show_all = !empty && !rule && self.page != Page::Search;
         div()
             .flex()
             .items_center()
@@ -1612,20 +1615,18 @@ impl AppView {
                         .relative()
                         // One clean field: our own fill, edge, and height; the input inside
                         // draws no box of its own.
-                        .h(px(32.))
-                        .rounded(px(if glass_field || p.glass { 16. } else { 8. }))
+                        .h(px(if compact{34.}else{37.}))
+                        .rounded(px(if glass_field || p.glass { 19. } else { 12. }))
                         // macOS: a capsule of glass, as in macOS's own toolbars.
                         .when(glass_field, |el| el.glass())
                         .when(!glass_field, |el| {
-                            el.bg(if p.back.a < 1. {
-                                p.raised.opacity(0.75)
-                            } else {
-                                p.raised
-                            })
+                            let fill=if search_focused {super::motion::mix(p.raised,p.accent,0.055)}else{p.raised};
+                            el.bg(linear_gradient(120.,linear_color_stop(fill.opacity(0.93),0.),linear_color_stop(fill.opacity(0.64),1.)))
+                               .when(!search_focused,|el|el.hover(|s|s.bg(p.raised_hover).border_color(p.line)))
                         })
                         .border_1()
                         .border_color(if search_focused {
-                            p.accent.opacity(0.6)
+                            p.accent.opacity(0.88)
                         } else if glass_field {
                             gpui::transparent_black()
                         } else if p.glass {
@@ -1642,7 +1643,20 @@ impl AppView {
                             Input::new(&self.search)
                                 .appearance(false)
                                 .cleanable(true)
-                                .prefix(glyph("search").size(px(15.)).text_color(p.ink_3))
+                                .prefix(glyph("search").size(px(if compact{15.}else{17.})).text_color(if search_focused || !empty {p.accent}else{p.ink_2}))
+                                .when(!compact && empty && !search_focused && !rule,|input|input.suffix(
+                                    div().px(px(7.)).py(px(1.)).rounded(px(6.)).border_1().border_color(p.line)
+                                        .text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color(p.ink_2).child(super::widgets::keys("Ctrl + F"))))
+                                .when(show_all,|input|input.suffix(div().id("all-music-results")
+                                    .flex().items_center().gap_1().px_2().h(px(23.)).rounded_full().cursor_pointer().text_color(p.accent)
+                                    .text_size(px(11.5)).font_weight(FontWeight::MEDIUM).bg(p.accent_soft).hover(|s|s.bg(p.accent.opacity(0.21)))
+                                    .when(!compact,|el|el.child("Search all"))
+                                    .child(glyph(if compact{"globe"}else{"chevron-right"}).size(px(13.)).text_color(p.accent))
+                                    .tooltip(|w,cx|gpui_component::tooltip::Tooltip::new("Search all music instead of filtering this list").build(w,cx))
+                                    .on_click(cx.listener(|this,_,window,cx|{
+                                        cx.stop_propagation();
+                                        this.search_all_music(window,cx);
+                                    }))))
                                 .when(rule, |el| {
                                     el.suffix(
                                         div()

@@ -122,7 +122,7 @@ impl AppView {
             };
             div()
                 .id(("suggestion", index))
-                .h(px(32.))
+                .h(px(37.))
                 .px_2()
                 .rounded(px(super::glass::ROW_IN_PANE))
                 .flex()
@@ -131,7 +131,18 @@ impl AppView {
                 .cursor_pointer()
                 .when(active, |el| el.bg(super::glass::active_fill(&p)))
                 .map(|el| super::glass::hover_row(el, super::glass::ROW_IN_PANE, cx))
-                .child(faint(kind, cx).w(px(58.)).flex_shrink_0())
+                .child(
+                    div().w(px(65.)).flex_none().flex().items_center().child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(if active { p.accent } else { p.ink_2 })
+                            .rounded(px(6.))
+                            .px(px(6.))
+                            .py(px(2.))
+                            .bg(if active { p.accent_soft } else { p.raised })
+                            .child(kind),
+                    ),
+                )
                 .child(
                     div()
                         .flex_shrink_0()
@@ -159,7 +170,7 @@ impl AppView {
         Some(
             div()
                 .absolute()
-                .top(px(if above { 0. } else { 32. }))
+                .top(px(if above { 0. } else { 37. }))
                 .left_0()
                 .child(
                     deferred(
@@ -173,7 +184,7 @@ impl AppView {
                                     .when(above, |el| el.mb_1())
                                     .when(!above, |el| el.mt_1())
                                     .w(width)
-                                    .p_1()
+                                    .p_2()
                                     .map(|el| {
                                         super::glass::pane(el, 14., 14., cx.theme().popover, cx)
                                     })

@@ -89,12 +89,7 @@ const GENRES: usize = 8;
 /// How long the tiles fade in after the switch changes, in ms.
 const BROWSE_FADE: u64 = 180;
 /// Content narrower than this is one column.
-const WIDE: f32 = 720.;
-/// The top result card's width (wide), and its cover, wide and narrow.
-/// The top result's card: its width beside the songs, its height, and its padding.
-const CARD: f32 = 380.;
-const CARD_HIGH: f32 = 124.;
-const CARD_PAD: f32 = 12.;
+const WIDE: f32 = 760.;
 /// A shelf or grid tile.
 const TILE: f32 = 150.;
 const ARTIST_TILE: f32 = 104.;
@@ -311,18 +306,52 @@ pub(super) fn tile_shell(
 }
 
 impl AppView {
-    /// Looks the search up again, on another thread; an older answer is dropped. Until the
-    /// answer comes, the old one stays.
+    pub(super) fn reset_search_results(&mut self) {
+        self.find_generation += 1;
+        self.find_text.clear();
+        self.select_when_found = false;
+        self.found = None;
+        self.found_shown = self.find_generation;
+        self.cat.request_search("");
+        self.found_error = None;
+        self.search_tab = SearchTab::All;
+    }
+
+    pub(super) fn search_all_music(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.search_text(cx);
+        self.navigate(Page::Search, window, cx);
+        self.search_tab = Default::default();
+        self.search.update(cx, |s, cx| {
+            s.set_value(text, window, cx);
+            s.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Keep only answers matching the current request. Brief edits coalesce before
+    /// touching the database, independently of the slower online search timer.
     pub(super) fn run_find(&mut self, cx: &mut Context<Self>) {
         self.search_catalogues(cx);
         self.refresh_source_index();
         self.find_generation += 1;
         let generation = self.find_generation;
         let text = self.search_text(cx);
-        if text.is_empty() {
+        let changed = self.find_text != text;
+        self.find_text.clone_from(&text);
+        self.select_when_found = false;
+        self.found_error = None;
+        if changed {
+            self.page_scroll.set_offset(point(px(0.), px(0.)));
             self.found = None;
-            self.found_error = None;
             self.found_tracks();
+        }
+        if text.is_empty() {
+            self.search_tab = SearchTab::All;
+            self.found = None;
+            self.found_shown = generation;
+            if !changed {
+                self.found_tracks();
+            }
             self.load_search_home(false);
             cx.notify();
             return;
@@ -337,13 +366,29 @@ impl AppView {
             _ => ON_A_CHIP,
         };
         let (library, sender) = (self.library.clone(), self.sender.clone());
-        std::thread::spawn(move || {
-            let found = library
-                .find(&text, limit)
-                .map(Box::new)
-                .map_err(|e| format!("{e:#}"));
-            let _ = sender.send(Event::Found(generation, tab, found));
-        });
+        cx.spawn(async move |this, cx| {
+            if changed {
+                cx.background_executor()
+                    .timer(Duration::from_millis(70))
+                    .await;
+            }
+            if !this
+                .update(cx, |view, _| {
+                    view.find_generation == generation && view.page == Page::Search
+                })
+                .unwrap_or(false)
+            {
+                return;
+            }
+            std::thread::spawn(move || {
+                let found = library
+                    .find(&text, limit)
+                    .map(Box::new)
+                    .map_err(|e| format!("{e:#}"));
+                let _ = sender.send(Event::Found(generation, tab, found));
+            });
+        })
+        .detach();
     }
 
     /// An answer came: kept when it is the newest.
@@ -352,10 +397,12 @@ impl AppView {
         generation: u64,
         tab: SearchTab,
         found: Result<Box<Found>, String>,
+        cx: &mut Context<Self>,
     ) {
-        if generation != self.find_generation {
+        if generation != self.find_generation || self.page != Page::Search {
             return;
         }
+        self.found_shown = generation;
         match found {
             Ok(found) => {
                 let names: Vec<String> = found
@@ -376,7 +423,6 @@ impl AppView {
                 }
                 self.found = Some(found);
                 self.found_for = tab;
-                self.found_shown = generation;
                 self.found_error = None;
             }
             Err(error) => {
@@ -385,6 +431,10 @@ impl AppView {
             }
         }
         self.found_tracks();
+        if self.select_when_found && !self.tracks.is_empty() {
+            self.select_single(0, cx);
+        }
+        self.select_when_found = false;
     }
 
     /// The songs on the page are the list the keys work on: Enter in the field takes the
@@ -506,8 +556,10 @@ impl AppView {
     fn search_on(&mut self, page: Page, cx: &mut Context<Self>) {
         self.back.push(self.page.clone());
         self.forward.clear();
+        self.reset_search_results();
         self.page = page;
         self.refresh(cx);
+        self.search_servers(cx);
         cx.notify();
     }
 
@@ -537,17 +589,77 @@ impl AppView {
         let text = self.search_text(cx);
         let typing = !text.is_empty();
         let content = (width - 64.).max(200.);
+        let inline = typing && content >= 845.;
+        let pending = typing && self.find_generation != self.found_shown;
         let head = div()
             .px_8()
-            .pt_10()
-            .pb_4()
+            .pt(px(if typing { 20. } else { 26. }))
+            .pb(px(if typing { 18. } else { 22. }))
             .flex()
-            .flex_col()
-            .gap_4()
-            .child(display("Search", 44.))
+            .gap(px(14.))
+            .when(inline, |el| el.items_center())
+            .when(!inline, |el| el.flex_col())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .when(inline, |el| el.flex_1())
+                    .when(!typing, |el| el.child(display("Search", 36.)))
+                    .when(typing, |el| {
+                        el.child(
+                            display(
+                                format!("Results for “{text}”"),
+                                if inline { 28. } else { 25. },
+                            )
+                            .flex_1()
+                            .min_w_0()
+                            .truncate(),
+                        )
+                    }),
+            )
             .when(typing, |el| el.child(self.chip_row(cx)));
         let body: AnyElement = if !typing {
             self.before_typing(content, cx)
+        } else if pending {
+            let p = pal(cx);
+            // Quiet shapes at the final row height. An earlier song cannot be clicked
+            // while the search box and results refer to different queries.
+            div()
+                .px_8()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .children((0..5).map(|i| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(div().size(px(44.)).rounded(px(10.)).bg(p.raised))
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .h(px(9.))
+                                        .w(relative([0.45, 0.34, 0.5, 0.33, 0.41][i]))
+                                        .rounded_full()
+                                        .bg(p.raised),
+                                )
+                                .child(
+                                    div()
+                                        .h(px(7.))
+                                        .w(relative(0.23))
+                                        .rounded_full()
+                                        .bg(p.raised.opacity(0.55)),
+                                ),
+                        )
+                }))
+                .into_any_element()
         } else if let Some(error) = &self.found_error {
             div()
                 .flex()
@@ -620,10 +732,15 @@ impl AppView {
     /// The chips, each but All with its count; one with none is dimmed and does nothing.
     fn chip_row(&self, cx: &mut Context<Self>) -> Div {
         let p = pal(cx);
-        let found = self.found.as_deref();
+        let found = self
+            .found
+            .as_deref()
+            .filter(|_| self.find_generation == self.found_shown);
         div()
             .flex()
-            .gap_2()
+            .flex_wrap()
+            .flex_none()
+            .gap(px(6.))
             .children(CHIPS.iter().enumerate().map(|(i, (tab, name))| {
                 let tab = *tab;
                 let n = found.map(|f| match tab {
@@ -637,8 +754,9 @@ impl AppView {
                 let none = tab != SearchTab::All && n == Some(0) && !on;
                 let chip = div()
                     .id(("search-chip", i))
-                    .h(px(30.))
-                    .px(px(13.))
+                    .h(px(32.))
+                    .flex_none()
+                    .px(px(12.))
                     .rounded_full()
                     .flex()
                     .items_center()
@@ -656,7 +774,7 @@ impl AppView {
                     })
                     .child(*name)
                     .when_some(n.filter(|_| tab != SearchTab::All), |el, n| {
-                        el.child(div().text_size(px(11.5)).opacity(0.62).child(count(n)))
+                        el.child(div().text_size(px(11.5)).opacity(0.76).child(count(n)))
                     });
                 if none {
                     chip.opacity(0.4)
@@ -745,25 +863,33 @@ impl AppView {
             return None;
         }
         let wide = content >= WIDE;
-        let head = self.part_head_with("Recent", "Clear", |this, cx| this.clear_searches(cx), cx);
-        let list = if wide {
-            let gap = 12.;
-            let w = (content - gap * (RECENT_WIDE as f32 - 1.)) / RECENT_WIDE as f32;
-            div().flex().gap(px(gap)).children(
+        let head = self.part_head_with(
+            "Recent searches",
+            "Clear",
+            |this, cx| this.clear_searches(cx),
+            cx,
+        );
+        let cols = if wide {
+            RECENT_WIDE
+        } else if content >= 456. {
+            2
+        } else {
+            1
+        };
+        let gap = 10.;
+        let w = ((content - gap * (cols as f32 - 1.)) / cols as f32).floor();
+        let list = div()
+            .w(px(content))
+            .flex()
+            .flex_wrap()
+            .gap(px(gap))
+            .children(
                 self.search_recent
                     .iter()
-                    .take(RECENT_WIDE)
+                    .take(if wide { RECENT_WIDE } else { RECENT })
                     .enumerate()
                     .map(|(i, r)| self.recent_item(i, r, Some(w), cx)),
-            )
-        } else {
-            div().flex().flex_col().children(
-                self.search_recent
-                    .iter()
-                    .enumerate()
-                    .map(|(i, r)| self.recent_item(i, r, None, cx)),
-            )
-        };
+            );
         Some(div().px_8().flex().flex_col().child(head).child(list))
     }
 
@@ -782,15 +908,15 @@ impl AppView {
                 div()
                     .size(px(size))
                     .flex_shrink_0()
-                    .rounded(px(6.))
-                    .bg(p.raised_hover)
+                    .rounded(px(11.))
+                    .bg(p.accent_soft)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(glyph("recent").text_color(p.ink_2))
+                    .child(glyph("recent").size(px(17.)).text_color(p.accent))
                     .into_any_element(),
                 words.clone(),
-                "You searched for this".into(),
+                "Search".into(),
             ),
             Recent::Song(t) => (
                 artwork(Some(&**t), size, cx),
@@ -821,7 +947,11 @@ impl AppView {
             .rounded(px(12.))
             .cursor_pointer()
             .when_some(width, |el, w| {
-                el.w(px(w)).flex_shrink_0().bg(p.raised.opacity(0.7))
+                el.w(px(w))
+                    .flex_shrink_0()
+                    .bg(p.raised.opacity(0.62))
+                    .border_1()
+                    .border_color(p.line_soft)
             })
             .hover(|s| s.bg(p.raised_hover))
             .child(picture)
@@ -1099,6 +1229,17 @@ impl AppView {
                             .flex()
                             .items_center()
                             .gap_2()
+                            .child(
+                                glyph(match i {
+                                    0 => "heart",
+                                    1 => "history",
+                                    2 => "play",
+                                    3 => "signal",
+                                    _ => "recent",
+                                })
+                                .size(px(14.))
+                                .text_color(p.accent),
+                            )
                             .child(div().child(*name))
                             .when(wide, |el| {
                                 el.child(
@@ -1115,7 +1256,7 @@ impl AppView {
     // ---- While typing ----
 
     /// Nothing matches: a round icon, what to try, then Rules and Recent.
-    fn nothing_found(&self, text: &str, content: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn nothing_found(&self, _text: &str, content: f32, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
         div()
             .flex()
@@ -1138,7 +1279,7 @@ impl AppView {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(glyph("search").size(px(28.)).text_color(p.ink_2)),
+                            .child(glyph("search").size(px(28.)).text_color(p.accent)),
                     )
                     .child(
                         div()
@@ -1146,12 +1287,28 @@ impl AppView {
                             .text_center()
                             .text_size(px(18.))
                             .font_weight(FontWeight::BOLD)
-                            .child(format!("Nothing for “{text}”")),
+                            .child("No matches in your library"),
                     )
                     .child(
-                        meta("Look at the spelling. Or search with a rule.", cx)
-                            .w_full()
-                            .text_center(),
+                        meta(
+                            "Try a shorter title, an artist’s name or a quick filter.",
+                            cx,
+                        )
+                        .w_full()
+                        .text_center(),
+                    )
+                    .child(
+                        div().mt_3().child(
+                            super::widgets::small_button("clear-failed-search", "Clear search")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.search.update(cx, |s, cx| {
+                                        s.set_value("", window, cx);
+                                        s.focus(window, cx);
+                                    });
+                                    this.search_tab = SearchTab::All;
+                                    cx.notify();
+                                })),
+                        ),
                     ),
             )
             .child(self.rules_section(content, cx))
@@ -1175,7 +1332,17 @@ impl AppView {
                 Best::Artist(a) => format!("artist:{}", a.name),
             };
             super::catalogue_ui::arrive(
-                div().child(self.best_card(b, words, wide, cx)),
+                div().child(self.best_card(
+                    b,
+                    if wide && !found.songs.is_empty() {
+                        (content * 0.41).min(456.)
+                    } else {
+                        content
+                    },
+                    wide && !found.songs.is_empty(),
+                    found.songs.len().min(SONGS),
+                    cx,
+                )),
                 ("found-best", key),
                 cx,
             )
@@ -1204,7 +1371,7 @@ impl AppView {
             .px_8()
             .flex()
             .when(wide, |el| el.flex_row().items_start().gap(px(28.)))
-            .when(!wide, |el| el.flex_col().gap_6())
+            .when(!wide, |el| el.flex_col().gap_4())
             .children(best)
             .children(songs);
         let albums = (!found.albums.is_empty()).then(|| {
@@ -1291,7 +1458,7 @@ impl AppView {
                     .gap(px(28.))
                     .child(
                         div()
-                            .w(px(CARD))
+                            .w(px((content * 0.41).min(456.)))
                             .flex_shrink_0()
                             .flex()
                             .flex_col()
@@ -1521,25 +1688,49 @@ impl AppView {
         }
     }
 
-    /// The top result: one low card. The cover at the left (an artist's photo is round) fills
-    /// its height; beside it, a quiet label, the name, a detail line (with the source's mark),
-    /// and Needle's pills: Play in the accent, Play next (Shuffle for an album or artist) in
-    /// glass. The card takes the cover's colour under a veil: GPUI cannot blur it, so the
-    /// colour is measured from the cover.
+    /// A wide search uses the height of the song list for the record sleeve. On a
+    /// narrow page the match becomes a compact row above the songs.
     fn best_card(
         &self,
         best: &Best,
-        words: &[String],
-        wide: bool,
+        width: f32,
+        beside: bool,
+        rows: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = pal(cx);
-        let size = CARD_HIGH - CARD_PAD * 2.;
+        let tall = beside && rows >= 4;
+        let tiny = width < 370.;
+        let height = if tall {
+            36. + rows as f32 * 56.
+        } else if beside && rows == 3 {
+            186.
+        } else if tiny {
+            122.
+        } else {
+            144.
+        };
+        let size = if tall {
+            height - 168.
+        } else if tiny {
+            68.
+        } else {
+            (height - 32.).min(width * 0.29)
+        };
+        let info = Self::best_art(best).and_then(|path| self.cached_look(&path));
+        let blur = info.as_ref().and_then(|l| l.blur.clone());
         let (kind, name, detail, picture): (&str, String, Vec<String>, AnyElement) = match best {
             Best::Song(t) => (
                 "Song",
                 t.title.clone(),
-                vec![t.artist.clone(), t.album.clone()],
+                vec![
+                    t.display_artist().to_owned(),
+                    if t.album.eq_ignore_ascii_case(&t.title) {
+                        String::new()
+                    } else {
+                        t.album.clone()
+                    },
+                ],
                 super::widgets::artwork_rounded(Some(&**t), size, 12., cx),
             ),
             Best::Album(a) => (
@@ -1581,11 +1772,18 @@ impl AppView {
             _ => None,
         };
         let round = matches!(best, Best::Artist(_));
+        let portrait = match best {
+            Best::Artist(a) if tall => self
+                .artist_images
+                .get(&a.name)
+                .and_then(|path| path.as_deref())
+                .and_then(|path| super::thumbs::for_size(path, width)),
+            _ => None,
+        };
+        let photo = portrait.is_some();
         // The cover's colour (or the accent until it is measured), under a veil: dark in the
         // dark look, light in the day look, so the text reads on any cover.
-        let tint = Self::best_art(best)
-            .and_then(|path| self.cached_look(&path))
-            .map_or(p.accent, |l| l.vivid);
+        let tint = info.map_or(p.accent, |l| l.vivid);
         let (from, to, edge) = if p.dark {
             (
                 hsla(tint.h, tint.s.min(0.55), 0.24, 1.),
@@ -1630,27 +1828,38 @@ impl AppView {
                     })),
             });
         let words_col = div()
-            .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
+            .gap(px(3.))
+            .when(tall, |el| el.w_full())
+            .when(!tall, |el| el.flex_1())
             .child(
                 div()
-                    .text_size(px(11.5))
-                    .text_color(p.ink)
-                    .opacity(0.62)
+                    .flex()
+                    .gap(px(6.))
+                    .items_center()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.ink.opacity(0.79))
                     .child(format!("Top result · {kind}")),
             )
             .child(
                 div()
                     .w_full()
                     .font_family(display_font())
-                    .text_size(px(18.))
-                    .line_height(px(23.))
-                    .font_weight(FontWeight::EXTRA_BOLD)
+                    .text_size(px(if tall {
+                        27.
+                    } else if tiny {
+                        18.
+                    } else {
+                        23.
+                    }))
+                    .line_height(px(if tall { 32. } else { 27. }))
+                    .font_weight(FontWeight::BOLD)
                     .text_color(p.ink)
                     .truncate()
-                    .child(lit(&name, words, p.accent)),
+                    .child(name.clone()),
             )
             .child(
                 div()
@@ -1659,40 +1868,80 @@ impl AppView {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .text_size(px(12.5))
-                    .text_color(p.ink)
-                    .opacity(0.78)
+                    .text_size(px(13.))
+                    .text_color(p.ink.opacity(0.86))
                     .children(mark)
-                    .child(div().min_w_0().truncate().child(detail)),
+                    .child(div().min_w_0().truncate().child(detail.clone())),
             )
             .child(buttons);
         let picture = div()
-            .flex_shrink_0()
+            .flex_none()
+            .size(px(size))
             .rounded(if round { px(size) } else { px(12.) })
             .shadow_md()
-            .child(picture);
+            .child(picture)
+            .into_any_element();
+        let picture = if tall && !round && self.sleeve_cover {
+            super::studio::vinyl_sleeve(picture, size, 0., cx)
+        } else {
+            picture
+        };
         div()
             .id("search-best")
-            .flex_shrink_0()
-            .h(px(CARD_HIGH))
-            .p(px(CARD_PAD))
-            .flex()
-            .items_center()
-            .gap(px(14.))
-            .rounded(px(18.))
-            .bg(linear_gradient(
-                90.,
-                linear_color_stop(from, 0.),
-                linear_color_stop(to, 1.),
-            ))
+            .relative()
+            .flex_none()
+            .overflow_hidden()
+            .w(px(width))
+            .h(px(height))
+            .rounded(px(20.))
             .border_1()
             .border_color(edge)
-            .shadow_md()
+            .bg(to)
+            .when_some(portrait.or(blur), |el, file| {
+                el.child(
+                    img(file)
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Cover),
+                )
+            })
+            .when(photo, |el| {
+                el.child(div().absolute().inset_0().bg(linear_gradient(
+                    180.,
+                    linear_color_stop(to.opacity(0.02), 0.16),
+                    linear_color_stop(to.opacity(0.99), 0.76),
+                )))
+            })
+            .when(!photo, |el| {
+                el.child(div().absolute().inset_0().bg(linear_gradient(
+                    if tall { 160. } else { 105. },
+                    linear_color_stop(from.opacity(if p.dark { 0.51 } else { 0.76 }), 0.),
+                    linear_color_stop(to.opacity(0.97), 0.90),
+                )))
+            })
+            .child(
+                div()
+                    .relative()
+                    .size_full()
+                    .flex()
+                    .when(tall, |el| {
+                        el.p(px(18.)).flex_col().justify_between().items_start()
+                    })
+                    .when(!tall, |el| {
+                        el.p(px(if tiny { 10. } else { 15. }))
+                            .items_center()
+                            .gap(px(if tiny { 10. } else { 18. }))
+                    })
+                    .when(photo, |el| el.justify_end())
+                    .when(!photo, |el| el.child(picture))
+                    .child(words_col),
+            )
+            .tooltip(move |w, cx| {
+                gpui_component::tooltip::Tooltip::new(format!("{name} · {detail}")).build(w, cx)
+            })
             .cursor_pointer()
-            .hover(|s| s.border_color(p.accent.opacity(0.45)))
-            .map(|el| if wide { el.w(px(CARD)) } else { el.w_full() })
-            .child(picture)
-            .child(words_col)
+            .hover(|s| s.border_color(p.accent.opacity(0.60)))
             .on_click(cx.listener(move |this, _, window, cx| match &open {
                 Best::Song(_) => this.play_best(&open, false),
                 Best::Album(a) => {
@@ -1807,12 +2056,59 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = track.id.clone();
+        let next = track.id.clone();
+        let roomy = self.cat.search_width.get() > 975.
+            || (with_album && self.cat.search_width.get() > 605.);
+        let tools = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_3()
+            .when(roomy && self.big_opts.format_chip, |el| {
+                el.children(super::badge::quality_badge(
+                    ("search-quality", i),
+                    track,
+                    11.,
+                    pal(cx).ink_2,
+                ))
+            })
+            .child(
+                div()
+                    .id(("found-next", i))
+                    .size(px(27.))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .opacity(0.)
+                    .group_hover("found-song", |s| s.opacity(1.))
+                    .bg(pal(cx).raised)
+                    .hover(|s| s.bg(pal(cx).accent_soft))
+                    .cursor_pointer()
+                    .child(glyph("queue").size(px(15.)).text_color(pal(cx).ink))
+                    .tooltip(|w, cx| {
+                        gpui_component::tooltip::Tooltip::new("Play next").build(w, cx)
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        if let Some(t) = this
+                            .found
+                            .as_ref()
+                            .and_then(|f| f.songs.iter().find(|t| t.id == next))
+                            .cloned()
+                        {
+                            this.remember_search("song", &next);
+                            this.play_next(vec![t]);
+                            cx.notify();
+                        }
+                    })),
+            );
         let row = self.found_song(
             ("search-song", i).into(),
             track,
             words,
             with_album,
-            None,
+            Some(tools.into_any_element()),
             move |this, _| this.play_found(&id),
             cx,
         );
@@ -1847,6 +2143,10 @@ impl AppView {
         div()
             .id(key)
             .group("found-song")
+            .tooltip({
+                let text = format!("{} · {}", track.title, track.display_artist());
+                move |w, cx| gpui_component::tooltip::Tooltip::new(text.clone()).build(w, cx)
+            })
             .relative()
             // A source's song not out yet: greyed (a press does not start it).
             .when(super::catalogue_ui::not_out(&track.id), |el| {
@@ -1856,14 +2156,14 @@ impl AppView {
             .items_center()
             .gap_3()
             .px_2()
-            .py(px(5.))
-            .rounded(px(9.))
+            .py(px(6.))
+            .rounded(px(11.))
             .cursor_pointer()
             .when(chosen, |el| {
                 // Moved to with an arrow key: brought into view, clear of the title bar
                 // and the player the page fades under.
                 let (reveal, scroll) = (self.search_reveal.clone(), self.page_scroll.clone());
-                el.bg(p.raised).relative().child(
+                el.bg(p.accent_soft).relative().child(
                     canvas(
                         move |row: Bounds<Pixels>, window, _| {
                             if !reveal.take() {
@@ -1898,7 +2198,7 @@ impl AppView {
                         .as_ref()
                         .is_some_and(|c| !c.picture.trim().is_empty()),
                 &super::widgets::track_seed(track),
-                38.,
+                44.,
                 cx,
             ))
             .child(
@@ -1925,7 +2225,12 @@ impl AppView {
                     ),
             )
             .children(extra)
-            .child(faint(super::widgets::length(track.duration), cx))
+            .child(
+                faint(super::widgets::length(track.duration), cx)
+                    .min_w(px(33.))
+                    .text_right()
+                    .flex_none(),
+            )
             .children(place_note(&track.id))
             .on_click(cx.listener(move |this, _, _, cx| press(this, cx)))
     }

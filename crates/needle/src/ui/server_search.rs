@@ -32,14 +32,14 @@ impl AppView {
         self.server_search += 1;
         self.server_songs.clear();
         let query = self.search_text(cx);
-        if query.is_empty() || !self.server_search_on() {
+        if self.page != Page::Songs || query.is_empty() || !self.server_search_on() {
             return;
         }
         let generation = self.server_search;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(WAIT).await;
             let _ = this.update(cx, |this, _| {
-                if this.server_search == generation {
+                if this.page == Page::Songs && this.server_search == generation {
                     this.plugins
                         .send(PluginEvent::SourceSearch { query, generation });
                 }

@@ -11,6 +11,19 @@ use super::{
 use gpui::{prelude::*, *};
 use needle_core::audio::Command;
 
+// Editing one action must never silently clear a different shortcut.
+fn shortcut_owner(keys: &[(String, String)], action: &str, chord: &Chord) -> Option<&'static str> {
+    let (owner, _) = keys
+        .iter()
+        .find(|(a, k)| a != action && Chord::parse(k).as_ref() == Some(chord))?;
+    Some(
+        ACTIONS
+            .iter()
+            .find(|(key, _)| *key == owner)
+            .map_or("another command", |(_, name)| *name),
+    )
+}
+
 impl AppView {
     /// What a key everywhere does.
     pub(super) fn run_hotkey(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -43,6 +56,7 @@ impl AppView {
         if ["control", "alt", "shift", "platform", "function"].contains(&key) {
             return;
         }
+        self.shortcut_conflict = None;
         let plain = !(m.control || m.alt || m.shift || m.platform);
         match key {
             "escape" if plain => self.recording_keys = None,
@@ -61,11 +75,15 @@ impl AppView {
                 };
                 match Chord::parse(&chord.text()) {
                     Some(chord) => {
+                        if let Some(owner) =
+                            shortcut_owner(&self.settings.global_shortcuts, &action, &chord)
+                        {
+                            self.shortcut_conflict = Some(owner);
+                            cx.notify();
+                            return;
+                        }
                         let text = chord.text();
-                        // One action per keys: the keys leave any other action.
-                        self.settings
-                            .global_shortcuts
-                            .retain(|(a, k)| *a != action && *k != text);
+                        self.settings.global_shortcuts.retain(|(a, _)| *a != action);
                         self.settings.global_shortcuts.push((action, text));
                         self.recording_keys = None;
                         self.keys_changed();
@@ -107,7 +125,8 @@ impl AppView {
             div()
                 .px(px(8.))
                 .py(px(2.))
-                .rounded(px(5.))
+                .rounded(px(7.))
+                .bg(if accent { p.accent_soft } else { p.raised })
                 .border_1()
                 .border_color(if accent { p.accent } else { p.line })
                 .text_color(if accent { p.accent } else { p.ink })
@@ -137,13 +156,14 @@ impl AppView {
                 div()
                     .text_size(px(12.5))
                     .text_color(p.ink_3)
-                    .child("Not set")
+                    .child("Set shortcut")
                     .into_any_element()
             };
             div()
                 .id(("global-key", i))
-                .py(px(10.))
-                .when(i > 0, |el| el.border_t_1().border_color(p.line_soft))
+                .py(px(10.)).px_3().rounded(px(11.))
+                .when(recording,|el|el.bg(p.accent_soft))
+                .when(!recording,|el|el.hover(|s|s.bg(p.raised_hover)))
                 .flex()
                 .items_center()
                 .gap_3()
@@ -153,7 +173,11 @@ impl AppView {
                         .flex_1()
                         .min_w_0()
                         .child(div().text_size(px(13.)).child(name.to_string()))
-                        .when(taken, |el| {
+                        .when(recording, |el| el.child(div().mt_1().text_size(px(12.))
+                            .text_color(if self.shortcut_conflict.is_some(){p.danger}else{p.ink_2})
+                            .child(self.shortcut_conflict.map(|owner|format!("Already used by {owner}. Choose other keys or press Esc."))
+                                .unwrap_or_else(||"Esc to cancel · Backspace to clear".to_string()))))
+                        .when(taken && !recording, |el| {
                             el.child(
                                 div()
                                     .text_size(px(11.5))
@@ -164,6 +188,7 @@ impl AppView {
                 )
                 .child(shown)
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    this.shortcut_conflict=None;
                     this.recording_keys = if this.recording_keys.as_deref() == Some(action.as_str())
                     {
                         None
@@ -173,7 +198,12 @@ impl AppView {
                     cx.notify();
                 }))
         });
-        div().pt_1().flex().flex_col().children(rows)
+        super::widgets::card(cx)
+            .p_1()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .children(rows)
     }
 }
 
@@ -192,5 +222,24 @@ impl AppView {
         if let Some(taskbar) = &mut self.taskbar {
             taskbar.update(playing, favorite);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{shortcut_owner, Chord};
+    #[test]
+    fn shortcut_check_ignores_the_action_being_edited() {
+        let existing = vec![("play".to_owned(), "ctrl-alt-space".to_owned())];
+        let chord = Chord::parse("ctrl-alt-space").unwrap();
+        assert_eq!(shortcut_owner(&existing, "play", &chord), None);
+        assert_eq!(
+            shortcut_owner(&existing, "next", &chord),
+            Some("Play / Pause")
+        );
+        assert_eq!(
+            shortcut_owner(&existing, "next", &Chord::parse("ctrl-alt-a").unwrap()),
+            None
+        );
     }
 }

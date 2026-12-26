@@ -21,6 +21,7 @@ pub struct ImportState {
     pub detected: Vec<Detected>,
     pub detecting: bool,
     pub busy: Option<String>,
+    can_stop: bool,
     pub cancel: Arc<AtomicBool>,
     pub results: Vec<String>,
     pub lastfm_user: Entity<InputState>,
@@ -33,6 +34,7 @@ impl ImportState {
             detected: vec![],
             detecting: false,
             busy: None,
+            can_stop: false,
             cancel: Arc::new(AtomicBool::new(false)),
             results: vec![],
             lastfm_user: cx.new(|cx| InputState::new(window, cx).placeholder("Last.fm user name")),
@@ -40,6 +42,14 @@ impl ImportState {
                 .new(|cx| InputState::new(window, cx).placeholder("ListenBrainz user name")),
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum Picker {
+    LibraryXml,
+    SpotifyFile,
+    SpotifyFolder,
+    Playlists,
 }
 
 enum Job {
@@ -67,6 +77,7 @@ impl AppView {
             return;
         }
         let cancel = Arc::new(AtomicBool::new(false));
+        self.import.can_stop = matches!(job, Job::Lastfm(_) | Job::ListenBrainz(_));
         self.import.cancel = cancel.clone();
         self.import.busy = Some("Starting…".into());
         let library = self.library.clone();
@@ -95,27 +106,37 @@ impl AppView {
         cx.notify();
     }
 
-    fn pick_and_import(&mut self, kind: SourceKind) {
+    fn pick_and_import(&mut self, picker: Picker) {
         let sender = self.sender.clone();
         std::thread::spawn(move || {
             let dialog = rfd::FileDialog::new();
-            let path = match kind {
-                SourceKind::Itunes => dialog
-                    .set_title("Choose the exported library XML")
-                    .add_filter("Library XML", &["xml"])
-                    .pick_file(),
-                SourceKind::Spotify => dialog
-                    .set_title("Choose the Spotify data ZIP (or cancel to pick its folder)")
-                    .add_filter("Spotify export", &["zip", "json"])
-                    .pick_file()
-                    .or_else(|| {
-                        rfd::FileDialog::new()
-                            .set_title("Choose the Spotify data folder")
-                            .pick_folder()
-                    }),
-                _ => dialog
-                    .set_title("Choose a folder of M3U playlists")
-                    .pick_folder(),
+            let (kind, path) = match picker {
+                Picker::LibraryXml => (
+                    SourceKind::Itunes,
+                    dialog
+                        .set_title("Choose an exported library")
+                        .add_filter("Library XML", &["xml"])
+                        .pick_file(),
+                ),
+                Picker::SpotifyFile => (
+                    SourceKind::Spotify,
+                    dialog
+                        .set_title("Choose a Spotify export")
+                        .add_filter("Spotify export", &["zip", "json"])
+                        .pick_file(),
+                ),
+                Picker::SpotifyFolder => (
+                    SourceKind::Spotify,
+                    dialog
+                        .set_title("Choose an extracted Spotify data folder")
+                        .pick_folder(),
+                ),
+                Picker::Playlists => (
+                    SourceKind::PlaylistFolder,
+                    dialog
+                        .set_title("Choose a folder of M3U playlists")
+                        .pick_folder(),
+                ),
             };
             if let Some(path) = path {
                 let _ = sender.send(Event::ImportPicked(kind, path));
@@ -157,8 +178,8 @@ impl AppView {
             // known width to be measured.
             .w(px(width))
             .p_4()
-            .rounded(px(10.))
-            .bg(p.chrome)
+            .rounded(px(17.))
+            .bg(p.raised.opacity(0.54))
             .border_1()
             .border_color(p.line_soft)
             .flex()
@@ -174,7 +195,7 @@ impl AppView {
                             .flex_shrink_0()
                             .size(px(32.))
                             .rounded(px(8.))
-                            .bg(p.raised)
+                            .bg(p.accent_soft)
                             .flex()
                             .items_center()
                             .justify_center()
@@ -195,13 +216,20 @@ impl AppView {
                         .line_height(px(18.)),
                 )
             })
+            .child(div().flex_1())
             .child(div().mt_2().flex().child(action))
     }
 
     pub(super) fn import_view(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
-        // The column is up to 760 px wide; cards match the full-width rows above them.
-        let card = width.min(760.) - 56.;
+        let outer = width.clamp(320., 1016.);
+        let inset = if width < 680. { 20. } else { 32. };
+        let inner = outer - 2. * inset;
+        let card = if inner >= 744. {
+            ((inner - 12.) / 2.).floor()
+        } else {
+            inner
+        };
         let busy = self.import.busy.is_some();
         div()
             .id("import-scroll")
@@ -212,15 +240,18 @@ impl AppView {
             .child(
                 div()
                     // A width in pixels, so wrapped text is sized at it (see settings_view).
-                    .w(px(width.clamp(320., 760.)))
-                    .px_8()
+                    .w(px(outer))
+                    .px(px(inset))
                     .pt_6()
                     .pb_16()
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .child(page_title("Bring your music history"))
-                    .child(meta("Ratings, play counts, listening history, and playlists come across. Your files are never changed, and importing again skips what is already here.", cx))
+                    .child(div().flex().flex_wrap().items_center().justify_between().gap_2()
+                         .child(page_title("Import music history"))
+                         .child(small_button("find-imports","Check again").ghost().disabled(self.import.detecting || busy)
+                            .on_click(cx.listener(|this,_,_,cx|{this.refresh_import_sources();cx.notify();}))))
+                    .child(meta("Bring over your playlists, ratings and listening history. Needle leaves your audio files untouched.", cx).w_full())
                     .when_some(self.import.busy.clone(), |el, message| {
                         let cancel = self.import.cancel.clone();
                         el.child(
@@ -233,7 +264,11 @@ impl AppView {
                                 .items_center()
                                 .gap_3()
                                 .child(div().flex_1().text_size(px(13.)).child(message))
-                                .child(small_button("import-stop", "Stop").ghost().on_click(move |_, _, _| cancel.store(true, Ordering::Relaxed))),
+                                .when(self.import.can_stop,|el| {
+                                    let stopping=cancel.load(Ordering::Relaxed);
+                                    el.child(small_button("import-stop",if stopping{"Stopping…"}else{"Stop"}).ghost().disabled(stopping)
+                                      .on_click(cx.listener(move|_,_,_,cx|{cancel.store(true,Ordering::Relaxed);cx.notify();})))
+                                }),
                         )
                     })
                     .children(self.import.results.iter().rev().take(4).map(|r| meta(r.clone(), cx).px_1()))
@@ -257,14 +292,15 @@ impl AppView {
                                 .child(small_button(("detected-import", i), "Import").primary().disabled(busy).on_click(cx.listener(move |this, _, _, cx| this.import_picked(kind, path.clone(), cx))))
                         }))
                     })
-                    .child(div().mt_4().child(heading("Choose a source")))
+                    .child(div().mt_3().child(heading("Choose a source")))
+                    .child(div().w(px(inner)).flex().flex_wrap().gap(px(12.))
                     .child(Self::source_card(
                         "src-itunes",
                         "albums",
                         "iTunes, Apple Music, or MusicBee",
                         "Star ratings, play counts, last played and date added, and your playlists.",
-                        "Export first. iTunes: File › Library › Export Library. Apple Music: File › Library › Export Library. MusicBee: Preferences › Library › export an iTunes XML file.",
-                        small_button("pick-itunes", "Choose library XML…").disabled(busy).on_click(cx.listener(|this, _, _, cx| if this.can_pick(cx) { this.pick_and_import(SourceKind::Itunes) })),
+                        "In iTunes or Apple Music, use File › Library › Export Library. In MusicBee, export iTunes XML under Preferences › Library.",
+                        small_button("pick-itunes", "Choose library XML…").disabled(busy).on_click(cx.listener(|this, _, _, cx| if this.can_pick(cx) { this.pick_and_import(Picker::LibraryXml) })),
                         card,
                         cx,
                     ))
@@ -272,9 +308,11 @@ impl AppView {
                         "src-spotify",
                         "globe",
                         "Spotify",
-                        "Every stream in your history, and your playlists, matched to the songs you own.",
+                        "Match your streaming history and playlists to songs in your library.",
                         "Ask Spotify for your data at spotify.com/account/privacy. Choose \"Extended streaming history\" for everything since you joined. Then pick the ZIP or folder it sends.",
-                        small_button("pick-spotify", "Choose Spotify download…").disabled(busy).on_click(cx.listener(|this, _, _, cx| if this.can_pick(cx) { this.pick_and_import(SourceKind::Spotify) })),
+                        div().flex().flex_wrap().gap_2()
+                          .child(small_button("pick-spotify","ZIP or JSON…").disabled(busy).on_click(cx.listener(|this,_,_,cx|if this.can_pick(cx){this.pick_and_import(Picker::SpotifyFile)})))
+                          .child(small_button("pick-spotify-folder","Folder…").disabled(busy).on_click(cx.listener(|this,_,_,cx|if this.can_pick(cx){this.pick_and_import(Picker::SpotifyFolder)}))),
                         card,
                         cx,
                     ))
@@ -282,12 +320,12 @@ impl AppView {
                         "src-lastfm",
                         "history",
                         "Last.fm",
-                        "Every scrobble on your profile. Runs again later to fetch only new ones.",
-                        "Needs a Last.fm API key, set in Settings › Listening services.",
+                        "Import your scrobbles. Repeat later to add new listens.",
+                        "Requires an API key in Settings › Online services.",
                         div()
                             .flex()
                             .gap_2()
-                            .child(Input::new(&self.import.lastfm_user).small().w(px(240.)))
+                            .child(Input::new(&self.import.lastfm_user).small().w(px((card-126.).clamp(124.,240.))))
                             .child(small_button("import-lastfm", "Import").disabled(busy).on_click(cx.listener(|this, _, _, cx| {
                                 let user = this.import.lastfm_user.read(cx).value().trim().to_string();
                                 if user.is_empty() {
@@ -302,12 +340,12 @@ impl AppView {
                         "src-listenbrainz",
                         "history",
                         "ListenBrainz",
-                        "Every public listen on your profile. No sign-in needed.",
+                        "Import your public listens using just your username.",
                         "",
                         div()
                             .flex()
                             .gap_2()
-                            .child(Input::new(&self.import.listenbrainz_user).small().w(px(240.)))
+                            .child(Input::new(&self.import.listenbrainz_user).small().w(px((card-126.).clamp(124.,240.))))
                             .child(small_button("import-listenbrainz", "Import").disabled(busy).on_click(cx.listener(|this, _, _, cx| {
                                 let user = this.import.listenbrainz_user.read(cx).value().trim().to_string();
                                 if user.is_empty() {
@@ -321,13 +359,14 @@ impl AppView {
                     .child(Self::source_card(
                         "src-playlists",
                         "playlist",
-                        "A folder of playlists",
-                        "Every .m3u and .m3u8 file in a folder, for example exported from foobar2000 or MusicBee.",
+                        "Playlist folder",
+                        "Import all M3U and M3U8 files in a folder.",
                         "",
-                        small_button("pick-playlists", "Choose folder…").disabled(busy).on_click(cx.listener(|this, _, _, cx| if this.can_pick(cx) { this.pick_and_import(SourceKind::PlaylistFolder) })),
+                        small_button("pick-playlists", "Choose folder…").disabled(busy).on_click(cx.listener(|this, _, _, cx| if this.can_pick(cx) { this.pick_and_import(Picker::Playlists) })),
                         card,
                         cx,
                     ))
+                    )
                     .child(faint("Listens for songs you don't have are kept in your history, so your statistics stay complete. Imported listens are never sent to Last.fm or ListenBrainz.", cx).mt_4()),
             )
     }
