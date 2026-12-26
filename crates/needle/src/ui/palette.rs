@@ -45,12 +45,29 @@ fn item(
     }
 }
 
+// Visible descriptions double as search terms, including in the global palette.
+const SETTINGS_TERMS: [&str; SETTINGS_TABS.len()] = [
+    "Audio output device, ReplayGain, crossfade, shuffle and video",
+    "Equalizer, EQ presets, preamp and effects",
+    "Music folders, scans, servers and artwork",
+    "Themes, glass, amber, layout, text and motion",
+    "Last.fm, ListenBrainz and scrobbling",
+    "Rich Presence and listening activity",
+    "Vocals, instruments and separation",
+    "Extensions, repositories, permissions and updates",
+    "Import, export, backup and sync",
+    "Shortcuts, global hotkeys and controls",
+];
+
 pub struct PaletteState {
     pub open: bool,
     pub input: Entity<InputState>,
     pub active: usize,
     pub generation: u64,
     pub found: Vec<Item>,
+    scroll: ScrollHandle,
+    looking_up: bool,
+    scope: Option<&'static str>,
     _subscription: Subscription,
 }
 
@@ -71,6 +88,9 @@ impl PaletteState {
             active: 0,
             generation: 0,
             found: vec![],
+            scroll: ScrollHandle::new(),
+            looking_up: false,
+            scope: None,
             _subscription: subscription,
         }
     }
@@ -97,16 +117,37 @@ fn matches(query: &[String], title: &str, detail: &str) -> Option<usize> {
 
 impl AppView {
     pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette.scope = None;
+        self.palette.scroll.set_offset(point(px(0.), px(0.)));
         self.palette.open = true;
         self.palette.active = 0;
         self.palette.found.clear();
+        self.palette.generation += 1;
+        self.palette.looking_up = false;
         self.menu = None;
         self.palette.input.update(cx, |s, cx| {
+            s.set_placeholder("Go to, play, or change anything…", window, cx);
             s.set_value("", window, cx);
             s.focus(window, cx);
         });
         cx.notify();
     }
+    pub(super) fn find_setting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_palette(window, cx);
+        self.palette.scope = Some("Settings");
+        self.palette
+            .input
+            .update(cx, |s, cx| s.set_placeholder("Find a setting…", window, cx));
+    }
+
+    pub(super) fn find_playlist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_palette(window, cx);
+        self.palette.scope = Some("Playlists");
+        self.palette.input.update(cx, |s, cx| {
+            s.set_placeholder("Find a playlist…", window, cx)
+        });
+    }
+
     pub(super) fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette.open = false;
         window.focus(&self.focus);
@@ -186,7 +227,9 @@ impl AppView {
                     "playlist"
                 },
                 p.name.clone(),
-                if p.query.is_some() {
+                if self.home_pins.contains(&p.id) {
+                    "Pinned to Home"
+                } else if p.query.is_some() {
                     "Smart playlist"
                 } else if super::playlist_saves::read_only(p) {
                     "Read-only on the server"
@@ -218,10 +261,11 @@ impl AppView {
                 "Settings",
                 icon,
                 format!("Settings › {name}"),
-                "",
+                SETTINGS_TERMS[i],
                 if i == 0 { Some("Ctrl+,") } else { None },
                 move |this, window, cx| {
                     this.settings_tab = i;
+                    this.settings_scroll.set_offset(point(px(0.), px(0.)));
                     this.navigate(Page::Settings, window, cx);
                 },
             )
@@ -489,7 +533,9 @@ impl AppView {
         let text = self.palette.input.read(cx).value().trim().to_string();
         self.palette.generation += 1;
         self.palette.found.clear();
-        if text.chars().count() < 2 {
+        self.palette.scroll.set_offset(point(px(0.), px(0.)));
+        self.palette.looking_up = self.palette.scope.is_none() && text.chars().count() >= 2;
+        if !self.palette.looking_up {
             return;
         }
         let generation = self.palette.generation;
@@ -576,6 +622,7 @@ impl AppView {
                 move |this, window, cx| this.navigate(target.clone(), window, cx),
             )
         }));
+        self.palette.looking_up = false;
         self.palette.found = found;
     }
 
@@ -583,6 +630,14 @@ impl AppView {
         let text = self.palette.input.read(cx).value().to_lowercase();
         let words: Vec<String> = text.split_whitespace().map(String::from).collect();
         let commands = self.palette_commands();
+        if let Some(scope) = self.palette.scope {
+            return commands
+                .into_iter()
+                .filter(|item| {
+                    item.group == scope && matches(&words, &item.title, &item.detail).is_some()
+                })
+                .collect();
+        }
         if words.is_empty() {
             // A short, useful start: pages, then the most common actions.
             return commands
@@ -601,6 +656,34 @@ impl AppView {
         items
     }
 
+    fn move_palette(&mut self, down: bool, cx: &mut Context<Self>) {
+        let items = self.palette_items(cx);
+        let n = items.len();
+        if n == 0 {
+            return;
+        }
+        let at = if down {
+            (self.palette.active + 1) % n
+        } else {
+            (self.palette.active + n - 1) % n
+        };
+        self.palette.active = at;
+        // Section headings and rows are siblings in the scroll container.
+        let headings = if self.palette.scope.is_some() {
+            0
+        } else {
+            1 + items[..=at]
+                .windows(2)
+                .filter(|w| w[0].group != w[1].group)
+                .count()
+        };
+        if at == 0 {
+            self.palette.scroll.scroll_to_top_of_item(0);
+        } else {
+            self.palette.scroll.scroll_to_item(at + headings);
+        }
+    }
+
     pub(super) fn palette_keys(
         &self,
         field: Stateful<Div>,
@@ -608,14 +691,12 @@ impl AppView {
     ) -> Stateful<Div> {
         field
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
-                let n = this.palette_items(cx).len().max(1);
-                this.palette.active = (this.palette.active + 1) % n;
+                this.move_palette(true, cx);
                 cx.stop_propagation();
                 cx.notify();
             }))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
-                let n = this.palette_items(cx).len().max(1);
-                this.palette.active = (this.palette.active + n - 1) % n;
+                this.move_palette(false, cx);
                 cx.stop_propagation();
                 cx.notify();
             }))
@@ -647,7 +728,7 @@ impl AppView {
         let mut last_group = "";
         let mut rows: Vec<AnyElement> = vec![];
         for (i, entry) in items.iter().enumerate() {
-            if entry.group != last_group {
+            if self.palette.scope.is_none() && entry.group != last_group {
                 last_group = entry.group;
                 rows.push(
                     div()
@@ -730,7 +811,7 @@ impl AppView {
                     .into_any_element(),
             );
         }
-        let searching = self.palette.input.read(cx).value().trim().chars().count() >= 2;
+        let searching = self.palette.looking_up;
         let panel = div()
             .id("palette")
             .occlude()
@@ -749,6 +830,18 @@ impl AppView {
                     .border_b_1()
                     .border_color(p.line)
                     .child(glyph("search").size(px(17.)).text_color(p.ink_3))
+                    .when_some(self.palette.scope, |el, scope| {
+                        el.child(
+                            div()
+                                .px_2()
+                                .py_1()
+                                .rounded(px(8.))
+                                .bg(p.accent_soft)
+                                .text_size(px(13.))
+                                .text_color(p.accent)
+                                .child(scope),
+                        )
+                    })
                     .child(
                         Input::new(&self.palette.input)
                             .appearance(false)
@@ -759,16 +852,21 @@ impl AppView {
             .child(
                 div()
                     .id("palette-list")
-                    .max_h(px(432.))
+                    .max_h(px(410.))
+                    .track_scroll(&self.palette.scroll)
                     .overflow_y_scroll()
                     .py_1()
                     .children(rows)
                     .when(items.is_empty(), |el| {
                         el.child(div().p_4().text_size(px(13.)).text_color(p.ink_2).child(
                             if searching {
-                                "Nothing found yet…"
+                                "Searching your library…"
+                            } else if self.palette.scope == Some("Playlists") {
+                                "No matching playlists. Try a shorter name."
+                            } else if self.palette.scope == Some("Settings") {
+                                "No matching section. Try “glass”, “output” or “shortcuts”."
                             } else {
-                                "Type to search."
+                                "No results. Try a song, artist, playlist or command."
                             },
                         ))
                     }),
@@ -810,5 +908,26 @@ impl AppView {
             )
             .with_priority(3),
         )
+    }
+}
+
+#[cfg(test)]
+mod settings_search_tests {
+    #[test]
+    fn terms_route_to_the_right_tab() {
+        for (term, tab) in [
+            ("crossfade", 0),
+            ("glass", 3),
+            ("hotkeys", 9),
+            ("repositories", 7),
+        ] {
+            let found: Vec<_> = super::SETTINGS_TERMS
+                .iter()
+                .enumerate()
+                .filter(|(_, detail)| super::matches(&[term.into()], "", detail).is_some())
+                .map(|(i, _)| i)
+                .collect();
+            assert_eq!(found, vec![tab]);
+        }
     }
 }

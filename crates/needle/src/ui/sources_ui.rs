@@ -95,7 +95,30 @@ impl AppView {
                 } else {
                     "Streaming source".to_string()
                 };
+                let (state, tone) = if wait.is_some() {
+                    ("Cooldown", p.accent)
+                } else if s.error.is_some()
+                    || s.source.as_ref().is_some_and(|src| src.error.is_some())
+                {
+                    ("Needs attention", p.danger)
+                } else if let Some(src) = &s.source {
+                    if src.syncing {
+                        ("Syncing", p.accent)
+                    } else if src.signed_in {
+                        ("Signed in", p.success)
+                    } else {
+                        ("Signed out", p.ink_2)
+                    }
+                } else {
+                    ("Enabled", p.ink_2)
+                };
                 super::widgets::card(cx)
+                    .rounded(px(20.))
+                    .bg(linear_gradient(
+                        130.,
+                        linear_color_stop(p.raised, 0.),
+                        linear_color_stop(p.raised.opacity(0.42), 1.),
+                    ))
                     .flex()
                     .flex_col()
                     .gap_3()
@@ -106,7 +129,7 @@ impl AppView {
                             .gap_3()
                             .child(
                                 div()
-                                    .size(px(38.))
+                                    .size(px(46.))
                                     .rounded(px(12.))
                                     .bg(p.accent_soft)
                                     .flex()
@@ -135,6 +158,18 @@ impl AppView {
                                         meta(status, cx)
                                             .when(wait.is_some(), |el| el.text_color(p.accent)),
                                     ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .rounded_full()
+                                    .px_3()
+                                    .py_1()
+                                    .bg(tone.opacity(0.12))
+                                    .child(div().size(px(6.)).rounded_full().bg(tone))
+                                    .child(meta(state, cx).text_color(p.ink)),
                             ),
                     )
                     .when_some(s.error.clone(), |el, error| {
@@ -171,7 +206,7 @@ impl AppView {
                                 }),
                             )),
                     )
-                    .child(meta("Your music servers and streaming accounts", cx))
+                    .child(meta("Music servers and streaming accounts", cx))
                     .when(rows.is_empty(), |el| {
                         el.child(strong("Enable a source in Plugins to see it here."))
                     })
@@ -231,7 +266,16 @@ impl AppView {
                     .synced_at
                     .map(|at| format!(" · updated {}", ago(chrono::Utc::now().timestamp() - at)))
                     .unwrap_or_default();
-                format!("Signed in. {} songs{when}.", count(source.songs))
+                let songs = if source.songs == 1 {
+                    "1 song".to_owned()
+                } else {
+                    format!("{} songs", count(source.songs))
+                };
+                if self.page == Page::Sources {
+                    format!("{songs}{when}")
+                } else {
+                    format!("Signed in · {songs}{when}")
+                }
             };
             let (kept_songs, kept_bytes) = self.kept_usage.get(&id).copied().unwrap_or((0, 0));
             let (show, sync, out, unkeep) = (id.clone(), id.clone(), id.clone(), id.clone());
@@ -277,6 +321,7 @@ impl AppView {
                 .flex()
                 .flex_col()
                 .gap_2()
+                .when(self.page==Page::Sources,|el|el.pt_4().border_t_1().border_color(p.line_soft).gap_3())
                 .child(strong(status))
                 // How the connection to the server is encrypted (post-quantum or not).
                 .when(!source.address.is_empty(), |el| {
@@ -315,7 +360,7 @@ impl AppView {
                         .flex_wrap()
                         .gap_2()
                         .when(source.songs > 0, |el| {
-                            el.child(small_button(SharedString::from(format!("source-show-{id}")), "Show songs").on_click(
+                            el.child(small_button(SharedString::from(format!("source-show-{id}")), "Show songs").primary().on_click(
                                 cx.listener(move |this, _, window, cx| {
                                     this.navigate(
                                         Page::Source {
@@ -424,10 +469,10 @@ impl AppView {
                 )
         };
         Some(
-            super::widgets::card(cx)
+            (if self.page==Page::Sources {div()} else { super::widgets::card(cx) })
                 .flex()
                 .flex_col()
-                .gap_2()
+                .gap_3()
                 .child(body)
                 .when_some(source.error, |el, error| {
                     el.child(meta(error, cx).w_full().text_color(p.danger))

@@ -19,6 +19,7 @@ use std::{
 
 pub struct ImportState {
     pub detected: Vec<Detected>,
+    pub detecting: bool,
     pub busy: Option<String>,
     pub cancel: Arc<AtomicBool>,
     pub results: Vec<String>,
@@ -30,6 +31,7 @@ impl ImportState {
     pub fn new(window: &mut Window, cx: &mut Context<AppView>) -> Self {
         Self {
             detected: vec![],
+            detecting: false,
             busy: None,
             cancel: Arc::new(AtomicBool::new(false)),
             results: vec![],
@@ -50,7 +52,14 @@ enum Job {
 
 impl AppView {
     pub(super) fn refresh_import_sources(&mut self) {
-        self.import.detected = import::detect();
+        if self.import.detecting {
+            return;
+        }
+        self.import.detecting = true;
+        let sender = self.sender.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(Event::ImportSources(import::detect()));
+        });
     }
 
     fn start_import(&mut self, job: Job, cx: &mut Context<Self>) {
@@ -228,6 +237,9 @@ impl AppView {
                         )
                     })
                     .children(self.import.results.iter().rev().take(4).map(|r| meta(r.clone(), cx).px_1()))
+                    .when(self.import.detecting && self.import.detected.is_empty(), |el| {
+                        el.child(meta("Looking for library exports…", cx))
+                    })
                     .when(!self.import.detected.is_empty(), |el| {
                         el.child(div().mt_4().child(heading("Found on this computer"))).children(self.import.detected.iter().enumerate().map(|(i, found)| {
                             let (kind, path) = (found.kind, found.path.clone());

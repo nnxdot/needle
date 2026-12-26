@@ -1,6 +1,6 @@
 //! The Radio page, as the iPhone's: your station (from the song played most lately), quick
 //! mixes of the whole library, and a station from each song played most. The tiles take their
-//! colour from covers (the music is the colour); they are plain fills, not glass.
+//! colour from covers, including the station picked in the header.
 use super::{
     AppView, Event, Page, pal,
     widgets::{cover, display, faint, glyph, meta, page_title, small_button, strong},
@@ -221,18 +221,8 @@ impl AppView {
             .pb(px(40.) + self.foot_room())
             .flex()
             .flex_col()
-            .gap(px(28.))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(page_title("Radio"))
-                    .child(meta(
-                        "Stations Needle makes from your music, on this computer.",
-                        cx,
-                    )),
-            )
+            .gap(px(18.))
+            .child(page_title("Radio"))
             .child(body)
             .into_any_element()
     }
@@ -273,7 +263,9 @@ impl AppView {
             .flex()
             .flex_col()
             .gap(px(28.))
-            .child(self.your_station_tile(data.seeds.first(), inner, cx))
+            .when(data.songs > 0, |el| {
+                el.child(self.your_station_tile(&data.seeds, inner, cx))
+            })
             .child(self.quick_mixes(data, inner, cx));
         if data.seeds.is_empty() {
             body = body.child(self.radio_empty(cx));
@@ -283,91 +275,223 @@ impl AppView {
         body
     }
 
-    /// Your station: the song it starts from, on a fill in its cover's colour.
+    /// The displayed track also starts the station. Choosing a new one never interrupts playback.
     fn your_station_tile(
         &self,
-        seed: Option<&Track>,
+        seeds: &[Track],
         width: f32,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = pal(cx);
-        let art = seed.and_then(|t| t.artwork.clone());
-        let color = self.cover_color(art.as_deref()).unwrap_or(p.accent);
-        let mix = super::motion::mix;
-        let strength = if p.dark { 0.42 } else { 0.26 };
-        let from = mix(p.raised, color, strength);
-        let to = mix(p.raised, color, strength * 0.35);
-        let size = 168.;
-        let (title, artist) = match seed {
-            Some(t) => (format!("From {}", t.title), t.display_artist().to_string()),
-            None => (
-                "From anything in your library".to_string(),
-                "Needle picks a song to start".to_string(),
-            ),
+        let index = self.radio_index.min(seeds.len().saturating_sub(1));
+        let seed = seeds.get(index);
+        let art = seed.and_then(|track| track.artwork.as_deref());
+        let color = self.cover_color(art).unwrap_or(p.accent);
+        let blur = art
+            .and_then(|path| self.cached_look(path))
+            .and_then(|look| look.blur);
+        let tint = hsla(color.h, color.s.clamp(0.2, 0.6), 0.15, 1.);
+        let size = (width * 0.23).clamp(96., 184.);
+        let label = seed.map_or_else(|| "Your station".to_owned(), |t| t.title.clone());
+        let artist = seed.map_or("A mix from your library", Track::display_artist);
+        let seed_track = seed.cloned();
+        let count = seeds.len();
+        let step = |next: bool, cx: &mut Context<Self>| {
+            let (icon, tip) = if next {
+                ("chevron-right", "Next station")
+            } else {
+                ("chevron-left", "Previous station")
+            };
+            div()
+                .id(("tune", usize::from(next)))
+                .size(px(32.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(white().opacity(0.12))
+                .hover(|s| s.bg(white().opacity(0.25)))
+                .child(glyph(icon).size(px(17.)).text_color(white()))
+                .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(tip).build(w, cx))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.radio_index = if next {
+                        (index + 1) % count
+                    } else {
+                        (index + count - 1) % count
+                    };
+                    cx.notify();
+                }))
         };
-        let glow = self.cover_glow(art.as_deref(), cx);
         div()
             .id("your-station")
             .group("your-station")
-            .w(px(width.min(760.)))
-            .p(px(16.))
-            .rounded(px(super::glass::LARGE))
-            .bg(linear_gradient(
-                90.,
-                linear_color_stop(from, 0.),
-                linear_color_stop(to, 1.),
-            ))
-            .flex()
-            .items_center()
-            .gap(px(22.))
+            .relative()
+            .overflow_hidden()
+            .w(px(width))
+            .rounded(px(22.))
+            .bg(tint)
             .cursor_pointer()
-            .when(super::motion::enabled(cx), |el| {
-                el.relative()
-                    .hover(move |s| s.top(px(-2.)).shadow(glow.clone()))
+            .when_some(blur, |el, file| {
+                el.child(
+                    img(file)
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Cover),
+                )
             })
+            .child(div().absolute().inset_0().bg(linear_gradient(
+                100.,
+                linear_color_stop(tint.opacity(0.95), 0.),
+                linear_color_stop(rgba(0x14121790), 1.),
+            )))
             .child(
                 div()
-                    .flex_shrink_0()
-                    .rounded(px(super::glass::SMALL))
-                    .shadow_md()
-                    .child(cover(
-                        art.as_deref(),
-                        &seed.map(super::widgets::track_seed).unwrap_or_default(),
-                        size,
-                        cx,
-                    )),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
+                    .relative()
                     .flex()
-                    .flex_col()
-                    .gap_1()
+                    .p(px(if width < 650. { 16. } else { 24. }))
+                    .items_center()
+                    .gap(px(if width < 650. { 16. } else { 30. }))
                     .child(
                         div()
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(p.ink_2)
-                            .child("YOUR STATION"),
+                            .flex_none()
+                            .rounded(px(12.))
+                            .shadow_lg()
+                            .child(super::widgets::artwork_rounded(seed, size, 12., cx)),
                     )
-                    .child(display(title, 26.).w_full().line_clamp(2))
-                    .child(meta(artist, cx).truncate()),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .text_color(white().opacity(0.85))
+                                    .child(glyph("radio").size(px(16.)).text_color(white()))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(if count > 1 {
+                                                format!(
+                                                    "Your station   ·   {} / {count}",
+                                                    index + 1
+                                                )
+                                            } else {
+                                                "Needle Radio".into()
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                display(label, (width * 0.045).clamp(23., 42.))
+                                    .text_color(white())
+                                    .truncate(),
+                            )
+                            .child(
+                                div()
+                                    .text_color(white().opacity(0.87))
+                                    .text_size(px(15.))
+                                    .truncate()
+                                    .child(artist.to_owned()),
+                            )
+                            .child(
+                                div()
+                                    .mt_2()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .h(px(36.))
+                                            .px_4()
+                                            .gap_2()
+                                            .rounded_full()
+                                            .bg(rgb(0xe2b46c))
+                                            .text_color(rgb(0x241908))
+                                            .group_hover("your-station", |el| el.bg(rgb(0xf3c985)))
+                                            .child(
+                                                glyph("play")
+                                                    .size(px(14.))
+                                                    .text_color(rgb(0x241908)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(13.))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child("Play station"),
+                                            ),
+                                    )
+                                    .when(count > 1, |el| {
+                                        el.child(step(false, cx)).child(step(true, cx))
+                                    }),
+                            ),
+                    )
+                    .when(width > 850. && count > 1, |el| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .pl_5()
+                                .border_l_1()
+                                .border_color(white().opacity(0.20))
+                                .flex()
+                                .flex_col()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .text_color(white().opacity(0.85))
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child("More stations"),
+                                )
+                                .child(div().flex().gap_2().children((1..count.min(4)).map(
+                                    |offset| {
+                                        let n = (index + offset) % count;
+                                        let track = &seeds[n];
+                                        let title =
+                                            format!("{} · {}", track.title, track.display_artist());
+                                        div()
+                                            .id(("station-pick", n))
+                                            .rounded(px(10.))
+                                            .border_1()
+                                            .border_color(white().opacity(0.20))
+                                            .opacity(0.82)
+                                            .hover(|s| s.opacity(1.).border_color(white()))
+                                            .child(super::widgets::artwork_rounded(
+                                                Some(track),
+                                                64.,
+                                                9.,
+                                                cx,
+                                            ))
+                                            .tooltip(move |w, cx| {
+                                                gpui_component::tooltip::Tooltip::new(title.clone())
+                                                    .build(w, cx)
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.radio_index = n;
+                                                cx.notify();
+                                            }))
+                                    },
+                                ))),
+                        )
+                    }),
             )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .mr_2()
-                    .size(px(52.))
-                    .rounded_full()
-                    .bg(p.accent)
-                    .group_hover("your-station", |s| s.bg(p.accent.opacity(0.9)))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(glyph("play").size(px(22.)).text_color(p.accent_ink)),
-            )
-            .on_click(cx.listener(|this, _, _, _| this.your_station()))
+            .on_click(cx.listener(move |this, _, _, _| {
+                if let Some(track) = &seed_track {
+                    this.start_radio(track.clone());
+                } else {
+                    this.your_station();
+                }
+            }))
     }
 
     /// Mixes of the whole library, each tile in the colour of one of its covers.
@@ -414,22 +538,25 @@ impl AppView {
                 true,
             ),
         ];
-        // As many in a row as fit, at least 180 px each; rows of their own (no wrapping, see
-        // gpui-gotchas).
-        let per_row = (((width + 12.) / (180. + 12.)).floor() as usize).clamp(2, 5);
-        let tile_w = (width - 12. * (per_row - 1) as f32) / per_row as f32;
-        let mut rows = vec![];
-        let mut row = vec![];
-        for (i, (title, detail, icon, art, on)) in tiles.into_iter().enumerate() {
-            row.push(
-                self.mix_tile(i, title, detail, icon, art, on, tile_w, cx)
-                    .into_any_element(),
-            );
-            if row.len() == per_row {
-                rows.push(std::mem::take(&mut row));
+        // Balance the last row at intermediate widths instead of leaving an orphan.
+        let mut tiles = tiles.into_iter().enumerate();
+        let layout: &[usize] = if width >= 900. {
+            &[5]
+        } else if width >= 510. {
+            &[3, 2]
+        } else {
+            &[2, 2, 1]
+        };
+        let mut rows = Vec::new();
+        for &count in layout {
+            let tile_w = (width - 12. * (count - 1) as f32) / count as f32;
+            let mut row = Vec::new();
+            for (i, (title, detail, icon, art, on)) in tiles.by_ref().take(count) {
+                row.push(
+                    self.mix_tile(i, title, detail, icon, art, on, tile_w, cx)
+                        .into_any_element(),
+                );
             }
-        }
-        if !row.is_empty() {
             rows.push(row);
         }
         div()
@@ -476,7 +603,13 @@ impl AppView {
             .flex_shrink_0()
             .p(px(14.))
             .rounded(px(super::glass::MEDIUM))
-            .bg(fill)
+            .bg(linear_gradient(
+                130.,
+                linear_color_stop(fill, 0.),
+                linear_color_stop(p.raised, 1.),
+            ))
+            .border_1()
+            .border_color(p.line_soft)
             .flex()
             .flex_col()
             .gap(px(10.))
@@ -545,7 +678,7 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(display("Stations from your favorites", 20.))
+                    .child(display("From your recent listening", 20.))
                     .child(faint(
                         "Each starts with the song, then plays songs that flow from it.",
                         cx,

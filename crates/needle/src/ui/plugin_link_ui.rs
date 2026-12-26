@@ -28,9 +28,16 @@ pub struct LinkState {
     pub updating: bool,
     repositories: Vec<repositories::Repository>,
     confirming: Option<String>,
+    history_load: u64,
+    history: std::collections::HashMap<String, Vec<plugin_link::VersionChange>>,
+    expanded_history: Option<String>,
 }
 
 pub enum LinkMsg {
+    History(
+        u64,
+        std::collections::HashMap<String, Vec<plugin_link::VersionChange>>,
+    ),
     Looked(Result<Option<Box<Offer>>, String>),
     Removed(Result<Option<String>, String>),
     Installed(Result<String, String>, bool),
@@ -118,8 +125,101 @@ impl AppView {
         cx.notify();
     }
 
+    // Read link records once when entering settings or after an install, off the render thread.
+    pub(super) fn load_plugin_history(&mut self) {
+        self.links.history_load += 1;
+        let ticket = self.links.history_load;
+        let (folder, sender) = (self.plugins_folder(), self.sender.clone());
+        std::thread::spawn(move || {
+            let history = plugin_link::linked(&folder)
+                .into_iter()
+                .filter_map(|(dir, record)| {
+                    Some((dir.file_name()?.to_str()?.to_owned(), record.history))
+                })
+                .collect();
+            let _ = sender.send(Event::PluginLink(LinkMsg::History(ticket, history)));
+        });
+    }
+
+    pub(super) fn plugin_history(&self, id: &str, cx: &mut Context<Self>) -> Option<Div> {
+        let changes = self.links.history.get(id)?;
+        if changes.is_empty() {
+            return None;
+        }
+        let p = pal(cx);
+        let open = self.links.expanded_history.as_deref() == Some(id);
+        let key = id.to_owned();
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .items_start()
+                .child(
+                    small_button(
+                        SharedString::from(format!("changes-{id}")),
+                        if open {
+                            "Hide update history"
+                        } else {
+                            "Update history"
+                        },
+                    )
+                    .ghost()
+                    .icon(super::widgets::icon("history"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.links.expanded_history = (!open).then(|| key.clone());
+                        cx.notify();
+                    })),
+                )
+                .when(open, |el| {
+                    el.children(changes.iter().take(12).map(|change| {
+                        let date =
+                            chrono::DateTime::from_timestamp(change.installed_at, 0).map(|d| {
+                                d.with_timezone(&chrono::Local)
+                                    .format("%e %b %Y")
+                                    .to_string()
+                            });
+                        div()
+                            .w_full()
+                            .border_l_2()
+                            .border_color(p.accent_soft)
+                            .pl_3()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        strong(format!("{} → {}", change.previous, change.version))
+                                            .flex_1()
+                                            .truncate(),
+                                    )
+                                    .when_some(date, |el, date| el.child(meta(date, cx))),
+                            )
+                            .when(!change.notes.is_empty(), |el| {
+                                el.child(meta(change.notes.clone(), cx).w_full())
+                            })
+                    }))
+                }),
+        )
+    }
+
     pub(super) fn plugin_link_message(&mut self, msg: LinkMsg, cx: &mut Context<Self>) {
+        if matches!(
+            &msg,
+            LinkMsg::Removed(Ok(_)) | LinkMsg::Installed(Ok(_), _) | LinkMsg::Updated(..)
+        ) {
+            self.load_plugin_history();
+        }
         match msg {
+            LinkMsg::History(ticket, history) => {
+                if ticket == self.links.history_load {
+                    self.links.history = history;
+                }
+            }
             LinkMsg::Looked(result) => {
                 self.links.busy = false;
                 match result {
@@ -184,10 +284,10 @@ impl AppView {
 
     /// The buttons beside "Open plugins folder": the link form's opener, and Update now.
     pub(super) fn plugin_link_buttons(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let linked = !plugin_link::linked(&self.plugins_folder()).is_empty();
+        let linked = !self.links.history.is_empty();
         let mut out = vec![
-            small_button("plugin-link-open", "Plugins and repositories…")
-                .ghost()
+            small_button("plugin-link-open", "Add from a link…")
+                .primary()
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.links.repositories = repositories::list(&this.plugins_folder());
                     this.links.confirming = None;
@@ -499,6 +599,19 @@ impl AppView {
             )
             .when(!offer.description.is_empty(), |el| {
                 el.child(meta(offer.description.clone(), cx).w_full())
+            })
+            .when(update && !offer.release_notes.is_empty(), |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .pl_3()
+                        .border_l_2()
+                        .border_color(p.accent_soft)
+                        .child(strong("What changed"))
+                        .child(meta(offer.release_notes.clone(), cx).w_full()),
+                )
             })
             .when(update && !offer.new_permissions.is_empty(), |el| {
                 el.child(meta("This version asks for more:", cx))

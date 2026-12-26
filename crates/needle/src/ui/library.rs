@@ -20,6 +20,8 @@ const FOLD_HEIGHT: f32 = 160.;
 #[derive(Clone, Copy)]
 pub enum Step {
     ClearSearch,
+    Folders,
+    Sources,
     Palette,
     Songs,
     Albums,
@@ -31,6 +33,8 @@ impl Step {
         match self {
             Self::ClearSearch => ("Clear search", "close"),
             Self::Palette => ("Search everything", "command"),
+            Self::Folders => ("Music folders", "folder"),
+            Self::Sources => ("Manage sources", "server"),
             Self::Songs => ("Browse songs", "songs"),
             Self::Albums => ("Browse albums", "albums"),
             Self::AddFolder => ("Add music folder", "folder"),
@@ -44,6 +48,8 @@ impl Step {
                 window.focus(&this.focus);
                 this.refresh(cx);
             }
+            Self::Folders => this.navigate(Page::Folders, window, cx),
+            Self::Sources => this.navigate(Page::Sources, window, cx),
             Self::Palette => {
                 let text = this.search_text(cx);
                 this.open_palette(window, cx);
@@ -130,7 +136,7 @@ pub fn artist_groups(artists: Vec<ArtistSummary>) -> Vec<Group> {
 
 const SONG_FILTERS: [&str; 4] = ["most-played", "recently-played", "never-played", "rated"];
 
-fn cover_grid(width: f32, density: usize) -> (usize, f32, f32) {
+pub(super) fn cover_grid(width: f32, density: usize) -> (usize, f32, f32) {
     let inner = (width - 48.).max(200.);
     let (edge, gap) = match density {
         0 => (122., 16.),
@@ -1343,7 +1349,7 @@ impl AppView {
             let (title, detail, steps): (String, String, &[Step]) = match &self.page {
                 _ if !search.is_empty() => (
                     format!("Nothing matches “{search}”"),
-                    "Try fewer words, or a rule such as  artist contains \"Nick\".".into(),
+                    "Try a shorter song title or an artist’s name.".into(),
                     &[Step::ClearSearch, Step::Palette],
                 ),
                 Page::Favorites => (
@@ -1353,8 +1359,8 @@ impl AppView {
                 ),
                 Page::Folder(_) => (
                     "No songs in this folder".into(),
-                    "Needle lists music it has scanned. Check for changes in Settings › Library if you added files here.".into(),
-                    &[Step::Songs],
+                    "Choose Check for changes in Folders to scan for new music.".into(),
+                    &[Step::Folders,Step::Songs],
                 ),
                 Page::Recent => (
                     "Nothing added in the last 30 days".into(),
@@ -1363,8 +1369,8 @@ impl AppView {
                 ),
                 Page::Source { name, .. } => (
                     format!("No songs from {name} yet"),
-                    "Needle is getting the list of songs, or the server has none. Check Settings › Plugins.".into(),
-                    &[Step::Songs],
+                    "Check whether this source is signed in and has finished syncing.".into(),
+                    &[Step::Sources,Step::Songs],
                 ),
                 Page::Playlist(_) => (
                     "This playlist is empty".into(),
@@ -1376,7 +1382,11 @@ impl AppView {
                     "Add a folder with music, or bring your library over from iTunes, Spotify, or Last.fm.".into(),
                     &[Step::AddFolder, Step::Import],
                 ),
-                _ => ("Nothing to show yet".into(), "Your songs are one click away.".into(), &[Step::Songs]),
+                Page::Collection(key) if key=="rated" => ("No ratings yet".into(), "Give a song a star rating or mark it as a favorite to see it here.".into(), &[Step::Songs]),
+                Page::Collection(key) if key=="never-played" => ("No unplayed songs".into(), "You’ve played everything in this collection.".into(), &[Step::Albums, Step::AddFolder]),
+                Page::Collection(key) if key=="recently-played" => ("No recent plays".into(), "Songs you’ve played in the last 30 days will appear here.".into(), &[Step::Albums,Step::Songs]),
+                Page::Collection(key) if key=="most-played" => ("No plays yet".into(), "Play a song to start building your most played list.".into(), &[Step::Albums, Step::Songs]),
+                _ => ("Nothing to show yet".into(), "Browse the songs in your library.".into(), &[Step::Songs]),
             };
             self.problem(title, detail, steps, cx).into_any_element()
         } else {
@@ -1487,7 +1497,36 @@ impl AppView {
             .gap_2()
             .pb_20()
             .px_10()
-            .child(glyph("search").size(px(28.)).text_color(p.ink_3).mb_2())
+            .child(
+                div()
+                    .flex_none()
+                    .mb_2()
+                    .size(px(52.))
+                    .rounded(px(18.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(p.accent_soft)
+                    .child(
+                        glyph(if !self.search_text(cx).is_empty() {
+                            "search"
+                        } else {
+                            match &self.page {
+                                Page::Favorites => "heart",
+                                Page::Folder(_) => "folder",
+                                Page::Playlist(_) => "playlist",
+                                Page::Recent => "recent",
+                                Page::Source { .. } => "server",
+                                Page::Collection(key) => {
+                                    super::more_collection(key).map_or("songs", |c| c.2)
+                                }
+                                _ => "songs",
+                            }
+                        })
+                        .size(px(24.))
+                        .text_color(p.accent),
+                    ),
+            )
             .child(
                 div()
                     .text_size(px(15.))

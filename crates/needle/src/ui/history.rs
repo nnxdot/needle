@@ -21,7 +21,7 @@ const HISTORY_PAGE: usize = 500;
 /// The page's width from which the header is one row (the title, the three links and the
 /// range capsule), and from which the title and the links share a row.
 const HEADER_ONE_ROW: f32 = 1140.;
-const HEADER_TWO_ROWS: f32 = 780.;
+const HEADER_TWO_ROWS: f32 = 630.;
 
 /// The period just before a range, for the change shown on the number tiles.
 #[derive(Clone, Copy, Default)]
@@ -495,13 +495,14 @@ impl AppView {
     pub(super) fn history_view(
         &self,
         width: f32,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = pal(cx);
         let weak = cx.entity().downgrade();
         let stats = self.history_stats.clone();
         let wide = width > 900.;
+        let compact = width < 750. || f32::from(window.viewport_size().height) < 740.;
         // Before the numbers come, or with none in the range: one line under the title.
         let summary = match &stats {
             None => Some("Loading…".to_string()),
@@ -737,7 +738,13 @@ impl AppView {
                 });
             },
         );
-        let header = div().px_6().pt_6().pb_4().flex().gap_4();
+        let header = div()
+            .px_6()
+            .pt_6()
+            .pb_4()
+            .flex()
+            .gap_4()
+            .when(compact, |el| el.pt_4().pb_2().gap_2());
         let header = if width >= HEADER_ONE_ROW {
             header
                 .items_end()
@@ -769,7 +776,7 @@ impl AppView {
         let tiles = stats
             .as_ref()
             .filter(|s| s.listens > 0)
-            .map(|s| self.history_tiles(s, width - 48., cx));
+            .map(|s| self.history_tiles(s, width - 48., compact, cx));
         div()
             .flex_1()
             .min_h_0()
@@ -880,7 +887,13 @@ impl AppView {
 
     /// Four numbers of the chosen range: plays, time, artists, and how much was skipped, each
     /// with its change on the period before (not for All time).
-    fn history_tiles(&self, stats: &HistoryStats, width: f32, cx: &mut Context<Self>) -> Div {
+    fn history_tiles(
+        &self,
+        stats: &HistoryStats,
+        width: f32,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let p = pal(cx);
         let before = self
             .history_before
@@ -892,11 +905,11 @@ impl AppView {
         let plays_change = before.filter(|b| b.plays > 0).map(|b| {
             let change = (stats.plays as f64 - b.plays as f64) / b.plays as f64 * 100.;
             (
-                format!(
-                    "{} {:.0} % on the {span} before",
-                    up(change >= 0.),
-                    change.abs()
-                ),
+                if compact {
+                    format!("{} {:.0}% vs prior", up(change >= 0.), change.abs())
+                } else {
+                    format!("{} {:.0}% vs prior {span}", up(change >= 0.), change.abs())
+                },
                 change >= 0.,
             )
         });
@@ -932,9 +945,9 @@ impl AppView {
                     plain: Option<String>| {
             div()
                 .flex_1()
-                .min_w(px(150.))
-                .px(px(16.))
-                .py(px(14.))
+                .min_w_0()
+                .px(px(if compact { 10. } else { 16. }))
+                .py(px(if compact { 8. } else { 14. }))
                 .rounded(px(14.))
                 .bg(p.raised)
                 .border_1()
@@ -945,7 +958,7 @@ impl AppView {
                 .child(div().text_size(px(12.)).text_color(p.ink_2).child(label))
                 .child(
                     div()
-                        .text_size(px(26.))
+                        .text_size(px(if compact { 19. } else { 26. }))
                         .font_weight(FontWeight::BOLD)
                         .truncate()
                         .child(value),
@@ -962,8 +975,7 @@ impl AppView {
         };
         div()
             .flex()
-            .flex_wrap()
-            .gap(px(12.))
+            .gap(px(if compact { 8. } else { 12. }))
             .w(px(width))
             .child(tile("Plays", count(stats.plays), plays_change, None))
             .child(tile(

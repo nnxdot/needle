@@ -19,7 +19,17 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+#[derive(Clone, Copy, PartialEq)]
+enum Removal {
+    Splits,
+    Model,
+}
+
 pub struct StemsState {
+    usage: Option<(bool, u64)>,
+    loading_usage: bool,
+    removing: bool,
+    confirm: Option<Removal>,
     pub sliders: Vec<Entity<SliderState>>,
     pub job: Option<(String, String, f32)>,
     pub cancel: Arc<AtomicBool>,
@@ -56,6 +66,10 @@ impl StemsState {
         Self {
             sliders,
             job: None,
+            usage: None,
+            loading_usage: false,
+            removing: false,
+            confirm: None,
             cancel: Arc::new(AtomicBool::new(false)),
             _subscriptions: subscriptions,
         }
@@ -96,7 +110,7 @@ impl AppView {
             return self
                 .fail("Songs on a music server cannot be split. Save it to your music first.");
         }
-        if self.stems.job.is_some() {
+        if self.stems.job.is_some() || self.stems.removing {
             return self.fail("Another song is being split. Wait for it, or stop it first.");
         }
         let cancel = Arc::new(AtomicBool::new(false));
@@ -248,37 +262,100 @@ impl AppView {
             .into_any_element()
     }
 
+    // Measure the split files once per visit, off the drawing thread.
+    pub(super) fn check_stem_storage(&mut self) {
+        if self.page != super::Page::Settings || self.settings_tab != 6 {
+            self.stems.usage = None;
+            self.stems.confirm = None;
+            return;
+        }
+        if self.stems.usage.is_some() || self.stems.loading_usage || self.stems.removing {
+            return;
+        }
+        self.stems.loading_usage = true;
+        let library = self.library.clone();
+        let sender = self.sender.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(Event::StemUsage(
+                stems::model_ready(&library),
+                stems::cache_size(&library),
+            ));
+        });
+    }
+
+    pub(super) fn received_stem_usage(&mut self, model: bool, used: u64) {
+        self.stems.loading_usage = false;
+        self.stems.usage = Some((model, used));
+    }
+
+    pub(super) fn refresh_stem_storage(&mut self) {
+        self.stems.usage = None;
+        self.stems.removing = false;
+        self.stems.confirm = None;
+    }
+
+    fn remove_stem_files(&mut self, choice: Removal) {
+        if self.stems.confirm != Some(choice) || self.stems.job.is_some() || self.stems.removing {
+            return;
+        }
+        self.stems.confirm = None;
+        self.stems.removing = true;
+        let library = self.library.clone();
+        let sender = self.sender.clone();
+        if choice == Removal::Splits {
+            self.player.send(Command::Stems(None));
+        }
+        std::thread::spawn(move || {
+            let result = match choice {
+                Removal::Splits => std::fs::remove_dir_all(library.directory.join("stems"))
+                    .map(|_| "Saved stems deleted. Original songs are untouched."),
+                Removal::Model => std::fs::remove_file(stems::model_path(&library))
+                    .map(|_| "Model removed. Needle will download it next time you split a song."),
+            };
+            let _=sender.send(Event::StemRemoval(result.unwrap_or_else(|_|"Couldn’t delete all the selected files. Check folder permissions and try again.")));
+        });
+    }
+
     pub(super) fn stems_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let model = stems::model_ready(&self.library);
-        let used = stems::cache_size(&self.library) as f64 / 1_048_576.;
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(meta(
-                format!(
-                    "Model: {} · Split songs use {:.0} MB",
-                    if model { "downloaded (166 MB)" } else { "not downloaded" },
-                    used
-                ),
-                cx,
-            ))
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(small_button("stems-clear", "Delete all split songs").ghost().disabled(used == 0.).on_click(cx.listener(|this, _, _, cx| {
-                        this.player.send(Command::Stems(None));
-                        let _ = std::fs::remove_dir_all(this.library.directory.join("stems"));
-                        this.notify("All stems deleted.");
-                        cx.notify();
-                    })))
-                    .child(small_button("stems-model-delete", "Delete the model").ghost().disabled(!model).on_click(cx.listener(|this, _, _, cx| {
-                        let _ = std::fs::remove_file(stems::model_path(&this.library));
-                        this.notify("Stem model deleted. It downloads again the next time you split a song.");
-                        cx.notify();
-                    }))),
+        let p = pal(cx);
+        let busy = self.stems.job.is_some() || self.stems.removing;
+        let track = self.playback.current.as_ref().map(|c| &c.track);
+        let (model, used) = self.stems.usage.unwrap_or_default();
+        let status = if self.stems.removing {
+            "Deleting…".to_owned()
+        } else if self.stems.usage.is_none() {
+            "Checking storage…".to_owned()
+        } else {
+            format!(
+                "{} · {:.1} MB of saved stems",
+                if model {
+                    "Model installed (166 MB)"
+                } else {
+                    "First split downloads a 166 MB model"
+                },
+                used as f64 / 1_048_576.
             )
+        };
+        div().flex().flex_col().gap_3()
+         .when_some(track,|el,t|el.child(div().flex().items_center().gap_3().p_3().rounded(px(16.)).bg(p.raised.opacity(0.64))
+            .child(super::widgets::cover(t.artwork.as_deref(),&t.title,52.,cx))
+            .child(div().min_w_0().flex_1().flex().flex_col().gap_1().child(strong(t.title.clone()).truncate()).child(meta(t.artist.clone(),cx).truncate()))
+            .child(small_button("stems-mixer","Open mixer").icon(super::widgets::icon("stems")).on_click(cx.listener(|this,_,_,cx|{
+                this.big=true;
+                this.big_side=super::now_playing::Side::Stems;
+                this.stems.confirm=None;
+                cx.notify();
+            })))))
+         .when(track.is_none(),|el|el.child(meta("Play a song to open its stem mixer.",cx)))
+         .child(meta(status,cx).w_full())
+         .when(self.stems.confirm.is_none(),|el|el.child(div().flex().flex_wrap().gap_2()
+            .child(small_button("stems-clear","Delete saved stems").ghost().disabled(used==0 || busy).on_click(cx.listener(|this,_,_,cx|{this.stems.confirm=Some(Removal::Splits);cx.notify();})))
+            .child(small_button("stems-model-delete","Delete model").ghost().disabled(!model || busy).on_click(cx.listener(|this,_,_,cx|{this.stems.confirm=Some(Removal::Model);cx.notify();})))))
+         .when_some(self.stems.confirm,|el,choice|el.child(div().flex().flex_col().gap_2().p_3().rounded(px(14.)).bg(p.accent_soft)
+            .child(meta(match choice {Removal::Splits=>"Delete every saved split? Your original songs will stay in your library.",Removal::Model=>"Delete the model? The next split will download it again."},cx).w_full())
+            .child(div().flex().gap_2()
+              .child(small_button("stems-cancel","Cancel").on_click(cx.listener(|this,_,_,cx|{this.stems.confirm=None;cx.notify();})))
+              .child(small_button("stems-confirm","Delete").disabled(busy).on_click(cx.listener(move |this,_,_,cx|{this.remove_stem_files(choice);cx.notify();})))) ))
     }
 }
 

@@ -49,6 +49,7 @@ enum Tab {
     Next,
     Lyrics,
     History,
+    Signal,
 }
 
 /// A small always-available window with the essentials, like Apple Music's mini player.
@@ -827,12 +828,28 @@ impl MiniView {
     }
 
     /// The song's title (`size`, bold, with the "Video" sign) and "artist — album" under it.
-    fn words(&self, track: Option<&needle_core::model::Track>, size: f32, cx: &App) -> Div {
+    fn words(
+        &self,
+        track: Option<&needle_core::model::Track>,
+        size: f32,
+        cx: &App,
+    ) -> Stateful<Div> {
         let p = pal(cx);
         let sign = track
             .filter(|t| needle_core::video::is_video(t) && super::video_ui::offered())
             .map(|_| super::video_ui::video_sign(cx));
         div()
+            .id("mini-song-info")
+            .when_some(track, |el, t| {
+                let info = format!(
+                    "{} · {}",
+                    needle_core::video::shown_title(t),
+                    t.display_artist()
+                );
+                el.tooltip(move |w, cx| {
+                    gpui_component::tooltip::Tooltip::new(info.clone()).build(w, cx)
+                })
+            })
             .flex_1()
             .min_w_0()
             .flex()
@@ -868,7 +885,7 @@ impl MiniView {
                         track
                             .map(|t| {
                                 let artist = t.display_artist();
-                                if t.album.is_empty() {
+                                if t.album.is_empty() || t.album.eq_ignore_ascii_case(&t.title) {
                                     artist.to_string()
                                 } else {
                                     format!("{artist} — {}", t.album)
@@ -975,7 +992,7 @@ impl MiniView {
             .child(
                 faint(format_duration(position), cx)
                     .text_size(px(11.))
-                    .w(px(34.)),
+                    .w(px(if duration >= 3600. { 54. } else { 36. })),
             )
             .child(
                 div()
@@ -998,7 +1015,12 @@ impl MiniView {
                         )
                     }),
             )
-            .child(faint(left, cx).text_size(px(11.)).w(px(34.)).text_right())
+            .child(
+                faint(left, cx)
+                    .text_size(px(11.))
+                    .w(px(if duration >= 3600. { 54. } else { 36. }))
+                    .text_right(),
+            )
     }
 
     /// The volume at the left; Previous, Play (in the listener's style: the big player's own
@@ -1033,6 +1055,12 @@ impl MiniView {
             .and_then(|c| super::badge::quality_badge("mini-badge", &c.track, 10.5, p.ink_2))
             .map(|b| {
                 div()
+                    .id("mini-audio-path")
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle(Tab::Signal, window);
+                        cx.notify();
+                    }))
                     .px(px(7.))
                     .py(px(1.))
                     .rounded_full()
@@ -1055,13 +1083,32 @@ impl MiniView {
                     .items_center()
                     .gap(px(6.))
                     .child(
-                        glyph(if now.volume <= 0.001 {
-                            "volume-off"
-                        } else {
-                            "volume-low"
-                        })
-                        .size(px(15.))
-                        .text_color(p.ink_2),
+                        div()
+                            .id("mini-mute")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .h(px(26.))
+                            .w(px(20.))
+                            .hover(|el| el.bg(p.accent_soft))
+                            .rounded(px(6.))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(app) = this.app.upgrade() {
+                                    let _ = this.main.update(cx, |_, main, cx| {
+                                        app.update(cx, |a, cx| a.toggle_mute(main, cx))
+                                    });
+                                }
+                            }))
+                            .child(
+                                glyph(if now.volume <= 0.001 {
+                                    "volume-off"
+                                } else {
+                                    "volume-low"
+                                })
+                                .size(px(15.))
+                                .text_color(p.ink_2),
+                            ),
                     )
                     .child(
                         super::widgets::volume_line(
@@ -1077,7 +1124,7 @@ impl MiniView {
             .child(div().w(px(96.)).flex().justify_end().children(badge))
     }
 
-    /// The lower part: the lyrics, or Playing next and History with Needle's own tabs (plain
+    /// The lower part: lyrics or the queue, history and audio tabs (plain
     /// words in a quiet holder, the chosen one a filled pill).
     fn list(&self, app: &Entity<AppView>, cx: &mut Context<Self>) -> Div {
         let p = pal(cx);
@@ -1092,6 +1139,67 @@ impl MiniView {
                 a.lyrics_view(kind, cx).into_any_element()
             }),
             Tab::Next => app.update(cx, |a, cx| a.up_next(cx).into_any_element()),
+            Tab::Signal => app.update(cx, |a, cx| {
+                let mut details = Vec::new();
+                if let Some(item) = &a.playback.current {
+                    let t = &item.track;
+                    if t.channels > 0 {
+                        details.push((
+                            "Channels",
+                            match t.channels {
+                                1 => "Mono".into(),
+                                2 => "Stereo".into(),
+                                n => format!("{n} channels"),
+                            },
+                        ));
+                    }
+                    if t.duration > 0. {
+                        details.push(("Length", format_duration(t.duration)));
+                    }
+                    if let Some(bpm) = t.bpm.filter(|n| n.is_finite() && *n > 0.) {
+                        details.push(("Tempo", format!("{bpm:.0} BPM")));
+                    }
+                    if t.file_size > 0 {
+                        details.push((
+                            "File size",
+                            format!("{:.1} MB", t.file_size as f64 / 1_000_000.),
+                        ));
+                    }
+                }
+                div()
+                    .id("mini-signal")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p_3()
+                    .child(a.signal_pane(true, cx))
+                    .when(!details.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .mt_5()
+                                .p_3()
+                                .rounded(px(14.))
+                                .bg(p.ink.opacity(0.05))
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .children(details.into_iter().map(|(label, value)| {
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(faint(label, cx).text_color(p.ink_2))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(value),
+                                        )
+                                })),
+                        )
+                    })
+                    .into_any_element()
+            }),
             Tab::History => app.update(cx, |a, cx| a.recent_listens(cx).into_any_element()),
         };
         let tab_button =
@@ -1172,7 +1280,8 @@ impl MiniView {
                             .gap(px(18.))
                             .px(px(8.))
                             .child(plain_tab("mini-tab-next", "Playing next", Tab::Next, cx))
-                            .child(plain_tab("mini-tab-history", "History", Tab::History, cx)),
+                            .child(plain_tab("mini-tab-history", "History", Tab::History, cx))
+                            .child(plain_tab("mini-tab-signal", "Audio", Tab::Signal, cx)),
                     )
                 })
                 .child(body);
@@ -1194,7 +1303,8 @@ impl MiniView {
                         .rounded_full()
                         .bg(p.ink.opacity(if p.dark { 0.06 } else { 0.045 }))
                         .child(tab_button("mini-tab-next", "Playing next", Tab::Next, cx))
-                        .child(tab_button("mini-tab-history", "History", Tab::History, cx)),
+                        .child(tab_button("mini-tab-history", "History", Tab::History, cx))
+                        .child(tab_button("mini-tab-signal", "Audio", Tab::Signal, cx)),
                 )
             })
             .child(body)
@@ -1444,8 +1554,9 @@ impl MiniView {
         } else {
             (EXPANDED, COMPACT)
         };
-        let same =
-            self.expanded && (self.tab == tab || (tab == Tab::Next && self.tab == Tab::History));
+        let same = self.expanded
+            && (self.tab == tab
+                || (tab == Tab::Next && matches!(self.tab, Tab::History | Tab::Signal)));
         if same {
             self.expanded = false;
             window.resize(window_size(closed, Some(window)));

@@ -325,7 +325,7 @@ impl AppView {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .opacity(0.)
+                    .opacity(0.76)
                     .group_hover("collections-head", |s| s.opacity(1.))
                     .map(|el| super::glass::hover_row(el, 10., cx))
                     .child(glyph("plus").size(px(13.)).text_color(p.ink_2))
@@ -529,11 +529,38 @@ impl AppView {
                             .justify_between()
                             .pr_3()
                             .child(
-                                icon_button("new-playlist", "plus", "New playlist")
-                                    .xsmall()
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_playlist_editor(None, vec![], None, window, cx);
-                                    })),
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .when(!self.playlists.is_empty(), |el| {
+                                        el.child(
+                                            icon_button(
+                                                "playlist-search",
+                                                "search",
+                                                "Find a playlist",
+                                            )
+                                            .xsmall()
+                                            .on_click(
+                                                cx.listener(|this, _, window, cx| {
+                                                    this.find_playlist(window, cx)
+                                                }),
+                                            ),
+                                        )
+                                    })
+                                    .child(
+                                        icon_button("new-playlist", "plus", "New playlist")
+                                            .xsmall()
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.open_playlist_editor(
+                                                    None,
+                                                    vec![],
+                                                    None,
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                    ),
                             )
                     })
                     .child(
@@ -571,6 +598,21 @@ impl AppView {
                                     Page::Playlist(playlist.id.clone()),
                                     cx,
                                 )
+                                .when(!rail, |el| {
+                                    let name = playlist.name.clone();
+                                    el.tooltip(move |window, cx| {
+                                        gpui_component::tooltip::Tooltip::new(name.clone())
+                                            .build(window, cx)
+                                    })
+                                    .when(
+                                        self.home_pins.contains(&playlist.id),
+                                        |el| {
+                                            el.child(
+                                                glyph("pin").size(px(12.)).text_color(p.accent),
+                                            )
+                                        },
+                                    )
+                                })
                                 // A music server's playlist: a small server icon, as its songs have.
                                 .when(
                                     playlist.server.is_some() && self.settings.server_mark && !rail,

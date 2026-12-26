@@ -800,6 +800,7 @@ impl AppView {
                 (Some(name), Some(hz)) => format!("{name} · {}", rate(hz)),
                 (Some(name), None) => name,
                 (None, Some(hz)) => rate(hz),
+                (None, None) if !self.playback.playing => "Idle until playback starts".to_string(),
                 (None, None) => "Waiting for audio output".to_string(),
             };
             root = root.child(stage(

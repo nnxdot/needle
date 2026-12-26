@@ -533,6 +533,7 @@ enum Event {
     MoreHistory(usize, Vec<Listen>),
     Look(String, Option<ambient::Look>),
     Home(Box<needle_core::browse::Home>),
+    FolderCards(u64, Result<Vec<folders::FolderCard>, String>),
     Subfolders(String, Vec<needle_core::browse::Subfolder>),
     /// The year story's numbers, and the years with listening.
     YearStory(Box<needle_core::year_story::YearStory>, Vec<i32>),
@@ -612,6 +613,7 @@ enum Event {
     /// Windows made Needle's taskbar button again: its buttons go back on.
     #[cfg(windows)]
     TaskbarCreated,
+    ImportSources(Vec<needle_core::import::Detected>),
     ImportProgress(String),
     Plugin(needle_core::plugins::HostAction),
     Tray(tray::TrayAction),
@@ -625,6 +627,8 @@ enum Event {
         Vec<needle_core::browse::AlbumSummary>,
         Vec<String>,
     ),
+    StemUsage(bool, u64),
+    StemRemoval(&'static str),
     StemsProgress(String, String, f32),
     StemsDone(String, std::result::Result<(), String>),
     ImportPicked(needle_core::import::SourceKind, PathBuf),
@@ -999,6 +1003,8 @@ pub struct AppView {
     glass_system: (bool, bool),
     glass_applied: Option<(glass::Material, bool)>,
     home: Option<Box<needle_core::browse::Home>>,
+    folder_load: u64,
+    folder_cards: Option<Vec<folders::FolderCard>>,
     subfolders: Option<(String, Vec<needle_core::browse::Subfolder>)>,
     lyrics: Option<(String, Option<needle_core::media::Lyrics>)>,
     /// Whose the shown lyrics are (an edit saves there).
@@ -1034,6 +1040,7 @@ pub struct AppView {
     page_scroll: ScrollHandle,
     /// The Radio page's songs and covers; `None` while they are first read.
     radio: Option<Result<Box<radio_page::RadioData>, String>>,
+    radio_index: usize,
     /// The open playlist was seen in the library, and whether it is a server's: if it then
     /// goes, its page is left (`leave_gone_playlist`).
     playlist_seen: Option<bool>,
@@ -1824,6 +1831,8 @@ impl AppView {
             glass_system: (glass::system_allows_transparency(), glass::windows_11()),
             glass_applied: None,
             home: None,
+            folder_load: 0,
+            folder_cards: None,
             subfolders: None,
             lyrics: None,
             lyrics_owner: String::new(),
@@ -1844,6 +1853,7 @@ impl AppView {
             artist_scroll: ScrollHandle::new(),
             page_scroll: ScrollHandle::new(),
             radio: None,
+            radio_index: 0,
             playlist_seen: None,
             // One for each of Home's rows (it has five at most).
             shelf_handles: Default::default(),
@@ -2119,6 +2129,7 @@ impl AppView {
 
     fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let _slow = bench::Slow::new("poll");
+        self.check_stem_storage();
         #[cfg(debug_assertions)]
         let _part = e2e::Part::new("poll (between frames)");
         // A redraw costs the whole window, so poll asks for one only when something shown
@@ -2443,6 +2454,17 @@ impl AppView {
                         self.genre_art = Some((view, plays, std::rc::Rc::new(*art)));
                     }
                 }
+                Event::FolderCards(ticket, result) => {
+                    if self.folder_load == ticket {
+                        match result {
+                            Ok(cards) => self.folder_cards = Some(cards),
+                            Err(error) => {
+                                self.folder_cards.get_or_insert_with(Vec::new);
+                                self.fail(error);
+                            }
+                        }
+                    }
+                }
                 Event::Subfolders(path, list) => self.subfolders = Some((path, list)),
                 Event::YearStory(story, years) => self.year_story_loaded(*story, years, window, cx),
                 Event::YearPicture(png) => self.year_picture_made(png, cx),
@@ -2483,17 +2505,27 @@ impl AppView {
                         }
                     }
                 }
+                Event::ImportSources(files) => {
+                    self.import.detecting = false;
+                    self.import.detected = files;
+                }
                 Event::ImportProgress(message) => self.import.busy = Some(message),
                 Event::Plugin(action) => self.plugin_action(action, window, cx),
                 Event::Tray(action) => self.tray_action(action, window, cx),
                 Event::PaletteFound(generation, songs, albums, artists) => {
                     self.palette_found(generation, songs, albums, artists)
                 }
+                Event::StemUsage(model, used) => self.received_stem_usage(model, used),
+                Event::StemRemoval(message) => {
+                    self.refresh_stem_storage();
+                    self.notify(message);
+                }
                 Event::StemsProgress(id, stage, fraction) => {
                     self.stems.job = Some((id, stage, fraction))
                 }
                 Event::StemsDone(id, result) => {
                     self.stems.job = None;
+                    self.refresh_stem_storage();
                     match result {
                         Ok(()) => {
                             let title = self
@@ -2842,6 +2874,9 @@ impl AppView {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let choice = self.artist_choice();
         let _slow = bench::Slow::new("refresh");
+        if matches!(self.page, Page::Folders | Page::Folder(_)) {
+            self.load_folder_cards();
+        }
         if matches!(self.page, Page::Catalogue { .. }) {
             self.load_catalogue_page(cx);
             return;
@@ -3114,6 +3149,7 @@ impl AppView {
         }
         if self.page == Page::Settings {
             self.glass_system = (glass::system_allows_transparency(), glass::windows_11());
+            self.load_plugin_history();
             self.list_output_devices();
             self.refresh_services();
         }

@@ -6,7 +6,50 @@ use super::{
     widgets::{cover, display, faint, glyph, meta},
 };
 use gpui::{prelude::*, *};
+use gpui_component::{Disableable, button::ButtonVariants};
 use needle_core::browse::Subfolder;
+
+pub(super) struct FolderCard {
+    path: String,
+    songs: Option<usize>,
+    art: Vec<String>,
+}
+
+fn folder_card(library: &needle_core::database::Library, path: String) -> FolderCard {
+    let rule = format!(
+        "path starts with {} order by added_at desc",
+        needle_core::query::quote(&needle_core::folder_playlist::with_separator(&path))
+    );
+    let page = library.search_page(&rule, 0, 48).ok();
+    let mut art = vec![];
+    if let Some(page) = &page {
+        for file in page.tracks.iter().filter_map(|t| t.artwork.as_ref()) {
+            if !art.contains(file) {
+                art.push(file.clone());
+            }
+            if art.len() == 4 {
+                break;
+            }
+        }
+    }
+    FolderCard {
+        path,
+        songs: page.map(|p| p.total),
+        art,
+    }
+}
+
+fn folder_contains(root: &str, path: &str) -> bool {
+    let base = root.trim_end_matches(['\\', '/']);
+    let Some(head) = path.get(..base.len()) else {
+        return false;
+    };
+    (if cfg!(windows) {
+        head.eq_ignore_ascii_case(base) || head.to_lowercase() == base.to_lowercase()
+    } else {
+        head == base
+    }) && (path.len() == base.len() || path[base.len()..].starts_with(['\\', '/']))
+}
 
 /// How a path is shown: without Windows' long-path prefix.
 pub fn shown(path: &str) -> &str {
@@ -82,15 +125,33 @@ impl AppView {
         });
     }
 
-    /// The music folder `path` lies in, if any.
+    /// Resolve roots and sample covers off the UI thread, never during a repaint.
+    pub(super) fn load_folder_cards(&mut self) {
+        self.folder_load += 1;
+        let ticket = self.folder_load;
+        let (library, sender) = (self.library.clone(), self.sender.clone());
+        std::thread::spawn(move || {
+            let result = library
+                .roots()
+                .map(|roots| {
+                    roots
+                        .into_iter()
+                        .map(|root| folder_card(&library, root))
+                        .collect()
+                })
+                .map_err(|e| format!("Couldn’t read your music folders. {e}"));
+            let _ = sender.send(Event::FolderCards(ticket, result));
+        });
+    }
+
     fn root_of(&self, path: &str) -> Option<String> {
-        let lower = path.to_lowercase();
-        self.library
-            .roots()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|root| lower.starts_with(&root.to_lowercase()))
+        self.folder_cards
+            .as_ref()?
+            .iter()
+            .map(|root| &root.path)
+            .filter(|root| folder_contains(root, path))
             .max_by_key(|root| root.len())
+            .cloned()
     }
 
     /// "Folders › Music › Albums" above a folder, each part clickable.
@@ -122,7 +183,7 @@ impl AppView {
     /// The Folders page: each music folder as a large card.
     pub(super) fn folders_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
-        let roots = self.library.roots().unwrap_or_default();
+        let roots = self.folder_cards.as_deref().unwrap_or_default();
         let selected = if let Page::Folder(path) = &self.page {
             self.root_of(path)
         } else {
@@ -144,23 +205,63 @@ impl AppView {
                     .flex_col()
                     .gap_2()
                     .when(rail, |el| el.px_3())
-                    .child(display("Folders", if rail { 21. } else { 34. }).mb_2())
-                    .when(!rail, |el| {
-                        el.child(meta("Your music folders, as they are on disk.", cx).mb_4())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .mb_4()
+                            .child(display("Folders", if rail { 21. } else { 34. }).flex_1())
+                            .when(!rail, |el| {
+                                el.child(
+                                    super::widgets::small_button(
+                                        "roots-refresh",
+                                        "Check for changes",
+                                    )
+                                    .ghost()
+                                    .disabled(self.scan.is_some() || self.folder_removing.is_some())
+                                    .on_click(cx.listener(|this, _, _, cx| this.rescan(cx))),
+                                )
+                            })
+                            .child(
+                                super::widgets::icon_button(
+                                    "roots-manage",
+                                    "settings",
+                                    "Manage folders",
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.settings_tab = 2;
+                                        this.settings_scroll.set_offset(point(px(0.), px(0.)));
+                                        this.navigate(Page::Settings, window, cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                super::widgets::icon_button("roots-add", "plus", "Add folder")
+                                    .disabled(self.folder_removing.is_some())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.import_folder(window, cx)
+                                    })),
+                            ),
+                    )
+                    .when(self.folder_cards.is_none(), |el| {
+                        el.child(meta("Loading folders…", cx))
                     })
-                    .when(roots.is_empty(), |el| {
+                    .when(roots.is_empty() && self.folder_cards.is_some(), |el| {
                         el.child(faint("Add a music folder to browse it here.", cx))
                     })
-                    .children(roots.into_iter().enumerate().map(|(i, root)| {
+                    .children(roots.iter().enumerate().map(|(i, card)| {
+                        let root = &card.path;
                         let page = Page::Folder(root.trim_end_matches(['\\', '/']).to_string());
                         let menu_page = page.clone();
                         div()
                             .id(("root", i))
-                            .h(px(64.))
+                            .h(px(if rail { 64. } else { 110. }))
                             .px_4()
                             .rounded(px(14.))
                             .when(rail, |el| el.px_3().gap_2())
-                            .bg(if selected.as_ref() == Some(&root) {
+                            .bg(if selected.as_ref() == Some(root) {
                                 p.accent_soft
                             } else {
                                 p.raised.opacity(0.55)
@@ -172,26 +273,104 @@ impl AppView {
                             .gap(px(if rail { 8. } else { 14. }))
                             .cursor_pointer()
                             .hover(|s| s.bg(p.raised))
-                            .child(glyph("folder").size(px(22.)).text_color(p.accent))
+                            .child(if rail || card.art.is_empty() {
+                                div()
+                                    .flex_none()
+                                    .size(px(if rail { 24. } else { 76. }))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(14.))
+                                    .when(!rail, |el| el.bg(p.accent_soft))
+                                    .child(
+                                        glyph("folder")
+                                            .size(px(if rail { 21. } else { 32. }))
+                                            .text_color(p.accent),
+                                    )
+                            } else {
+                                let edge = if card.art.len() == 4 { 37. } else { 76. };
+                                div()
+                                    .flex_none()
+                                    .size(px(76.))
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap(px(2.))
+                                    .overflow_hidden()
+                                    .rounded(px(12.))
+                                    .children(
+                                        card.art.iter().take(if edge == 37. { 4 } else { 1 }).map(
+                                            |file| {
+                                                super::widgets::cover_rounded(
+                                                    Some(file),
+                                                    root,
+                                                    edge,
+                                                    0.,
+                                                    cx,
+                                                )
+                                            },
+                                        ),
+                                    )
+                            })
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .child(
                                         div()
-                                            .text_size(px(14.))
-                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_size(px(if rail { 14. } else { 19. }))
+                                            .font_weight(FontWeight::SEMIBOLD)
                                             .truncate()
-                                            .child(name_of(&root)),
+                                            .child(name_of(root)),
                                     )
-                                    .child(meta(shown(&root).to_string(), cx).truncate()),
+                                    .child(meta(shown(root).to_string(), cx).truncate())
+                                    .when_some(card.songs.filter(|_| !rail), |el, count| {
+                                        el.child(
+                                            meta(
+                                                if count == 1 {
+                                                    "1 song".into()
+                                                } else {
+                                                    format!(
+                                                        "{} songs",
+                                                        super::widgets::count(count)
+                                                    )
+                                                },
+                                                cx,
+                                            )
+                                            .text_color(p.accent)
+                                            .mt_1(),
+                                        )
+                                    }),
                             )
-                            .children(self.folder_busy_sign(&root, cx))
+                            .children(self.folder_busy_sign(root, cx))
                             .when(!rail, |el| {
-                                el.child(glyph("chevron-right").size(px(16.)).text_color(p.ink_3))
+                                let target = root.clone();
+                                el.when(card.songs.is_some_and(|n| n > 0), |el| {
+                                    el.child(
+                                        self.round_pill(
+                                            ("root-shuffle", i),
+                                            "shuffle",
+                                            "Shuffle folder",
+                                            false,
+                                            cx,
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            let rule = format!(
+                                                "path starts with {} shuffle",
+                                                needle_core::query::quote(
+                                                    &needle_core::folder_playlist::with_separator(
+                                                        &target
+                                                    )
+                                                )
+                                            );
+                                            this.play_rule(rule, name_of(&target));
+                                        })),
+                                    )
+                                })
+                                .child(glyph("chevron-right").size(px(16.)).text_color(p.ink_3))
                             })
                             .tooltip({
-                                let path = shown(&root).to_string();
+                                let path = shown(root).to_string();
                                 move |window, cx| {
                                     gpui_component::tooltip::Tooltip::new(path.clone())
                                         .build(window, cx)
@@ -350,6 +529,17 @@ fn sentence(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use needle_core::folder_playlist::FolderAdded;
+
+    #[test]
+    fn roots_end_at_a_directory_boundary() {
+        use super::folder_contains;
+        assert!(folder_contains("/music/", "/music/album"));
+        assert!(folder_contains("/music", "/music"));
+        assert!(!folder_contains("/music", "/music-archive/album"));
+        assert!(!folder_contains("/aa", "/aé"));
+        #[cfg(windows)]
+        assert!(folder_contains(r"D:\Music", r"d:\music\artist"));
+    }
 
     #[test]
     fn the_line_says_only_what_is_not_zero() {

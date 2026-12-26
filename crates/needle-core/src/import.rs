@@ -505,19 +505,52 @@ pub fn import_itunes(
 
 // ---------- Spotify ----------
 
+fn spotify_entry(name: &str) -> bool {
+    let file = name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(name)
+        .to_ascii_lowercase();
+    file.ends_with(".json")
+        && (file.starts_with("streaming_history")
+            || file.starts_with("streaminghistory")
+            || file.starts_with("playlist"))
+}
+
+// Inspect names only during discovery. The importer reads the data after a user chooses it.
+fn spotify_candidate(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    if !name.contains("spotify") {
+        return name.starts_with("streaming") && spotify_entry(&name) && path.is_file();
+    }
+    if path.is_dir() {
+        return walkdir::WalkDir::new(path)
+            .max_depth(4)
+            .into_iter()
+            .take(500)
+            .filter_map(Result::ok)
+            .any(|file| {
+                file.file_type().is_file() && spotify_entry(&file.file_name().to_string_lossy())
+            });
+    }
+    if !name.ends_with(".zip") || !path.is_file() {
+        return false;
+    }
+    let Some(archive) = std::fs::File::open(path)
+        .ok()
+        .and_then(|file| zip::ZipArchive::new(file).ok())
+    else {
+        return false;
+    };
+    archive.file_names().any(spotify_entry)
+}
+
 /// Reads the JSON files of a Spotify data export: a folder, a ZIP, or one JSON file.
 fn spotify_files(path: &Path) -> Result<Vec<(String, String)>> {
-    let wanted = |name: &str| {
-        let file = name
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or(name)
-            .to_lowercase();
-        file.ends_with(".json")
-            && (file.starts_with("streaming_history")
-                || file.starts_with("streaminghistory")
-                || file.starts_with("playlist"))
-    };
     let mut files = vec![];
     if path.is_dir() {
         for entry in walkdir::WalkDir::new(path)
@@ -526,7 +559,7 @@ fn spotify_files(path: &Path) -> Result<Vec<(String, String)>> {
             .filter_map(|e| e.ok())
         {
             let name = entry.path().to_string_lossy().to_string();
-            if entry.file_type().is_file() && wanted(&name) {
+            if entry.file_type().is_file() && spotify_entry(&name) {
                 files.push((name, std::fs::read_to_string(entry.path())?));
             }
         }
@@ -538,7 +571,7 @@ fn spotify_files(path: &Path) -> Result<Vec<(String, String)>> {
         for i in 0..archive.len() {
             let mut file = archive.by_index(i)?;
             let name = file.name().to_string();
-            if wanted(&name) && file.size() < 512 * 1024 * 1024 {
+            if spotify_entry(&name) && file.size() < 512 * 1024 * 1024 {
                 let mut text = String::new();
                 file.read_to_string(&mut text)?;
                 files.push((name, text));
@@ -894,8 +927,8 @@ pub fn detect() -> Vec<Detected> {
     }
     if let Ok(entries) = std::fs::read_dir(home.join("Downloads")) {
         for entry in entries.filter_map(|e| e.ok()) {
-            let name = entry.file_name().to_string_lossy().to_lowercase();
-            if name.contains("spotify") || name.starts_with("my_spotify_data") {
+            if entry.file_type().is_ok_and(|t| !t.is_symlink()) && spotify_candidate(&entry.path())
+            {
                 found.push(Detected {
                     kind: SourceKind::Spotify,
                     path: entry.path(),
@@ -1047,6 +1080,34 @@ mod tests {
         let again = import_itunes(&library, &xml, &mut |_| {}).unwrap();
         assert_eq!((again.ratings, again.play_counts), (0, 0));
         assert_eq!(library.playlists().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn download_discovery_requires_supported_spotify_data() {
+        let root = tempfile::tempdir().unwrap();
+        for name in [
+            "spotify-100.png",
+            "SpotifySetup.exe",
+            "spotify_bad.zip",
+            "playlist.json",
+        ] {
+            let path = root.path().join(name);
+            std::fs::write(&path, b"").unwrap();
+            assert!(!spotify_candidate(&path));
+        }
+        let folder = root.path().join("Spotify Extended Streaming History");
+        std::fs::create_dir(&folder).unwrap();
+        assert!(!spotify_candidate(&folder));
+        std::fs::write(folder.join("Streaming_History_Audio_2026.JSON"), "[]").unwrap();
+        assert!(spotify_candidate(&folder));
+        for (filename, expected) in [("art.png", false), ("Account/Playlist1.json", true)] {
+            let path = root.path().join("my_spotify_data.ZIP");
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+            zip.start_file(filename, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            drop(zip.finish().unwrap());
+            assert_eq!(spotify_candidate(&path), expected);
+        }
     }
 
     #[test]

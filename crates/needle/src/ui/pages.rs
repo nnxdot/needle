@@ -790,8 +790,14 @@ impl AppView {
             cx,
         );
         let tab = self.settings_tab;
+        let compact = width < 840.;
+        let nav_width = if compact { 68. } else { 188. };
+        let section_width = (width - nav_width - 1.).clamp(320., 800.);
         let nav = div()
-            .w(px(188.))
+            .id("settings-rail")
+            .overflow_y_scroll()
+            .w(px(nav_width))
+            .pb(self.foot_room())
             .flex_shrink_0()
             .h_full()
             .pt_6()
@@ -801,6 +807,30 @@ impl AppView {
             .gap(px(2.))
             .border_r_1()
             .border_color(p.line_soft)
+            .child(
+                div()
+                    .id("find-a-setting")
+                    .flex_none()
+                    .mb_2()
+                    .h(px(34.))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .bg(p.raised)
+                    .border_1()
+                    .border_color(p.line_soft)
+                    .rounded(px(18.))
+                    .text_color(p.ink_2)
+                    .hover(|s| s.bg(p.raised_hover))
+                    .cursor_pointer()
+                    .child(glyph("search").size(px(15.)).text_color(p.ink_2))
+                    .when(!compact, |el| el.child(meta("Find a setting", cx)))
+                    .tooltip(|w, cx| {
+                        gpui_component::tooltip::Tooltip::new("Find a setting").build(w, cx)
+                    })
+                    .on_click(cx.listener(|this, _, w, cx| this.find_setting(w, cx))),
+            )
             .children(
                 SETTINGS_TABS
                     .iter()
@@ -809,7 +839,9 @@ impl AppView {
                         let active = i == tab;
                         div()
                             .id(("settings-tab", i))
-                            .h(px(36.))
+                            .flex_none()
+                            .when(i == 2 || i == 7, |el| el.mt_2())
+                            .h(px(if compact { 32. } else { 36. }))
                             .px_3()
                             .rounded(px(11.))
                             .flex()
@@ -831,7 +863,12 @@ impl AppView {
                             } else {
                                 p.ink_3
                             }))
-                            .child(*name)
+                            .when(!compact, |el| el.child(*name))
+                            .when(compact, |el| {
+                                el.tooltip(move |w, cx| {
+                                    gpui_component::tooltip::Tooltip::new(*name).build(w, cx)
+                                })
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 // Switch sections in place; no page fade, so it doesn't look like a reload.
                                 this.settings_tab = i;
@@ -850,10 +887,10 @@ impl AppView {
             .pb(self.foot_room())
             .child(
                 div()
-                    // A width in pixels (720 at most, less beside a narrow window), so every
+                    // A width in pixels (800 at most, less beside a narrow window), so every
                     // section is sized at it. Without one GPUI sizes sections at their narrowest,
                     // counts wrapped paragraphs as one line, and the rows below overlap them.
-                    .w(px((width - 189.).clamp(320., 720.)))
+                    .w(px(section_width))
                     .px_8()
                     .pt_6()
                     .pb_16()
@@ -1083,7 +1120,7 @@ impl AppView {
                     })
                     // Appearance: pictures of each choice (appearance.rs).
                     .when(tab == 3, |el| {
-                        el.child(self.appearance_page((width - 189.).clamp(320., 720.) - 64., cx))
+                        el.child(self.appearance_page(section_width - 64., cx))
                     })
                     // Artwork and lyrics
                     .when(tab == 2, |el| {
@@ -1291,10 +1328,16 @@ impl AppView {
                         div()
                             .mt_8()
                             .flex()
-                            .flex_col()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
                             .gap_1()
-                            .child(faint(format!("Needle {} · nnx", env!("CARGO_PKG_VERSION")), cx))
-                            .child(faint(format!("Library data: {}", self.library.directory.display()), cx)),
+                            .child(faint(format!("Needle {} · {}", env!("CARGO_PKG_VERSION"),
+                                if cfg!(feature="glass-preview") {"Glass Preview"}else{"nnx"}), cx))
+                            .child(super::widgets::small_button("show-data-folder","Open library data folder")
+                                .ghost().on_click(cx.listener(|this,_,_,cx|{
+                                    this.open_folder(&this.library.directory.clone(),cx);
+                                }))),
                     ),
             );
         div().size_full().flex().child(nav).child(content)
@@ -1424,7 +1467,11 @@ impl AppView {
         } else {
             super::theme::parse_hex(&self.settings.accent_color)
         };
-        let look = super::theme::look(&mode, tint, ambient, cx);
+        let mut look = super::theme::look(&mode, tint, ambient, cx);
+        if self.fixed_amber {
+            look.accent = rgb(if look.dark { 0xe2b46c } else { 0x895008 }).into();
+            look.glow = rgb(0xe2b46c).into();
+        }
         let bar = |w: f32, color: Hsla| div().h(px(4.)).w(px(w)).rounded(px(2.)).bg(color);
         // The window: the back layer, or with Ambient a wash of the music's color behind it all.
         let window_bg = if ambient {
@@ -2046,9 +2093,21 @@ impl AppView {
             )
             .into_any_element(),
         ];
+        rows.push(
+            meta(
+                if on {
+                    "Activity preview"
+                } else {
+                    "Preview only · Sharing is off"
+                },
+                cx,
+            )
+            .mt_4()
+            .into_any_element(),
+        );
+        rows.push(preview.into_any_element());
         if on {
             rows.extend([
-                preview.into_any_element(),
                 title.into_any_element(),
                 top.into_any_element(),
                 middle.into_any_element(),
