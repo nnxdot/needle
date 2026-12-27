@@ -1,3 +1,8 @@
+# 2.3.1
+Glass now follows your text size in Now Playing.
+! **Song titles.** Longer titles fit the space beside the heart before Needle shortens them. The title and artist now respond to Settings → Appearance → Text size.
+- **Text size.** Glass and Material both respect your Android font size and Needle’s own text setting.
+
 # 2.3.0
 A more consistent player and smoother artwork backgrounds.
 ! **Glass.** The mini player and navigation share one surface in Day, Night and Midnight. Lyrics and the waveform have more room.
