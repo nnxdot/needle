@@ -1,6 +1,13 @@
 package fyi.nnx.needle
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
+import fyi.nnx.needle.ui.DayColors
+import fyi.nnx.needle.ui.MidnightColors
+import fyi.nnx.needle.ui.NeedleColors
+import fyi.nnx.needle.ui.miniPlayerColors
 import fyi.nnx.needle.core.SpeedPitch
 import fyi.nnx.needle.m3e.player.ToolsOn
 import fyi.nnx.needle.m3e.player.compactTransportWidth
@@ -43,5 +50,38 @@ class PlayerFeedbackTest {
         assertEquals("Already in English", Translated.AlreadyIn("en").buttonLabel())
         assertEquals("Translation unavailable", Translated.Failed("offline").buttonLabel())
         assertEquals("Translated · EN", Translated.Lines(listOf("Hello"), "en").buttonLabel())
+    }
+
+    private fun contrast(a: Color, b: Color): Float {
+        val x = a.luminance()
+        val y = b.luminance()
+        return (maxOf(x, y) + 0.05f) / (minOf(x, y) + 0.05f)
+    }
+
+    @Test fun coloredMiniPlayerSharesTheDockInEveryTheme() {
+        for (theme in listOf(DayColors, NeedleColors, MidnightColors)) {
+            val colors = miniPlayerColors(theme, colored = true, docked = true)
+            assertEquals(Color.Transparent, colors.surface)
+            assertEquals(if (theme == DayColors) theme.primary else Color.White, colors.play)
+            assertTrue(contrast(colors.play, colors.playIcon) >= 4.5f)
+            // Either a solid dock or the left side of its glass with the cover's tint.
+            for (tint in listOf(Color.Transparent, Color(0xFFFFCC63), Color(0xFF3388BB))) {
+                val strength = if (theme == DayColors) 0.3f else 0.42f
+                val glass = tint.copy(alpha = tint.alpha * strength).compositeOver(theme.surfaceContainer)
+                assertTrue(contrast(colors.ink, glass) >= 4.5f)
+                assertTrue(contrast(colors.artist.compositeOver(glass), glass) >= 4.5f)
+                assertTrue(contrast(colors.play, glass) >= 3f)
+            }
+        }
+    }
+
+    @Test fun neutralMiniPlayerKeepsTheExistingGlassAndAccent() {
+        for (scheme in listOf(DayColors, NeedleColors, MidnightColors)) {
+            val colors = miniPlayerColors(scheme, colored = false, docked = true)
+            assertEquals(Color.Transparent, colors.surface)
+            assertEquals(scheme.onSurface, colors.ink)
+            assertEquals(scheme.primary, colors.play)
+            assertEquals(scheme.onPrimary, colors.playIcon)
+        }
     }
 }
