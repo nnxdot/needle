@@ -615,20 +615,37 @@ impl Platform for WindowsPlatform {
                 )?
             };
 
-            if credentials.is_null() {
-                Ok(None)
-            } else {
-                let username: String = unsafe { (*credentials).UserName.to_string()? };
-                let credential_blob = unsafe {
-                    std::slice::from_raw_parts(
-                        (*credentials).CredentialBlob,
-                        (*credentials).CredentialBlobSize as usize,
-                    )
-                };
-                let password = credential_blob.to_vec();
-                unsafe { CredFree(credentials as *const _ as _) };
-                Ok(Some((username, password)))
+            // CredReadW owns the allocation until CredFree, even on conversion errors.
+            struct CredentialBuffer(std::ptr::NonNull<CREDENTIALW>);
+            impl Drop for CredentialBuffer {
+                fn drop(&mut self) {
+                    unsafe { CredFree(self.0.as_ptr().cast()) };
+                }
             }
+            let Some(raw) = std::ptr::NonNull::new(credentials) else {
+                return Ok(None);
+            };
+            let buffer = CredentialBuffer(raw);
+            // SAFETY: a successful CredReadW returned this live, non-null structure.
+            let credential = unsafe { buffer.0.as_ref() };
+            let username = if credential.UserName.is_null() {
+                String::new()
+            } else {
+                unsafe { credential.UserName.to_string()? }
+            };
+            let len = credential.CredentialBlobSize as usize;
+            let password = if len == 0 {
+                Vec::new()
+            } else {
+                let blob = std::ptr::NonNull::new(credential.CredentialBlob)
+                    .context("Credential is missing its data")?;
+                if len > isize::MAX as usize {
+                    return Err(anyhow!("Invalid credential length"));
+                }
+                // SAFETY: the blob and length come from the same live credential.
+                unsafe { std::slice::from_raw_parts(blob.as_ptr(), len) }.to_vec()
+            };
+            Ok(Some((username, password)))
         })
     }
 

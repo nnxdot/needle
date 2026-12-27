@@ -21,8 +21,8 @@ fn fits_rule(db: &Connection, q: &query::Query) -> Result<bool> {
         && q.limit == 500_000
         && db
             .prepare_cached("SELECT count(*) FROM tracks")?
-            .query_row([], |row| row.get::<_, usize>(0))?
-            <= q.limit)
+            .query_row([], |row| row.get::<_, i64>(0))?
+            <= i64::try_from(q.limit)?)
 }
 
 struct ConnectionPool {
@@ -1423,7 +1423,8 @@ impl Library {
         }
     }
     pub fn backup(&self, destination: &Path) -> Result<()> {
-        self.connection()?.backup("main", destination, None)?;
+        self.connection()?
+            .backup("main", destination, None::<fn(rusqlite::backup::Progress)>)?;
         // The link to Needle on the computer opens its remote: it stays on this device, not
         // in a file that may be shared.
         let copy = rusqlite::Connection::open(destination)?;

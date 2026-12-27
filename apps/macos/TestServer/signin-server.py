@@ -219,6 +219,7 @@ def https_server():
                     "-keyout", key, "-out", cert], check=True, capture_output=True)
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 8443), Pages)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(cert, key)
     server.socket = context.wrap_socket(server.socket, server_side=True)
     return server

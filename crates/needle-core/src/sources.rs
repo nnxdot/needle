@@ -157,6 +157,9 @@ pub fn path_for(plugin: &str, id: &str) -> String {
 pub fn parse_path(path: &str) -> Option<(&str, String)> {
     let rest = path.strip_prefix(SCHEME)?;
     let (plugin, encoded) = rest.split_once('/')?;
+    if !crate::plugin_link::valid_id(plugin) {
+        return None;
+    }
     let mut id = String::new();
     let mut chars = encoded.chars();
     while let Some(c) = chars.next() {
@@ -1083,23 +1086,49 @@ fn named_type(track: &Track) -> Option<String> {
         .filter(|f| !f.is_empty() && f.chars().all(|c| c.is_ascii_alphanumeric()))
 }
 
+/// A source has exactly one directory component, using the plugin manifest grammar.
+/// A symlink in its place must not redirect cache operations outside the profile.
+fn source_dir(root: &Path, plugin: &str) -> Result<PathBuf> {
+    if !crate::plugin_link::valid_id(plugin) {
+        bail!("Invalid source identifier");
+    }
+    let folder = root.join(plugin);
+    match std::fs::symlink_metadata(&folder) {
+        Ok(meta) => {
+            if !meta.is_dir() {
+                bail!("The source cache must be a directory");
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+                if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                    bail!("The source cache cannot be a reparse point");
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    Ok(folder)
+}
+
 pub(crate) fn cache_path_in(cache: &Path, track: &Track) -> Result<PathBuf> {
     let (plugin, name) = file_name(track)?;
-    Ok(cache.join(plugin).join(name))
+    Ok(source_dir(cache, &plugin)?.join(name))
 }
 
 fn kept_path_in(cache: &Path, track: &Track) -> Result<PathBuf> {
     let (plugin, name) = file_name(track)?;
-    let path = kept_dir(cache).join(&plugin).join(name);
+    let folder = source_dir(&kept_dir(cache), &plugin)?;
+    let path = folder.join(name);
     // Kept before catalogue songs were always `.audio`: under its type's name.
     if !path.is_file()
         && crate::catalogue::is_catalogue_track(track)
         && let Some(extension) = named_type(track)
         && let Some((_, id)) = track.source()
     {
-        let old = kept_dir(cache)
-            .join(&plugin)
-            .join(format!("{}.{extension}", hash_of(&id)));
+        let old = folder.join(format!("{}.{extension}", hash_of(&id)));
         if old.is_file() {
             return Ok(old);
         }
@@ -1204,7 +1233,10 @@ pub fn kept_usage(plugin: &str) -> (usize, u64) {
     let Ok(cache) = cache_dir() else {
         return (0, 0);
     };
-    walkdir::WalkDir::new(kept_dir(&cache).join(plugin))
+    let Ok(folder) = source_dir(&kept_dir(&cache), plugin) else {
+        return (0, 0);
+    };
+    walkdir::WalkDir::new(folder)
         .into_iter()
         .flatten()
         .filter(|e| e.file_type().is_file())
@@ -1218,7 +1250,10 @@ pub fn cache_usage(plugin: &str) -> (usize, u64) {
     let Ok(cache) = cache_dir() else {
         return (0, 0);
     };
-    walkdir::WalkDir::new(cache.join(plugin))
+    let Ok(folder) = source_dir(&cache, plugin) else {
+        return (0, 0);
+    };
+    walkdir::WalkDir::new(folder)
         .into_iter()
         .flatten()
         .filter(|e| e.file_type().is_file())
@@ -1230,8 +1265,8 @@ pub fn cache_usage(plugin: &str) -> (usize, u64) {
 /// Empty a source's stream cache: songs played lately go (they stream again next time).
 /// Kept songs and songs downloading now stay. Returns how many files went.
 pub fn clear_cache(plugin: &str) -> Result<usize> {
+    let folder = source_dir(&cache_dir()?, plugin)?;
     crate::catalogue::forget_pages(plugin);
-    let folder = cache_dir()?.join(plugin);
     let active: Vec<PathBuf> = ACTIVE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -1252,8 +1287,8 @@ pub fn clear_cache(plugin: &str) -> Result<usize> {
 /// Stop keeping every song of a source; they move back to the cache, which can clear them.
 pub fn forget_kept(plugin: &str) -> Result<usize> {
     let cache = cache_dir()?;
-    let from = kept_dir(&cache).join(plugin);
-    let to = cache.join(plugin);
+    let from = source_dir(&kept_dir(&cache), plugin)?;
+    let to = source_dir(&cache, plugin)?;
     std::fs::create_dir_all(&to)?;
     let mut moved = 0;
     for entry in std::fs::read_dir(&from).into_iter().flatten().flatten() {
@@ -2941,6 +2976,20 @@ pub(crate) mod link_tests;
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn cache_folders_follow_the_plugin_id_grammar() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["", ".", "..", "a/b", r"a\b", "a:", "a b"] {
+            assert!(source_dir(dir.path(), name).is_err());
+        }
+        assert_eq!(
+            source_dir(dir.path(), "radio_2-x").unwrap(),
+            dir.path().join("radio_2-x")
+        );
+        std::fs::write(dir.path().join("file"), []).unwrap();
+        assert!(source_dir(dir.path(), "file").is_err());
+    }
 
     #[test]
     fn paths_and_ids_round_trip() {

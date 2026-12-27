@@ -106,6 +106,25 @@ impl Transfer {
     }
 }
 
+/// Match the returned address to our owned, in-flight allocation before using it.
+/// The pointer returned by ioctl is only compared, never dereferenced.
+fn completed(
+    transfers: &mut HashMap<usize, Transfer>,
+    back: *mut c_void,
+) -> Option<(usize, &mut Transfer)> {
+    if back.is_null() {
+        return None;
+    }
+    transfers.iter_mut().find_map(|(&id, transfer)| {
+        if transfer.busy && std::ptr::eq(transfer.mem.as_ptr().cast::<c_void>(), back) {
+            transfer.busy = false;
+            Some((id, transfer))
+        } else {
+            None
+        }
+    })
+}
+
 /// The DAC, through Needle's own copy of Android's file.
 pub struct Usbfs {
     fd: i32,
@@ -150,11 +169,7 @@ impl Drop for Usbfs {
                 &mut back as *mut *mut c_void as *mut c_void,
             ) {
                 Ok(_) => {
-                    // SAFETY: the kernel hands back one of the Urbs submitted.
-                    let id = unsafe { (*(back as *mut Urb)).context as usize };
-                    if let Some(t) = transfers.get_mut(&id) {
-                        t.busy = false;
-                    }
+                    let _ = completed(&mut transfers, back);
                 }
                 Err(e) if e.raw_os_error() == Some(libc::EAGAIN) => {
                     std::thread::sleep(std::time::Duration::from_millis(2))
@@ -279,7 +294,7 @@ impl Bus for Usbfs {
             packets: lengths.len() as i32,
             error_count: 0,
             signr: 0,
-            context: id as *mut c_void,
+            context: std::ptr::null_mut(),
         };
         let ptr = t.mem.as_mut_ptr() as *mut c_void;
         ioctl(self.fd, SUBMITURB, ptr).context("The DAC took no more music")?;
@@ -313,13 +328,10 @@ impl Bus for Usbfs {
             &mut back as *mut *mut c_void as *mut c_void,
         ) {
             Ok(_) => {
-                // SAFETY: the kernel hands back one of the Urbs submitted, unchanged in place.
-                let id = unsafe { (*(back as *mut Urb)).context as usize };
                 let mut transfers = self.transfers.lock().unwrap_or_else(|e| e.into_inner());
-                let Some(t) = transfers.get_mut(&id) else {
+                let Some((id, t)) = completed(&mut transfers, back) else {
                     return Ok(None);
                 };
-                t.busy = false;
                 let status = t.urb().status;
                 let count = (t.urb().packets.max(0) as usize).min(256);
                 let bad = t.packets(count).iter().filter(|p| p.status != 0).count();

@@ -30,9 +30,14 @@ public final class AuditAudioProvider extends ContentProvider {
         return cursor;
     }
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
-        File file = new File(getContext().getCacheDir(), uri.getLastPathSegment() + ".wav");
+        if (!"r".equals(mode)) throw new FileNotFoundException("Read-only provider");
+        boolean first = "/one".equals(uri.getEncodedPath());
+        if (!first && !"/two".equals(uri.getEncodedPath())) {
+            throw new FileNotFoundException("Unknown test recording");
+        }
+        File file = new File(getContext().getCacheDir(), first ? "one.wav" : "two.wav");
         try (FileOutputStream output = new FileOutputStream(file)) {
-            output.write(recording("one".equals(uri.getLastPathSegment()) ? 440 : 880));
+            output.write(recording(first ? 440 : 880));
         } catch (IOException error) { throw new FileNotFoundException(error.getMessage()); }
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
     }

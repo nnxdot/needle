@@ -20,12 +20,20 @@ static SCROBBLE_LOCK: Mutex<()> = Mutex::new(());
 /// own (a phone's most of all). A request that needs another time limit sets its own.
 pub(crate) fn client() -> Result<Client> {
     static CLIENT: std::sync::LazyLock<Result<Client, String>> =
-        std::sync::LazyLock::new(|| new_client().map_err(|e| format!("{e:#}")));
+        std::sync::LazyLock::new(|| new_client(false).map_err(|e| format!("{e:#}")));
     CLIENT.clone().map_err(anyhow::Error::msg)
 }
 
-fn new_client() -> Result<Client> {
+/// Artwork URLs come from third parties. Require TLS for the entire redirect chain.
+pub(crate) fn image_client() -> Result<Client> {
+    static CLIENT: std::sync::LazyLock<Result<Client, String>> =
+        std::sync::LazyLock::new(|| new_client(true).map_err(|e| format!("{e:#}")));
+    CLIENT.clone().map_err(anyhow::Error::msg)
+}
+
+fn new_client(https_only: bool) -> Result<Client> {
     Ok(crate::tls::client_builder()
+        .https_only(https_only)
         .timeout(Duration::from_secs(20))
         .user_agent(std::env::var("NEEDLE_HTTP_USER_AGENT").unwrap_or_else(|_| {
             concat!(

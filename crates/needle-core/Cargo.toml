@@ -47,24 +47,24 @@ regex = "1"
 rubato = "0.16"
 rhai = { version = "1", features = ["serde"] }
 # JavaScript plugins: QuickJS-ng (MIT, vendored C) through rquickjs (MIT). An interpreter, no JIT.
-rquickjs = "0.14"
+rquickjs = "0.15"
 # Every client is built by `tls::client_builder` with Needle's own TLS setup (post-quantum key
 # exchange first); reqwest brings no crypto provider of its own.
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls-webpki-roots-no-provider", "http2"] }
 rodio = { version = "=0.21.1", features = ["symphonia-all"] }
 # aws-lc-rs: the hybrid X25519MLKEM768 key exchange (ML-KEM, FIPS 203), offered first.
-rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 # The same root certificates reqwest used before (Mozilla's list).
-webpki-roots = "1"
+webpki-roots = "1.0.10"
 # Signed updates: SLH-DSA-SHA2-256s (FIPS 205), a hash-based signature. Checking only: the
 # signing tool (crates/needle-sign) turns on its random numbers.
 fips205 = { version = "0.5", default-features = false, features = ["slh-dsa-sha2-256s"] }
 # The phone remote's keys from its secret.
 hkdf = "0.12"
-rusqlite = { version = "0.37", features = ["bundled", "backup", "functions"] }
+rusqlite = { version = "0.41.1", features = ["bundled", "backup", "functions"] }
 rusty-chromaprint = "0.3"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = "1.0.157"
 sha1_smol = "1"
 sha2 = "0.10"
 toml = "0.9"
@@ -72,17 +72,18 @@ unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v4", "serde"] }
 walkdir = "2"
 wavicle = "0.1"
-zip = { version = "2", default-features = false, features = ["deflate"] }
-wasmi = { version = "2.0.0", default-features = false, features = ["std", "validate", "portable-dispatch"] }
+zeroize = "1"
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+wasmi = { version = "2.0.6", default-features = false, features = ["std", "validate", "portable-dispatch"] }
 wat = { version = "1.259.0", default-features = false }
 
 # rquickjs ships no ready bindings for Android or iOS: there it makes them with bindgen, which
 # needs libclang at build time (scripts/android-build.sh sets it up from the NDK).
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
-rquickjs = { version = "0.14", features = ["bindgen"] }
+rquickjs = { version = "0.15", features = ["bindgen"] }
 
 [target.'cfg(windows)'.dependencies]
-wasapi = "=0.24.0"
+wasapi = "0.25"
 keyring = { version = "3.6", features = ["windows-native"] }
 windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_Performance", "Win32_System_Pipes", "Win32_System_Threading", "Win32_UI_Shell"] }
 windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Networking_Connectivity"] }

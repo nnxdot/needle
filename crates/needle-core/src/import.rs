@@ -546,7 +546,10 @@ fn spotify_candidate(path: &Path) -> bool {
     else {
         return false;
     };
-    archive.file_names().any(spotify_entry)
+    archive
+        .file_names()
+        .flatten()
+        .any(|entry| spotify_entry(&entry))
 }
 
 /// Reads the JSON files of a Spotify data export: a folder, a ZIP, or one JSON file.
@@ -569,11 +572,15 @@ fn spotify_files(path: &Path) -> Result<Vec<(String, String)>> {
     {
         let mut archive = zip::ZipArchive::new(std::fs::File::open(path)?)?;
         for i in 0..archive.len() {
-            let mut file = archive.by_index(i)?;
-            let name = file.name().to_string();
-            if spotify_entry(&name) && file.size() < 512 * 1024 * 1024 {
+            let file = archive.by_index(i)?;
+            let name = file.name()?.into_owned();
+            const LIMIT: u64 = 512 * 1024 * 1024;
+            if spotify_entry(&name) && file.size() < LIMIT {
                 let mut text = String::new();
-                file.read_to_string(&mut text)?;
+                file.take(LIMIT).read_to_string(&mut text)?;
+                if text.len() as u64 >= LIMIT {
+                    bail!("Spotify history entry is too large");
+                }
                 files.push((name, text));
             }
         }
@@ -1108,6 +1115,33 @@ mod tests {
             drop(zip.finish().unwrap());
             assert_eq!(spotify_candidate(&path), expected);
         }
+    }
+
+    #[test]
+    fn spotify_zip_reads_only_history_and_playlists() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.zip");
+        let mut archive = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        for name in [
+            "data/StreamingHistory0.json",
+            "data/Other.json",
+            "data/Playlist1.json",
+        ] {
+            archive
+                .start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            archive.write_all(b"[]").unwrap();
+        }
+        drop(archive.finish().unwrap());
+        let files = spotify_files(&path).unwrap();
+        assert_eq!(
+            files,
+            vec![
+                ("data/StreamingHistory0.json".to_owned(), "[]".to_owned()),
+                ("data/Playlist1.json".to_owned(), "[]".to_owned())
+            ]
+        );
     }
 
     #[test]

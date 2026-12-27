@@ -855,9 +855,9 @@ mod tests {
                 "music.home",
                 "4533",
             ] {
-                assert!(!text.contains(private), "{private} in {text}");
+                assert!(!text.contains(private));
             }
-            assert!(text.contains("(https://<server>/\u{2026})"), "{text}");
+            assert!(text.contains("(https://<server>/\u{2026})"));
         }
         // Inside a word, it is not a link.
         assert_eq!(hide_links("xhttps://a/b"), "xhttps://a/b");
@@ -894,9 +894,9 @@ X SAPISIDHASH 1_FAKEab next",
             "FAKEtoken.789",
             "1_FAKEab",
         ] {
-            assert!(!line.contains(secret), "{secret} in {line}");
+            assert!(!line.contains(secret));
         }
-        assert!(line.contains("Cookie:") && line.contains(" next"), "{line}");
+        assert!(line.contains("Cookie:") && line.contains(" next"));
         // A short or letters-only part stays: "B=x", a name such as "Bearer".
         assert_eq!(hide_secrets("B=x Bearer"), "B=x Bearer");
     }
@@ -907,8 +907,8 @@ X SAPISIDHASH 1_FAKEab next",
             "WARN ",
             "A song from Navidrome could not play: for url (https://nas.local/rest/stream.view?u=ann&t=tok123&s=salt456)",
         );
-        assert!(!log.contains("tok123") && !log.contains("salt456"), "{log}");
-        assert!(log.contains("(https://<server>/\u{2026})"), "{log}");
+        assert!(!log.contains("tok123") && !log.contains("salt456"));
+        assert!(log.contains("(https://<server>/\u{2026})"));
     }
 
     #[test]
