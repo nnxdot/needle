@@ -747,6 +747,36 @@ impl AppView {
         )
     }
 
+    /// The header stops at the list and the inspector. Put the colour on
+    /// the sheet so neither edge can cut it off, even as the header folds.
+    pub(super) fn collection_tint(&self, cx: &App) -> Option<Div> {
+        if !self.settings.music_colors {
+            return None;
+        }
+        let height = match self.page {
+            super::Page::Album { .. } | super::Page::Playlist(_) => 365.,
+            super::Page::Favorites | super::Page::Recent => 465.,
+            _ => return None,
+        };
+        let look = self.cached_look(&self.page_art()?)?;
+        let color = look
+            .vivid
+            .opacity(if theme::pal(cx).dark { 0.36 } else { 0.25 });
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(px(height))
+                .bg(linear_gradient(
+                    180.,
+                    linear_color_stop(color, 0.),
+                    linear_color_stop(color.opacity(0.), 1.),
+                )),
+        )
+    }
+
     /// The glow behind the current page: an album's or artist's own picture on their pages,
     /// otherwise the playing song's cover.
     pub(super) fn page_backdrop(&mut self, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -766,7 +796,7 @@ impl AppView {
                 self.page_light.clear(window, cx);
                 return div().into_any_element();
             }
-            super::Page::Album { .. } if self.page_art().is_some() => (self.page_art(), 460., 1.45),
+            super::Page::Album { .. } if self.page_art().is_some() => (self.page_art(), 520., 1.45),
             super::Page::Artist(_) => (playing, 380., 1.),
             super::Page::Home if self.featured_home && self.settings.music_colors => {
                 (self.page_art().or(playing), 525., 1.45)
@@ -775,7 +805,7 @@ impl AppView {
             super::Page::Favorites | super::Page::Recent | super::Page::Playlist(_)
                 if self.settings.music_colors =>
             {
-                (self.page_art().or(playing), 390., 0.97)
+                (self.page_art().or(playing), 560., 1.15)
             }
             _ => (playing, 365., 0.77),
         };

@@ -519,16 +519,49 @@ impl AppView {
         }
     }
 
+    fn close_context_menus(&mut self) {
+        self.menu = None;
+        self.playlist_menu = None;
+        self.group_menu = None;
+        self.collections_menu = None;
+        self.player_menu = None;
+        self.header_menu = None;
+    }
+
+    /// Listen over the page, below the deferred menus. A list can consume
+    /// scroll before it bubbles to a parent. This sibling sees it first and
+    /// leaves it for the list. The menus occlude it, so they can scroll too.
+    pub(super) fn menu_scroll_listener(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let open = self.menu.is_some()
+            || self.playlist_menu.is_some()
+            || self.group_menu.is_some()
+            || self.collections_menu.is_some()
+            || self.player_menu.is_some()
+            || self.header_menu.is_some()
+            || self.pick_menu.is_some()
+            || self.blend_menu.is_some()
+            || self.speaker_menu.is_some()
+            || self.year.menu.is_some();
+        open.then(|| {
+            div()
+                .absolute()
+                .inset_0()
+                .on_scroll_wheel(cx.listener(|this, _, _, cx| {
+                    this.close_context_menus();
+                    this.pick_menu = None;
+                    this.blend_menu = None;
+                    this.speaker_menu = None;
+                    this.year.menu = None;
+                    cx.notify();
+                }))
+        })
+    }
+
     fn activate(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
         match entry {
             Entry::Item { action, keep, .. } => {
                 if !keep {
-                    self.menu = None;
-                    self.playlist_menu = None;
-                    self.group_menu = None;
-                    self.collections_menu = None;
-                    self.player_menu = None;
-                    self.header_menu = None;
+                    self.close_context_menus();
                 }
                 action(self, window, cx);
             }
@@ -660,7 +693,20 @@ impl AppView {
             .collect()
     }
 
-    pub(super) fn track_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    /// Keep the Back button in place while scrolling through playlists.
+    fn submenu_rows(rows: Vec<AnyElement>, window: &Window) -> impl IntoElement {
+        div()
+            .id("submenu-rows")
+            .max_h((window.viewport_size().height - px(84.)).max(px(60.)))
+            .overflow_y_scroll()
+            .child(div().flex().flex_col().children(rows))
+    }
+
+    pub(super) fn track_menu(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
         let menu = self.menu.as_ref()?;
         if menu.track.is_none() {
             self.tracks.get(menu.index)?;
@@ -712,7 +758,13 @@ impl AppView {
                 )
                 .child(div().my_1().mx_1().h(px(1.)).bg(p.line))
             })
-            .children(rows);
+            .map(|el| {
+                if title.is_some() {
+                    el.child(Self::submenu_rows(rows, window))
+                } else {
+                    el.children(rows)
+                }
+            });
         let body = motion::fade(body, ("menu-in", menu.serial), 140, cx, |el, f, m| {
             el.opacity(f).mt(px(6. * (1. - m)))
         });
@@ -1275,7 +1327,11 @@ impl AppView {
         out
     }
 
-    pub(super) fn group_menu_view(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    pub(super) fn group_menu_view(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
         let menu = self.group_menu.as_ref()?;
         let p = pal(cx);
         let entries = self.group_menu_entries();
@@ -1317,7 +1373,13 @@ impl AppView {
                 )
                 .child(div().my_1().mx_1().h(px(1.)).bg(p.line))
             })
-            .children(rows);
+            .map(|el| {
+                if menu.playlists {
+                    el.child(Self::submenu_rows(rows, window))
+                } else {
+                    el.children(rows)
+                }
+            });
         let body = motion::fade(body, ("group-menu-in", menu.serial), 140, cx, |el, f, m| {
             el.opacity(f).mt(px(6. * (1. - m)))
         });

@@ -698,7 +698,14 @@ impl AppView {
             }
             if let Some(rest) = Some(self.album_rest()).filter(|r| !r.is_empty()) {
                 let tip = "Add the songs of this album that are not in your library yet";
-                let button = if tight {
+                let room = width
+                    - if sleeve {
+                        cover_size * 1.64
+                    } else {
+                        cover_size
+                    }
+                    - 76.;
+                let button = if tight || room < 520. {
                     self.round_pill("album-rest", "plus", tip, false, cx)
                 } else {
                     self.pill(
@@ -927,30 +934,13 @@ impl AppView {
         } else {
             (None, actions)
         };
-        // A soft wash of the cover's own colour behind an album's, a playlist's or an
-        // artist's header (the cover's colour once Needle knows it; none before).
-        let wash_art = album_art
+        // Source headers can have artwork before any of their songs arrive.
+        // Library collections get their tint from the entire sheet instead.
+        let wash = source_page
             .as_ref()
-            .and_then(|t| t.artwork.clone())
-            .or_else(|| playlist.as_ref().and_then(|l| l.cover.clone()))
-            .or_else(|| {
-                playlist
-                    .as_ref()
-                    .and_then(|_| self.tracks.iter().find_map(|t| t.artwork.clone()))
-            })
-            .or_else(|| {
-                (artist.is_some() || favorite_art || self.page == Page::Recent)
-                    .then(|| self.page_art())
-                    .flatten()
-            });
-        let backdrop = wash_art
-            .as_deref()
-            .filter(|_| self.settings.music_colors && self.glass_look() && fold < 1.)
-            .and_then(|path| self.cached_look(path))
-            .and_then(|look| look.blur);
-        let wash = wash_art
             .filter(|_| self.settings.music_colors)
-            .and_then(|path| self.cached_look(&path))
+            .and_then(|s| s.cover.artwork.as_deref())
+            .and_then(|path| self.cached_look(path))
             .map(|look| look.vivid.opacity(if p.dark { 0.36 } else { 0.25 }));
         let shadow = vec![BoxShadow {
             color: gpui::black().opacity(if p.dark { 0.45 } else { 0.22 }),
@@ -974,21 +964,6 @@ impl AppView {
             })
             .when(height < 700., |el| el.pt_4().pb_3())
             .relative()
-            .when_some(backdrop, |el, file| {
-                el.child(
-                    div().absolute().inset_0().overflow_hidden().child(
-                        img(file)
-                            .size_full()
-                            .object_fit(ObjectFit::Cover)
-                            .opacity((1. - fold) * if p.dark { 0.23 } else { 0.16 }),
-                    ),
-                )
-                .child(div().absolute().inset_0().bg(linear_gradient(
-                    180.,
-                    linear_color_stop(p.canvas.opacity(0.), 0.25),
-                    linear_color_stop(p.canvas.opacity(0.35), 1.),
-                )))
-            })
             .when_some(wash, |el, color| {
                 el.bg(linear_gradient(
                     180.,

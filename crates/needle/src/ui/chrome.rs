@@ -153,25 +153,6 @@ impl AppView {
                         .child(div().flex_1())
                         .when(width >= 1100. && !self.big, |el| {
                             el.child(
-                                super::big_card::big_glass(div(), 17., cx)
-                                    .id("title-playing")
-                                    .h(px(34.))
-                                    .px_3()
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .cursor_pointer()
-                                    .occlude()
-                                    .hover(|s| s.opacity(0.85))
-                                    .child(glyph("wave").size(px(16.)).text_color(p.accent))
-                                    .child(super::widgets::strong("Now playing"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.big = true;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
                                 icon_button("title-mini", "mini", "Mini player · Ctrl+M")
                                     .small()
                                     .on_click(cx.listener(|this, _, window, cx| {

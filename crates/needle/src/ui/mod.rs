@@ -4564,6 +4564,7 @@ impl AppView {
             // floating player shows the songs passing beneath it.
             .when(on_glass, |el| el.size_full().under_glass())
             .child(backdrop)
+            .children(self.collection_tint(cx))
             // With the side panel floating over the sheet, the page stops beside it
             // (wide shelves would run on under it).
             .map(|el| {
@@ -5218,9 +5219,10 @@ impl Render for AppView {
             )
             .children(grain)
             .children(self.toast(cx))
-            .children(self.track_menu(cx))
+            .children(self.menu_scroll_listener(cx))
+            .children(self.track_menu(window, cx))
             .children(self.playlist_menu_view(cx))
-            .children(self.group_menu_view(cx))
+            .children(self.group_menu_view(window, cx))
             .children(self.collections_menu_view(cx))
             .children(self.player_menu_view(cx))
             .children(self.big.then(|| self.big_more_view(window, cx)).flatten())

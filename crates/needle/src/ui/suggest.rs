@@ -6,17 +6,28 @@ use gpui_component::{
 };
 use needle_core::query::{self, SuggestionKind};
 
+/// The rule engine offers examples for an empty field. Leave the search
+/// view unobstructed until there is something to complete.
+fn completions(
+    library: &needle_core::database::Library,
+    text: &str,
+    cursor: usize,
+) -> Vec<query::Suggestion> {
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    query::suggest_with_library(library, text, cursor, 4)
+}
+
 impl AppView {
     pub(super) fn update_suggestions(&mut self, cx: &mut Context<Self>) {
-        let state = self.search.read(cx);
+        self.suggestion_active = None;
         if !self.search_focused {
             self.suggestions.clear();
             return;
         }
-        let text = state.value().to_string();
-        let cursor = state.cursor().min(text.len());
-        self.suggestions = query::suggest_with_library(&self.library, &text, cursor, 8);
-        self.suggestion_active = None;
+        let state = self.search.read(cx);
+        self.suggestions = completions(&self.library, &state.value().to_string(), state.cursor());
     }
 
     pub(super) fn accept_suggestion(
@@ -204,5 +215,25 @@ impl AppView {
                     .with_priority(1),
                 ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{completions, SuggestionKind};
+    use needle_core::database::Library;
+
+    #[test]
+    fn empty_search_stays_clear_but_rules_still_complete() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path()).unwrap();
+        for text in ["", "   ", "\t\u{3000}"] {
+            assert!(completions(&library, text, text.len()).is_empty());
+        }
+        for text in ["rating >", "art"] {
+            let rows = completions(&library, text, text.len());
+            assert!((1..=4).contains(&rows.len()));
+            assert!(rows.iter().all(|row| row.kind != SuggestionKind::Example));
+        }
     }
 }

@@ -53,7 +53,7 @@ impl AppView {
                 note,
                 Page::Playlist(list.id.clone()),
                 art,
-                "PINNED PLAYLIST",
+                None,
             )
         } else {
             let home = self.home.as_ref()?;
@@ -77,7 +77,7 @@ impl AppView {
                 a.artist.clone(),
                 page,
                 a.artwork.as_deref(),
-                label,
+                Some(label),
             )
         };
         let hero_height = (width * 0.28).clamp(224., 324.);
@@ -254,25 +254,19 @@ impl AppView {
                         .justify_center()
                         .items_start()
                         .gap_2()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .text_size(px(11.))
-                                .text_color(accent)
-                                .font_weight(FontWeight::BOLD)
-                                .child(
-                                    glyph(if pins.is_empty() {
-                                        "albums"
-                                    } else {
-                                        "pin-fill"
-                                    })
-                                    .size(px(15.))
-                                    .text_color(accent),
-                                )
-                                .child(kind),
-                        )
+                        .when_some(kind, |el, label| {
+                            el.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .text_size(px(11.))
+                                    .text_color(accent)
+                                    .font_weight(FontWeight::BOLD)
+                                    .child(glyph("albums").size(px(15.)).text_color(accent))
+                                    .child(label),
+                            )
+                        })
                         .child(super::motion::animate(
                             div()
                                 .relative()
@@ -286,7 +280,13 @@ impl AppView {
                                     }
                                 })
                                 .cursor_pointer()
-                                .child(display(title, font).truncate())
+                                // Truncation clips both axes. Keep room for descenders in the display face.
+                                .child(
+                                    display(title, font)
+                                        .line_height(px(font * 1.32))
+                                        .pb(px(font * 0.05))
+                                        .truncate(),
+                                )
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.navigate(open.clone(), window, cx)
                                 })),

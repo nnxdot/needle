@@ -15,9 +15,8 @@ use needle_core::{
 pub enum LyricsKind {
     Big,
     Side,
+    /// Big white lines over the mini player's cover colour.
     Mini,
-    /// The mini player's cover view: big white lines over the cover's colour.
-    MiniCover,
     Immersive,
 }
 
@@ -409,7 +408,7 @@ impl AppView {
     /// position), or the immersive full screen.
     pub(super) fn lyrics_view(&self, kind: LyricsKind, cx: &mut Context<Self>) -> impl IntoElement {
         let big = matches!(kind, LyricsKind::Big | LyricsKind::Immersive);
-        let mini = matches!(kind, LyricsKind::Mini | LyricsKind::MiniCover);
+        let mini = kind == LyricsKind::Mini;
         let huge = kind == LyricsKind::Immersive;
         let p = pal(cx);
         let current = self.playback.current.as_ref().map(|c| c.track.id.clone());
@@ -422,18 +421,12 @@ impl AppView {
                 .lyrics
                 .as_ref()
                 .is_none_or(|(id, _)| Some(id) != current.as_ref());
-        // The side panel has room for larger lines than the mini player.
         let side = kind == LyricsKind::Side;
-        let size = if huge {
-            40.
-        } else if big {
-            22.
-        } else if side {
-            19.
-        } else if kind == LyricsKind::MiniCover {
-            20.
-        } else {
-            15.
+        let size = match kind {
+            LyricsKind::Immersive => 40.,
+            LyricsKind::Big => 22.,
+            LyricsKind::Side => 19.,
+            LyricsKind::Mini => 20.,
         };
         let message = |title: &str, detail: &str, cx: &mut Context<Self>| {
             // Keep the actions reachable even when the mini player is very short.
