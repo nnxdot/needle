@@ -557,7 +557,7 @@ impl AppView {
         };
         let cover_size = full + (72. - full) * fold;
         let sleeve = album_art.is_some()
-            && self.sleeve_cover
+            && self.library_sleeves
             && width >= 810.
             && album_sleeve_fits(width, &title, full);
         let deck = playlist.is_some() && width >= 680.;

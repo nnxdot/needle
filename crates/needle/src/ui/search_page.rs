@@ -1881,7 +1881,7 @@ impl AppView {
             .shadow_md()
             .child(picture)
             .into_any_element();
-        let picture = if tall && !round && self.sleeve_cover {
+        let picture = if tall && !round && self.library_sleeves {
             super::studio::vinyl_sleeve(picture, size, 0., cx)
         } else {
             picture

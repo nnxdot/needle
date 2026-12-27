@@ -354,13 +354,8 @@ impl AppView {
         // The pane beside the column when the window has room for both; else it takes the
         // picture's place.
         let pane_beside = side != Side::None && w >= 870.;
-        let sleeves = big_look == "cover"
-            && self.sleeve_cover
-            && !self.settings.immersive_cover
-            && !self.visualizer
-            && current.is_some()
-            && w >= 780.
-            && h >= 610.;
+        let vinyl = self.player_look() == "vinyl";
+        let sleeves = vinyl && current.is_some();
         let pane_width = if w < 1000. {
             (w - 520.).clamp(342., PANE)
         } else if sleeves {
@@ -400,7 +395,7 @@ impl AppView {
             None if p.dark => hsla(0., 0., 0.1, 1.),
             None => hsla(0., 0., 0.92, 1.),
         };
-        let immersive = (self.settings.immersive_cover && big_look == "cover")
+        let immersive = (self.settings.immersive_cover && big_look == "cover" && !vinyl)
             .then(|| {
                 moving.clone().or_else(|| {
                     // The largest cover the app has or can get for it.

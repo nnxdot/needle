@@ -1,6 +1,5 @@
-//! The big player's looks (Settings: `big_look`): the cover with the lyrics beside it, the
-//! cover as a turning record, only the words very large, or the visualizer filling the space.
-//! The Look button in the big player's bar steps through them.
+//! Now playing looks. Vinyl is a desktop presentation of Cover. Record is the
+//! separate full turntable. Video temporarily overrides the selected look.
 use super::{AppView, lyrics::LyricsKind, pal};
 use gpui::{prelude::*, *};
 use needle_core::model::{BIG_LOOKS, Track};
@@ -8,7 +7,82 @@ use needle_core::model::{BIG_LOOKS, Track};
 /// How fast the record's sheen turns: once in 12 seconds, as Android's record.
 const DEGREES_A_SECOND: f32 = 30.;
 
+const PLAYER_VINYL: &str = "desktop.player_vinyl";
+pub(super) const LIBRARY_SLEEVES: &str = "desktop.library_sleeves";
+
+/// Preview 5 shared one switch and defaulted it on. Only a saved,
+/// active choice qualifies as an opt-in. Keep the legacy key read-only.
+pub(super) fn sleeve_preferences(
+    library: &needle_core::database::Library,
+    immersive: bool,
+) -> (bool, bool) {
+    let get = |key: &str| library.get_json::<bool>(key).ok().flatten();
+    sleeve_defaults(
+        get(PLAYER_VINYL),
+        get(LIBRARY_SLEEVES),
+        get("desktop.sleeve_cover"),
+        immersive,
+    )
+}
+
+fn sleeve_defaults(
+    player: Option<bool>,
+    library: Option<bool>,
+    old: Option<bool>,
+    immersive: bool,
+) -> (bool, bool) {
+    (
+        player.unwrap_or(old == Some(true) && !immersive),
+        library.or(old).unwrap_or(true),
+    )
+}
+
+fn selected_look(look: &'static str, vinyl: bool, video: bool) -> &'static str {
+    if video {
+        "video"
+    } else if look == "cover" && vinyl {
+        "vinyl"
+    } else {
+        look
+    }
+}
+
 impl AppView {
+    pub(super) fn player_look(&self) -> &'static str {
+        selected_look(self.chosen_look(), self.player_vinyl, self.video_look())
+    }
+
+    /// Keep the shared setting compatible with mobile. The desktop-only
+    /// preference distinguishes the two ways to show a square cover.
+    pub(super) fn choose_player_look(&mut self, id: &str, cx: &mut Context<Self>) {
+        if id == "video" {
+            self.back_to_video_look();
+        } else {
+            let cover = matches!(id, "cover" | "vinyl");
+            if !cover && !BIG_LOOKS.contains(&id) {
+                return;
+            }
+            if cover && self.player_vinyl != (id == "vinyl") {
+                let active = id == "vinyl";
+                if let Err(error) = self.library.set_json(PLAYER_VINYL, &active) {
+                    self.fail(error.to_string());
+                    cx.notify();
+                    return;
+                }
+                self.player_vinyl = active;
+            }
+            if self.video_look() {
+                self.leave_video_look();
+            }
+            let look = if cover { "cover" } else { id };
+            if self.settings.big_look != look {
+                self.settings.big_look = look.into();
+                self.persist_settings();
+            }
+        }
+        cx.notify();
+    }
+
     /// The look the big player shows now: Video while a music video's picture shows (unless
     /// the listener chose another look for it), else the chosen one, or the cover when it
     /// cannot show (no lyrics for the Lyrics look; Reduce motion for the visualizer). The Video
@@ -27,11 +101,7 @@ impl AppView {
         if self.video_look() {
             return "video";
         }
-        let chosen = BIG_LOOKS
-            .iter()
-            .copied()
-            .find(|l| *l == self.settings.big_look)
-            .unwrap_or("cover");
+        let chosen = self.chosen_look();
         match chosen {
             "lyrics" if !self.has_lyrics() => "cover",
             "visualizer" if !self.motion_allowed() => "cover",
@@ -282,5 +352,44 @@ impl AppView {
                 cx.listener(|this, _: &MouseUpEvent, _, cx| this.record_up(cx)),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod sleeve_tests {
+    use super::{selected_look, sleeve_defaults};
+
+    #[test]
+    fn vinyl_requires_a_choice_and_leaves_library_art_alone() {
+        assert_eq!(sleeve_defaults(None, None, None, false), (false, true));
+        assert_eq!(
+            sleeve_defaults(Some(true), Some(false), None, false),
+            (true, false)
+        );
+        assert_eq!(
+            sleeve_defaults(Some(false), Some(true), Some(true), false),
+            (false, true)
+        );
+    }
+
+    #[test]
+    fn previously_saved_sleeve_and_immersive_choices_are_preserved() {
+        assert_eq!(
+            sleeve_defaults(None, None, Some(false), false),
+            (false, false)
+        );
+        assert_eq!(sleeve_defaults(None, None, Some(true), false), (true, true));
+        assert_eq!(sleeve_defaults(None, None, Some(true), true), (false, true));
+        assert_eq!(sleeve_defaults(Some(true), None, None, true), (true, true));
+    }
+
+    #[test]
+    fn vinyl_is_separate_from_the_turntable_and_video() {
+        assert_eq!(selected_look("cover", false, false), "cover");
+        assert_eq!(selected_look("cover", true, false), "vinyl");
+        for name in ["record", "lyrics", "visualizer"] {
+            assert_eq!(selected_look(name, true, false), name);
+        }
+        assert_eq!(selected_look("cover", true, true), "video");
     }
 }

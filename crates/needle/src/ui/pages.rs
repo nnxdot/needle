@@ -1588,13 +1588,39 @@ impl AppView {
             )
             .into_any_element(),
         );
-        rows.push(setting_row("Vinyl sleeve", "Slide a record out behind the cover in Now playing. Immersive cover takes priority.",
-            Switch::new("sleeve-cover").checked(self.sleeve_cover)
-                .on_click(cx.listener(|this,checked:&bool,_,cx|{
-                    this.sleeve_cover=*checked;
-                    let _=this.library.set_json("desktop.sleeve_cover",checked);
-                    cx.notify();
-                })),cx).into_any_element());
+        rows.push(
+            setting_row(
+                "Vinyl sleeve",
+                "Use Vinyl in Now playing. Turn it off to return to Cover.",
+                Switch::new("sleeve-cover")
+                    .checked(self.chosen_look() == "cover" && self.player_vinyl)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.choose_player_look(if *checked { "vinyl" } else { "cover" }, cx);
+                    })),
+                cx,
+            )
+            .into_any_element(),
+        );
+        rows.push(
+            setting_row(
+                "Library sleeves",
+                "Show a record behind album covers on album pages and in search results.",
+                Switch::new("library-sleeves")
+                    .checked(self.library_sleeves)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        match this
+                            .library
+                            .set_json(super::big_looks::LIBRARY_SLEEVES, checked)
+                        {
+                            Ok(_) => this.library_sleeves = *checked,
+                            Err(error) => this.fail(error.to_string()),
+                        }
+                        cx.notify();
+                    })),
+                cx,
+            )
+            .into_any_element(),
+        );
         rows
     }
 }

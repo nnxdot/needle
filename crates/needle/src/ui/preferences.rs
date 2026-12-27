@@ -91,7 +91,7 @@ pub(super) const LINKS: &[Destination] = links![
         3,
         "identity",
         "Needle amber and vinyl sleeve",
-        "Featured cover on Home and album art"
+        "Featured cover on Home, library sleeves, Now playing and album art"
     ),
     (
         3,

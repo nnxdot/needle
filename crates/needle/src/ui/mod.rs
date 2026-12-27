@@ -725,7 +725,8 @@ pub struct AppView {
     albums_crate: bool,
     grid_density: usize,
     featured_home: bool,
-    sleeve_cover: bool,
+    player_vinyl: bool,
+    library_sleeves: bool,
     fixed_amber: bool,
     home_pins: Vec<String>,
     home_slot: usize,
@@ -1387,11 +1388,8 @@ impl AppView {
             .ok()
             .flatten()
             .unwrap_or(false);
-        let sleeve_cover = library
-            .get_json::<bool>("desktop.sleeve_cover")
-            .ok()
-            .flatten()
-            .unwrap_or(true);
+        let (player_vinyl, library_sleeves) =
+            big_looks::sleeve_preferences(&library, settings.immersive_cover);
         let home_pins = library
             .get_json::<Vec<String>>("desktop.home_pins")
             .ok()
@@ -1667,7 +1665,8 @@ impl AppView {
                 .filter(|i| *i < 3)
                 .unwrap_or(1),
             featured_home,
-            sleeve_cover,
+            player_vinyl,
+            library_sleeves,
             fixed_amber,
             home_pins,
             home_slot: 0,

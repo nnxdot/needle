@@ -528,7 +528,7 @@ pub fn row_icon(title: &str) -> Option<&'static str> {
         "Forget songs that are gone" => "folder",
         "Needle amber" => "logo",
         "Featured cover on Home" => "home",
-        "Vinyl sleeve" => "albums",
+        "Vinyl sleeve" | "Library sleeves" => "albums",
         "Glass density" | "See-through page" | "A folded sidebar" | "The player" => "panel",
         "The search field" => "search",
         "Song rows" => "songs",
