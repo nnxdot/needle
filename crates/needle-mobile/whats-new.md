@@ -1,3 +1,10 @@
+# 2.3.0
+A more consistent player and smoother artwork backgrounds.
+! **Glass.** The mini player and navigation share one surface in Day, Night and Midnight. Lyrics and the waveform have more room.
+- **Library.** Album colors fade into the song list and playlist titles have more room in Glass and Material.
+- **Search.** Start with a clear field and see up to four suggestions as you type.
+- **Maintenance.** Updated dependencies and safer handling of account details.
+
 # 2.2.1
 Less work while paused and smoother streaming recovery.
 ! **Quieter when idle.** Needle releases the audio output after a pause or the last song. Your queue and place are kept when you pause.

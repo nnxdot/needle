@@ -1,3 +1,10 @@
+# 2.3.0
+Smoother artwork backgrounds and a cleaner search on iPhone and iPad.
+! **Mini player.** Follow the colors of the playing album as you browse.
+- **Library.** Covers blend into album and playlist pages, with more room for titles.
+- **Search.** Start with a clear field and see up to four suggestions as you type.
+- **Maintenance.** Updated dependencies and safer handling of account details.
+
 # 2.2.1
 Less work while paused and smoother streaming recovery.
 ! **Quieter when idle.** Needle releases the audio output after a pause or the last song. Your queue and place are kept when you pause.

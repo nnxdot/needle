@@ -1,3 +1,25 @@
+# 2.3.0 [windows]
+Find music faster and choose how it looks while it plays.
+! **Now Playing.** Choose Silk, Prism or Glow for Immersive Cover. Switch to Vinyl from the Look menu to slide a spinning record out of the sleeve.
+- **Your library.** Pin playlists to Home, filter Songs, resize album covers and replay a day from History.
+- **Listening.** Undo a queue replacement, inspect the audio path from the quality badge and follow lyrics in the mini player.
+- **Search.** See richer top matches, jump straight to individual settings and search your playlists in the sidebar.
+- **Maintenance.** More accurate Spotify export detection, updated dependencies and safer handling of account details.
+
+# 2.3.0 [linux]
+Find music faster and choose how it looks while it plays.
+! **Now Playing.** Choose Silk, Prism or Glow for Immersive Cover. Switch to Vinyl from the Look menu to slide a spinning record out of the sleeve.
+- **Your library.** Pin playlists to Home, filter Songs, resize album covers and replay a day from History.
+- **Listening.** Undo a queue replacement, inspect the audio path from the quality badge and follow lyrics in the mini player.
+- **Search.** See richer top matches, jump straight to individual settings and search your playlists in the sidebar.
+- **Maintenance.** More accurate Spotify export detection, updated dependencies and safer handling of account details.
+
+# 2.3.0 [macos]
+A more flexible mini player and cleaner library pages.
+! **Mini player.** Switch between compact and large artwork layouts, with lyrics and the queue close at hand.
+- **Browsing.** Smoother artwork backgrounds and fewer suggestions while searching.
+- **Maintenance.** Updated dependencies and safer handling of account details.
+
 # 2.2.1 [windows]
 Less work while paused and smoother streaming recovery.
 ! **Quieter when idle.** Needle releases the audio output after a pause or the last song. Your queue and place are kept when you pause.
